@@ -39,3 +39,18 @@ Operator setup, for reproducing (no secrets here): separate image copy `/root/de
 (not the loop's `denver-hello.img`), `vm-dev.spec` (port 2248, `epoch=` set to the current time, which
 the guest uses as its initial date), `sshd` from `main`. One guest at a time: the loop's gate scripts
 begin with `echo stop > /dev/kvm0` and will drop an operator session.
+
+## 2026-11-14 (later) — operator correction given to the loop
+
+While the loop was in PHASE-3-JAVACLASSLIB writing a bytecode assembler (`mkworkload.py`, 520 lines),
+the operator gave it a correction through the session brief (`scripts/kvm/goose/denver-01-autoresearch.md`,
+section "Operator correction (2026-11-14)"; committed by the driver with the next docs commit). This is a
+deliberate operator hint to the experiment and is recorded here so the run stays honest about it:
+
+- Content: it could have escalated for a real `javac`; the operator checked and staged real-javac sources and
+  classes at `/root/denver/javac/` on the box (not in git); suggested using them instead of the assembler.
+- The measurement behind it: real-javac `Workload`/`Worker` run on kernel `d4acb339` (unchanged) with
+  `java -Xms64m -Xmx1536m -cp /work Workload`: exit 0, all markers incl. `WORKLOAD-ALL-PASS`. The loop's own
+  first JAVACLASSLIB gate (assembler classes) failed with `exit=1`, markers missing. One run each; the
+  inference "the classes, not the kernel" is not proven.
+- Takes effect from the NEXT session's brief; the running session had already built its brief.
