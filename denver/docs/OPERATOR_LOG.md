@@ -54,3 +54,15 @@ deliberate operator hint to the experiment and is recorded here so the run stays
   first JAVACLASSLIB gate (assembler classes) failed with `exit=1`, markers missing. One run each; the
   inference "the classes, not the kernel" is not proven.
 - Takes effect from the NEXT session's brief; the running session had already built its brief.
+
+## 2026-11-14 (later still) — priority change given to the loop: javac is its last stretch
+
+The operator decided the rest of the project will be finished with other models and that a working `javac`
+inside the guest is realistically the GLM loop's last stretch, with about one session of weekly quota left.
+The session brief (`scripts/kvm/goose/denver-01-autoresearch.md`, section "Operator priority change") now tells
+the next session to: add the javac crash to `REQUIREMENTS.md` itself and rank it first; close JAVACLASSLIB with
+the staged real-javac classes if they pass; spend its remaining quota on the javac gate; write records early.
+It carries the fault record and the unverified hypothesis (implicit null checks need SIGSEGV delivery to a user
+handler), and a definition of done: javac compiles a `.java` in the guest and the class it makes runs.
+Like the earlier correction, this is a deliberate operator hint and is recorded here so the run stays honest;
+takes effect from the next session's brief.
