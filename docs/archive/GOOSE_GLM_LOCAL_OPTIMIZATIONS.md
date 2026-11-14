@@ -155,8 +155,79 @@ GOOSE_GLM_RESTART=1 goose-glm-local ...     # swap away a different running mode
 Download tip: if `hf download` sits at 0 bytes, `HF_HUB_DISABLE_XET=1` fixed it
 here. Restarting a stalled download did **not** reuse partial files.
 
+## goose context knobs, measured (2026-11-14)
+
+Speed above is about tokens/s. This section is about **how many tokens a goose session spends**, which is what
+fills a cloud quota (z.ai lite: about 33 M per 5 h, about 190 M per week) and what a small local context
+window forces you to manage. Two data sets; neither is a quality evaluation.
+
+### A. Real sessions: the `denver` autoresearch on GLM-5.3-Flash (z.ai cloud, goose 1.52 on Akuma)
+
+Seven sessions, 2026-11-13 17:05 to 2026-11-14 01:25 UTC, read from goose's `sessions.db` and z.ai's usage API.
+
+| session | wall | tokens in / out | tool calls | final context |
+|---|---|---|---|---|
+| PHASE-0 (first) | 27 min | 4.8 M / 66 k | 85 | 114 k |
+| PHASE-0 (redo) | 11 min | 1.1 M / 34 k | 34 | 67 k |
+| PHASE-0 (third) | 27 min | 5.2 M / 67 k | 82 | 112 k |
+| PHASE-2-WX | 28 min | 4.6 M / 71 k | 68 | 123 k |
+| PHASE-2-FAULTNAME | 17 min | 2.5 M / 50 k | 52 | 86 k |
+| PHASE-2-VDSO | 62 min | 19.3 M / 131 k | 138 | 220 k |
+| merge `main` into `denver` (died with the host at 35 min) | 35 min | 11.0 M / 68 k | 136 | 76 k |
+
+- **98 % of input tokens are cache reads** (VDSO: 19.08 M of 19.30 M). Cost = context size x number of calls,
+  and the quota counts them.
+- The largest tool results in VDSO: a `tree` of the repo root (52 k chars; `CLAUDE.md` forbids listing the
+  root), `cat denver/docs/LOOP_LOG.md` (39 k), a 120-line `sed` of one research doc (20 k), `cat
+  denver/docs/REQUIREMENTS.md` (18 k). About 465 k chars of tool results in total, roughly half of the 220 k
+  final context. Whole-file reads early in a session are re-sent on every later call.
+- 23 to 41 calls before the first edit in every session (orientation). Tool mix over the seven sessions: `shell`
+  407, `edit` 104, `write` 28, `tree` 3; inside shell mostly `echo` separators between chained commands, `head`,
+  `grep`, `sed`, `tail`, `cat`, `ls`, `rg`, `git show`. Files named in tool arguments: `.md` 399, `.rs` 284,
+  `.log` 200, `.sh` 191, `.toml` 150, `.c`/`.h` 56.
+
+### B. Local benchmark: which goose knob helps, on a throwaway docs task
+
+`scripts/benchmarks/goose_context_bench/`. Model **`gemma4-e4b-32k` on ollama (not GLM)**, goose 1.59, 32 k
+context. Task: read 7 design docs from `docs/reference/subsystems/` (63 KB) and write `INDEX.md`. One run per
+arm, so differences are leads, not results.
+
+| arm | wall | calls | total input | final ctx | biggest result | outcome |
+|---|---|---|---|---|---|---|
+| baseline | 129 s | 9 (incl. `tree`) | 100.6 k | 22 k | 50 k chars (`tree`) | wrote INDEX.md, all 7 files |
+| `GOOSE_AUTO_COMPACT_THRESHOLD=0.3` | 75 s | 3 | 9.4 k | 3.4 k | 7 k chars | wrote INDEX.md, all 7 files |
+| `--max-turns 6` | 51 s | 6 | 32.7 k | 9.9 k | 25 k chars | **no INDEX.md**: stopped at the cap ("Would you like me to continue?") |
+| lean `--system` rules | 124 s | 8 (incl. `tree`) | 79.4 k | 22 k | 50 k chars | printed the index in chat, wrote no file |
+| lean + compaction 0.3 | 190 s | 8 (incl. `tree`) | 80.7 k | 3 k | 50 k chars | printed the index in chat, wrote no file |
+
+What it suggests (n = 1 each, small model, one task):
+
+- **Compaction fires and shrinks the context** (22 k to 3 k in the last arm). The cheapest run was the 0.3 arm,
+  but it also happened to skip `tree`, so the saving is not attributable to compaction alone.
+- **A tight `--max-turns` cap fails the task**, and goose just stops. For an unattended loop that means a session
+  ending with its records unwritten. A cap needs headroom (order of 100+ for the denver sessions) and a wrap-up
+  instruction.
+- **System-prompt rules are not reliable on a small model.** "Never run `tree`" was ignored in both lean arms
+  (a 50 k-char result), and the rules changed what the model did with the output. A mechanical block is safer;
+  whether goose can deny one developer-extension tool is **not verified**.
+- **Not tested:** goose's `GOOSE_TOOL_CALL_CUTOFF` (documented default 10 calls, summarises older tool output);
+  nine calls is below it. A longer task is needed.
+
+Flaws in the run itself: `task.md` said "8 markdown docs" and the checker listed 8 names, but the corpus has 7
+files, so the logged `files_mentioned=7/8` means every file was covered. The copies in the repo are corrected
+(7 and 7); the measured runs used the original wording. The lean arms' "no INDEX.md" is the model answering in
+chat, not a crash.
+
+Sources for the knobs: goose's `--max-turns`, `--max-tool-repetitions`, `--system`, `--stats` flags (goose 1.52
+`goose run --help`), and goose's documentation for `GOOSE_AUTO_COMPACT_THRESHOLD`, `GOOSE_TOOL_CALL_CUTOFF`,
+`GOOSE_CONTEXT_STRATEGY`; the cutoff internals come from a third-party write-up and are unverified against the
+goose source.
+
 ## Open items
 
+- A longer benchmark task (30+ calls) that can exercise `GOOSE_TOOL_CALL_CUTOFF` and repeated compaction.
+- The same arms on the real GLM (cloud or local), several runs each, on a gate-sized task.
+- Whether goose can deny a single developer-extension tool (`tree`), instead of asking the model not to.
 - Quality was only eyeballed on one summarization task; no coding-task eval.
 - Try a 4-bit GLM (16.9 GB) for speed/memory; not downloaded or compared.
 - GLM-4.7-Flash on Ollama 0.40.16 for the engine comparison; `llama-server` on
