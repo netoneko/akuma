@@ -55,7 +55,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::WRITE => write(k, a[0], a[1], a[2]),
         nr::WRITEV => writev(k, a[0], a[1], a[2]),
         nr::IOCTL => neg(ENOTTY),
-        nr::OPENAT => fs::openat(k.me(), a[0], a[1], a[2]),
+        nr::OPENAT => fs::openat(k.me(), a[0], a[1], a[2], a[3]),
         nr::CLOSE => {
             if k.close_fd(cur, a[0] as usize) {
                 0
@@ -68,10 +68,35 @@ pub fn dispatch(k: &mut Kernel) {
         nr::LSEEK => fs::lseek(k.me(), a[0], a[1], a[2]),
         nr::FSTAT => fs::fstat(k.me(), a[0], a[1]),
         nr::NEWFSTATAT => fs::fstatat(k.me(), a[0], a[1], a[2], a[3]),
-        nr::FACCESSAT => fs::faccessat(k.me(), a[1]),
+        nr::FACCESSAT | nr::FACCESSAT2 => fs::faccessat(k.me(), a[0], a[1]),
         nr::GETDENTS64 => fs::getdents64(k.me(), a[0], a[1], a[2]),
         nr::GETCWD => fs::getcwd(k.me(), a[0], a[1]),
-        nr::READLINKAT => neg(ENOENT), // no symlinks in the rootfs
+        nr::READLINKAT => fs::readlinkat(k.me(), a[0], a[1], a[2], a[3]),
+        nr::PWRITE64 => fs::pwrite(k.me(), a[0], a[1], a[2], a[3]),
+        nr::READV => readv(k, a[0], a[1], a[2]),
+        nr::FTRUNCATE => fs::ftruncate(k.me(), a[0], a[1]),
+        nr::TRUNCATE => fs::truncate(k.me(), a[0], a[1]),
+        nr::MKDIRAT => fs::mkdirat(k.me(), a[0], a[1], a[2]),
+        nr::UNLINKAT => fs::unlinkat(k.me(), a[0], a[1], a[2]),
+        nr::RENAMEAT | nr::RENAMEAT2 => fs::renameat(k.me(), a[0], a[1], a[2], a[3]),
+        nr::SYMLINKAT => fs::symlinkat(k.me(), a[0], a[1], a[2]),
+        nr::LINKAT => neg(fs::EPERM), // the tmpfs has no hard links
+        nr::CHDIR => fs::chdir(k.me(), a[0]),
+        nr::FCHDIR => fs::fchdir(k.me(), a[0]),
+        nr::FCHMOD => fs::fchmod(k.me(), a[0], a[1]),
+        nr::FCHMODAT => fs::fchmodat(k.me(), a[0], a[1], a[2]),
+        nr::FCHOWN => fs::fchown(k.me(), a[0], a[1], a[2]),
+        nr::FCHOWNAT => fs::fchownat(k.me(), a[0], a[1], a[2], a[3], a[4]),
+        nr::UTIMENSAT => fs::utimensat(k.me(), a[0], a[1], a[2], a[3]),
+        nr::STATFS => fs::statfs(k.me(), a[1]),
+        nr::FSTATFS => fs::statfs(k.me(), a[1]),
+        nr::FSYNC | nr::FDATASYNC | nr::SYNC | nr::FLOCK | nr::FALLOCATE => 0,
+        nr::UMASK => {
+            let p = k.me();
+            let old = p.umask;
+            p.umask = a[0] as u16 & 0o777;
+            u64::from(old)
+        }
         nr::FCNTL => fcntl(k, a[0], a[1], a[2]),
         nr::PIPE2 => pipe::pipe2(k, a[0], a[1]),
         nr::DUP => pipe::dup(k, a[0], 0, false),
@@ -143,6 +168,32 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
+fn readv(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
+    let mut total = 0u64;
+    for i in 0..cnt {
+        let p = k.me();
+        let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
+            return if total > 0 { total } else { neg(EFAULT) };
+        };
+        let r = read(k, fd, base, len);
+        if matches!(k.me().state, State::Blocked(_)) {
+            if total > 0 {
+                k.me().state = State::Ready;
+                return total;
+            }
+            return 0;
+        }
+        if is_err(r) {
+            return if total > 0 { total } else { r };
+        }
+        total += r;
+        if r < len {
+            break;
+        }
+    }
+    total
+}
+
 fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_DUPFD: u64 = 0;
     const F_GETFD: u64 = 1;
@@ -156,9 +207,9 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     }
     match cmd {
         F_DUPFD | F_DUPFD_CLOEXEC => pipe::dup(k, fd, arg, cmd == F_DUPFD_CLOEXEC),
-        F_GETFD => u64::from(p.cloexec >> fd & 1),
+        F_GETFD => p.cloexec >> fd & 1,
         F_SETFD => {
-            p.cloexec = (p.cloexec & !(1 << fd)) | (u32::from(arg & 1 != 0) << fd);
+            p.cloexec = (p.cloexec & !(1u64 << fd)) | (u64::from(arg & 1 != 0) << fd);
             0
         }
         F_GETFL => u64::from(matches!(f, Fd::Pipe { write: true, .. })),
@@ -179,6 +230,7 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
             if ok || done > 0 { done } else { neg(EFAULT) }
         }
         Some(Fd::Pipe { id, write: true }) => pipe::write(k, id, buf, len),
+        Some(Fd::File { .. } | Fd::Dir { .. }) => fs::write(k.me(), fd, buf, len),
         _ => neg(EBADF),
     }
 }

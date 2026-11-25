@@ -65,6 +65,12 @@ pub fn init(bytes: u64) -> bool {
     true
 }
 
+/// Frames the guest RAM holds.
+#[must_use]
+pub fn frames_total() -> u64 {
+    RAM.get().len / PAGE
+}
+
 /// Frames in use: handed out and not returned.
 #[must_use]
 pub fn frames_used() -> u64 {

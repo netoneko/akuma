@@ -19,9 +19,10 @@ use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
 use crate::pipe::Pipe;
 use crate::process::{MMAP_BASE, PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
-use crate::rootfs::{self, Kind};
+use crate::rootfs;
+use crate::tmpfs::{self, Kind};
 use crate::sv48::AddressSpace;
-use crate::syscall::{self, EFAULT, EINVAL, ENOENT, ENOMEM, neg};
+use crate::syscall::{self, EFAULT, EINVAL, ENOMEM, neg};
 
 pub const NTASK: usize = 16;
 pub const NPIPE: usize = 16;
@@ -104,6 +105,11 @@ pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
     }
     let (argv, envp) = strings[..n].split_at(argc.min(n));
 
+    tmpfs::init(host::now_ns() / 1_000_000_000);
+    let imported = rootfs::import(host::now_ns() / 1_000_000_000);
+    if *crate::process::TRACE.get() & 1 != 0 {
+        host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", tmpfs::used()));
+    }
     let Some(space) = AddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
     {
         let init = &mut kern.tasks[0];
@@ -260,9 +266,10 @@ impl Kernel {
         if let Fd::Pipe { id, write } = *f {
             self.pipes[usize::from(id)].retain(write);
         }
+        fs::retain(f);
         let t = &mut self.tasks[i];
         t.fds[n] = *f;
-        t.cloexec = (t.cloexec & !(1 << n)) | (u32::from(cloexec) << n);
+        t.cloexec = (t.cloexec & !(1u64 << n)) | (u64::from(cloexec) << n);
     }
 
     /// Closes descriptor `n` of slot `i`. False if it was not open.
@@ -274,8 +281,9 @@ impl Kernel {
         if let Fd::Pipe { id, write } = f {
             self.pipes[usize::from(id)].release(write);
         }
+        fs::release(&f);
         self.tasks[i].fds[n] = Fd::Free;
-        self.tasks[i].cloexec &= !(1 << n);
+        self.tasks[i].cloexec &= !(1u64 << n);
         true
     }
 
@@ -302,6 +310,8 @@ impl Kernel {
         for n in 0..fs::NFD {
             self.close_fd(i, n);
         }
+        tmpfs::release(self.tasks[i].cwd);
+        self.tasks[i].cwd = tmpfs::ROOT;
         self.tasks[i].space.destroy();
         if self.active == Some(i) {
             self.active = None;
@@ -348,6 +358,9 @@ impl Kernel {
             c.signal = 0;
             c.fds = p.fds;
             c.cloexec = p.cloexec;
+            c.cwd = p.cwd;
+            c.umask = p.umask;
+            tmpfs::hold(c.cwd);
             c.rng = p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9);
             c.clock_skew_ns = p.clock_skew_ns;
             c.last_fault = (u64::MAX, 0);
@@ -359,6 +372,7 @@ impl Kernel {
             if let Fd::Pipe { id, write } = *f {
                 self.pipes[usize::from(id)].retain(write);
             }
+            fs::retain(f);
         }
         self.stats.forks += 1;
         pid as u64
@@ -413,16 +427,26 @@ impl Kernel {
     /// `execve(path, argv, envp)` from the root file system. On failure nothing changed.
     pub fn execve(&mut self, path: u64, argv: u64, envp: u64) -> u64 {
         let i = self.cur;
-        let mut name = [0u8; 256];
-        let n = match fs::user_path(&self.tasks[i], gva(path), &mut name) {
+        let node = match fs::resolve_user(&self.tasks[i], gva(path)) {
             Ok(n) => n,
             Err(e) => return neg(e),
         };
-        let Some(node) = rootfs::lookup(&name[..n]) else { return neg(ENOENT) };
-        if node.kind != Kind::File {
+        if tmpfs::kind(node) != Kind::File {
             return neg(13); // EACCES
         }
-        let image = rootfs::data(&node);
+        // An image still in the archive is read in place; one written by the guest is gathered into the scratch
+        // buffer (the boot image is long since loaded).
+        let image: &[u8] = if let Some(bytes) = tmpfs::contiguous(node) {
+            bytes
+        } else {
+            let scratch = crate::image_scratch();
+            let len = usize::try_from(tmpfs::get(node).size).unwrap_or(usize::MAX);
+            if len > scratch.len() {
+                return neg(ENOEXEC);
+            }
+            let got = tmpfs::read(node, 0, &mut scratch[..len]);
+            &scratch[..got]
+        };
 
         // The strings are copied out of the old image before it goes.
         let buf = EXEC_BUF.get();
@@ -472,7 +496,7 @@ impl Kernel {
         self.active = None;
         self.switch_to(i);
         for n in 0..fs::NFD {
-            if self.tasks[i].cloexec & (1 << n) != 0 {
+            if self.tasks[i].cloexec & (1u64 << n) != 0 {
                 self.close_fd(i, n);
             }
         }

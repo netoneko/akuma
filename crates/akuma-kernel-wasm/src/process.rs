@@ -74,7 +74,10 @@ pub struct Process {
     pub signal: i32,
     pub fds: [Fd; fs::NFD],
     /// Bit `n` set: descriptor `n` closes on `execve`.
-    pub cloexec: u32,
+    pub cloexec: u64,
+    /// The working directory (an inode this process holds a reference to).
+    pub cwd: crate::tmpfs::Ino,
+    pub umask: u16,
     pub rng: u64,
     /// Nanoseconds slept so far, added to the host clock (see `syscall::nanosleep`).
     pub clock_skew_ns: u64,
@@ -97,6 +100,8 @@ impl Process {
         signal: 0,
         fds: fs::new_table(),
         cloexec: 0,
+        cwd: crate::tmpfs::ROOT,
+        umask: 0o022,
         rng: 0x9e37_79b9_7f4a_7c15,
         clock_skew_ns: 0,
         last_fault: (u64::MAX, 0),

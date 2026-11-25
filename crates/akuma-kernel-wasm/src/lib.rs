@@ -30,6 +30,7 @@ pub mod process;
 pub mod rootfs;
 pub mod sv48;
 pub mod syscall;
+pub mod tmpfs;
 
 use mem::Global;
 
@@ -42,6 +43,12 @@ const RAM_BYTES: u64 = 256 << 20;
 
 static IMAGE: Global<[u8; IMAGE_MAX]> = Global::new([0; IMAGE_MAX]);
 static ARGS: Global<[u8; ARGS_MAX]> = Global::new([0; ARGS_MAX]);
+
+/// The image buffer once the boot image has been loaded: `execve` gathers a file written by the guest into it.
+#[must_use]
+pub fn image_scratch() -> &'static mut [u8] {
+    &mut IMAGE.get()[..]
+}
 
 /// Where the host writes the ELF image (at most [`IMAGE_MAX`] bytes), or 0 when `len` does not fit.
 #[unsafe(no_mangle)]
