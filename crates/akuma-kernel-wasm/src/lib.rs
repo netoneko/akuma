@@ -22,6 +22,7 @@
 
 extern crate alloc;
 
+pub mod eventfd;
 pub mod fs;
 pub mod host;
 pub mod heap;

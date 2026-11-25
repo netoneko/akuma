@@ -144,5 +144,21 @@ pub fn import(now: u64) -> usize {
             count += 1;
         }
     }
-    count
+    count + devices(now)
+}
+
+/// Makes `/dev` and its character devices if the archive did not.
+fn devices(now: u64) -> usize {
+    let dir = tmpfs::lookup(ROOT, b"dev").or_else(|| tmpfs::create(ROOT, b"dev", Kind::Dir, 0o755, now).ok());
+    let Some(dir) = dir else { return 0 };
+    let mut made = 0;
+    for (name, dev) in [(&b"null"[..], tmpfs::DEV_NULL), (b"zero", tmpfs::DEV_ZERO), (b"random", tmpfs::DEV_RANDOM), (b"urandom", tmpfs::DEV_RANDOM), (b"tty", tmpfs::DEV_TTY), (b"console", tmpfs::DEV_TTY)] {
+        if tmpfs::lookup(dir, name).is_none()
+            && let Ok(i) = tmpfs::create(dir, name, Kind::Char, 0o666, now)
+        {
+            tmpfs::get(i).size = dev;
+            made += 1;
+        }
+    }
+    made
 }

@@ -35,12 +35,19 @@ pub const ENAMETOOLONG: u64 = 36;
 pub const ENOTEMPTY: u64 = 39;
 pub const EFBIG: u64 = 27;
 
+pub const DEV_NULL: u64 = 1;
+pub const DEV_ZERO: u64 = 2;
+pub const DEV_RANDOM: u64 = 3;
+pub const DEV_TTY: u64 = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Free,
     File,
     Dir,
     Symlink,
+    /// A character device (`/dev/null` and friends); `size` holds the device number ([`DEV_NULL`], ...).
+    Char,
 }
 
 #[derive(Clone, Copy)]

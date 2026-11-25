@@ -51,6 +51,7 @@ per-architecture `UserAddressSpace`).
 | `rootfs` | The boot image: a ustar archive the host hands over (`akuma_rootfs_buf`), imported into the tmpfs at boot (directories made on demand, symlinks and hard links kept, `prefix` names joined). |
 | `fs` | The file syscalls over the tmpfs: path resolution with symlinks (`walk`, 8 links deep), working directory, 64 descriptors per process; `openat` (`O_CREAT/EXCL/TRUNC/APPEND/DIRECTORY/NOFOLLOW/CLOEXEC`), `read`/`write`/`pread`/`pwrite`/`readv`, `lseek`, `ftruncate`, `fstat`/`newfstatat`, `getdents64`, `getcwd`/`chdir`/`fchdir`, `mkdirat`, `unlinkat`, `renameat(2)`, `symlinkat`, `readlinkat`, `fchmod(at)`, `fchown(at)`, `utimensat`, `statfs`, `umask`. |
 | `elf` (in `process::load`) | Dynamic linking: a `PT_INTERP` image has its interpreter read from the tmpfs (`kernel::interp_for`: in place from the archive, else gathered into a 4 MiB scratch), mapped at `INTERP_BASE` with `AT_BASE`, and started at the interpreter's entry; `AT_ENTRY` stays the program's. All placement facts come from `akuma-elf-exec`. |
+| `eventfd` | `eventfd2`: 16 counters a process can read, write and poll (c-ares wakes its resolver with one). |
 | `net` | AF_INET sockets: 32 static slots with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. The `sockaddr_in` wire format is `akuma_syscalls_net::sockaddr`'s and `sendmsg`/`recvmsg` read `akuma_syscalls_linux::net::MsgHdr`/`io::IoVec`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
 | `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. Readiness is `akuma_syscalls_poll`'s map (`readiness`, `pollfd`, `fdset`), the one the other kernels use, so a hung-up pipe or dead socket reads the same here; the kernel only says what kind of thing each descriptor is (`FdState`). |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
@@ -112,6 +113,14 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - **A timed wait keeps its deadline in `Process::sleep_until`** (0 = no call under way, `u64::MAX` = no timeout) so the restart
   after a wake does not start the clock again; any pipe, socket or child change calls `kernel::bump`, which ends every
   `Wait::Event`, and the call re-reads its descriptors from the top.
+
+## What runs on it (2026-11-26)
+
+Alpine's static `busybox` and `apk`, and (dynamically linked, from `apk add` or a pre-seeded archive) `curl` 8.23 with
+libcurl, OpenSSL 3.5, c-ares, nghttp2, brotli, zstd, libidn2 and libpsl: `curl -sI https://example.com` does a DNS lookup
+over UDP, a TLS 1.3 handshake with certificate verification and an HTTP/2 request to the real internet, in the browser
+(through `serve.py`'s relay) or under Node (`poc/akuma/run-node.mjs`, direct sockets). `/dev/{null,zero,random,urandom,tty,console}`
+exist (`Kind::Char`, `Fd::Dev`). Threads are not needed: c-ares' resolver needs only `eventfd2` here.
 
 ## Reuse and what could not be (2026-11-26)
 

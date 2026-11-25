@@ -327,8 +327,10 @@ impl Kernel {
         if let Fd::Pipe { id, write } = *f {
             self.pipes.clone_ref(id, write);
         }
-        if let Fd::Socket { id } = *f {
-            crate::net::retain(id);
+        match *f {
+            Fd::Socket { id } => crate::net::retain(id),
+            Fd::Event { id } => crate::eventfd::retain(id),
+            _ => {}
         }
         fs::retain(f);
         let t = &mut self.tasks[i];
@@ -345,8 +347,10 @@ impl Kernel {
         if let Fd::Pipe { id, write } = f {
             let _ = if write { self.pipes.close_write(id) } else { self.pipes.close_read(id) };
         }
-        if let Fd::Socket { id } = f {
-            crate::net::release(id);
+        match f {
+            Fd::Socket { id } => crate::net::release(id),
+            Fd::Event { id } => crate::eventfd::release(id),
+            _ => {}
         }
         fs::release(&f);
         if matches!(f, Fd::Pipe { .. }) {
@@ -443,8 +447,10 @@ impl Kernel {
             if let Fd::Pipe { id, write } = *f {
                 self.pipes.clone_ref(id, write);
             }
-            if let Fd::Socket { id } = *f {
-                crate::net::retain(id);
+            match *f {
+                Fd::Socket { id } => crate::net::retain(id),
+                Fd::Event { id } => crate::eventfd::retain(id),
+                _ => {}
             }
             fs::retain(f);
         }

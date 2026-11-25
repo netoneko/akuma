@@ -11,6 +11,7 @@
 use crate::fs::{self, Fd};
 use crate::host;
 use crate::kernel::Kernel;
+use crate::eventfd;
 use crate::net;
 use crate::pipe;
 use crate::poll;
@@ -129,6 +130,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::SETSOCKOPT => net::setsockopt(k, a[0]),
         nr::GETSOCKOPT => net::getsockopt(k, a[0], a[1], a[2], a[3], a[4]),
         nr::SHUTDOWN => net::shutdown(k, a[0], a[1]),
+        nr::EVENTFD2 => eventfd::create(k, a[0], a[1]),
         nr::SENDMSG => net::sendmsg(k, a[0], a[1]),
         nr::RECVMSG => net::recvmsg(k, a[0], a[1]),
         // Akuma's own calls that libakuma's native ABI makes: microseconds since boot, and the TLS base.
@@ -190,7 +192,29 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         Some(Fd::Pipe { id, write: false }) => pipe::read(k, id, buf, len),
         Some(Fd::Pipe { .. }) => neg(EBADF),
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
+        Some(Fd::Dev(dev)) => read_dev(k.me(), u64::from(dev), buf, len),
+        Some(Fd::Event { id }) => eventfd::read(k, id, buf, len),
         _ => fs::read(k.me(), fd, buf, len),
+    }
+}
+
+/// `read` on a device: `/dev/null` is empty, `/dev/zero` zeros, `/dev/urandom` random bytes, `/dev/tty` end of file.
+fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
+    match dev {
+        crate::tmpfs::DEV_ZERO => {
+            let zeros = [0u8; 256];
+            let mut done = 0u64;
+            while done < len {
+                let n = (len - done).min(zeros.len() as u64) as usize;
+                if !p.space.copy_out(gva(buf + done), &zeros[..n]) {
+                    return if done > 0 { done } else { neg(EFAULT) };
+                }
+                done += n as u64;
+            }
+            len
+        }
+        crate::tmpfs::DEV_RANDOM => getrandom(p, buf, len),
+        _ => 0,
     }
 }
 
@@ -242,11 +266,14 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
         F_GETFL => match f {
             Fd::Pipe { write: true, .. } => 1,
             Fd::Socket { id } => 2 | if net::is_nonblock(id) { 0o4000 } else { 0 },
+            Fd::Event { id } => 2 | if eventfd::is_nonblock(id) { 0o4000 } else { 0 },
             _ => 0,
         },
         F_SETFL => {
-            if let Fd::Socket { id } = f {
-                net::set_nonblock(id, arg & 0o4000 != 0);
+            match f {
+                Fd::Socket { id } => net::set_nonblock(id, arg & 0o4000 != 0),
+                Fd::Event { id } => eventfd::set_nonblock(id, arg & 0o4000 != 0),
+                _ => {}
             }
             0
         }
@@ -268,6 +295,8 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         }
         Some(Fd::Pipe { id, write: true }) => pipe::write(k, id, buf, len),
         Some(Fd::Socket { .. }) => net::send(k, fd, buf, len, 0, 0),
+        Some(Fd::Event { id }) => eventfd::write(k, id, buf, len),
+        Some(Fd::Dev(_)) => len, // every device swallows writes (the terminal's output is the console's, not this file's)
         Some(Fd::File { .. } | Fd::Dir { .. }) => fs::write(k.me(), fd, buf, len),
         _ => neg(EBADF),
     }
