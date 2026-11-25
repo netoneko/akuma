@@ -146,6 +146,11 @@ fn walk(start: Ino, path: &[u8], follow_last: bool, depth: u32) -> Result<Ino, u
     }
 }
 
+/// Resolves an absolute path the kernel itself holds (an ELF's interpreter).
+pub fn lookup_abs(path: &[u8]) -> Result<Ino, u64> {
+    walk(ROOT, path, true, 0)
+}
+
 /// The directory a relative path starts from: the working directory, or the directory descriptor `dirfd`.
 fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, u64> {
     if dirfd & 0xffff_ffff == AT_FDCWD {

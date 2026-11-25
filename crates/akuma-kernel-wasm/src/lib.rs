@@ -20,8 +20,11 @@
 // `core::arch::wasm64` (`memory_grow`, `unreachable`) is gated behind this feature on the pinned nightly.
 #![feature(simd_wasm64)]
 
+extern crate alloc;
+
 pub mod fs;
 pub mod host;
+pub mod heap;
 pub mod kernel;
 pub mod kw;
 pub mod mem;
@@ -44,7 +47,15 @@ const ARGS_MAX: usize = 64 << 10;
 const RAM_BYTES: u64 = 256 << 20;
 
 static IMAGE: Global<[u8; IMAGE_MAX]> = Global::new([0; IMAGE_MAX]);
+const INTERP_MAX: usize = 4 << 20;
+static INTERP: Global<[u8; INTERP_MAX]> = Global::new([0; INTERP_MAX]);
 static ARGS: Global<[u8; ARGS_MAX]> = Global::new([0; ARGS_MAX]);
+
+/// Where an interpreter written by the guest is gathered while a program is being loaded.
+#[must_use]
+pub fn interp_scratch() -> &'static mut [u8] {
+    &mut INTERP.get()[..]
+}
 
 /// The image buffer once the boot image has been loaded: `execve` gathers a file written by the guest into it.
 #[must_use]
@@ -83,6 +94,7 @@ pub extern "C" fn akuma_trace(flags: u32) {
 /// `argc` of the `args_len` bytes in the args buffer are `argv`; the rest are `envp`.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_start(image_len: usize, args_len: usize, argc: usize) -> i32 {
+    heap::init();
     if image_len > IMAGE_MAX || args_len > ARGS_MAX {
         return -3;
     }

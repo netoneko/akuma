@@ -124,7 +124,7 @@
     "crates/akuma-frame-raw": 3,
     "crates/akuma-gic": 4,
     "crates/akuma-idt-amd64": 2,
-    "crates/akuma-kernel-wasm": 23,
+    "crates/akuma-kernel-wasm": 24,
     "crates/akuma-locks-rw-cell": 4,
     "crates/akuma-mmu-raw": 11,
     "crates/akuma-net-nic": 9,

@@ -131,18 +131,9 @@ fn page_down(v: u64) -> u64 {
 }
 
 impl Process {
-    /// Maps the segments, builds the initial stack and points `regs` at the entry.
-    pub fn load(&mut self, cpu: &mut Cpu, image: &[u8], argv: &[&str], envp: &[&str]) -> Result<(), &'static str> {
-        // `program` does not look at `e_machine`; kwemu runs aarch64 and nothing else.
-        if image.get(18..20) != Some(&[183, 0]) {
-            return Err("not an aarch64 image");
-        }
-        if let Ok(Some(_)) = akuma_elf_exec::interp_path(image) {
-            return Err("dynamically linked images need an interpreter (static only for now)");
-        }
-        let mut segs = [LoadSeg { vaddr: 0, offset: 0, filesz: 0, memsz: 0, flags: 0 }; MAX_SEGS];
-        let (prog, nsegs) = akuma_elf_exec::program(image, &mut segs).map_err(|_| "malformed ELF")?;
-        for seg in &segs[..nsegs] {
+    /// Maps `segs` of `image` (already rebased) and copies their file bytes in.
+    fn map_segments(&mut self, cpu: &mut Cpu, image: &[u8], segs: &[LoadSeg]) -> Result<(), &'static str> {
+        for seg in segs {
             let start = page_down(seg.vaddr);
             let end = page_up(seg.vaddr.checked_add(seg.memsz).ok_or("segment wraps")?);
             let prot = PROT_R | if seg.flags & PF_W != 0 { PROT_W } else { 0 } | if seg.flags & PF_X != 0 { PROT_X } else { 0 };
@@ -154,6 +145,35 @@ impl Process {
             if !self.space.poke(gva(seg.vaddr), bytes) {
                 return Err("cannot write a segment");
             }
+        }
+        Ok(())
+    }
+
+    /// Maps the segments, builds the initial stack and points `regs` at the entry. A dynamically linked `image` needs
+    /// its interpreter's bytes in `interp`: they go at `INTERP_BASE`, `AT_BASE` says so, and the interpreter's entry,
+    /// not the program's, is where the process starts.
+    pub fn load(&mut self, cpu: &mut Cpu, image: &[u8], interp: Option<&[u8]>, argv: &[&str], envp: &[&str]) -> Result<(), &'static str> {
+        // `program` does not look at `e_machine`; kwemu runs aarch64 and nothing else.
+        if image.get(18..20) != Some(&[183, 0]) {
+            return Err("not an aarch64 image");
+        }
+        let wants_interp = matches!(akuma_elf_exec::interp_path(image), Ok(Some(_)));
+        if wants_interp != interp.is_some() {
+            return Err("the interpreter does not match the image");
+        }
+        let mut segs = [LoadSeg { vaddr: 0, offset: 0, filesz: 0, memsz: 0, flags: 0 }; MAX_SEGS];
+        let (prog, nsegs) = akuma_elf_exec::program(image, &mut segs).map_err(|_| "malformed ELF")?;
+        self.map_segments(cpu, image, &segs[..nsegs])?;
+        let (mut entry, mut base) = (prog.entry, 0);
+        if let Some(ii) = interp {
+            if ii.get(18..20) != Some(&[183, 0]) {
+                return Err("the interpreter is not an aarch64 image");
+            }
+            let mut isegs = [LoadSeg { vaddr: 0, offset: 0, filesz: 0, memsz: 0, flags: 0 }; MAX_SEGS];
+            let n = akuma_elf_exec::load_segments(ii, akuma_elf_exec::INTERP_BASE, &mut isegs).map_err(|_| "malformed interpreter")?;
+            self.map_segments(cpu, ii, &isegs[..n])?;
+            entry = akuma_elf_exec::interp_entry(ii, akuma_elf_exec::INTERP_BASE).map_err(|_| "interpreter has no entry")?;
+            base = akuma_elf_exec::at_base(true, akuma_elf_exec::INTERP_BASE);
         }
         if !self.map_process_info(cpu) {
             return Err("cannot map the process info page");
@@ -169,6 +189,7 @@ impl Process {
             (AT_PHENT, akuma_elf_exec::PHENT),
             (AT_PHNUM, prog.phnum),
             (AT_PAGESZ, PAGE),
+            (stack::AT_BASE, base),
             (AT_ENTRY, prog.entry),
             (AT_HWCAP, HWCAP),
             (AT_CLKTCK, 100),
@@ -187,7 +208,7 @@ impl Process {
         if !self.space.poke(gva(top - need as u64), &block[..need]) {
             return Err("cannot write the initial stack");
         }
-        self.regs.pc = prog.entry;
+        self.regs.pc = entry;
         self.regs.sp = sp;
         Ok(())
     }
@@ -239,6 +260,29 @@ impl Process {
             self.mmap_top
         };
         if self.space.reserve(cpu, gva(va), gva(va + len), prot, false) { Ok(va) } else { Err(syscall::ENOMEM) }
+    }
+
+    /// A private file mapping by eager copy: `len` bytes of `ino` from `off`, the rest of the last page zero.
+    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: crate::tmpfs::Ino, off: u64) -> Result<u64, u64> {
+        if off & (PAGE - 1) != 0 {
+            return Err(syscall::EINVAL);
+        }
+        // A PROT_NONE reservation first: it fixes the address, and the bytes go in through `poke`, which ignores protection.
+        let va = self.mmap_anon(cpu, hint, len, prot, fixed)?;
+        let mut done = 0u64;
+        let mut chunk = [0u8; PAGE as usize];
+        while done < len {
+            let want = (len - done).min(PAGE) as usize;
+            let got = crate::tmpfs::read(ino, off + done, &mut chunk[..want]);
+            if got == 0 {
+                break;
+            }
+            if !self.space.poke(gva(va + done), &chunk[..got]) {
+                return Err(syscall::EFAULT);
+            }
+            done += got as u64;
+        }
+        Ok(va)
     }
 
     pub fn set_brk(&mut self, cpu: &mut Cpu, want: u64) -> u64 {

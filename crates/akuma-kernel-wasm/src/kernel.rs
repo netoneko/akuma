@@ -144,7 +144,14 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
         init.pid = 1;
         init.ppid = 0;
         init.space = space;
-        if let Err(why) = init.load(&mut kern.cpu, image, argv, envp) {
+        let interp = match interp_for(image) {
+            Ok(i) => i,
+            Err(why) => {
+                host::print(format_args!("[akuma] cannot load the image: {why}\n"));
+                return -3;
+            }
+        };
+        if let Err(why) = init.load(&mut kern.cpu, image, interp, argv, envp) {
             return fail(-3, format_args!("cannot load the program: {why}"));
         }
     }
@@ -551,12 +558,19 @@ impl Kernel {
         let (av, ev) = strings[..count].split_at(argc);
 
         let Some(fresh) = AddressSpace::new() else { return neg(ENOMEM) };
+        let interp = match interp_for(image) {
+            Ok(i) => i,
+            Err(why) => {
+                host::print(format_args!("[akuma] execve: {why}\n"));
+                return neg(ENOEXEC);
+            }
+        };
         let p = &mut self.tasks[i];
         let saved = (p.brk_start, p.brk, p.mmap_top, p.regs);
         let mut old = core::mem::replace(&mut p.space, fresh);
         p.mmap_top = MMAP_BASE;
         p.regs = Regs::ZERO;
-        if let Err(why) = p.load(&mut self.cpu, image, av, ev) {
+        if let Err(why) = p.load(&mut self.cpu, image, interp, av, ev) {
             host::print(format_args!("[akuma] execve: {why}\n"));
             p.space.destroy();
             p.space = old;
@@ -575,4 +589,29 @@ impl Kernel {
         self.stats.execs += 1;
         0
     }
+}
+
+/// The interpreter a dynamically linked `image` names (`PT_INTERP`), read from the tmpfs: in place if it is still in
+/// the boot archive, else gathered into the interpreter scratch buffer. `None` for a static image.
+fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
+    let path = match akuma_elf_exec::interp_path(image) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Ok(None),
+        Err(_) => return Err("malformed ELF"),
+    };
+    let path = path.strip_suffix(&[0]).unwrap_or(path);
+    let ino = fs::lookup_abs(path).map_err(|_| "the interpreter is not in the file system")?;
+    if tmpfs::kind(ino) != Kind::File {
+        return Err("the interpreter is not a file");
+    }
+    if let Some(bytes) = tmpfs::contiguous(ino) {
+        return Ok(Some(bytes));
+    }
+    let scratch = crate::interp_scratch();
+    let len = usize::try_from(tmpfs::get(ino).size).unwrap_or(usize::MAX);
+    if len > scratch.len() {
+        return Err("the interpreter is too large");
+    }
+    let got = tmpfs::read(ino, 0, &mut scratch[..len]);
+    Ok(Some(&scratch[..got]))
 }

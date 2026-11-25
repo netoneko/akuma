@@ -50,6 +50,7 @@ per-architecture `UserAddressSpace`).
 | `tmpfs` | The file system: 4096 inodes in a static table (each with its name and parent: a directory is the inodes whose `parent` it is, so no hard links), file data in 4 KiB frames (12 direct, one indirect, one double-indirect; holes read as zeros), archive-backed files read in place until first written. No heap. |
 | `rootfs` | The boot image: a ustar archive the host hands over (`akuma_rootfs_buf`), imported into the tmpfs at boot (directories made on demand, symlinks and hard links kept, `prefix` names joined). |
 | `fs` | The file syscalls over the tmpfs: path resolution with symlinks (`walk`, 8 links deep), working directory, 64 descriptors per process; `openat` (`O_CREAT/EXCL/TRUNC/APPEND/DIRECTORY/NOFOLLOW/CLOEXEC`), `read`/`write`/`pread`/`pwrite`/`readv`, `lseek`, `ftruncate`, `fstat`/`newfstatat`, `getdents64`, `getcwd`/`chdir`/`fchdir`, `mkdirat`, `unlinkat`, `renameat(2)`, `symlinkat`, `readlinkat`, `fchmod(at)`, `fchown(at)`, `utimensat`, `statfs`, `umask`. |
+| `elf` (in `process::load`) | Dynamic linking: a `PT_INTERP` image has its interpreter read from the tmpfs (`kernel::interp_for`: in place from the archive, else gathered into a 4 MiB scratch), mapped at `INTERP_BASE` with `AT_BASE`, and started at the interpreter's entry; `AT_ENTRY` stays the program's. All placement facts come from `akuma-elf-exec`. |
 | `net` | AF_INET sockets: 32 static slots with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
 | `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
@@ -76,18 +77,18 @@ The unkernel side builds kwemu and the host page; the script drives both (checko
 (cd ../unkernel && poc/akuma/build.sh apk-demo)   # Alpine's static apk installs a package (fetches 2 files once), ~4 min cold
 (cd ../unkernel && poc/akuma/build.sh run akuma-echo2)
 # The kernel alone (KWEMU_LIB_DIR = a directory with libkwemu.a):
-KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown-unknown \
+KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-unknown-unknown \
     -p akuma-kernel-wasm --crate-type cdylib
 ```
 
 ## Verify
 
-`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
+`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `dyntest` (a dynamic program: Alpine's `ld-musl` as interpreter, `DT_NEEDED` `libfoo.so`, GOT relocations, `dlopen`/`dlsym` of `libbar.so`), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
 
-Gates the crate passes: `cargo clippy -Zbuild-std=core --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
+Gates the crate passes: `cargo clippy -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
 warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
 It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a wasm gate is future work.
 
@@ -98,11 +99,12 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
   the region. PTE accesses are volatile: kwemu reads the same memory.
 - Any PTE change that could be cached is followed by `Cpu::flush_range`; every trap return calls
   `clear_reservation` (as `eret` does).
-- All state is `static` or on the stack. There is no allocator (`-Zbuild-std=core`), so no path allocates.
+- Kernel state is `static` or on the stack and the kernel's own paths allocate nothing. There is a heap (`heap`: `linked_list_allocator` over an 8 MiB static arena, `-Zbuild-std=core,alloc`) for one reason: the tree's alloc-based crates (`akuma-pipes`, `akuma-fdtable`, `akuma-syscalls-poll`, `akuma-vfs`, ...) all build for wasm64 with it and are reused instead of rewritten. `talc` (what the other kernels use) does not build for wasm64.
 - **Blocking is a restart.** A call that cannot finish sets the process `Blocked(Wait)`; `dispatch` rewinds `pc` onto the
   `SVC` and leaves `x0..x5` alone; `Kernel::wake` re-checks the condition each round and the instruction runs again.
   That is correct only for a call with no effect before it blocks: `read`/`write` on a pipe block only when they moved
   nothing (a partial `write` returns its count), `wait4` only with no zombie child. A new blocking call must keep to it.
+- `mmap` of a file (`MAP_PRIVATE`, or `MAP_SHARED` read-only) is an **eager copy**: the range is reserved and the file bytes are written in at call time (`Process::mmap_file`); a later write to the file is not seen, and a writable `MAP_SHARED` is `EINVAL`.
 - Frames are recycled (`mem::free_frame`); a process's memory is freed on `exit`, `execve` and `munmap`; file data is freed on the last `unlink`+`close`.
 - `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
   instead of sharing it; permissions are not enforced (everyone is root); there are no signal handlers (a signal ends the target unless it is `SIGCHLD`/`SIGCONT`/
@@ -124,7 +126,7 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
    threads switch stacks in asm. Wasm cannot; unkernel's Linux uses JSPI (`wasm_switch_to`, a suspending import)
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations
    ("return to the scheduler"). `akuma-syscalls-glue::handle_syscall` cannot be called from the loop until then. **L.**
-4. **File-backed `mmap`, `ext2`.** The tmpfs is volatile and 4096 inodes; `akuma-vfs` over an `akuma_ext2::BlockDevice` needs a
+4. **Lazy file `mmap`, `ext2`.** (File `mmap` is an eager copy now.) The tmpfs is volatile and 4096 inodes; `akuma-vfs` over an `akuma_ext2::BlockDevice` needs a
    heap (a wasm global allocator first). `mmap` of a file is not served (apk reads its database with `read`). **M.**
 5. **The JIT.** kwemu built with `-Dkwemu-jit=true` imports `unkernel.kw_host_jit_*` and owns 1024 slots of the
    module's function table; the PoC host does not provide them (the interpreter tier only). **M.**

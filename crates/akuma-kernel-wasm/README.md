@@ -7,7 +7,7 @@ Empty on every target but `wasm64-unknown-unknown`. Build the module with unkern
 (it supplies `libkwemu.a` and the host page), or directly:
 
 ```bash
-KWEMU_LIB_DIR=/dir/with/libkwemu.a cargo rustc --release -Zbuild-std=core \
+KWEMU_LIB_DIR=/dir/with/libkwemu.a cargo rustc --release -Zbuild-std=core,alloc \
     --target wasm64-unknown-unknown -p akuma-kernel-wasm --crate-type cdylib
 ```
 

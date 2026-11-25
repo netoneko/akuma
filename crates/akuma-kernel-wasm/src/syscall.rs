@@ -28,6 +28,9 @@ pub const ENOSYS: u64 = 38;
 
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
+const MAP_SHARED_TYPE: u64 = 0x3;
+const MAP_SHARED: u64 = 0x1;
+const PROT_WRITE_BIT: u64 = 0x2;
 const PAGE_MASK: u64 = 4095;
 
 #[must_use]
@@ -162,6 +165,10 @@ pub fn dispatch(k: &mut Kernel) {
             if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg(EFAULT) }
         }
         nr::GETRANDOM => getrandom(k.me(), a[0], a[1]),
+        // One CPU: the mask is bit 0, eight bytes long.
+        nr::SCHED_GETAFFINITY => {
+            if a[1] < 8 || !k.me().space.copy_out(gva(a[2]), &1u64.to_ne_bytes()) { neg(EINVAL) } else { 8 }
+        }
         nr::UNAME => uname(k.me(), a[0]),
         nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
         nr::TGKILL => k.kill(a[1], a[2]),
@@ -293,13 +300,27 @@ fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
 }
 
 fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
-    let (addr, len, prot, flags, fd) = (a[0], a[1], a[2], a[3], a[4]);
-    // Anonymous mappings only: there is no file mapping until there is a file system.
-    if flags & MAP_ANONYMOUS == 0 || fd != u64::MAX {
-        return neg(ENOSYS);
+    let [addr, len, prot, flags, fd, off] = a;
+    let fixed = flags & MAP_FIXED != 0;
+    if flags & MAP_ANONYMOUS != 0 {
+        let (cpu, p) = k.cpu_and_me();
+        return match p.mmap_anon(cpu, addr, len, prot, fixed) {
+            Ok(va) => va,
+            Err(e) => neg(e),
+        };
+    }
+    // A file mapping is a copy made now (`MAP_PRIVATE`; a read-only `MAP_SHARED` looks the same). A writable shared
+    // mapping would have to write back, which this kernel does not do.
+    let ino = match k.me().fds.get(fd as usize) {
+        Some(Fd::File { ino, .. }) => *ino,
+        Some(Fd::Free) | None => return neg(EBADF),
+        Some(_) => return neg(19), // ENODEV
+    };
+    if flags & MAP_SHARED_TYPE == MAP_SHARED && prot & PROT_WRITE_BIT != 0 {
+        return neg(EINVAL);
     }
     let (cpu, p) = k.cpu_and_me();
-    match p.mmap_anon(cpu, addr, len, prot, flags & MAP_FIXED != 0) {
+    match p.mmap_file(cpu, addr, len, prot, fixed, ino, off) {
         Ok(va) => va,
         Err(e) => neg(e),
     }
