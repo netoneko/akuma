@@ -692,6 +692,18 @@ If the VM wedges (100% CPU, unresponsive), see `docs/runbooks/recover-wedged-vm.
 
 ## Kernel conventions
 
+**Search `crates/` before writing anything.** Almost every piece of a kernel already exists here as a
+host-tested crate: fd tables (`akuma-fdtable`), user-memory copies (`akuma-user-walk`), mmap/brk layout
+(`akuma-user-layout`, `akuma-syscalls-mem`), process/clone/wait decisions (`akuma-syscalls-proc`), signals,
+eventfd, futex, poll, pipes, affinity, termios and line discipline (`akuma-tty`), the in-memory filesystem and
+`/dev` nodes (`akuma-vfs`), ELF/exec (`akuma-elf-exec`), the wire structs (`akuma-syscalls-linux`). Before a new
+function, module or constant table: read the crate list (`for d in crates/*/; do grep -m1 '^description' $d/Cargo.toml; done`),
+grep for the Linux name (`eventfd`, `affinity`, `sigaction`), and check the candidate builds for the target
+(`cargo check -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p <crate>` for the wasm kernel). Say in the
+commit message which crate you wired in, or why none fits. A kernel that re-implements a crate's decision is a
+review failure even if it works: it is the second copy that drifts (`akuma-kernel-wasm` carried hand-written
+copies of five of these until 2026-11-26).
+
 **Analyze every new or changed path for allocations.** The best code allocates
 nothing; every kernel allocation is a potential problem — it can fail, it can
 fragment, it can recurse into the allocator on the path that is trying to report
