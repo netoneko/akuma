@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! The root file system: a read-only ustar archive the host hands over, parsed in place.
 //!
 //! No allocation and no index: every lookup walks the 512-byte headers of the archive, which is fine for the

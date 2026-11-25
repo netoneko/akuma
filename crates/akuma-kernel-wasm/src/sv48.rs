@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! A user address space in the layout kwemu walks: RISC-V Sv48, whatever the guest ISA (`include/kw_emu.h`).
 //!
 //! 4 KiB pages, 4 levels of 512 eight-byte entries, user VAs below 2^48 (no sign extension: kwemu faults any
@@ -68,11 +70,92 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
-    /// A new empty space, made current on `cpu`.
-    pub fn new(cpu: &mut Cpu) -> Option<Self> {
-        let root = mem::alloc_frame()?;
-        cpu.set_pgd(root);
-        Some(Self { root })
+    /// The space of a task that has none (a free slot, a zombie).
+    pub const EMPTY: Self = Self { root: PhysAddr::new(0) };
+
+    /// A new empty space. Not current: [`AddressSpace::activate`] makes it so.
+    #[must_use]
+    pub fn new() -> Option<Self> {
+        Some(Self { root: mem::alloc_frame()? })
+    }
+
+    /// Makes this the space `cpu` walks (drops its TLB and exclusive monitor).
+    pub fn activate(&self, cpu: &mut Cpu) {
+        cpu.set_pgd(self.root);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.root.get() == 0
+    }
+
+    /// An eager copy: every present page gets its own frame with the same bytes and protection (accessed and
+    /// dirty bits clear), every reservation is carried over. The `fork` of a PoC with no copy-on-write
+    /// (`akuma-cow` decides, but needs frame refcounts this backend does not have).
+    #[must_use]
+    pub fn fork(&self) -> Option<Self> {
+        let child = Self::new()?;
+        if Self::copy_table(self.root, child.root, 3) {
+            Some(child)
+        } else {
+            let mut child = child;
+            child.destroy();
+            None
+        }
+    }
+
+    fn copy_table(src: PhysAddr, dst: PhysAddr, level: u32) -> bool {
+        for i in 0..512u64 {
+            let Some(e) = mem::read64(src + i * 8) else { return false };
+            if e == 0 {
+                continue;
+            }
+            let copy = if level > 0 {
+                // A table pointer: the new table is linked in before it is filled, so a failure below still
+                // finds it when the half-made space is destroyed.
+                let Some(next) = mem::alloc_frame() else { return false };
+                if !mem::write64(dst + i * 8, pte_for(next, V)) || !Self::copy_table(pte_pa(e), next, level - 1) {
+                    return false;
+                }
+                continue;
+            } else if e & V != 0 {
+                let Some(frame) = mem::alloc_frame() else { return false };
+                let mut page = [0u8; PAGE as usize];
+                if !mem::read_bytes(pte_pa(e), &mut page) || !mem::write_bytes(frame, &page) {
+                    return false;
+                }
+                // Accessed and dirty start clear: the child's first touches take the fault path, like a new page.
+                pte_for(frame, e & (PROT_BITS | U | V))
+            } else {
+                e // a reservation: no frame yet
+            };
+            if !mem::write64(dst + i * 8, copy) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Frees every frame and table of this space. The space must not be the one `cpu` is running.
+    pub fn destroy(&mut self) {
+        if !self.is_empty() {
+            Self::free_table(self.root, 3);
+            mem::free_frame(self.root);
+        }
+        *self = Self::EMPTY;
+    }
+
+    fn free_table(table: PhysAddr, level: u32) {
+        for i in 0..512u64 {
+            let Some(e) = mem::read64(table + i * 8) else { return };
+            if e & V == 0 {
+                continue;
+            }
+            if level > 0 {
+                Self::free_table(pte_pa(e), level - 1);
+            }
+            mem::free_frame(pte_pa(e));
+        }
     }
 
     /// The address of the PTE for `va`, creating the intermediate tables when `create`.
@@ -117,11 +200,16 @@ impl AddressSpace {
         true
     }
 
-    /// Unmaps `start..end`. The PoC leaks the frames (a bump allocator never takes them back).
+    /// Unmaps `start..end`, returning its frames to the allocator.
     pub fn unmap(&mut self, cpu: &mut Cpu, start: VirtAddr, end: VirtAddr) {
         let mut va = start;
         while va < end {
             if let Some(at) = self.slot(va, false) {
+                if let Some(pte) = mem::read64(at)
+                    && pte & V != 0
+                {
+                    mem::free_frame(pte_pa(pte));
+                }
                 let _ = mem::write64(at, 0);
             }
             va = va + PAGE as usize;

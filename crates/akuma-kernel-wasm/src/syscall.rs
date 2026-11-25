@@ -1,14 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! The syscall dispatcher: Linux aarch64 numbers in `x8`, arguments in `x0..x5`, the result in `x0`.
 //!
 //! The numbers are `akuma-syscalls-linux::nr`, the same table both Akuma kernels dispatch on. The PoC serves the
-//! small set a static musl `hello` and the kernel tests need, every one without sleeping: on this machine there is
-//! one task and one host loop, so a syscall that would block has nowhere to go (the reason Akuma's existing
-//! `akuma-syscalls-glue` cannot simply be called from here; `docs/reference/subsystems/wasm.md`). Everything else
-//! answers `ENOSYS`, which is what libc expects of a kernel that lacks a call.
+//! small set a static musl program needs. None sleeps: there are no kernel stacks, so a call that cannot finish
+//! blocks by restart (`dispatch`; the reason Akuma's existing `akuma-syscalls-glue` cannot simply be called from
+//! here, `docs/reference/subsystems/wasm.md`). Everything else answers `ENOSYS`, which is what libc expects of a
+//! kernel that lacks a call.
 
-use crate::fs;
+use crate::fs::{self, Fd};
 use crate::host;
-use crate::process::{Process, gva, page_up};
+use crate::kernel::Kernel;
+use crate::pipe;
+use crate::process::{Process, State, gva, page_up};
 use akuma_syscalls_linux::nr;
 
 pub const ENOENT: u64 = 2;
@@ -33,93 +37,167 @@ fn is_err(ret: u64) -> bool {
     ret > neg(4096) // the top 4095 values are -errno
 }
 
-/// Serves the trap `regs` describes and stores the result in `x0`.
-pub fn dispatch(p: &mut Process) {
-    let n = p.regs.x[8];
-    let a: [u64; 6] = [p.regs.x[0], p.regs.x[1], p.regs.x[2], p.regs.x[3], p.regs.x[4], p.regs.x[5]];
+/// Serves the trap the running process's `regs` describes and stores the result in `x0`.
+///
+/// A call that cannot finish leaves the process blocked instead: `pc` goes back onto the `SVC` and `x0..x5` stay as they were, so the
+/// instruction runs again when the scheduler wakes the process (`crate::kernel`).
+pub fn dispatch(k: &mut Kernel) {
+    let (n, a) = {
+        let r = &k.me().regs;
+        (r.x[8], [r.x[0], r.x[1], r.x[2], r.x[3], r.x[4], r.x[5]])
+    };
+    let cur = k.cur;
     let ret = match n {
         nr::EXIT | nr::EXIT_GROUP => {
-            p.exit = Some(i32::from(a[0] as u8));
+            k.me().exit = Some(i32::from(a[0] as u8));
             return;
         }
-        nr::WRITE => write(p, a[0], a[1], a[2]),
-        nr::WRITEV => writev(p, a[0], a[1], a[2]),
+        nr::WRITE => write(k, a[0], a[1], a[2]),
+        nr::WRITEV => writev(k, a[0], a[1], a[2]),
         nr::IOCTL => neg(ENOTTY),
-        nr::OPENAT => fs::openat(p, a[0], a[1], a[2]),
-        nr::CLOSE => fs::close(p, a[0]),
-        nr::READ => fs::read(p, a[0], a[1], a[2]),
-        nr::PREAD64 => fs::pread(p, a[0], a[1], a[2], a[3]),
-        nr::LSEEK => fs::lseek(p, a[0], a[1], a[2]),
-        nr::FSTAT => fs::fstat(p, a[0], a[1]),
-        nr::NEWFSTATAT => fs::fstatat(p, a[0], a[1], a[2], a[3]),
-        nr::FACCESSAT => fs::faccessat(p, a[1]),
-        nr::GETDENTS64 => fs::getdents64(p, a[0], a[1], a[2]),
-        nr::GETCWD => fs::getcwd(p, a[0], a[1]),
+        nr::OPENAT => fs::openat(k.me(), a[0], a[1], a[2]),
+        nr::CLOSE => {
+            if k.close_fd(cur, a[0] as usize) {
+                0
+            } else {
+                neg(EBADF)
+            }
+        }
+        nr::READ => read(k, a[0], a[1], a[2]),
+        nr::PREAD64 => fs::pread(k.me(), a[0], a[1], a[2], a[3]),
+        nr::LSEEK => fs::lseek(k.me(), a[0], a[1], a[2]),
+        nr::FSTAT => fs::fstat(k.me(), a[0], a[1]),
+        nr::NEWFSTATAT => fs::fstatat(k.me(), a[0], a[1], a[2], a[3]),
+        nr::FACCESSAT => fs::faccessat(k.me(), a[1]),
+        nr::GETDENTS64 => fs::getdents64(k.me(), a[0], a[1], a[2]),
+        nr::GETCWD => fs::getcwd(k.me(), a[0], a[1]),
         nr::READLINKAT => neg(ENOENT), // no symlinks in the rootfs
-        nr::FCNTL => 0,
-        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SCHED_YIELD | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
-        nr::NANOSLEEP => nanosleep(p, a[0]),
-        // Akuma's own calls that libakuma's native ABI makes: microseconds since boot, and the TLS base.
-        nr::UPTIME => p.now_ns() / 1_000,
-        nr::SET_TPIDR_EL0 => {
-            p.regs.tpidr_el0 = a[0];
+        nr::FCNTL => fcntl(k, a[0], a[1], a[2]),
+        nr::PIPE2 => pipe::pipe2(k, a[0], a[1]),
+        nr::DUP => pipe::dup(k, a[0], 0, false),
+        nr::DUP3 => k.dup3(a[0], a[1], a[2]),
+        nr::CLONE => k.fork(a[0], a[1]),
+        nr::WAIT4 => k.wait4(a[0], a[1], a[2]),
+        nr::EXECVE => k.execve(a[0], a[1], a[2]),
+        nr::SCHED_YIELD => {
+            k.yield_now = true;
             0
         }
-        nr::SET_TID_ADDRESS | nr::GETPID | nr::GETTID => 1,
-        nr::GETPPID | nr::GETUID | nr::GETEUID | nr::GETGID | nr::GETEGID => 0,
-        nr::BRK => p.set_brk(a[0]),
-        nr::MMAP => mmap(p, a),
+        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
+        nr::NANOSLEEP => nanosleep(k.me(), a[0]),
+        // Akuma's own calls that libakuma's native ABI makes: microseconds since boot, and the TLS base.
+        nr::UPTIME => k.me().now_ns() / 1_000,
+        nr::SET_TPIDR_EL0 => {
+            k.me().regs.tpidr_el0 = a[0];
+            0
+        }
+        nr::SET_TID_ADDRESS | nr::GETPID | nr::GETTID => k.me().pid as u64,
+        nr::GETPPID => k.me().ppid as u64,
+        nr::GETUID | nr::GETEUID | nr::GETGID | nr::GETEGID => 0,
+        nr::BRK => {
+            let (cpu, p) = k.cpu_and_me();
+            p.set_brk(cpu, a[0])
+        }
+        nr::MMAP => mmap(k, a),
         nr::MUNMAP => {
             if a[0] & PAGE_MASK != 0 {
                 neg(EINVAL)
             } else {
-                p.space.unmap(&mut p.cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))));
+                let (cpu, p) = k.cpu_and_me();
+                p.space.unmap(cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))));
                 0
             }
         }
         nr::MPROTECT => {
-            p.space.protect(&mut p.cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))), a[2]);
+            let (cpu, p) = k.cpu_and_me();
+            p.space.protect(cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))), a[2]);
             0
         }
         nr::CLOCK_GETTIME => {
+            let p = k.me();
             let ns = p.now_ns();
             if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg(EFAULT) }
         }
-        nr::GETRANDOM => getrandom(p, a[0], a[1]),
-        nr::UNAME => uname(p, a[0]),
-        nr::KILL | nr::TKILL | nr::TGKILL => {
-            let sig = if n == nr::TGKILL { a[2] } else { a[1] };
-            p.die(sig as i32, format_args!("killed by signal {sig}"));
-            return;
-        }
+        nr::GETRANDOM => getrandom(k.me(), a[0], a[1]),
+        nr::UNAME => uname(k.me(), a[0]),
+        nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
+        nr::TGKILL => k.kill(a[1], a[2]),
         _ => {
             host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
             neg(ENOSYS)
         }
     };
+    let p = k.me();
+    if matches!(p.state, State::Blocked(_)) {
+        p.regs.pc -= 4; // run the SVC again on wake
+        return;
+    }
     p.regs.x[0] = ret;
 }
 
-fn write(p: &Process, fd: u64, buf: u64, len: u64) -> u64 {
-    if fd != 1 && fd != 2 {
-        return neg(EBADF);
+fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
+    match k.me().fds.get(fd as usize).copied() {
+        Some(Fd::Pipe { id, write: false }) => pipe::read(k, id, buf, len),
+        Some(Fd::Pipe { .. }) => neg(EBADF),
+        _ => fs::read(k.me(), fd, buf, len),
     }
-    // The bytes go from the user page to the host in place; a bad page ends the write where it is.
-    let mut done = 0u64;
-    let ok = p.space.read_chunks(gva(buf), len, |bytes| {
-        host::write(fd as i32, bytes);
-        done += bytes.len() as u64;
-    });
-    if ok || done > 0 { done } else { neg(EFAULT) }
 }
 
-fn writev(p: &Process, fd: u64, iov: u64, cnt: u64) -> u64 {
+fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
+    const F_DUPFD: u64 = 0;
+    const F_GETFD: u64 = 1;
+    const F_SETFD: u64 = 2;
+    const F_GETFL: u64 = 3;
+    const F_DUPFD_CLOEXEC: u64 = 1030;
+    let p = k.me();
+    let Some(f) = p.fds.get(fd as usize).copied() else { return neg(EBADF) };
+    if matches!(f, Fd::Free) {
+        return neg(EBADF);
+    }
+    match cmd {
+        F_DUPFD | F_DUPFD_CLOEXEC => pipe::dup(k, fd, arg, cmd == F_DUPFD_CLOEXEC),
+        F_GETFD => u64::from(p.cloexec >> fd & 1),
+        F_SETFD => {
+            p.cloexec = (p.cloexec & !(1 << fd)) | (u32::from(arg & 1 != 0) << fd);
+            0
+        }
+        F_GETFL => u64::from(matches!(f, Fd::Pipe { write: true, .. })),
+        _ => 0,
+    }
+}
+
+fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
+    match k.me().fds.get(fd as usize).copied() {
+        Some(Fd::Console(n)) => {
+            // The bytes go from the user page to the host in place; a bad page ends the write where it is.
+            let host_fd = if n == 2 { 2 } else { 1 };
+            let mut done = 0u64;
+            let ok = k.me().space.read_chunks(gva(buf), len, |bytes| {
+                host::write(host_fd, bytes);
+                done += bytes.len() as u64;
+            });
+            if ok || done > 0 { done } else { neg(EFAULT) }
+        }
+        Some(Fd::Pipe { id, write: true }) => pipe::write(k, id, buf, len),
+        _ => neg(EBADF),
+    }
+}
+
+fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
     let mut total = 0u64;
     for i in 0..cnt {
+        let p = k.me();
         let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
             return if total > 0 { total } else { neg(EFAULT) };
         };
-        let r = write(p, fd, base, len);
+        let r = write(k, fd, base, len);
+        if matches!(k.me().state, State::Blocked(_)) {
+            if total > 0 {
+                k.me().state = State::Ready; // what was written stands; the caller retries the rest
+                return total;
+            }
+            return 0; // blocked before any effect: the whole call restarts
+        }
         if is_err(r) {
             return if total > 0 { total } else { r };
         }
@@ -131,19 +209,20 @@ fn writev(p: &Process, fd: u64, iov: u64, cnt: u64) -> u64 {
     total
 }
 
-fn mmap(p: &mut Process, a: [u64; 6]) -> u64 {
+fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     let (addr, len, prot, flags, fd) = (a[0], a[1], a[2], a[3], a[4]);
     // Anonymous mappings only: there is no file mapping until there is a file system.
     if flags & MAP_ANONYMOUS == 0 || fd != u64::MAX {
         return neg(ENOSYS);
     }
-    match p.mmap_anon(addr, len, prot, flags & MAP_FIXED != 0) {
+    let (cpu, p) = k.cpu_and_me();
+    match p.mmap_anon(cpu, addr, len, prot, flags & MAP_FIXED != 0) {
         Ok(va) => va,
         Err(e) => neg(e),
     }
 }
 
-/// A task that sleeps on a machine with one task and no timer has nothing to wait for, so the sleep is added to the
+/// A task that sleeps on a machine with no timer has nothing to wait for, so the sleep is added to the
 /// clock instead: `clock_gettime` and `uptime` read as if the time had passed, and the program does not wait.
 fn nanosleep(p: &mut Process, req: u64) -> u64 {
     let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(req)), p.space.get_u64(gva(req + 8))) else { return neg(EFAULT) };

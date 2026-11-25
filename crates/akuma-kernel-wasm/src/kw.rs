@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! The kwemu contract (`include/kw_emu.h`, ABI 4) as Rust: the two `repr(C)` structs, the events, and a safe
 //! [`Cpu`] over the C functions.
 //!

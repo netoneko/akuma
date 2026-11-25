@@ -10,3 +10,9 @@ Empty on every target but `wasm64-unknown-unknown`. Build the module with unkern
 KWEMU_LIB_DIR=/dir/with/libkwemu.a cargo rustc --release -Zbuild-std=core \
     --target wasm64-unknown-unknown -p akuma-kernel-wasm --crate-type cdylib
 ```
+
+## License
+
+GPL-2.0-or-later (`LICENSE`), the license of kwemu, which this crate links (`libkwemu.a`): the combined wasm module is
+a GPL-2.0-or-later work. The rest of the Akuma tree keeps its own licenses; the crates this one depends on are
+linked into the same module.

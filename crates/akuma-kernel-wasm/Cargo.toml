@@ -2,6 +2,7 @@
 name = "akuma-kernel-wasm"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-or-later"
 description = "Akuma's wasm64 machine half (PoC): the kernel runs as a wasm module, user space is aarch64 ELF run by unkernel's kwemu CPU through include/kw_emu.h (ABI 4)."
 
 # Not in `default-members`, and it builds only for `--target wasm64-unknown-unknown -Zbuild-std=core`

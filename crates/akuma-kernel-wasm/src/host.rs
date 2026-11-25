@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! What the JavaScript host provides: the console and a monotonic clock. Imports from the wasm module `env`.
 
 use core::fmt::{self, Write};

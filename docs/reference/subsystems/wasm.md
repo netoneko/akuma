@@ -3,8 +3,8 @@
 Current-state architecture of `crates/akuma-kernel-wasm`, the machine half that runs Akuma as a wasm64 module
 on [unkernel](https://github.com/pithings/unkernel)'s software CPU. Proof of concept.
 
-> **Stability: C (active risk).** One process, one CPU, no scheduler, a read-only archive for a file system. It runs static aarch64
-> programs to completion and nothing else. Treat every section under "Not done" as the real specification of
+> **Stability: C (active risk).** One CPU, 16 processes scheduled round-robin without kernel stacks, a read-only archive for a
+> file system. It runs static aarch64 programs, including ones that `fork`, pipe and `execve`, and nothing else. Treat every section under "Not done" as the real specification of
 > what is missing.
 
 ## What it is
@@ -43,10 +43,12 @@ per-architecture `UserAddressSpace`).
 | `kw` | The FFI to kwemu and the one place its storage is touched: `Regs`/`Event` (layouts asserted against the header), a safe `Cpu` (`run`, `set_pgd`, `flush_range`, `clear_reservation`). |
 | `mem` | Guest "physical" RAM: a region of linear memory (`phys_base = 0`), bump frames, bounds-checked accessors. Safe functions over one stated check. |
 | `sv48` | `AddressSpace`: Sv48 PTEs, demand-paged reservations, the fault path (populate / accessed / dirty), `copy_in`/`copy_out` by walking the tables. |
-| `process` | Load (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from, the event loop. |
+| `process` | One process's state (`Process`, `State`, `Wait`) and the loader (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from. |
+| `kernel` | The process table (16 slots), the round-robin scheduler and the `kw_run` event loop, `fork` (eager copy), `wait4`, `execve` (from the archive), `kill`, descriptor install/close/`dup3`. |
+| `pipe` | 16 static 4 KiB pipes with reader/writer counts: `pipe2`, `read`, `write`, `dup`. |
 | `rootfs` | The root file system: a read-only ustar archive the host hands over, parsed in place on every lookup (no heap, no index). Symlinks and `prefix`-field names are skipped. |
 | `fs` | The file syscalls over `rootfs`: `openat`, `close`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `faccessat`, `getdents64`, `getcwd`; 32 descriptors; writes are `EROFS`; paths resolve from `/` (no `chdir`). |
-| `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`, every call answers without sleeping. |
+| `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
 | `host` | The two imports (`env.host_write`, `env.host_now_ns`). |
 
 The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_rootfs_buf` (optional), `akuma_run`, `akuma_trace`; the host (unkernel's
@@ -62,7 +64,7 @@ The unkernel side builds kwemu and the host page; the script drives both (checko
 `akuma-poc`; needs Zig 0.16 and Chrome with memory64, 133 or later):
 
 ```bash
-(cd ../unkernel && poc/akuma/build.sh test)       # 12 guests in headless Chrome, ~4 min cold
+(cd ../unkernel && poc/akuma/build.sh test)       # 13 guests in headless Chrome, ~4 min cold
 (cd ../unkernel && poc/akuma/build.sh run akuma-echo2)
 # The kernel alone (KWEMU_LIB_DIR = a directory with libkwemu.a):
 KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown-unknown \
@@ -71,13 +73,13 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown
 
 ## Verify
 
-`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `fstest` (stdio, `stat`, `readdir`, `lseek`, `EROFS`/`ENOENT`, a 16 KB read, over the archive), musl `hello` (exit 42, TLS, argv,
+`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `EROFS`/`ENOENT`, a 16 KB read, over the archive), musl `hello` (exit 42, TLS, argv,
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
-warnings`; `scripts/check_unsafe_budget.py` (18 sites), `check_budgets.py` (`mut` 86), `check_addr_params.py`.
+warnings`; `scripts/check_unsafe_budget.py` (18 sites), `check_budgets.py` (`mut` 188), `check_addr_params.py`.
 It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a wasm gate is future work.
 
 ## Invariants
@@ -88,7 +90,14 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - Any PTE change that could be cached is followed by `Cpu::flush_range`; every trap return calls
   `clear_reservation` (as `eret` does).
 - All state is `static` or on the stack. There is no allocator (`-Zbuild-std=core`), so no path allocates.
-- A syscall that would block does not exist yet. `nanosleep` adds to a clock skew instead of waiting.
+- **Blocking is a restart.** A call that cannot finish sets the process `Blocked(Wait)`; `dispatch` rewinds `pc` onto the
+  `SVC` and leaves `x0..x5` alone; `Kernel::wake` re-checks the condition each round and the instruction runs again.
+  That is correct only for a call with no effect before it blocks: `read`/`write` on a pipe block only when they moved
+  nothing (a partial `write` returns its count), `wait4` only with no zombie child. A new blocking call must keep to it.
+- Frames are recycled (`mem::free_frame`); a process's memory is freed on `exit`, `execve` and `munmap`.
+- `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` copies an open file's offset
+  instead of sharing it; there are no signal handlers (a signal ends the target unless it is `SIGCHLD`/`SIGCONT`/
+  `SIGURG`/`SIGWINCH`); `nanosleep` adds to a clock skew instead of waiting.
 
 ## Not done (work list, in order)
 
@@ -98,7 +107,8 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 2. **User access.** `akuma-user-access` and `akuma-mmu::read_current_user_val` dereference the live TTBR0 mapping;
    the wasm path needs the software walk (`akuma-user-walk::Walk` is the policy) in every copy, string and prefault
    path. A tree-wide inventory of direct dereferences is a prerequisite. **L.**
-3. **Blocking.** Akuma's dispatcher parks (`schedule_blocking`: pipes, stdin, futex, poll, child waits) and its
+3. **Blocking, the rest.** Restart (above) serves pipes and `wait4`; futex, `poll`/`epoll`, timers and stdin still need wait records
+   with state across the wait (Codex's census: 29 wait sites, only the pre-effect ones restart safely). Akuma's dispatcher parks (`schedule_blocking`: pipes, stdin, futex, poll, child waits) and its
    threads switch stacks in asm. Wasm cannot; unkernel's Linux uses JSPI (`wasm_switch_to`, a suspending import)
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations
    ("return to the scheduler"). `akuma-syscalls-glue::handle_syscall` cannot be called from the loop until then. **L.**
@@ -106,7 +116,7 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
    `akuma_ext2::BlockDevice` (needs a heap, so a wasm global allocator first), with `chdir`, symlinks, `write`/`creat`. **M.**
 5. **The JIT.** kwemu built with `-Dkwemu-jit=true` imports `unkernel.kw_host_jit_*` and owns 1024 slots of the
    module's function table; the PoC host does not provide them (the interpreter tier only). **M.**
-6. **`fork`/`execve`/signals/threads,** and file-backed or shared `mmap`. **L.**
+6. **Threads, signal handlers, `vfork`/`CLONE_VM`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
 7. **A browser matrix.** Chrome only; others need unkernel's `memory64` lowering. **S.**
 
 Risks, ranked: (1) the `usize` guest-address assumption, fine on wasm64 but a hazard for any future wasm32 build;
@@ -120,3 +130,7 @@ crate checks it at boot.
   model) and the unkernel-side survey in `poc/akuma/README.md` of the unkernel checkout, 2026-11-25.
 - Related: [`boot.md`](boot.md), [`memory.md`](memory.md), `taoxichuan/README.md` (the other "minimal composition"
   kernel, which places programs through the same `akuma-elf-exec`).
+
+## License
+
+GPL-2.0-or-later, as kwemu, which the module links (`crates/akuma-kernel-wasm/LICENSE`).

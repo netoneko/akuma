@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
+//! The kernel: a table of processes, a scheduler, and the calls that make and end them.
+//!
+//! One CPU (kwemu), one host loop, no kernel stacks. A process runs until its slice is used up, it blocks, or it
+//! exits; **blocking is a restart**, not a sleep. A syscall that cannot finish marks the process
+//! [`State::Blocked`] and returns; the dispatcher rewinds `pc` onto the `SVC`, leaves the argument registers
+//! alone, and the scheduler marks the process ready again once the awaited condition could be true, whereupon the
+//! instruction simply executes again. That is only correct for a call that has had no effect before it blocks,
+//! and the calls here keep to it: `read` and `write` on a pipe block only when they moved nothing, `wait4` only
+//! when no child is a zombie yet. (The alternative, a wasm stack per task through JSPI, is what the existing
+//! `akuma-syscalls-glue` would need to run as written; `docs/reference/subsystems/wasm.md` weighs the two.)
+//!
+//! `fork` copies the address space eagerly (no copy-on-write); `execve` loads from the root file system archive.
+
+use crate::fs::{self, Fd};
+use crate::host;
+use crate::kw::{Cpu, Event, Regs};
+use crate::mem::{self, Global, PAGE};
+use crate::pipe::Pipe;
+use crate::process::{MMAP_BASE, PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
+use crate::rootfs::{self, Kind};
+use crate::sv48::AddressSpace;
+use crate::syscall::{self, EFAULT, EINVAL, ENOENT, ENOMEM, neg};
+
+pub const NTASK: usize = 16;
+pub const NPIPE: usize = 16;
+const EAGAIN: u64 = 11;
+const ECHILD: u64 = 10;
+const ENOEXEC: u64 = 8;
+const E2BIG: u64 = 7;
+const WNOHANG: u64 = 1;
+const SIGCHLD: u64 = 17;
+/// Instructions a process runs before the next one gets the CPU.
+const SLICE: u64 = 2_000_000;
+/// Consecutive faults at one place before the loop calls it a fault loop. A first touch is legitimately three:
+/// populate, accessed, dirty.
+const FAULT_LOOP: u32 = 8;
+const MAX_STRINGS: usize = 256;
+const EXEC_STRINGS: usize = 64 << 10;
+
+static TASKS: Global<[Process; NTASK]> = Global::new([Process::EMPTY; NTASK]);
+static PIPES: Global<[Pipe; NPIPE]> = Global::new([Pipe::EMPTY; NPIPE]);
+static EXEC_BUF: Global<[u8; EXEC_STRINGS]> = Global::new([0; EXEC_STRINGS]);
+
+#[derive(Default)]
+pub struct Stats {
+    pub syscalls: u64,
+    pub faults: u64,
+    pub slices: u64,
+    pub forks: u64,
+    pub execs: u64,
+}
+
+pub struct Kernel {
+    pub cpu: Cpu,
+    pub tasks: &'static mut [Process; NTASK],
+    pub pipes: &'static mut [Pipe; NPIPE],
+    /// The slot of the process that is running (or was last).
+    pub cur: usize,
+    /// The slot whose address space the CPU walks.
+    active: Option<usize>,
+    next_pid: i32,
+    /// Set by `sched_yield`: the running process gives up the rest of its slice.
+    pub yield_now: bool,
+    pub stats: Stats,
+}
+
+/// Two distinct elements of a slice.
+fn two_mut<T>(slice: &mut [T], first: usize, second: usize) -> (&mut T, &mut T) {
+    debug_assert_ne!(first, second);
+    if first < second {
+        let (head, tail) = slice.split_at_mut(second);
+        (&mut head[first], &mut tail[0])
+    } else {
+        let (head, tail) = slice.split_at_mut(first);
+        (&mut tail[0], &mut head[second])
+    }
+}
+
+/// Boots the machine and runs `image` as pid 1 until it exits.
+///
+/// Returns its exit status (`128 + signal` after a fatal one; negative on a boot failure: -1 no RAM, -2 ABI mismatch, -3 cannot load, -4 deadlock).
+#[must_use]
+pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
+    fn fail(code: i32, msg: core::fmt::Arguments<'_>) -> i32 {
+        host::print(format_args!("[akuma] {msg}\n"));
+        code
+    }
+    let Some(cpu) = Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
+        return fail(-2, format_args!("kwemu ABI is not {}", crate::kw::ABI_VERSION));
+    };
+    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: PIPES.get(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default() };
+
+    let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
+    let mut n = 0;
+    for s in args.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let Ok(s) = core::str::from_utf8(s) else { return fail(-3, format_args!("argument is not UTF-8")) };
+        if n == MAX_STRINGS {
+            return fail(-3, format_args!("too many arguments"));
+        }
+        strings[n] = s;
+        n += 1;
+    }
+    let (argv, envp) = strings[..n].split_at(argc.min(n));
+
+    let Some(space) = AddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
+    {
+        let init = &mut kern.tasks[0];
+        init.state = State::Ready;
+        init.pid = 1;
+        init.ppid = 0;
+        init.space = space;
+        if let Err(why) = init.load(&mut kern.cpu, image, argv, envp) {
+            return fail(-3, format_args!("cannot load the program: {why}"));
+        }
+    }
+    let t0 = host::now_ns();
+    let status = kern.schedule();
+    let dt = host::now_ns().saturating_sub(t0).max(1);
+    host::print(format_args!(
+        "[akuma] exit={status} instret={} time={}ms syscalls={} faults={} forks={} execs={} frames={}\n",
+        kern.cpu.icount(),
+        dt / 1_000_000,
+        kern.stats.syscalls,
+        kern.stats.faults,
+        kern.stats.forks,
+        kern.stats.execs,
+        mem::frames_used()
+    ));
+    status
+}
+
+impl Kernel {
+    /// The running process.
+    pub fn me(&mut self) -> &mut Process {
+        &mut self.tasks[self.cur]
+    }
+
+    /// The CPU and the running process, for the calls that edit the page tables.
+    pub fn cpu_and_me(&mut self) -> (&mut Cpu, &mut Process) {
+        (&mut self.cpu, &mut self.tasks[self.cur])
+    }
+
+    fn switch_to(&mut self, i: usize) {
+        if self.active != Some(i) {
+            self.tasks[i].space.activate(&mut self.cpu);
+            self.active = Some(i);
+        }
+    }
+
+    /// True if slot `i` can run now; a blocked process whose condition holds becomes ready.
+    fn wake(&mut self, i: usize) -> bool {
+        let ok = match self.tasks[i].state {
+            State::Ready => true,
+            State::Blocked(Wait::PipeRead(id)) => self.pipes[usize::from(id)].can_read(),
+            State::Blocked(Wait::PipeWrite(id)) => self.pipes[usize::from(id)].can_write(),
+            State::Blocked(Wait::Child(sel)) => self.has_zombie_child(i, sel) || !self.has_child(i, sel),
+            State::Free | State::Zombie => false,
+        };
+        if ok {
+            self.tasks[i].state = State::Ready;
+        }
+        ok
+    }
+
+    fn is_child_of(&self, parent: usize, j: usize, sel: i32) -> bool {
+        let t = &self.tasks[j];
+        j != parent && t.state != State::Free && t.ppid == self.tasks[parent].pid && (sel <= 0 || t.pid == sel)
+    }
+
+    fn has_child(&self, parent: usize, sel: i32) -> bool {
+        (0..NTASK).any(|j| self.is_child_of(parent, j, sel))
+    }
+
+    fn has_zombie_child(&self, parent: usize, sel: i32) -> bool {
+        (0..NTASK).any(|j| self.is_child_of(parent, j, sel) && self.tasks[j].state == State::Zombie)
+    }
+
+    /// Round-robin until pid 1 exits. Returns its status.
+    fn schedule(&mut self) -> i32 {
+        loop {
+            let mut ran = false;
+            for i in 0..NTASK {
+                if !self.wake(i) {
+                    continue;
+                }
+                ran = true;
+                self.run_task(i);
+                if self.tasks[0].state == State::Zombie {
+                    return self.tasks[0].exit.unwrap_or(0);
+                }
+            }
+            if !ran {
+                host::print(format_args!("[akuma] deadlock: every process is blocked\n"));
+                return -4;
+            }
+        }
+    }
+
+    /// Runs slot `i` until it blocks, exits or has had its slice.
+    fn run_task(&mut self, i: usize) {
+        self.cur = i;
+        self.switch_to(i);
+        let start = self.cpu.icount();
+        loop {
+            let ev = self.cpu.run(&mut self.tasks[i].regs, SLICE);
+            match ev {
+                Event::Budget | Event::Interrupt => self.stats.slices += 1,
+                Event::Syscall => {
+                    self.stats.syscalls += 1;
+                    if *crate::process::TRACE.get() & 1 != 0 {
+                        let r = &self.tasks[i].regs;
+                        host::print(format_args!("[trace] pid {} syscall {} ({:#x}, {:#x}, {:#x}) pc={:#x}\n", self.tasks[i].pid, r.x[8], r.x[0], r.x[1], r.x[2], r.pc));
+                    }
+                    syscall::dispatch(self);
+                    self.cpu.clear_reservation();
+                }
+                Event::Fault { addr, access } => {
+                    self.stats.faults += 1;
+                    let p = &mut self.tasks[i];
+                    if *crate::process::TRACE.get() & 1 != 0 {
+                        host::print(format_args!("[trace] pid {} fault {access:?} at {addr:#x} pc={:#x}\n", p.pid, p.regs.pc));
+                    }
+                    let here = (p.regs.pc, addr & !(PAGE - 1));
+                    p.repeats = if p.last_fault == here { p.repeats + 1 } else { 0 };
+                    p.last_fault = here;
+                    if p.repeats > FAULT_LOOP {
+                        p.die(SIGSEGV, format_args!("fault loop at 0x{addr:x}"));
+                    } else if !p.space.fault(&mut self.cpu, gva(addr), access) {
+                        p.die(SIGSEGV, format_args!("segfault ({access:?}) at 0x{addr:x}"));
+                    }
+                    self.cpu.clear_reservation();
+                }
+                Event::Illegal { insn } => self.tasks[i].die(SIGILL, format_args!("illegal instruction 0x{insn:x}")),
+                Event::Breakpoint { insn } => self.tasks[i].die(SIGTRAP, format_args!("breakpoint 0x{insn:x}")),
+                Event::Misaligned { addr } => self.tasks[i].die(SIGBUS, format_args!("misaligned access at 0x{addr:x}")),
+                Event::Unknown(k) => self.tasks[i].die(SIGILL, format_args!("unknown kwemu event {k}")),
+            }
+            if self.tasks[i].exit.is_some() {
+                self.exit_task(i);
+                return;
+            }
+            if core::mem::take(&mut self.yield_now) || self.tasks[i].state != State::Ready || self.cpu.icount() - start >= SLICE {
+                return;
+            }
+        }
+    }
+
+    // ---- descriptors ----
+
+    /// Puts `f` at the lowest free descriptor `>= min` of slot `i` (a pipe end gains a reference).
+    pub fn install(&mut self, i: usize, f: Fd, min: usize, cloexec: bool) -> Option<usize> {
+        let n = (min..fs::NFD).find(|n| matches!(self.tasks[i].fds[*n], Fd::Free))?;
+        self.set_fd(i, n, &f, cloexec);
+        Some(n)
+    }
+
+    fn set_fd(&mut self, i: usize, n: usize, f: &Fd, cloexec: bool) {
+        if let Fd::Pipe { id, write } = *f {
+            self.pipes[usize::from(id)].retain(write);
+        }
+        let t = &mut self.tasks[i];
+        t.fds[n] = *f;
+        t.cloexec = (t.cloexec & !(1 << n)) | (u32::from(cloexec) << n);
+    }
+
+    /// Closes descriptor `n` of slot `i`. False if it was not open.
+    pub fn close_fd(&mut self, i: usize, n: usize) -> bool {
+        let Some(f) = self.tasks[i].fds.get(n).copied() else { return false };
+        if matches!(f, Fd::Free) {
+            return false;
+        }
+        if let Fd::Pipe { id, write } = f {
+            self.pipes[usize::from(id)].release(write);
+        }
+        self.tasks[i].fds[n] = Fd::Free;
+        self.tasks[i].cloexec &= !(1 << n);
+        true
+    }
+
+    /// `dup3(old, new, flags)`.
+    pub fn dup3(&mut self, old: u64, new: u64, flags: u64) -> u64 {
+        let i = self.cur;
+        let (o, n) = (old as usize, new as usize);
+        let Some(f) = self.tasks[i].fds.get(o).copied() else { return neg(syscall::EBADF) };
+        if matches!(f, Fd::Free) {
+            return neg(syscall::EBADF);
+        }
+        if o == n || n >= fs::NFD {
+            return neg(EINVAL);
+        }
+        self.close_fd(i, n);
+        self.set_fd(i, n, &f, flags & fs::O_CLOEXEC != 0);
+        new
+    }
+
+    // ---- process lifecycle ----
+
+    /// Ends slot `i`: closes its files, frees its memory, hands its children to pid 1, becomes a zombie.
+    fn exit_task(&mut self, i: usize) {
+        for n in 0..fs::NFD {
+            self.close_fd(i, n);
+        }
+        self.tasks[i].space.destroy();
+        if self.active == Some(i) {
+            self.active = None;
+        }
+        self.tasks[i].state = State::Zombie;
+        let pid = self.tasks[i].pid;
+        for (j, t) in self.tasks.iter_mut().enumerate() {
+            if j != i && t.ppid == pid && t.state != State::Free {
+                if t.state == State::Zombie {
+                    t.state = State::Free; // nobody left to wait for it
+                } else {
+                    t.ppid = 1;
+                }
+            }
+        }
+    }
+
+    /// `clone` with the flags of a plain `fork` (`SIGCHLD`, optionally a new stack): the child is an eager copy.
+    pub fn fork(&mut self, flags: u64, stack: u64) -> u64 {
+        if flags & !0xff != 0 || flags & 0xff != SIGCHLD {
+            host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork only)\n"));
+            return neg(syscall::ENOSYS);
+        }
+        let cur = self.cur;
+        let Some(ci) = (0..NTASK).find(|j| self.tasks[*j].state == State::Free) else { return neg(EAGAIN) };
+        let Some(space) = self.tasks[cur].space.fork() else { return neg(ENOMEM) };
+        let pid = self.next_pid;
+        self.next_pid += 1;
+        {
+            let (p, c) = two_mut(&mut *self.tasks, cur, ci);
+            c.state = State::Ready;
+            c.pid = pid;
+            c.ppid = p.pid;
+            c.space = space;
+            c.regs = p.regs;
+            c.regs.x[0] = 0;
+            if stack != 0 {
+                c.regs.sp = stack;
+            }
+            c.brk_start = p.brk_start;
+            c.brk = p.brk;
+            c.mmap_top = p.mmap_top;
+            c.exit = None;
+            c.signal = 0;
+            c.fds = p.fds;
+            c.cloexec = p.cloexec;
+            c.rng = p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9);
+            c.clock_skew_ns = p.clock_skew_ns;
+            c.last_fault = (u64::MAX, 0);
+            c.repeats = 0;
+            let info = c.info_page();
+            let _ = c.space.poke(gva(PROCESS_INFO_ADDR), &info);
+        }
+        for f in &self.tasks[ci].fds {
+            if let Fd::Pipe { id, write } = *f {
+                self.pipes[usize::from(id)].retain(write);
+            }
+        }
+        self.stats.forks += 1;
+        pid as u64
+    }
+
+    /// `kill(pid, sig)`. There are no handlers or masks: a signal either has a default action that ignores it, or
+    /// ends the target.
+    pub fn kill(&mut self, pid: u64, sig: u64) -> u64 {
+        let Some(j) = (0..NTASK).find(|j| self.tasks[*j].pid == pid as i32 && matches!(self.tasks[*j].state, State::Ready | State::Blocked(_))) else {
+            return neg(3); // ESRCH
+        };
+        if sig > 64 {
+            return neg(EINVAL);
+        }
+        // 0 probes; SIGCHLD, SIGCONT, SIGURG and SIGWINCH are ignored unless caught.
+        if matches!(sig, 0 | 17 | 18 | 23 | 28) {
+            return 0;
+        }
+        self.tasks[j].die(sig as i32, format_args!("killed by signal {sig}"));
+        if j != self.cur {
+            self.exit_task(j);
+        }
+        0
+    }
+
+    /// `wait4(pid, status, options)`: reaps a zombie child, or blocks until there is one.
+    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)] // `pid` is a C `int` in a 64-bit register
+    pub fn wait4(&mut self, pid: u64, status: u64, options: u64) -> u64 {
+        let cur = self.cur;
+        let sel = pid as i32;
+        let sel = if sel > 0 { sel } else { -1 };
+        if !self.has_child(cur, sel) {
+            return neg(ECHILD);
+        }
+        if let Some(j) = (0..NTASK).find(|j| self.is_child_of(cur, *j, sel) && self.tasks[*j].state == State::Zombie) {
+            let t = &self.tasks[j];
+            let word: i32 = if t.signal != 0 { t.signal } else { (t.exit.unwrap_or(0) & 0xff) << 8 };
+            let cpid = t.pid;
+            if status != 0 && !self.tasks[cur].space.copy_out(gva(status), &word.to_le_bytes()) {
+                return neg(EFAULT);
+            }
+            self.tasks[j].state = State::Free;
+            return cpid as u64;
+        }
+        if options & WNOHANG != 0 {
+            return 0;
+        }
+        self.tasks[cur].state = State::Blocked(Wait::Child(sel));
+        0
+    }
+
+    /// `execve(path, argv, envp)` from the root file system. On failure nothing changed.
+    pub fn execve(&mut self, path: u64, argv: u64, envp: u64) -> u64 {
+        let i = self.cur;
+        let mut name = [0u8; 256];
+        let n = match fs::user_path(&self.tasks[i], gva(path), &mut name) {
+            Ok(n) => n,
+            Err(e) => return neg(e),
+        };
+        let Some(node) = rootfs::lookup(&name[..n]) else { return neg(ENOENT) };
+        if node.kind != Kind::File {
+            return neg(13); // EACCES
+        }
+        let image = rootfs::data(&node);
+
+        // The strings are copied out of the old image before it goes.
+        let buf = EXEC_BUF.get();
+        let mut spans = [(0usize, 0usize); MAX_STRINGS];
+        let (mut count, mut off) = (0usize, 0usize);
+        let mut argc = 0usize;
+        for (vec, is_argv) in [(argv, true), (envp, false)] {
+            // A null vector (`envp` may be) is empty.
+            for k in 0..if vec == 0 { 0 } else { MAX_STRINGS as u64 + 1 } {
+                let Some(ptr) = self.tasks[i].space.get_u64(gva(vec + 8 * k)) else { return neg(EFAULT) };
+                if ptr == 0 {
+                    break;
+                }
+                if count == MAX_STRINGS {
+                    return neg(E2BIG);
+                }
+                let Some(len) = self.tasks[i].space.copy_in_cstr(gva(ptr), &mut buf[off..]) else { return neg(E2BIG) };
+                spans[count] = (off, len);
+                count += 1;
+                off += len;
+            }
+            if is_argv {
+                argc = count;
+            }
+        }
+        let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
+        for (s, (o, l)) in strings.iter_mut().zip(&spans[..count]) {
+            let Ok(t) = core::str::from_utf8(&buf[*o..*o + *l]) else { return neg(EINVAL) };
+            *s = t;
+        }
+        let (av, ev) = strings[..count].split_at(argc);
+
+        let Some(fresh) = AddressSpace::new() else { return neg(ENOMEM) };
+        let p = &mut self.tasks[i];
+        let saved = (p.brk_start, p.brk, p.mmap_top, p.regs);
+        let mut old = core::mem::replace(&mut p.space, fresh);
+        p.mmap_top = MMAP_BASE;
+        p.regs = Regs::ZERO;
+        if let Err(why) = p.load(&mut self.cpu, image, av, ev) {
+            host::print(format_args!("[akuma] execve: {why}\n"));
+            p.space.destroy();
+            p.space = old;
+            (p.brk_start, p.brk, p.mmap_top, p.regs) = saved;
+            return neg(ENOEXEC);
+        }
+        old.destroy();
+        self.active = None;
+        self.switch_to(i);
+        for n in 0..fs::NFD {
+            if self.tasks[i].cloexec & (1 << n) != 0 {
+                self.close_fd(i, n);
+            }
+        }
+        self.tasks[i].cloexec = 0;
+        self.stats.execs += 1;
+        0
+    }
+}

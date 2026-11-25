@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! File syscalls over [`crate::rootfs`]: a fixed table of 32 descriptors (0, 1 and 2 are the console), read-only.
 //!
 //! Every call answers without sleeping, and none allocates: a path is copied into a 256-byte stack buffer and
@@ -6,6 +8,7 @@
 use crate::process::{Process, gva};
 use crate::rootfs::{self, Kind, Node};
 use crate::syscall::{EBADF, EFAULT, EINVAL, ENOENT, ESPIPE, neg};
+use akuma_primitives::addr::VirtAddr;
 use akuma_syscalls_linux::dirent::{self, DOT_ENTRIES, DT_DIR, DT_REG};
 use akuma_syscalls_linux::flags::at::AT_EMPTY_PATH;
 use akuma_syscalls_linux::stat::Stat;
@@ -23,10 +26,12 @@ const O_ACCMODE: u64 = 3;
 const O_CREAT: u64 = 0o100;
 const O_TRUNC: u64 = 0o1000;
 const O_DIRECTORY: u64 = 0o40000;
+pub const O_CLOEXEC: u64 = 0o2000000;
 const SEEK_SET: u64 = 0;
 const SEEK_CUR: u64 = 1;
 const SEEK_END: u64 = 2;
 const S_IFCHR: u32 = 0o020000;
+const S_IFIFO: u32 = 0o010000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
 
@@ -35,8 +40,10 @@ const S_IFREG: u32 = 0o100000;
 #[allow(clippy::large_enum_variant)]
 pub enum Fd {
     Free,
-    /// 0, 1, 2: the console (stdin reads as end of file).
-    Console,
+    /// The console, as the host descriptor `n` writes go to (0 reads as end of file).
+    Console(u8),
+    /// One end of a pipe.
+    Pipe { id: u8, write: bool },
     File { node: Node, pos: usize },
     Dir { path: [u8; PATH_MAX], plen: usize, cursor: usize, node: Node },
 }
@@ -44,18 +51,18 @@ pub enum Fd {
 pub const NFD: usize = 32;
 
 #[must_use]
-pub fn new_table() -> [Fd; NFD] {
+pub const fn new_table() -> [Fd; NFD] {
     let mut t = [Fd::Free; NFD];
-    t[0] = Fd::Console;
-    t[1] = Fd::Console;
-    t[2] = Fd::Console;
+    t[0] = Fd::Console(0);
+    t[1] = Fd::Console(1);
+    t[2] = Fd::Console(2);
     t
 }
 
 /// Reads and normalises the user path at `ptr`. `Err` is the errno.
-fn user_path(p: &Process, str_va: u64, out: &mut [u8; PATH_MAX]) -> Result<usize, u64> {
+pub fn user_path(p: &Process, at: VirtAddr, out: &mut [u8; PATH_MAX]) -> Result<usize, u64> {
     let mut raw = [0u8; PATH_MAX];
-    let n = p.space.copy_in_cstr(gva(str_va), &mut raw).ok_or(EFAULT)?;
+    let n = p.space.copy_in_cstr(at, &mut raw).ok_or(EFAULT)?;
     if n == 0 {
         return Err(ENOENT);
     }
@@ -63,10 +70,11 @@ fn user_path(p: &Process, str_va: u64, out: &mut [u8; PATH_MAX]) -> Result<usize
     rootfs::normalize(&raw[..n], out).ok_or(ENAMETOOLONG)
 }
 
-fn alloc_fd(p: &mut Process, fd: &Fd) -> u64 {
+fn alloc_fd(p: &mut Process, fd: &Fd, cloexec: bool) -> u64 {
     match p.fds.iter().position(|f| matches!(f, Fd::Free)) {
         Some(i) => {
             p.fds[i] = *fd;
+            p.cloexec = (p.cloexec & !(1 << i)) | (u32::from(cloexec) << i);
             i as u64
         }
         None => neg(EMFILE),
@@ -76,7 +84,7 @@ fn alloc_fd(p: &mut Process, fd: &Fd) -> u64 {
 pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
     let _ = dirfd; // every path is resolved from `/`
     let mut name = [0u8; PATH_MAX];
-    let n = match user_path(p, path, &mut name) {
+    let n = match user_path(p, gva(path), &mut name) {
         Ok(n) => n,
         Err(e) => return neg(e),
     };
@@ -87,18 +95,8 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
     let Some(node) = rootfs::lookup(&name[..n]) else { return neg(ENOENT) };
     match node.kind {
         Kind::File if flags & O_DIRECTORY != 0 => neg(ENOTDIR),
-        Kind::File => alloc_fd(p, &Fd::File { node, pos: 0 }),
-        Kind::Dir => alloc_fd(p, &Fd::Dir { path: name, plen: n, cursor: 0, node }),
-    }
-}
-
-pub fn close(p: &mut Process, fd: u64) -> u64 {
-    match p.fds.get_mut(fd as usize) {
-        Some(f) if !matches!(f, Fd::Free) => {
-            *f = Fd::Free;
-            0
-        }
-        _ => neg(EBADF),
+        Kind::File => alloc_fd(p, &Fd::File { node, pos: 0 }, flags & O_CLOEXEC != 0),
+        Kind::Dir => alloc_fd(p, &Fd::Dir { path: name, plen: n, cursor: 0, node }, flags & O_CLOEXEC != 0),
     }
 }
 
@@ -113,7 +111,7 @@ fn read_at(p: &mut Process, node: Node, pos: usize, buf: u64, len: u64) -> Resul
 
 pub fn read(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     match p.fds.get(fd as usize).copied() {
-        Some(Fd::Console) => 0, // stdin (and an unwritable stdout): end of file
+        Some(Fd::Console(_)) => 0, // no input: end of file
         Some(Fd::File { node, pos }) => match read_at(p, node, pos, buf, len) {
             Ok(n) => {
                 p.fds[fd as usize] = Fd::File { node, pos: pos + n };
@@ -132,7 +130,7 @@ pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
             Ok(n) => n as u64,
             Err(e) => neg(e),
         },
-        Some(Fd::Console) => neg(ESPIPE),
+        Some(Fd::Console(_) | Fd::Pipe { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EISDIR),
         _ => neg(EBADF),
     }
@@ -140,7 +138,7 @@ pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
 
 pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
     let Some(Fd::File { node, pos }) = p.fds.get(fd as usize).copied() else {
-        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::Console)) { ESPIPE } else { EBADF });
+        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::Console(_) | Fd::Pipe { .. })) { ESPIPE } else { EBADF });
     };
     let base = match whence {
         SEEK_SET => 0,
@@ -180,7 +178,8 @@ fn put_stat(p: &mut Process, st: &Stat, out: u64) -> u64 {
 pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
     match p.fds.get(fd as usize).copied() {
         // A character device: what `isatty`-style probes and stdio's buffering choice look at.
-        Some(Fd::Console) => put_stat(p, &Stat { st_mode: S_IFCHR | 0o620, st_nlink: 1, st_blksize: 1024, ..Stat::default() }, out),
+        Some(Fd::Console(_)) => put_stat(p, &Stat { st_mode: S_IFCHR | 0o620, st_nlink: 1, st_blksize: 1024, ..Stat::default() }, out),
+        Some(Fd::Pipe { .. }) => put_stat(p, &Stat { st_mode: S_IFIFO | 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
         Some(Fd::File { node, .. } | Fd::Dir { node, .. }) => put_stat(p, &stat_of(&node), out),
         _ => neg(EBADF),
     }
@@ -191,7 +190,7 @@ pub fn fstatat(p: &mut Process, dirfd: u64, path: u64, out: u64, flags: u64) -> 
         return fstat(p, dirfd, out);
     }
     let mut name = [0u8; PATH_MAX];
-    let n = match user_path(p, path, &mut name) {
+    let n = match user_path(p, gva(path), &mut name) {
         Ok(n) => n,
         Err(e) => return neg(e),
     };
@@ -203,7 +202,7 @@ pub fn fstatat(p: &mut Process, dirfd: u64, path: u64, out: u64, flags: u64) -> 
 
 pub fn faccessat(p: &mut Process, path: u64) -> u64 {
     let mut name = [0u8; PATH_MAX];
-    match user_path(p, path, &mut name) {
+    match user_path(p, gva(path), &mut name) {
         Ok(n) if rootfs::lookup(&name[..n]).is_some() => 0,
         Ok(_) => neg(ENOENT),
         Err(e) => neg(e),
@@ -212,7 +211,7 @@ pub fn faccessat(p: &mut Process, path: u64) -> u64 {
 
 pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(Fd::Dir { path, plen, cursor, node }) = p.fds.get(fd as usize).copied() else {
-        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::File { .. } | Fd::Console)) { ENOTDIR } else { EBADF });
+        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. })) { ENOTDIR } else { EBADF });
     };
     let dir = &path[..plen];
     let mut rec = [0u8; 1024];

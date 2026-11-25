@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! Physical memory: a region of this module's linear memory that the guest's page tables and frames live in.
 //!
 //! "Physical address" is the linear address (`phys_base = 0`, the same model the Linux kernel on unkernel uses:
@@ -40,9 +42,12 @@ struct Ram {
     base: u64,
     len: u64,
     next: u64,
+    /// Head of the free list: freed frames are chained through their first word (0 ends it).
+    free: u64,
+    freed: u64,
 }
 
-static RAM: Global<Ram> = Global::new(Ram { base: 0, len: 0, next: 0 });
+static RAM: Global<Ram> = Global::new(Ram { base: 0, len: 0, next: 0, free: 0, freed: 0 });
 
 /// Claims `bytes` of fresh linear memory as guest RAM. False if the host refuses to grow.
 pub fn init(bytes: u64) -> bool {
@@ -55,23 +60,43 @@ pub fn init(bytes: u64) -> bool {
     r.base = old as u64 * WASM_PAGE;
     r.len = pages as u64 * WASM_PAGE;
     r.next = 0;
+    r.free = 0;
+    r.freed = 0;
     true
 }
 
-/// Frames handed out so far.
+/// Frames in use: handed out and not returned.
+#[must_use]
 pub fn frames_used() -> u64 {
-    RAM.get().next / PAGE
+    let r = RAM.get();
+    r.next / PAGE - r.freed
 }
 
-/// A fresh, zeroed 4 KiB frame.
+/// A zeroed 4 KiB frame: a recycled one if any was freed, else a fresh one (linear memory starts zeroed).
 pub fn alloc_frame() -> Option<PhysAddr> {
     let r = RAM.get();
+    if r.free != 0 {
+        let pa = PhysAddr::new(r.free);
+        r.free = read64(pa)?;
+        r.freed -= 1;
+        let zero = [0u8; PAGE as usize];
+        return write_bytes(pa, &zero).then_some(pa);
+    }
     if r.next + PAGE > r.len {
         return None;
     }
     let pa = PhysAddr::new(r.base + r.next);
     r.next += PAGE;
     Some(pa)
+}
+
+/// Returns a frame nothing maps any more. Its first word becomes the free-list link.
+pub fn free_frame(pa: PhysAddr) {
+    let r = RAM.get();
+    if write64(pa, r.free) {
+        r.free = pa.get();
+        r.freed += 1;
+    }
 }
 
 /// The host pointer for `len` bytes of RAM at `pa`, if all of them are inside the region and `pa` is aligned for `T`.

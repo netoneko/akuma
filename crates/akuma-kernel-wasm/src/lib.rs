@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Akuma contributors
 //! Akuma on unkernel: the wasm64 machine half (proof of concept).
 //!
 //! The kernel is a wasm module; there is no MMU, no exception level and no interrupt controller. User space is
@@ -20,8 +22,10 @@
 
 pub mod fs;
 pub mod host;
+pub mod kernel;
 pub mod kw;
 pub mod mem;
+pub mod pipe;
 pub mod process;
 pub mod rootfs;
 pub mod sv48;
@@ -78,7 +82,7 @@ pub extern "C" fn akuma_run(image_len: usize, args_len: usize, argc: usize) -> i
     }
     let image = &IMAGE.get()[..image_len];
     let args = &ARGS.get()[..args_len];
-    process::boot_and_run(image, args, argc)
+    kernel::boot(image, args, argc)
 }
 
 #[panic_handler]
