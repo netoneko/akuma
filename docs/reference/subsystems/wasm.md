@@ -50,11 +50,17 @@ per-architecture `UserAddressSpace`).
 | `tmpfs` | The file system: 4096 inodes in a static table (each with its name and parent: a directory is the inodes whose `parent` it is, so no hard links), file data in 4 KiB frames (12 direct, one indirect, one double-indirect; holes read as zeros), archive-backed files read in place until first written. No heap. |
 | `rootfs` | The boot image: a ustar archive the host hands over (`akuma_rootfs_buf`), imported into the tmpfs at boot (directories made on demand, symlinks and hard links kept, `prefix` names joined). |
 | `fs` | The file syscalls over the tmpfs: path resolution with symlinks (`walk`, 8 links deep), working directory, 64 descriptors per process; `openat` (`O_CREAT/EXCL/TRUNC/APPEND/DIRECTORY/NOFOLLOW/CLOEXEC`), `read`/`write`/`pread`/`pwrite`/`readv`, `lseek`, `ftruncate`, `fstat`/`newfstatat`, `getdents64`, `getcwd`/`chdir`/`fchdir`, `mkdirat`, `unlinkat`, `renameat(2)`, `symlinkat`, `readlinkat`, `fchmod(at)`, `fchown(at)`, `utimensat`, `statfs`, `umask`. |
+| `net` | AF_INET sockets: 32 static slots with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
+| `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
-| `host` | The two imports (`env.host_write`, `env.host_now_ns`). |
+| `host` | The imports: `host_write`, `host_now_ns` (monotonic), `host_wall_ns` (`CLOCK_REALTIME`), `host_net_{connect,send,close,udp}`. |
 
-The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_rootfs_buf` (optional), `akuma_run`, `akuma_trace`; the host (unkernel's
-`poc/akuma/host.mjs`) writes the ELF and the arguments, calls `akuma_run`, gets the exit status.
+The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_rootfs_buf` (optional), `akuma_trace`, `akuma_start`,
+`akuma_step`, `akuma_status`, `akuma_wake_at` and the `akuma_net_*` family. The host (unkernel's `poc/akuma/host.mjs`)
+writes the ELF and the arguments, calls `akuma_start`, then `akuma_step` in a loop: 1 = more to do, 2 = idle (wait for
+a backend event or `akuma_wake_at`, then step again), 0 = pid 1 exited (`akuma_status`). The kernel therefore never
+blocks the JS event loop, which is what lets timers and the network make progress. Network backends are JS objects
+(`host.mjs`: `wsNet` for a WebSocket-to-TCP proxy plus DNS over HTTPS, `loopbackNet` for tests).
 
 Reused from the tree: `akuma-elf-exec` (placement facts, the auxv vocabulary, the stack builder),
 `akuma-syscalls-linux` (numbers), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
@@ -76,13 +82,13 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown
 
 ## Verify
 
-`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
+`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
-warnings`; `scripts/check_unsafe_budget.py` (18 sites), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
+warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
 It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a wasm gate is future work.
 
 ## Invariants
@@ -100,7 +106,10 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - Frames are recycled (`mem::free_frame`); a process's memory is freed on `exit`, `execve` and `munmap`; file data is freed on the last `unlink`+`close`.
 - `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
   instead of sharing it; permissions are not enforced (everyone is root); there are no signal handlers (a signal ends the target unless it is `SIGCHLD`/`SIGCONT`/
-  `SIGURG`/`SIGWINCH`); `nanosleep` adds to a clock skew instead of waiting.
+  `SIGURG`/`SIGWINCH`).
+- **A timed wait keeps its deadline in `Process::sleep_until`** (0 = no call under way, `u64::MAX` = no timeout) so the restart
+  after a wake does not start the clock again; any pipe, socket or child change calls `kernel::bump`, which ends every
+  `Wait::Event`, and the call re-reads its descriptors from the top.
 
 ## Not done (work list, in order)
 
@@ -110,7 +119,7 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 2. **User access.** `akuma-user-access` and `akuma-mmu::read_current_user_val` dereference the live TTBR0 mapping;
    the wasm path needs the software walk (`akuma-user-walk::Walk` is the policy) in every copy, string and prefault
    path. A tree-wide inventory of direct dereferences is a prerequisite. **L.**
-3. **Blocking, the rest.** Restart (above) serves pipes and `wait4`; futex, `poll`/`epoll`, timers and stdin still need wait records
+3. **Blocking, the rest.** Restart (above) serves pipes, `wait4`, sockets, `ppoll`/`pselect6` and sleeps; futex, `epoll` and stdin still need wait records
    with state across the wait (Codex's census: 29 wait sites, only the pre-effect ones restart safely). Akuma's dispatcher parks (`schedule_blocking`: pipes, stdin, futex, poll, child waits) and its
    threads switch stacks in asm. Wasm cannot; unkernel's Linux uses JSPI (`wasm_switch_to`, a suspending import)
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations

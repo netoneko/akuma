@@ -11,7 +11,9 @@
 use crate::fs::{self, Fd};
 use crate::host;
 use crate::kernel::Kernel;
+use crate::net;
 use crate::pipe;
+use crate::poll;
 use crate::process::{Process, State, gva, page_up};
 use akuma_syscalls_linux::nr;
 
@@ -54,7 +56,7 @@ pub fn dispatch(k: &mut Kernel) {
         }
         nr::WRITE => write(k, a[0], a[1], a[2]),
         nr::WRITEV => writev(k, a[0], a[1], a[2]),
-        nr::IOCTL => neg(ENOTTY),
+        nr::IOCTL => ioctl(k, a[0], a[1], a[2]),
         nr::OPENAT => fs::openat(k.me(), a[0], a[1], a[2], a[3]),
         nr::CLOSE => {
             if k.close_fd(cur, a[0] as usize) {
@@ -109,9 +111,25 @@ pub fn dispatch(k: &mut Kernel) {
             0
         }
         nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
-        nr::NANOSLEEP => nanosleep(k.me(), a[0]),
+        nr::NANOSLEEP => poll::nanosleep(k, a[0]),
+        nr::CLOCK_NANOSLEEP => poll::clock_nanosleep(k, a[0], a[1], a[2]),
+        nr::PPOLL => poll::ppoll(k, a[0], a[1], a[2]),
+        nr::PSELECT6 => poll::pselect6(k, a[0], [a[1], a[2], a[3]], a[4]),
+        nr::SOCKET => net::socket(k, a[0], a[1], a[2]),
+        nr::CONNECT => net::connect(k, a[0], gva(a[1]), a[2]),
+        nr::BIND => net::bind(k, a[0], gva(a[1]), a[2]),
+        nr::LISTEN | nr::ACCEPT | nr::ACCEPT4 => neg(net::EOPNOTSUPP),
+        nr::GETSOCKNAME => net::getsockname(k, a[0], gva(a[1]), gva(a[2])),
+        nr::GETPEERNAME => net::getpeername(k, a[0], gva(a[1]), gva(a[2])),
+        nr::SENDTO => net::send(k, a[0], a[1], a[2], a[4], a[5]),
+        nr::RECVFROM => net::recv(k, a[0], a[1], a[2], a[4], a[5]),
+        nr::SETSOCKOPT => net::setsockopt(k, a[0]),
+        nr::GETSOCKOPT => net::getsockopt(k, a[0], a[1], a[2], a[3], a[4]),
+        nr::SHUTDOWN => net::shutdown(k, a[0], a[1]),
+        nr::SENDMSG => net::sendmsg(k, a[0], a[1]),
+        nr::RECVMSG => net::recvmsg(k, a[0], a[1]),
         // Akuma's own calls that libakuma's native ABI makes: microseconds since boot, and the TLS base.
-        nr::UPTIME => k.me().now_ns() / 1_000,
+        nr::UPTIME => host::now_ns() / 1_000,
         nr::SET_TPIDR_EL0 => {
             k.me().regs.tpidr_el0 = a[0];
             0
@@ -140,7 +158,7 @@ pub fn dispatch(k: &mut Kernel) {
         }
         nr::CLOCK_GETTIME => {
             let p = k.me();
-            let ns = p.now_ns();
+            let ns = clock_now(a[0]);
             if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg(EFAULT) }
         }
         nr::GETRANDOM => getrandom(k.me(), a[0], a[1]),
@@ -164,6 +182,7 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
     match k.me().fds.get(fd as usize).copied() {
         Some(Fd::Pipe { id, write: false }) => pipe::read(k, id, buf, len),
         Some(Fd::Pipe { .. }) => neg(EBADF),
+        Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
         _ => fs::read(k.me(), fd, buf, len),
     }
 }
@@ -199,6 +218,7 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_GETFD: u64 = 1;
     const F_SETFD: u64 = 2;
     const F_GETFL: u64 = 3;
+    const F_SETFL: u64 = 4;
     const F_DUPFD_CLOEXEC: u64 = 1030;
     let p = k.me();
     let Some(f) = p.fds.get(fd as usize).copied() else { return neg(EBADF) };
@@ -212,7 +232,17 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
             p.cloexec = (p.cloexec & !(1u64 << fd)) | (u64::from(arg & 1 != 0) << fd);
             0
         }
-        F_GETFL => u64::from(matches!(f, Fd::Pipe { write: true, .. })),
+        F_GETFL => match f {
+            Fd::Pipe { write: true, .. } => 1,
+            Fd::Socket { id } => 2 | if net::is_nonblock(id) { 0o4000 } else { 0 },
+            _ => 0,
+        },
+        F_SETFL => {
+            if let Fd::Socket { id } = f {
+                net::set_nonblock(id, arg & 0o4000 != 0);
+            }
+            0
+        }
         _ => 0,
     }
 }
@@ -230,6 +260,7 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
             if ok || done > 0 { done } else { neg(EFAULT) }
         }
         Some(Fd::Pipe { id, write: true }) => pipe::write(k, id, buf, len),
+        Some(Fd::Socket { .. }) => net::send(k, fd, buf, len, 0, 0),
         Some(Fd::File { .. } | Fd::Dir { .. }) => fs::write(k.me(), fd, buf, len),
         _ => neg(EBADF),
     }
@@ -274,15 +305,20 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     }
 }
 
-/// A task that sleeps on a machine with no timer has nothing to wait for, so the sleep is added to the
-/// clock instead: `clock_gettime` and `uptime` read as if the time had passed, and the program does not wait.
-fn nanosleep(p: &mut Process, req: u64) -> u64 {
-    let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(req)), p.space.get_u64(gva(req + 8))) else { return neg(EFAULT) };
-    if nsec >= 1_000_000_000 {
-        return neg(EINVAL);
+/// `ioctl`: a socket answers `FIONBIO` and `FIONREAD`; everything else is not a terminal.
+fn ioctl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
+    if let Some(Fd::Socket { id }) = k.me().fds.get(fd as usize).copied()
+        && let Some(r) = net::ioctl(k, id, cmd, arg)
+    {
+        return r;
     }
-    p.clock_skew_ns = p.clock_skew_ns.saturating_add(sec.saturating_mul(1_000_000_000).saturating_add(nsec));
-    0
+    neg(ENOTTY)
+}
+
+/// The time on `clock` in nanoseconds: wall time for the realtime clocks, the host's monotonic clock otherwise.
+#[must_use]
+pub fn clock_now(clock: u64) -> u64 {
+    if matches!(clock, 0 | 5) { host::wall_ns() } else { host::now_ns() }
 }
 
 fn getrandom(p: &mut Process, buf: u64, len: u64) -> u64 {

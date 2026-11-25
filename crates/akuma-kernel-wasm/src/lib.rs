@@ -25,7 +25,9 @@ pub mod host;
 pub mod kernel;
 pub mod kw;
 pub mod mem;
+pub mod net;
 pub mod pipe;
+pub mod poll;
 pub mod process;
 pub mod rootfs;
 pub mod sv48;
@@ -75,12 +77,12 @@ pub extern "C" fn akuma_trace(flags: u32) {
     *process::TRACE.get() = flags;
 }
 
-/// Boots the machine, runs the image to its exit and returns the exit status (`128 + signal` on a fatal trap;
-/// negative on a boot failure: -1 no RAM, -2 ABI mismatch, -3 cannot load).
+/// Boots the machine and loads the image as pid 1: 0, or a negative code (-1 no RAM, -2 ABI mismatch, -3 cannot
+/// load). [`akuma_step`] then runs it.
 ///
 /// `argc` of the `args_len` bytes in the args buffer are `argv`; the rest are `envp`.
 #[unsafe(no_mangle)]
-pub extern "C" fn akuma_run(image_len: usize, args_len: usize, argc: usize) -> i32 {
+pub extern "C" fn akuma_start(image_len: usize, args_len: usize, argc: usize) -> i32 {
     if image_len > IMAGE_MAX || args_len > ARGS_MAX {
         return -3;
     }
@@ -89,7 +91,72 @@ pub extern "C" fn akuma_run(image_len: usize, args_len: usize, argc: usize) -> i
     }
     let image = &IMAGE.get()[..image_len];
     let args = &ARGS.get()[..args_len];
-    kernel::boot(image, args, argc)
+    kernel::start(image, args, argc)
+}
+
+static STATUS: Global<i32> = Global::new(0);
+static WAKE_AT: Global<f64> = Global::new(-1.0);
+
+/// One scheduling pass.
+///
+/// 0: pid 1 has exited ([`akuma_status`] says how). 1: more to do, call again. 2: idle until
+/// a host event (a socket's data or state, through the `akuma_net_*` exports) or until the host clock reaches
+/// [`akuma_wake_at`].
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_step() -> i32 {
+    match kernel::step() {
+        kernel::Step::Done(s) => {
+            *STATUS.get() = s;
+            0
+        }
+        kernel::Step::Busy => 1,
+        kernel::Step::Idle(at) => {
+            *WAKE_AT.get() = at.map_or(-1.0, |t| t as f64);
+            2
+        }
+    }
+}
+
+/// Pid 1's exit status after [`akuma_step`] returned 0 (`128 + signal` after a fatal one, -4 after a deadlock).
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_status() -> i32 {
+    *STATUS.get()
+}
+
+/// When [`akuma_step`] returned 2: the host-clock time (ns) the next timer fires, or -1 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_wake_at() -> f64 {
+    *WAKE_AT.get()
+}
+
+/// A connection's progress: `kind` 1 connected, 2 failed (`arg` an errno), 3 the peer closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_net_event(id: u32, kind: u32, arg: u32) {
+    net::event(id, kind, arg);
+}
+
+/// Where the host writes the next bytes for socket `id`; 0 if the socket is gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_net_rx_buf(id: u32) -> usize {
+    net::rx_buf(id)
+}
+
+/// How many bytes the host may write at [`akuma_net_rx_buf`] now; 0 means full, try again after the next step.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_net_rx_space(id: u32) -> usize {
+    net::rx_space(id)
+}
+
+/// The host has written `n` bytes (one datagram on a UDP socket).
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_net_rx_commit(id: u32, n: usize) {
+    net::rx_commit(id, n);
+}
+
+/// The source `ip:port` of the datagram about to be committed on a UDP socket.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_net_rx_peer(id: u32, ip: u32, port: u32) {
+    net::rx_peer(id, ip, port);
 }
 
 #[panic_handler]

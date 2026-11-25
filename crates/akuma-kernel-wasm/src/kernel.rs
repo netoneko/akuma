@@ -65,6 +65,33 @@ pub struct Kernel {
     /// Set by `sched_yield`: the running process gives up the rest of its slice.
     pub yield_now: bool,
     pub stats: Stats,
+    /// Host clock when the machine started, for the closing statistics.
+    t0: u64,
+}
+
+/// What one [`step`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    /// pid 1 has exited with this status (or the machine deadlocked: -4).
+    Done(i32),
+    /// Work remains: call again (after letting the host run, if it wants to).
+    Busy,
+    /// Nothing can run until the host delivers an event or the host clock reaches the time given (`None`: an event).
+    Idle(Option<u64>),
+}
+
+static KERNEL: Global<Option<Kernel>> = Global::new(None);
+static GEN: Global<u64> = Global::new(1);
+
+/// Something a waiting process may care about changed (a pipe, a socket, a child). Wakes every `Wait::Event`.
+pub fn bump() {
+    *GEN.get() += 1;
+}
+
+/// The current event generation, for a process about to wait.
+#[must_use]
+pub fn generation() -> u64 {
+    *GEN.get()
 }
 
 /// Two distinct elements of a slice.
@@ -79,11 +106,11 @@ fn two_mut<T>(slice: &mut [T], first: usize, second: usize) -> (&mut T, &mut T) 
     }
 }
 
-/// Boots the machine and runs `image` as pid 1 until it exits.
+/// Boots the machine and loads `image` as pid 1; [`step`] then runs it.
 ///
-/// Returns its exit status (`128 + signal` after a fatal one; negative on a boot failure: -1 no RAM, -2 ABI mismatch, -3 cannot load, -4 deadlock).
+/// Returns 0, or a negative code: -1 no RAM, -2 ABI mismatch, -3 cannot load.
 #[must_use]
-pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
+pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     fn fail(code: i32, msg: core::fmt::Arguments<'_>) -> i32 {
         host::print(format_args!("[akuma] {msg}\n"));
         code
@@ -91,7 +118,7 @@ pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
     let Some(cpu) = Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
         return fail(-2, format_args!("kwemu ABI is not {}", crate::kw::ABI_VERSION));
     };
-    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: PIPES.get(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default() };
+    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: PIPES.get(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default(), t0: host::now_ns() };
 
     let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
     let mut n = 0;
@@ -105,8 +132,8 @@ pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
     }
     let (argv, envp) = strings[..n].split_at(argc.min(n));
 
-    tmpfs::init(host::now_ns() / 1_000_000_000);
-    let imported = rootfs::import(host::now_ns() / 1_000_000_000);
+    tmpfs::init(host::wall_ns() / 1_000_000_000);
+    let imported = rootfs::import(host::wall_ns() / 1_000_000_000);
     if *crate::process::TRACE.get() & 1 != 0 {
         host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", tmpfs::used()));
     }
@@ -121,20 +148,16 @@ pub fn boot(image: &[u8], args: &[u8], argc: usize) -> i32 {
             return fail(-3, format_args!("cannot load the program: {why}"));
         }
     }
-    let t0 = host::now_ns();
-    let status = kern.schedule();
-    let dt = host::now_ns().saturating_sub(t0).max(1);
-    host::print(format_args!(
-        "[akuma] exit={status} instret={} time={}ms syscalls={} faults={} forks={} execs={} frames={}\n",
-        kern.cpu.icount(),
-        dt / 1_000_000,
-        kern.stats.syscalls,
-        kern.stats.faults,
-        kern.stats.forks,
-        kern.stats.execs,
-        mem::frames_used()
-    ));
-    status
+    *KERNEL.get() = Some(kern);
+    0
+}
+
+/// One scheduling pass over the process table: each runnable process gets a slice.
+pub fn step() -> Step {
+    match KERNEL.get() {
+        Some(k) => k.step(),
+        None => Step::Done(-1),
+    }
 }
 
 impl Kernel {
@@ -162,6 +185,8 @@ impl Kernel {
             State::Blocked(Wait::PipeRead(id)) => self.pipes[usize::from(id)].can_read(),
             State::Blocked(Wait::PipeWrite(id)) => self.pipes[usize::from(id)].can_write(),
             State::Blocked(Wait::Child(sel)) => self.has_zombie_child(i, sel) || !self.has_child(i, sel),
+            State::Blocked(Wait::Until(at)) => host::now_ns() >= at,
+            State::Blocked(Wait::Event { seen, deadline }) => generation() != seen || (deadline != 0 && host::now_ns() >= deadline),
             State::Free | State::Zombie => false,
         };
         if ok {
@@ -183,25 +208,58 @@ impl Kernel {
         (0..NTASK).any(|j| self.is_child_of(parent, j, sel) && self.tasks[j].state == State::Zombie)
     }
 
-    /// Round-robin until pid 1 exits. Returns its status.
-    fn schedule(&mut self) -> i32 {
-        loop {
-            let mut ran = false;
-            for i in 0..NTASK {
-                if !self.wake(i) {
-                    continue;
-                }
-                ran = true;
-                self.run_task(i);
-                if self.tasks[0].state == State::Zombie {
-                    return self.tasks[0].exit.unwrap_or(0);
-                }
+    /// One round-robin pass. `Done` once pid 1 has exited.
+    fn step(&mut self) -> Step {
+        let mut ran = false;
+        for i in 0..NTASK {
+            if !self.wake(i) {
+                continue;
             }
-            if !ran {
-                host::print(format_args!("[akuma] deadlock: every process is blocked\n"));
-                return -4;
+            ran = true;
+            self.run_task(i);
+            if self.tasks[0].state == State::Zombie {
+                let status = self.tasks[0].exit.unwrap_or(0);
+                self.report(status);
+                return Step::Done(status);
             }
         }
+        if ran {
+            return Step::Busy;
+        }
+        // Nothing can run: wait for the earliest timer, or for the host.
+        let (mut next, mut external) = (None::<u64>, false);
+        for t in self.tasks.iter() {
+            match t.state {
+                State::Blocked(Wait::Until(at)) => next = Some(next.map_or(at, |n| n.min(at))),
+                State::Blocked(Wait::Event { deadline, .. }) => {
+                    if deadline != 0 {
+                        next = Some(next.map_or(deadline, |n| n.min(deadline)));
+                    }
+                    external |= crate::net::open_sockets() > 0;
+                }
+                _ => {}
+            }
+        }
+        if next.is_some() || external {
+            return Step::Idle(next);
+        }
+        host::print(format_args!("[akuma] deadlock: every process is blocked\n"));
+        self.report(-4);
+        Step::Done(-4)
+    }
+
+    fn report(&self, status: i32) {
+        let dt = host::now_ns().saturating_sub(self.t0).max(1);
+        host::print(format_args!(
+            "[akuma] exit={status} instret={} time={}ms syscalls={} faults={} forks={} execs={} frames={}\n",
+            self.cpu.icount(),
+            dt / 1_000_000,
+            self.stats.syscalls,
+            self.stats.faults,
+            self.stats.forks,
+            self.stats.execs,
+            mem::frames_used()
+        ));
     }
 
     /// Runs slot `i` until it blocks, exits or has had its slice.
@@ -266,6 +324,9 @@ impl Kernel {
         if let Fd::Pipe { id, write } = *f {
             self.pipes[usize::from(id)].retain(write);
         }
+        if let Fd::Socket { id } = *f {
+            crate::net::retain(id);
+        }
         fs::retain(f);
         let t = &mut self.tasks[i];
         t.fds[n] = *f;
@@ -281,7 +342,13 @@ impl Kernel {
         if let Fd::Pipe { id, write } = f {
             self.pipes[usize::from(id)].release(write);
         }
+        if let Fd::Socket { id } = f {
+            crate::net::release(id);
+        }
         fs::release(&f);
+        if matches!(f, Fd::Pipe { .. }) {
+            bump();
+        }
         self.tasks[i].fds[n] = Fd::Free;
         self.tasks[i].cloexec &= !(1u64 << n);
         true
@@ -317,6 +384,7 @@ impl Kernel {
             self.active = None;
         }
         self.tasks[i].state = State::Zombie;
+        bump();
         let pid = self.tasks[i].pid;
         for (j, t) in self.tasks.iter_mut().enumerate() {
             if j != i && t.ppid == pid && t.state != State::Free {
@@ -362,7 +430,7 @@ impl Kernel {
             c.umask = p.umask;
             tmpfs::hold(c.cwd);
             c.rng = p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9);
-            c.clock_skew_ns = p.clock_skew_ns;
+            c.sleep_until = 0;
             c.last_fault = (u64::MAX, 0);
             c.repeats = 0;
             let info = c.info_page();
@@ -371,6 +439,9 @@ impl Kernel {
         for f in &self.tasks[ci].fds {
             if let Fd::Pipe { id, write } = *f {
                 self.pipes[usize::from(id)].retain(write);
+            }
+            if let Fd::Socket { id } = *f {
+                crate::net::retain(id);
             }
             fs::retain(f);
         }

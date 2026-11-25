@@ -51,6 +51,7 @@ const S_IFDIR: u32 = 0o040_000;
 const S_IFREG: u32 = 0o100_000;
 const S_IFLNK: u32 = 0o120_000;
 const S_IFIFO: u32 = 0o010_000;
+const S_IFSOCK: u32 = 0o140_000;
 const TMPFS_MAGIC: i64 = 0x0102_1994;
 
 const FLAG_R: u8 = 1;
@@ -65,6 +66,8 @@ pub enum Fd {
     Console(u8),
     /// One end of a pipe.
     Pipe { id: u8, write: bool },
+    /// A socket slot of [`crate::net`].
+    Socket { id: u8 },
     File { ino: Ino, pos: u64, flags: u8 },
     /// A directory; `cursor` is the next position of `getdents64`'s stream (0 `.`, 1 `..`, then inode index + 2).
     Dir { ino: Ino, cursor: u32 },
@@ -355,7 +358,7 @@ pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
 pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
     match p.fds.get(fd as usize).copied() {
         Some(Fd::File { ino, flags, .. }) if flags & FLAG_R != 0 => read_into_user(p, ino, off, buf, len).unwrap_or_else(neg),
-        Some(Fd::Console(_) | Fd::Pipe { .. }) => neg(ESPIPE),
+        Some(Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EISDIR),
         _ => neg(EBADF),
     }
@@ -364,7 +367,7 @@ pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
 pub fn pwrite(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
     match p.fds.get(fd as usize).copied() {
         Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => write_from_user(p, ino, off, buf, len).unwrap_or_else(neg),
-        Some(Fd::Console(_) | Fd::Pipe { .. }) => neg(ESPIPE),
+        Some(Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EISDIR),
         _ => neg(EBADF),
     }
@@ -391,7 +394,7 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
             p.fds[fd as usize] = Fd::Dir { ino, cursor: 0 };
             0
         }
-        Some(Fd::Console(_) | Fd::Pipe { .. }) => neg(ESPIPE),
+        Some(Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EINVAL),
         _ => neg(EBADF),
     }
@@ -450,6 +453,7 @@ pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
         // A character device: what `isatty`-style probes and stdio's buffering choice look at.
         Some(Fd::Console(_)) => put_stat(p, &Stat { st_mode: S_IFCHR | 0o620, st_nlink: 1, st_blksize: 1024, ..Stat::default() }, out),
         Some(Fd::Pipe { .. }) => put_stat(p, &Stat { st_mode: S_IFIFO | 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
+        Some(Fd::Socket { .. }) => put_stat(p, &Stat { st_mode: S_IFSOCK | 0o777, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => put_stat(p, &stat_of(ino), out),
         _ => neg(EBADF),
     }
@@ -492,7 +496,7 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
 #[allow(clippy::many_single_char_names)] // as `openat`
 pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(Fd::Dir { ino, cursor }) = p.fds.get(fd as usize).copied() else {
-        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. })) { ENOTDIR } else { EBADF });
+        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. })) { ENOTDIR } else { EBADF });
     };
     let mut rec = [0u8; 2048];
     let cap = (len as usize).min(rec.len());

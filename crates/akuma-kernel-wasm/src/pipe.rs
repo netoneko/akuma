@@ -61,6 +61,29 @@ impl Pipe {
         self.len += n;
     }
 
+    /// What `ppoll` reports for one end of this pipe.
+    #[must_use]
+    pub fn poll_bits(&self, write: bool, events: i16) -> i16 {
+        use crate::net::{POLLERR, POLLHUP, POLLIN, POLLOUT};
+        let mut r = 0;
+        if write {
+            if events & POLLOUT != 0 && self.len < PIPE_SIZE {
+                r |= POLLOUT;
+            }
+            if self.readers == 0 {
+                r |= POLLERR;
+            }
+        } else {
+            if events & POLLIN != 0 && self.len > 0 {
+                r |= POLLIN;
+            }
+            if self.writers == 0 {
+                r |= POLLHUP;
+            }
+        }
+        r
+    }
+
     pub fn retain(&mut self, write: bool) {
         if write {
             self.writers += 1;
@@ -127,6 +150,7 @@ pub fn read(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
             return if done > 0 { done as u64 } else { neg(EFAULT) };
         }
         pipe.consume(n);
+        crate::kernel::bump();
         done += n;
     }
     if done > 0 || len == 0 || pipe.writers == 0 {
@@ -156,6 +180,7 @@ pub fn write(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
             return if done > 0 { done as u64 } else { neg(EFAULT) };
         }
         pipe.produce(n);
+        crate::kernel::bump();
         done += n;
     }
     if done > 0 || len == 0 {

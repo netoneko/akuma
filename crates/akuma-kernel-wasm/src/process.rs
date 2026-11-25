@@ -46,6 +46,11 @@ pub const SIGSEGV: i32 = 11;
 pub enum Wait {
     PipeRead(u8),
     PipeWrite(u8),
+    /// A timer: until the host clock reaches this many nanoseconds.
+    Until(u64),
+    /// Anything the host or another process did (`kernel::bump`) since generation `seen`, or the host clock passing
+    /// `deadline` (0: none): what `ppoll` and the socket calls wait on.
+    Event { seen: u64, deadline: u64 },
     /// `wait4`: a child with this pid, or -1 for any.
     Child(i32),
 }
@@ -79,8 +84,9 @@ pub struct Process {
     pub cwd: crate::tmpfs::Ino,
     pub umask: u16,
     pub rng: u64,
-    /// Nanoseconds slept so far, added to the host clock (see `syscall::nanosleep`).
-    pub clock_skew_ns: u64,
+    /// The host-clock time a sleeping call ends at, or 0 when none is under way: the saved phase that lets a
+    /// restarted `nanosleep` keep its original deadline.
+    pub sleep_until: u64,
     /// The last fault `(pc, page)` and how many times in a row it repeated.
     pub last_fault: (u64, u64),
     pub repeats: u32,
@@ -103,7 +109,7 @@ impl Process {
         cwd: crate::tmpfs::ROOT,
         umask: 0o022,
         rng: 0x9e37_79b9_7f4a_7c15,
-        clock_skew_ns: 0,
+        sleep_until: 0,
         last_fault: (u64::MAX, 0),
         repeats: 0,
     };
@@ -209,11 +215,6 @@ impl Process {
         self.exit = Some(128 + sig);
     }
 
-    /// Monotonic nanoseconds: the host clock plus what the program slept.
-    #[must_use]
-    pub fn now_ns(&self) -> u64 {
-        host::now_ns().saturating_add(self.clock_skew_ns)
-    }
 
     pub fn random(&mut self) -> u64 {
         self.rng ^= self.rng << 13;
