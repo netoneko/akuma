@@ -6,6 +6,7 @@
 //! shared crates'; the mapping is [`crate::sv48`]'s; the loop that runs processes is [`crate::kernel`]'s.
 
 use crate::fs::{self, Fd};
+use akuma_fdtable::{FdTable, FlagSet, Names};
 use crate::host;
 use crate::kw::{Cpu, Regs};
 use crate::mem::{Global, PAGE};
@@ -14,11 +15,18 @@ use crate::sv48::{AddressSpace, PROT_R, PROT_W, PROT_X};
 use crate::syscall;
 use akuma_elf_exec::stack::{self, AT_CLKTCK, AT_ENTRY, AT_EXECFN, AT_HWCAP, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE};
 use akuma_elf_exec::{LoadSeg, PF_W, PF_X};
+use akuma_user_layout::{Brk, Layout, page_span};
 
-/// Top of the user stack (`mmap` grows down from `MMAP_BASE`, the stack from here).
+/// Top of the user stack.
 const STACK_TOP: u64 = 0x3f_ffff_0000;
 const STACK_SIZE: u64 = 8 << 20;
-pub const MMAP_BASE: u64 = 0x3f_0000_0000;
+/// The anonymous-`mmap` slab, below the stack: `akuma_user_layout` hands addresses out upward from its base.
+pub const MMAP_BASE: u64 = 0x10_0000_0000;
+const MMAP_SIZE: u64 = 0x2e_0000_0000;
+/// Most holes the slab remembers (a freed range is reused first-fit).
+const HOLES: usize = 64;
+/// The mmap/brk layout of one process; it keeps no regions or shared-file records (page tables answer those).
+pub type UserLayout = Layout<1, HOLES, 1>;
 /// Most `PT_LOAD` segments.
 const MAX_SEGS: usize = 16;
 /// The initial stack block (strings and vectors), written in the kernel and copied to the user stack.
@@ -68,16 +76,16 @@ pub struct Process {
     pub ppid: i32,
     pub space: AddressSpace,
     pub regs: Regs,
-    pub brk_start: u64,
-    pub brk: u64,
-    pub mmap_top: u64,
+    /// Where `mmap` places things and where the break is: `akuma_user_layout`'s decisions, `Copy` across a fork.
+    pub layout: UserLayout,
     /// Set when the process has terminated: its exit status, `128 + signal` after a fatal signal.
     pub exit: Option<i32>,
     /// The fatal signal, or 0.
     pub signal: i32,
-    pub fds: [Fd; fs::NFD],
-    /// Bit `n` set: descriptor `n` closes on `execve`.
-    pub cloexec: u64,
+    /// The descriptor table: `akuma_fdtable`'s three parts (names, close-on-exec set, non-blocking set).
+    pub names: Names<Fd>,
+    pub cloexec: FlagSet,
+    pub nonblock: FlagSet,
     /// The working directory (an inode this process holds a reference to).
     pub cwd: crate::tmpfs::Ino,
     pub umask: u16,
@@ -91,19 +99,47 @@ pub struct Process {
 }
 
 impl Process {
+    /// The descriptor table's state machine over this process's three parts.
+    pub fn table(&mut self) -> FdTable<'_, Fd> {
+        FdTable::of(&mut self.names, &mut self.cloexec, &mut self.nonblock)
+    }
+
+    /// What descriptor `n` names, if anything.
+    #[must_use]
+    pub fn fd(&self, n: u64) -> Option<Fd> {
+        self.names.get(&u32::try_from(n).ok()?).copied()
+    }
+
+    /// Replaces what the open descriptor `n` names (a file position moving), without touching its flags.
+    pub fn put_fd(&mut self, n: u64, f: Fd) {
+        if let Ok(n) = u32::try_from(n) {
+            self.names.insert(n, f);
+        }
+    }
+
+    /// Puts `f` at the lowest free descriptor `>= min` (below [`fs::NFD`]); reference counts are the caller's.
+    pub fn install(&mut self, f: Fd, min: usize, cloexec: bool) -> Option<usize> {
+        let mut t = self.table();
+        let fd = t.free_below(u32::try_from(min).ok()?, fs::NFD as u32)?;
+        t.alloc_fd_from(fd, f);
+        if cloexec {
+            t.set_cloexec(fd);
+        }
+        Some(fd as usize)
+    }
+
     pub const EMPTY: Self = Self {
         state: State::Free,
         pid: 0,
         ppid: 0,
         space: AddressSpace::EMPTY,
         regs: Regs::ZERO,
-        brk_start: 0,
-        brk: 0,
-        mmap_top: MMAP_BASE,
+        layout: UserLayout::new(MMAP_BASE, MMAP_SIZE),
         exit: None,
         signal: 0,
-        fds: fs::new_table(),
-        cloexec: 0,
+        names: Names::new(),
+        cloexec: FlagSet::new(),
+        nonblock: FlagSet::new(),
         cwd: crate::tmpfs::ROOT,
         umask: 0o022,
         rng: 0x9e37_79b9_7f4a_7c15,
@@ -176,8 +212,9 @@ impl Process {
         if !self.map_process_info(cpu) {
             return Err("cannot map the process info page");
         }
-        self.brk_start = page_up(prog.end);
-        self.brk = self.brk_start;
+        // The break may grow up to the interpreter's base, which is where the next thing is mapped.
+        let brk = page_up(prog.end);
+        self.layout.set_brk_window(brk, akuma_elf_exec::INTERP_BASE.saturating_sub(brk));
 
         if !self.space.reserve(cpu, gva(STACK_TOP - STACK_SIZE), gva(STACK_TOP), PROT_R | PROT_W, false) {
             return Err("cannot map the stack");
@@ -246,18 +283,22 @@ impl Process {
         if len == 0 {
             return Err(syscall::EINVAL);
         }
-        let len = page_up(len);
+        let len = page_span(len).ok_or(syscall::ENOMEM)?;
         let va = if fixed {
-            if hint & (PAGE - 1) != 0 {
-                return Err(syscall::EINVAL);
-            }
             self.space.unmap(cpu, gva(hint), gva(hint + len));
+            if self.layout.in_slab(hint, len) {
+                self.layout.claim_fixed(hint, hint + len);
+            }
             hint
         } else {
-            self.mmap_top = self.mmap_top.checked_sub(len).ok_or(syscall::ENOMEM)?;
-            self.mmap_top
+            self.layout.alloc(len).ok_or(syscall::ENOMEM)?
         };
-        if self.space.reserve(cpu, gva(va), gva(va + len), prot, false) { Ok(va) } else { Err(syscall::ENOMEM) }
+        if self.space.reserve(cpu, gva(va), gva(va + len), prot, false) {
+            Ok(va)
+        } else {
+            self.layout.release(va, va + len);
+            Err(syscall::ENOMEM)
+        }
     }
 
     /// A private file mapping by eager copy: `len` bytes of `ino` from `off`, the rest of the last page zero.
@@ -284,18 +325,23 @@ impl Process {
     }
 
     pub fn set_brk(&mut self, cpu: &mut Cpu, want: u64) -> u64 {
-        if want < self.brk_start {
-            return self.brk;
-        }
-        let (old_end, new_end) = (page_up(self.brk), page_up(want));
-        if new_end > old_end {
-            if !self.space.reserve(cpu, gva(old_end), gva(new_end), PROT_R | PROT_W, false) {
-                return self.brk;
+        let old_end = page_up(self.layout.brk());
+        match self.layout.brk_plan(want) {
+            Brk::Refuse => return self.layout.brk(),
+            // The page the break is in is already mapped: growth starts after it.
+            Brk::Grow { to, .. } => {
+                if to > old_end && !self.space.reserve(cpu, gva(old_end), gva(to), PROT_R | PROT_W, false) {
+                    return self.layout.brk();
+                }
             }
-        } else if new_end < old_end {
-            self.space.unmap(cpu, gva(new_end), gva(old_end));
+            Brk::Shrink => {
+                let new_end = page_up(want);
+                if new_end < old_end {
+                    self.space.unmap(cpu, gva(new_end), gva(old_end));
+                }
+            }
         }
-        self.brk = want;
-        self.brk
+        self.layout.set_brk(want);
+        want
     }
 }

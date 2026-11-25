@@ -22,6 +22,7 @@
 
 use crate::kw::{Access, Cpu};
 use crate::mem::{self, PAGE};
+use akuma_user_walk::{Walk, copy_from, copy_to};
 use akuma_primitives::addr::{PhysAddr, VirtAddr};
 
 const V: u64 = 1 << 0;
@@ -284,41 +285,21 @@ impl AddressSpace {
         Some((pte_pa(pte) + off as u64, PAGE as usize - off))
     }
 
-    fn copy_out_with(&mut self, va: VirtAddr, bytes: &[u8], force: bool) -> bool {
-        let mut done = 0;
-        while done < bytes.len() {
-            let Some((pa, room)) = self.user_page(va + done, true, force) else { return false };
-            let n = room.min(bytes.len() - done);
-            if !mem::write_bytes(pa, &bytes[done..done + n]) {
-                return false;
-            }
-            done += n;
-        }
-        true
-    }
-
     /// `copy_to_user`.
+    #[allow(clippy::needless_pass_by_ref_mut)] // `&mut`: it writes the process's memory, whatever the walk needs
     pub fn copy_out(&mut self, va: VirtAddr, bytes: &[u8]) -> bool {
-        self.copy_out_with(va, bytes, false)
+        copy_to(&UserPages { space: self, force: false }, va.get() as u64, bytes)
     }
 
     /// Loader write: ignores the page's protection.
+    #[allow(clippy::needless_pass_by_ref_mut)] // as `copy_out`
     pub fn poke(&mut self, va: VirtAddr, bytes: &[u8]) -> bool {
-        self.copy_out_with(va, bytes, true)
+        copy_to(&UserPages { space: self, force: true }, va.get() as u64, bytes)
     }
 
     /// `copy_from_user`.
     pub fn copy_in(&self, va: VirtAddr, out: &mut [u8]) -> bool {
-        let mut done = 0;
-        while done < out.len() {
-            let Some((pa, room)) = self.user_page(va + done, false, false) else { return false };
-            let n = room.min(out.len() - done);
-            if !mem::read_bytes(pa, &mut out[done..done + n]) {
-                return false;
-            }
-            done += n;
-        }
-        true
+        copy_from(&UserPages { space: self, force: false }, out, va.get() as u64)
     }
 
     /// Hands the user bytes `va..va+len` to `f` one page-sized piece at a time, with no copy: the console write
@@ -363,5 +344,21 @@ impl AddressSpace {
     pub fn get_u64(&self, va: VirtAddr) -> Option<u64> {
         let mut b = [0u8; 8];
         self.copy_in(va, &mut b).then(|| u64::from_le_bytes(b))
+    }
+}
+
+/// One address space as `akuma_user_walk` sees it: a page at a time, `force` ignoring protection (the loader).
+struct UserPages<'a> {
+    space: &'a AddressSpace,
+    force: bool,
+}
+
+impl Walk for UserPages<'_> {
+    fn read_page(&self, va: u64, out: &mut [u8]) -> bool {
+        self.space.user_page(VirtAddr::new(va as usize), false, self.force).is_some_and(|(pa, _)| mem::read_bytes(pa, out))
+    }
+
+    fn write_page(&self, va: u64, src: &[u8]) -> bool {
+        self.space.user_page(VirtAddr::new(va as usize), true, self.force).is_some_and(|(pa, _)| mem::write_bytes(pa, src))
     }
 }

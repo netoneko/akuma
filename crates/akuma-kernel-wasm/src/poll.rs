@@ -22,8 +22,8 @@ const NO_TIMEOUT: u64 = u64::MAX;
 
 /// What kind of thing descriptor `fd` of the running process is, for the shared readiness map.
 fn state_of(k: &Kernel, fd: usize) -> FdState {
-    match k.tasks[k.cur].fds.get(fd).copied() {
-        None | Some(Fd::Free) => FdState::Missing,
+    match k.tasks[k.cur].fd(fd as u64) {
+        None => FdState::Missing,
         Some(Fd::Pipe { id, write }) => crate::pipe::fd_state(&k.pipes, id, write),
         Some(Fd::Socket { id }) => net::fd_state(id),
         Some(Fd::Event { id }) => crate::eventfd::fd_state(id),

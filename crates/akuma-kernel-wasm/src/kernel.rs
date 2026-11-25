@@ -18,7 +18,7 @@ use crate::host;
 use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
 use crate::pipe::Pipes;
-use crate::process::{MMAP_BASE, PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
+use crate::process::{PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
 use crate::rootfs;
 use crate::tmpfs::{self, Kind};
 use crate::sv48::AddressSpace;
@@ -152,6 +152,9 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
         if let Err(why) = init.load(&mut kern.cpu, image, interp, argv, envp) {
             return fail(-3, format_args!("cannot load the program: {why}"));
         }
+        for n in 0..3u8 {
+            init.install(Fd::Console(n), 0, false); // stdin, stdout, stderr
+        }
     }
     *KERNEL.get() = Some(kern);
     0
@@ -276,6 +279,9 @@ impl Kernel {
                 Event::Budget | Event::Interrupt => self.stats.slices += 1,
                 Event::Syscall => {
                     self.stats.syscalls += 1;
+                    // A syscall is progress: a program that maps, touches and unmaps one page in a loop faults at the
+                    // same place every time, and that is not the fault loop this guards against.
+                    (self.tasks[i].last_fault, self.tasks[i].repeats) = ((u64::MAX, 0), 0);
                     if *crate::process::TRACE.get() & 1 != 0 {
                         let r = &self.tasks[i].regs;
                         host::print(format_args!("[trace] pid {} syscall {} ({:#x}, {:#x}, {:#x}) pc={:#x}\n", self.tasks[i].pid, r.x[8], r.x[0], r.x[1], r.x[2], r.pc));
@@ -316,73 +322,93 @@ impl Kernel {
 
     // ---- descriptors ----
 
-    /// Puts `f` at the lowest free descriptor `>= min` of slot `i` (a pipe end gains a reference).
-    pub fn install(&mut self, i: usize, f: Fd, min: usize, cloexec: bool) -> Option<usize> {
-        let n = (min..fs::NFD).find(|n| matches!(self.tasks[i].fds[*n], Fd::Free))?;
-        self.set_fd(i, n, &f, cloexec);
-        Some(n)
-    }
-
-    fn set_fd(&mut self, i: usize, n: usize, f: &Fd, cloexec: bool) {
-        if let Fd::Pipe { id, write } = *f {
-            self.pipes.clone_ref(id, write);
-        }
+    /// A descriptor gains a holder (`dup`, `fork`, a new descriptor): every kernel object it names counts one more.
+    fn retain_refs(&mut self, f: &Fd) {
         match *f {
+            Fd::Pipe { id, write } => self.pipes.clone_ref(id, write),
             Fd::Socket { id } => crate::net::retain(id),
             Fd::Event { id } => crate::eventfd::retain(id),
             _ => {}
         }
         fs::retain(f);
-        let t = &mut self.tasks[i];
-        t.fds[n] = *f;
-        t.cloexec = (t.cloexec & !(1u64 << n)) | (u64::from(cloexec) << n);
     }
 
-    /// Closes descriptor `n` of slot `i`. False if it was not open.
-    pub fn close_fd(&mut self, i: usize, n: usize) -> bool {
-        let Some(f) = self.tasks[i].fds.get(n).copied() else { return false };
-        if matches!(f, Fd::Free) {
-            return false;
-        }
-        if let Fd::Pipe { id, write } = f {
-            let _ = if write { self.pipes.close_write(id) } else { self.pipes.close_read(id) };
-        }
-        match f {
+    /// A descriptor loses a holder (`close`, `exit`, `execve`'s sweep, a `dup3` displacement).
+    fn release_refs(&mut self, f: &Fd) {
+        match *f {
+            Fd::Pipe { id, write } => {
+                let _ = if write { self.pipes.close_write(id) } else { self.pipes.close_read(id) };
+                bump();
+            }
             Fd::Socket { id } => crate::net::release(id),
             Fd::Event { id } => crate::eventfd::release(id),
             _ => {}
         }
-        fs::release(&f);
-        if matches!(f, Fd::Pipe { .. }) {
-            bump();
-        }
-        self.tasks[i].fds[n] = Fd::Free;
-        self.tasks[i].cloexec &= !(1u64 << n);
+        fs::release(f);
+    }
+
+    /// Puts `f` at the lowest free descriptor `>= min` of slot `i`.
+    pub fn install(&mut self, i: usize, f: Fd, min: usize, cloexec: bool) -> Option<usize> {
+        let n = self.tasks[i].install(f, min, cloexec)?;
+        self.retain_refs(&f);
+        Some(n)
+    }
+
+    /// Closes descriptor `n` of slot `i`. False if it was not open.
+    pub fn close_fd(&mut self, i: usize, n: usize) -> bool {
+        let Some(f) = u32::try_from(n).ok().and_then(|n| self.tasks[i].table().close(n)) else { return false };
+        self.release_refs(&f);
         true
+    }
+
+    /// `dup`, and `fcntl(F_DUPFD*)`: a copy of `fd` at the lowest free descriptor `>= min`.
+    pub fn dup(&mut self, fd: u64, min: u64, cloexec: bool) -> u64 {
+        let i = self.cur;
+        let (Ok(fd), Ok(min)) = (u32::try_from(fd), u32::try_from(min)) else { return neg(syscall::EBADF) };
+        let mut t = self.tasks[i].table();
+        if t.with(fd, |_| ()).is_none() {
+            return neg(syscall::EBADF);
+        }
+        if min as usize >= fs::NFD {
+            return neg(EINVAL);
+        }
+        if t.free_below(min, fs::NFD as u32).is_none() {
+            return neg(fs::EMFILE);
+        }
+        let Some(d) = t.dup_min(fd, min, cloexec) else { return neg(syscall::EBADF) };
+        self.retain_refs(&d.payload);
+        u64::from(d.fd)
     }
 
     /// `dup3(old, new, flags)`.
     pub fn dup3(&mut self, old: u64, new: u64, flags: u64) -> u64 {
         let i = self.cur;
-        let (o, n) = (old as usize, new as usize);
-        let Some(f) = self.tasks[i].fds.get(o).copied() else { return neg(syscall::EBADF) };
-        if matches!(f, Fd::Free) {
+        let (Ok(o), Ok(n)) = (u32::try_from(old), u32::try_from(new)) else { return neg(syscall::EBADF) };
+        if self.tasks[i].fd(old).is_none() {
             return neg(syscall::EBADF);
         }
-        if o == n || n >= fs::NFD {
+        if new as usize >= fs::NFD {
             return neg(EINVAL);
         }
-        self.close_fd(i, n);
-        self.set_fd(i, n, &f, flags & fs::O_CLOEXEC != 0);
-        new
+        match self.tasks[i].table().dup_to(o, n, flags & fs::O_CLOEXEC != 0) {
+            Ok(d) => {
+                self.retain_refs(&d.payload); // before the release: the same object may be on both sides
+                if let Some(old) = d.displaced {
+                    self.release_refs(&old);
+                }
+                new
+            }
+            Err(akuma_fdtable::DupError::BadFd) => neg(syscall::EBADF),
+            Err(akuma_fdtable::DupError::SameFd) => neg(EINVAL),
+        }
     }
 
     // ---- process lifecycle ----
 
     /// Ends slot `i`: closes its files, frees its memory, hands its children to pid 1, becomes a zombie.
     fn exit_task(&mut self, i: usize) {
-        for n in 0..fs::NFD {
-            self.close_fd(i, n);
+        for (_, f) in self.tasks[i].table().close_range(0, u32::MAX) {
+            self.release_refs(&f);
         }
         tmpfs::release(self.tasks[i].cwd);
         self.tasks[i].cwd = tmpfs::ROOT;
@@ -426,13 +452,11 @@ impl Kernel {
             if stack != 0 {
                 c.regs.sp = stack;
             }
-            c.brk_start = p.brk_start;
-            c.brk = p.brk;
-            c.mmap_top = p.mmap_top;
+            c.layout = p.layout;
             c.exit = None;
             c.signal = 0;
-            c.fds = p.fds;
-            c.cloexec = p.cloexec;
+            let forked = p.table().fork_copy(|_| true);
+            (c.names, c.cloexec, c.nonblock) = (forked.names, forked.cloexec, forked.nonblock);
             c.cwd = p.cwd;
             c.umask = p.umask;
             tmpfs::hold(c.cwd);
@@ -443,16 +467,9 @@ impl Kernel {
             let info = c.info_page();
             let _ = c.space.poke(gva(PROCESS_INFO_ADDR), &info);
         }
-        for f in &self.tasks[ci].fds {
-            if let Fd::Pipe { id, write } = *f {
-                self.pipes.clone_ref(id, write);
-            }
-            match *f {
-                Fd::Socket { id } => crate::net::retain(id),
-                Fd::Event { id } => crate::eventfd::retain(id),
-                _ => {}
-            }
-            fs::retain(f);
+        let held: alloc::vec::Vec<Fd> = self.tasks[ci].names.values().copied().collect();
+        for f in &held {
+            self.retain_refs(f);
         }
         self.stats.forks += 1;
         pid as u64
@@ -574,26 +591,23 @@ impl Kernel {
             }
         };
         let p = &mut self.tasks[i];
-        let saved = (p.brk_start, p.brk, p.mmap_top, p.regs);
+        let saved = (p.layout, p.regs);
         let mut old = core::mem::replace(&mut p.space, fresh);
-        p.mmap_top = MMAP_BASE;
+        p.layout.reset_for_exec();
         p.regs = Regs::ZERO;
         if let Err(why) = p.load(&mut self.cpu, image, interp, av, ev) {
             host::print(format_args!("[akuma] execve: {why}\n"));
             p.space.destroy();
             p.space = old;
-            (p.brk_start, p.brk, p.mmap_top, p.regs) = saved;
+            (p.layout, p.regs) = saved;
             return neg(ENOEXEC);
         }
         old.destroy();
         self.active = None;
         self.switch_to(i);
-        for n in 0..fs::NFD {
-            if self.tasks[i].cloexec & (1u64 << n) != 0 {
-                self.close_fd(i, n);
-            }
+        for (_, f) in self.tasks[i].table().sweep_cloexec() {
+            self.release_refs(&f);
         }
-        self.tasks[i].cloexec = 0;
         self.stats.execs += 1;
         0
     }

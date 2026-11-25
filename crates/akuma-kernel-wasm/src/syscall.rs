@@ -28,11 +28,12 @@ pub const ESPIPE: u64 = 29;
 pub const ENOSYS: u64 = 38;
 
 const MAP_FIXED: u64 = 0x10;
+/// The most an `mmap` may ask for: the slab's size.
+const VA_LIMIT: usize = 0x2e_0000_0000;
 const MAP_ANONYMOUS: u64 = 0x20;
 const MAP_SHARED_TYPE: u64 = 0x3;
 const MAP_SHARED: u64 = 0x1;
 const PROT_WRITE_BIT: u64 = 0x2;
-const PAGE_MASK: u64 = 4095;
 
 #[must_use]
 pub const fn neg(errno: u64) -> u64 {
@@ -105,7 +106,7 @@ pub fn dispatch(k: &mut Kernel) {
         }
         nr::FCNTL => fcntl(k, a[0], a[1], a[2]),
         nr::PIPE2 => pipe::pipe2(k, a[0], a[1]),
-        nr::DUP => pipe::dup(k, a[0], 0, false),
+        nr::DUP => k.dup(a[0], 0, false),
         nr::DUP3 => k.dup3(a[0], a[1], a[2]),
         nr::CLONE => k.fork(a[0], a[1]),
         nr::WAIT4 => k.wait4(a[0], a[1], a[2]),
@@ -148,12 +149,17 @@ pub fn dispatch(k: &mut Kernel) {
         }
         nr::MMAP => mmap(k, a),
         nr::MUNMAP => {
-            if a[0] & PAGE_MASK != 0 {
-                neg(EINVAL)
-            } else {
-                let (cpu, p) = k.cpu_and_me();
-                p.space.unmap(cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))));
-                0
+            let (cpu, p) = k.cpu_and_me();
+            match p.layout.munmap(a[0], a[1]) {
+                Err(_) => neg(EINVAL),
+                Ok(slab) => {
+                    // Whatever is there goes, in the slab or not; only a slab range returns to the holes.
+                    p.space.unmap(cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))));
+                    if let Some((start, end)) = slab {
+                        p.layout.release(start, end);
+                    }
+                    0
+                }
             }
         }
         nr::MPROTECT => {
@@ -188,7 +194,7 @@ pub fn dispatch(k: &mut Kernel) {
 }
 
 fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
-    match k.me().fds.get(fd as usize).copied() {
+    match k.me().fd(fd) {
         Some(Fd::Pipe { id, write: false }) => pipe::read(k, id, buf, len),
         Some(Fd::Pipe { .. }) => neg(EBADF),
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
@@ -252,15 +258,17 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_SETFL: u64 = 4;
     const F_DUPFD_CLOEXEC: u64 = 1030;
     let p = k.me();
-    let Some(f) = p.fds.get(fd as usize).copied() else { return neg(EBADF) };
-    if matches!(f, Fd::Free) {
-        return neg(EBADF);
-    }
+    let Some(f) = p.fd(fd) else { return neg(EBADF) };
+    let n = fd as u32; // `p.fd` succeeded, so `fd` fits
     match cmd {
-        F_DUPFD | F_DUPFD_CLOEXEC => pipe::dup(k, fd, arg, cmd == F_DUPFD_CLOEXEC),
-        F_GETFD => p.cloexec >> fd & 1,
+        F_DUPFD | F_DUPFD_CLOEXEC => k.dup(fd, arg, cmd == F_DUPFD_CLOEXEC),
+        F_GETFD => u64::from(p.table().is_cloexec(n)),
         F_SETFD => {
-            p.cloexec = (p.cloexec & !(1u64 << fd)) | (u64::from(arg & 1 != 0) << fd);
+            if arg & 1 != 0 {
+                p.table().set_cloexec(n);
+            } else {
+                p.table().clear_cloexec(n);
+            }
             0
         }
         F_GETFL => match f {
@@ -282,7 +290,7 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
 }
 
 fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
-    match k.me().fds.get(fd as usize).copied() {
+    match k.me().fd(fd) {
         Some(Fd::Console(n)) => {
             // The bytes go from the user page to the host in place; a bad page ends the write where it is.
             let host_fd = if n == 2 { 2 } else { 1 };
@@ -331,6 +339,12 @@ fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
 fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     let [addr, len, prot, flags, fd, off] = a;
     let fixed = flags & MAP_FIXED != 0;
+    if akuma_syscalls_mem::mmap::fixed_addr_unaligned_einval(addr as usize, flags as u32) {
+        return neg(EINVAL);
+    }
+    if akuma_syscalls_mem::mmap::len_too_large(len as usize, VA_LIMIT) {
+        return neg(ENOMEM);
+    }
     if flags & MAP_ANONYMOUS != 0 {
         let (cpu, p) = k.cpu_and_me();
         return match p.mmap_anon(cpu, addr, len, prot, fixed) {
@@ -340,9 +354,9 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     }
     // A file mapping is a copy made now (`MAP_PRIVATE`; a read-only `MAP_SHARED` looks the same). A writable shared
     // mapping would have to write back, which this kernel does not do.
-    let ino = match k.me().fds.get(fd as usize) {
-        Some(Fd::File { ino, .. }) => *ino,
-        Some(Fd::Free) | None => return neg(EBADF),
+    let ino = match k.me().fd(fd) {
+        Some(Fd::File { ino, .. }) => ino,
+        None => return neg(EBADF),
         Some(_) => return neg(19), // ENODEV
     };
     if flags & MAP_SHARED_TYPE == MAP_SHARED && prot & PROT_WRITE_BIT != 0 {
@@ -357,7 +371,7 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
 
 /// `ioctl`: a socket answers `FIONBIO` and `FIONREAD`; everything else is not a terminal.
 fn ioctl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
-    if let Some(Fd::Socket { id }) = k.me().fds.get(fd as usize).copied()
+    if let Some(Fd::Socket { id }) = k.me().fd(fd)
         && let Some(r) = net::ioctl(k, id, cmd, arg)
     {
         return r;

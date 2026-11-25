@@ -23,6 +23,7 @@
     "crates/akuma-kernel": 1,
     "crates/akuma-kernel-amd64": 33,
     "crates/akuma-kernel-glue": 6,
+    "crates/akuma-kernel-wasm": 2,
     "crates/akuma-kvm-abi": 3,
     "crates/akuma-kvm-amd64": 8,
     "crates/akuma-lapic-amd64": 1,

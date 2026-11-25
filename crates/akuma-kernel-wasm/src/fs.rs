@@ -61,7 +61,6 @@ const FLAG_APPEND: u8 = 4;
 /// One open descriptor.
 #[derive(Clone, Copy)]
 pub enum Fd {
-    Free,
     /// The console, as the host descriptor `n` writes go to (0 reads as end of file).
     Console(u8),
     /// One end of a pipe.
@@ -75,15 +74,6 @@ pub enum Fd {
     Dev(u8),
     /// An `eventfd` of [`crate::eventfd`].
     Event { id: u8 },
-}
-
-#[must_use]
-pub const fn new_table() -> [Fd; NFD] {
-    let mut t = [Fd::Free; NFD];
-    t[0] = Fd::Console(0);
-    t[1] = Fd::Console(1);
-    t[2] = Fd::Console(2);
-    t
 }
 
 /// A descriptor gains a holder (`dup`, `fork`).
@@ -160,9 +150,9 @@ fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, u64> {
     if dirfd & 0xffff_ffff == AT_FDCWD {
         return Ok(p.cwd);
     }
-    match p.fds.get(dirfd as usize) {
-        Some(Fd::Dir { ino, .. }) => Ok(*ino),
-        Some(Fd::Free) | None => Err(EBADF),
+    match p.fd(dirfd) {
+        Some(Fd::Dir { ino, .. }) => Ok(ino),
+        None => Err(EBADF),
         Some(_) => Err(ENOTDIR),
     }
 }
@@ -214,11 +204,9 @@ const EEXIST_OR_BUSY: u64 = tmpfs::EEXIST;
 // ---- descriptors ----
 
 fn alloc_fd(p: &mut Process, fd: &Fd, cloexec: bool) -> u64 {
-    match p.fds.iter().position(|f| matches!(f, Fd::Free)) {
+    match p.install(*fd, 0, cloexec) {
         Some(i) => {
             retain(fd);
-            p.fds[i] = *fd;
-            p.cloexec = (p.cloexec & !(1u64 << i)) | (u64::from(cloexec) << i);
             i as u64
         }
         None => neg(EMFILE),
@@ -334,11 +322,11 @@ fn write_from_user(p: &Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> R
 }
 
 pub fn read(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         Some(Fd::Console(_)) => 0, // no input: end of file
         Some(Fd::File { ino, pos, flags }) if flags & FLAG_R != 0 => match read_into_user(p, ino, pos, buf, len) {
             Ok(n) => {
-                p.fds[fd as usize] = Fd::File { ino, pos: pos + n, flags };
+                p.put_fd(fd, Fd::File { ino, pos: pos + n, flags });
                 n
             }
             Err(e) => neg(e),
@@ -349,8 +337,8 @@ pub fn read(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
 }
 
 pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
-    let Some(Fd::File { ino, pos, flags }) = p.fds.get(fd as usize).copied() else {
-        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::Dir { .. })) { EISDIR } else { EBADF });
+    let Some(Fd::File { ino, pos, flags }) = p.fd(fd) else {
+        return neg(if matches!(p.fd(fd), Some(Fd::Dir { .. })) { EISDIR } else { EBADF });
     };
     if flags & FLAG_W == 0 {
         return neg(EBADF);
@@ -358,7 +346,7 @@ pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let at = if flags & FLAG_APPEND != 0 { tmpfs::get(ino).size } else { pos };
     match write_from_user(p, ino, at, buf, len) {
         Ok(n) => {
-            p.fds[fd as usize] = Fd::File { ino, pos: at + n, flags };
+            p.put_fd(fd, Fd::File { ino, pos: at + n, flags });
             n
         }
         Err(e) => neg(e),
@@ -366,7 +354,7 @@ pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
 }
 
 pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         Some(Fd::File { ino, flags, .. }) if flags & FLAG_R != 0 => read_into_user(p, ino, off, buf, len).unwrap_or_else(neg),
         Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EISDIR),
@@ -375,7 +363,7 @@ pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
 }
 
 pub fn pwrite(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => write_from_user(p, ino, off, buf, len).unwrap_or_else(neg),
         Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
         Some(Fd::Dir { .. }) => neg(EISDIR),
@@ -384,7 +372,7 @@ pub fn pwrite(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
 }
 
 pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         Some(Fd::File { ino, pos, flags }) => {
             let base = match whence {
                 SEEK_SET => 0,
@@ -397,11 +385,11 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
             if np >= 1 << 62 {
                 return neg(EINVAL);
             }
-            p.fds[fd as usize] = Fd::File { ino, pos: np, flags };
+            p.put_fd(fd, Fd::File { ino, pos: np, flags });
             np
         }
         Some(Fd::Dir { ino, .. }) if whence == SEEK_SET && off == 0 => {
-            p.fds[fd as usize] = Fd::Dir { ino, cursor: 0 };
+            p.put_fd(fd, Fd::Dir { ino, cursor: 0 });
             0
         }
         Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
@@ -411,7 +399,7 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
 }
 
 pub fn ftruncate(p: &mut Process, fd: u64, len: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => tmpfs::truncate(ino, len, now()).map_or_else(neg, |()| 0),
         Some(Fd::Dir { .. }) => neg(EISDIR),
         _ => neg(EBADF),
@@ -460,7 +448,7 @@ fn put_stat(p: &mut Process, st: &Stat, out: u64) -> u64 {
 }
 
 pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
-    match p.fds.get(fd as usize).copied() {
+    match p.fd(fd) {
         // A character device: what `isatty`-style probes and stdio's buffering choice look at.
         Some(Fd::Console(_) | Fd::Dev(_)) => put_stat(p, &Stat { st_mode: S_IFCHR | 0o620, st_nlink: 1, st_blksize: 1024, ..Stat::default() }, out),
         Some(Fd::Pipe { .. }) => put_stat(p, &Stat { st_mode: S_IFIFO | 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
@@ -507,8 +495,8 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
 
 #[allow(clippy::many_single_char_names)] // as `openat`
 pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
-    let Some(Fd::Dir { ino, cursor }) = p.fds.get(fd as usize).copied() else {
-        return neg(if matches!(p.fds.get(fd as usize), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
+    let Some(Fd::Dir { ino, cursor }) = p.fd(fd) else {
+        return neg(if matches!(p.fd(fd), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
     };
     let mut rec = [0u8; 2048];
     let cap = (len as usize).min(rec.len());
@@ -558,7 +546,7 @@ pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     if !p.space.copy_out(gva(buf), &rec[..written]) {
         return neg(EFAULT);
     }
-    p.fds[fd as usize] = Fd::Dir { ino, cursor: cur };
+    p.put_fd(fd, Fd::Dir { ino, cursor: cur });
     written as u64
 }
 
@@ -600,12 +588,11 @@ pub fn chdir(p: &mut Process, path: u64) -> u64 {
 }
 
 pub fn fchdir(p: &mut Process, fd: u64) -> u64 {
-    match p.fds.get(fd as usize) {
+    match p.fd(fd) {
         Some(Fd::Dir { ino, .. }) => {
-            let ino = *ino;
             set_cwd(p, ino)
         }
-        Some(Fd::Free) | None => neg(EBADF),
+        None => neg(EBADF),
         Some(_) => neg(ENOTDIR),
     }
 }
@@ -714,12 +701,12 @@ pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
 }
 
 pub fn fchmod(p: &mut Process, fd: u64, mode: u64) -> u64 {
-    match p.fds.get(fd as usize) {
+    match p.fd(fd) {
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => {
-            tmpfs::get(*ino).mode = mode as u16 & 0o7777;
+            tmpfs::get(ino).mode = mode as u16 & 0o7777;
             0
         }
-        Some(Fd::Free) | None => neg(EBADF),
+        None => neg(EBADF),
         Some(_) => 0,
     }
 }
@@ -745,9 +732,9 @@ pub fn fchownat(p: &mut Process, dirfd: u64, path: u64, uid: u64, gid: u64, flag
 }
 
 pub fn fchown(p: &mut Process, fd: u64, uid: u64, gid: u64) -> u64 {
-    match p.fds.get(fd as usize) {
-        Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => chown_ino(*ino, uid, gid),
-        Some(Fd::Free) | None => neg(EBADF),
+    match p.fd(fd) {
+        Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => chown_ino(ino, uid, gid),
+        None => neg(EBADF),
         Some(_) => 0,
     }
 }
@@ -757,8 +744,8 @@ pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64)
     const UTIME_NOW: u64 = 0x3fff_ffff;
     const UTIME_OMIT: u64 = 0x3fff_fffe;
     let ino = if path == 0 {
-        match p.fds.get(dirfd as usize) {
-            Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => *ino,
+        match p.fd(dirfd) {
+            Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => ino,
             _ => return neg(EBADF),
         }
     } else {

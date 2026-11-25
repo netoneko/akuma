@@ -13,7 +13,7 @@ use crate::process::gva;
 use crate::fs::EMFILE;
 use akuma_pipes::{PipeId, PipeTable, WriteOutcome};
 use akuma_syscalls_poll::readiness::FdState;
-use crate::syscall::{EFAULT, EINVAL, neg};
+use crate::syscall::{EFAULT, neg};
 
 pub const EPIPE: u64 = 32;
 pub const SIGPIPE: i32 = 13;
@@ -124,17 +124,4 @@ pub fn fd_state(pipes: &Pipes, id: PipeId, write: bool) -> FdState {
         let hup = pipes.counts(id).is_none_or(|(_, writers)| writers == 0);
         FdState::PipeRead { can_read: pipes.buffered(id) > 0, hup }
     }
-}
-
-/// `dup`, `dup3` and `fcntl(F_DUPFD*)` share this: a copy of `fd` at the lowest free descriptor `>= min`.
-pub fn dup(k: &mut Kernel, fd: u64, min: u64, cloexec: bool) -> u64 {
-    let cur = k.cur;
-    let Some(f) = k.tasks[cur].fds.get(fd as usize).copied() else { return neg(crate::syscall::EBADF) };
-    if matches!(f, Fd::Free) {
-        return neg(crate::syscall::EBADF);
-    }
-    if min as usize >= crate::fs::NFD {
-        return neg(EINVAL);
-    }
-    k.install(cur, f, min as usize, cloexec).map_or(neg(EMFILE), |n| n as u64)
 }

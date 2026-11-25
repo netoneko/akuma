@@ -689,12 +689,17 @@ name = "akuma-kernel-wasm"
 version = "0.1.0"
 dependencies = [
  "akuma-elf-exec",
+ "akuma-fdtable",
  "akuma-pipes",
  "akuma-pod",
  "akuma-primitives",
+ "akuma-syscalls-eventfd",
  "akuma-syscalls-linux",
+ "akuma-syscalls-mem",
  "akuma-syscalls-net",
  "akuma-syscalls-poll",
+ "akuma-user-layout",
+ "akuma-user-walk",
  "linked_list_allocator",
 ]
 

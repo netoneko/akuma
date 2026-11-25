@@ -251,9 +251,9 @@ pub fn fd_state(id: u8) -> FdState {
 }
 
 fn this_fd(k: &mut Kernel, fd: u64) -> Result<u8, u64> {
-    match k.me().fds.get(fd as usize) {
-        Some(Fd::Socket { id }) => Ok(*id),
-        Some(Fd::Free) | None => Err(EBADF),
+    match k.me().fd(fd) {
+        Some(Fd::Socket { id }) => Ok(id),
+        None => Err(EBADF),
         Some(_) => Err(ENOTSOCK),
     }
 }
