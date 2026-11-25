@@ -17,7 +17,7 @@ use crate::fs::{self, Fd};
 use crate::host;
 use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
-use crate::pipe::Pipe;
+use crate::pipe::Pipes;
 use crate::process::{MMAP_BASE, PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
 use crate::rootfs;
 use crate::tmpfs::{self, Kind};
@@ -25,7 +25,6 @@ use crate::sv48::AddressSpace;
 use crate::syscall::{self, EFAULT, EINVAL, ENOMEM, neg};
 
 pub const NTASK: usize = 16;
-pub const NPIPE: usize = 16;
 const EAGAIN: u64 = 11;
 const ECHILD: u64 = 10;
 const ENOEXEC: u64 = 8;
@@ -41,7 +40,6 @@ const MAX_STRINGS: usize = 256;
 const EXEC_STRINGS: usize = 64 << 10;
 
 static TASKS: Global<[Process; NTASK]> = Global::new([Process::EMPTY; NTASK]);
-static PIPES: Global<[Pipe; NPIPE]> = Global::new([Pipe::EMPTY; NPIPE]);
 static EXEC_BUF: Global<[u8; EXEC_STRINGS]> = Global::new([0; EXEC_STRINGS]);
 
 #[derive(Default)]
@@ -56,7 +54,7 @@ pub struct Stats {
 pub struct Kernel {
     pub cpu: Cpu,
     pub tasks: &'static mut [Process; NTASK],
-    pub pipes: &'static mut [Pipe; NPIPE],
+    pub pipes: Pipes,
     /// The slot of the process that is running (or was last).
     pub cur: usize,
     /// The slot whose address space the CPU walks.
@@ -118,7 +116,7 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     let Some(cpu) = Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
         return fail(-2, format_args!("kwemu ABI is not {}", crate::kw::ABI_VERSION));
     };
-    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: PIPES.get(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default(), t0: host::now_ns() };
+    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default(), t0: host::now_ns() };
 
     let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
     let mut n = 0;
@@ -189,8 +187,6 @@ impl Kernel {
     fn wake(&mut self, i: usize) -> bool {
         let ok = match self.tasks[i].state {
             State::Ready => true,
-            State::Blocked(Wait::PipeRead(id)) => self.pipes[usize::from(id)].can_read(),
-            State::Blocked(Wait::PipeWrite(id)) => self.pipes[usize::from(id)].can_write(),
             State::Blocked(Wait::Child(sel)) => self.has_zombie_child(i, sel) || !self.has_child(i, sel),
             State::Blocked(Wait::Until(at)) => host::now_ns() >= at,
             State::Blocked(Wait::Event { seen, deadline }) => generation() != seen || (deadline != 0 && host::now_ns() >= deadline),
@@ -329,7 +325,7 @@ impl Kernel {
 
     fn set_fd(&mut self, i: usize, n: usize, f: &Fd, cloexec: bool) {
         if let Fd::Pipe { id, write } = *f {
-            self.pipes[usize::from(id)].retain(write);
+            self.pipes.clone_ref(id, write);
         }
         if let Fd::Socket { id } = *f {
             crate::net::retain(id);
@@ -347,7 +343,7 @@ impl Kernel {
             return false;
         }
         if let Fd::Pipe { id, write } = f {
-            self.pipes[usize::from(id)].release(write);
+            let _ = if write { self.pipes.close_write(id) } else { self.pipes.close_read(id) };
         }
         if let Fd::Socket { id } = f {
             crate::net::release(id);
@@ -445,7 +441,7 @@ impl Kernel {
         }
         for f in &self.tasks[ci].fds {
             if let Fd::Pipe { id, write } = *f {
-                self.pipes[usize::from(id)].retain(write);
+                self.pipes.clone_ref(id, write);
             }
             if let Fd::Socket { id } = *f {
                 crate::net::retain(id);
@@ -503,6 +499,12 @@ impl Kernel {
     }
 
     /// `execve(path, argv, envp)` from the root file system. On failure nothing changed.
+    /// The running call cannot finish until something changes (a pipe, a socket, a child): block until the event
+    /// generation moves, then restart.
+    pub fn block_until_change(&mut self) {
+        self.me().state = State::Blocked(Wait::Event { seen: generation(), deadline: 0 });
+    }
+
     pub fn execve(&mut self, path: u64, argv: u64, envp: u64) -> u64 {
         let i = self.cur;
         let node = match fs::resolve_user(&self.tasks[i], gva(path)) {

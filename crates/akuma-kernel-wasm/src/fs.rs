@@ -65,7 +65,7 @@ pub enum Fd {
     /// The console, as the host descriptor `n` writes go to (0 reads as end of file).
     Console(u8),
     /// One end of a pipe.
-    Pipe { id: u8, write: bool },
+    Pipe { id: akuma_pipes::PipeId, write: bool },
     /// A socket slot of [`crate::net`].
     Socket { id: u8 },
     File { ino: Ino, pos: u64, flags: u8 },

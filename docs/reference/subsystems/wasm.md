@@ -46,13 +46,13 @@ per-architecture `UserAddressSpace`).
 | `sv48` | `AddressSpace`: Sv48 PTEs, demand-paged reservations, the fault path (populate / accessed / dirty), `copy_in`/`copy_out` by walking the tables. |
 | `process` | One process's state (`Process`, `State`, `Wait`) and the loader (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from. |
 | `kernel` | The process table (16 slots), the round-robin scheduler and the `kw_run` event loop, `fork` (eager copy), `wait4`, `execve` (from the archive), `kill`, descriptor install/close/`dup3`. |
-| `pipe` | 16 static 4 KiB pipes with reader/writer counts: `pipe2`, `read`, `write`, `dup`. |
+| `pipe` | The pipe syscalls (`pipe2`, `read`, `write`, `dup`) over `akuma_pipes::PipeTable` (64 KiB pipes, end counts, `SIGPIPE`/`EPIPE`, short writes); the table's waiter tokens are unused because a blocked call restarts on `kernel::bump`. |
 | `tmpfs` | The file system: 4096 inodes in a static table (each with its name and parent: a directory is the inodes whose `parent` it is, so no hard links), file data in 4 KiB frames (12 direct, one indirect, one double-indirect; holes read as zeros), archive-backed files read in place until first written. No heap. |
 | `rootfs` | The boot image: a ustar archive the host hands over (`akuma_rootfs_buf`), imported into the tmpfs at boot (directories made on demand, symlinks and hard links kept, `prefix` names joined). |
 | `fs` | The file syscalls over the tmpfs: path resolution with symlinks (`walk`, 8 links deep), working directory, 64 descriptors per process; `openat` (`O_CREAT/EXCL/TRUNC/APPEND/DIRECTORY/NOFOLLOW/CLOEXEC`), `read`/`write`/`pread`/`pwrite`/`readv`, `lseek`, `ftruncate`, `fstat`/`newfstatat`, `getdents64`, `getcwd`/`chdir`/`fchdir`, `mkdirat`, `unlinkat`, `renameat(2)`, `symlinkat`, `readlinkat`, `fchmod(at)`, `fchown(at)`, `utimensat`, `statfs`, `umask`. |
 | `elf` (in `process::load`) | Dynamic linking: a `PT_INTERP` image has its interpreter read from the tmpfs (`kernel::interp_for`: in place from the archive, else gathered into a 4 MiB scratch), mapped at `INTERP_BASE` with `AT_BASE`, and started at the interpreter's entry; `AT_ENTRY` stays the program's. All placement facts come from `akuma-elf-exec`. |
-| `net` | AF_INET sockets: 32 static slots with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
-| `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. |
+| `net` | AF_INET sockets: 32 static slots with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. The `sockaddr_in` wire format is `akuma_syscalls_net::sockaddr`'s and `sendmsg`/`recvmsg` read `akuma_syscalls_linux::net::MsgHdr`/`io::IoVec`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
+| `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. Readiness is `akuma_syscalls_poll`'s map (`readiness`, `pollfd`, `fdset`), the one the other kernels use, so a hung-up pipe or dead socket reads the same here; the kernel only says what kind of thing each descriptor is (`FdState`). |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
 | `host` | The imports: `host_write`, `host_now_ns` (monotonic), `host_wall_ns` (`CLOCK_REALTIME`), `host_net_{connect,send,close,udp}`. |
 
@@ -64,7 +64,7 @@ blocks the JS event loop, which is what lets timers and the network make progres
 (`host.mjs`: `wsNet` for a WebSocket-to-TCP proxy plus DNS over HTTPS, `loopbackNet` for tests).
 
 Reused from the tree: `akuma-elf-exec` (placement facts, the auxv vocabulary, the stack builder),
-`akuma-syscalls-linux` (numbers), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
+`akuma-syscalls-linux` (numbers, `MsgHdr`/`IoVec`), `akuma-pipes` (pipe table), `akuma-syscalls-poll` (readiness, pollfd, fdset), `akuma-syscalls-net` (sockaddr), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
 page table or `kw_run`.
 
 ## Build and run
@@ -112,6 +112,10 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - **A timed wait keeps its deadline in `Process::sleep_until`** (0 = no call under way, `u64::MAX` = no timeout) so the restart
   after a wake does not start the clock again; any pipe, socket or child change calls `kernel::bump`, which ends every
   `Wait::Event`, and the call re-reads its descriptors from the top.
+
+## Reuse and what could not be (2026-11-26)
+
+The heap made the alloc-based crates usable, and pipes and the poll/select/sockaddr surface now come from them. The AF_INET *socket table* in `akuma-net` could not: its `SocketType` variants hold smoltcp handles and its blocking calls spin in `wait_until`, which cannot return to a browser's event loop. Reusing it would mean extracting a backend-neutral table and giving it a host backend (or running smoltcp in the module with a slirp-style NAT in JS); the per-flow host bridge (`net`) stays until that is worth it. `akuma-net-unix` (AF_UNIX) is a candidate when a workload needs local sockets.
 
 ## Not done (work list, in order)
 

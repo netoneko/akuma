@@ -14,19 +14,27 @@ use crate::kernel::{self, Kernel};
 use crate::net;
 use crate::process::{State, Wait, gva};
 use crate::syscall::{EFAULT, EINVAL, neg};
+use akuma_syscalls_poll::fdset;
+use akuma_syscalls_poll::pollfd;
+use akuma_syscalls_poll::readiness::{FdState, readiness};
 
 const NO_TIMEOUT: u64 = u64::MAX;
-const FD_SETSIZE: usize = 1024;
 
-/// Readiness of descriptor `fd` of the running process for `events` (`POLLIN`/`POLLOUT` bits).
-fn bits(k: &Kernel, fd: usize, events: i16) -> i16 {
+/// What kind of thing descriptor `fd` of the running process is, for the shared readiness map.
+fn state_of(k: &Kernel, fd: usize) -> FdState {
     match k.tasks[k.cur].fds.get(fd).copied() {
-        None | Some(Fd::Free) => net::POLLNVAL,
-        Some(Fd::Pipe { id, write }) => k.pipes[usize::from(id)].poll_bits(write, events),
-        Some(Fd::Socket { id }) => net::poll_bits(id, events),
+        None | Some(Fd::Free) => FdState::Missing,
+        Some(Fd::Pipe { id, write }) => crate::pipe::fd_state(&k.pipes, id, write),
+        Some(Fd::Socket { id }) => net::fd_state(id),
         // Files, directories and the console never make a caller wait.
-        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Console(_)) => events & (net::POLLIN | net::POLLOUT),
+        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Console(_)) => FdState::Unmodelled,
     }
+}
+
+/// The `EPOLL*` readiness of `fd` for the `requested` mask: `akuma_syscalls_poll`'s map, the same one the other
+/// kernels use, so a poll here and a poll there agree on what a hung-up pipe or a dead socket says.
+fn ready(k: &Kernel, fd: usize, requested: u32) -> u32 {
+    readiness(state_of(k, fd), requested)
 }
 
 /// Reads a `timespec` at `at` as nanoseconds.
@@ -69,10 +77,10 @@ fn settle(k: &mut Kernel, ready: u64, tmo: u64) -> Result<u64, u64> {
 
 /// `ppoll(fds, nfds, tmo, sigmask, sigsetsize)`.
 pub fn ppoll(k: &mut Kernel, fds: u64, nfds: u64, tmo: u64) -> u64 {
-    if nfds > FD_SETSIZE as u64 {
+    if nfds > fdset::MAX_FDS as u64 {
         return neg(EINVAL);
     }
-    let mut ready = 0u64;
+    let mut nready = 0u64;
     for i in 0..nfds {
         let at = fds + i * 8;
         let mut b = [0u8; 8];
@@ -81,60 +89,76 @@ pub fn ppoll(k: &mut Kernel, fds: u64, nfds: u64, tmo: u64) -> u64 {
         }
         let fd = i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
         let events = i16::from_ne_bytes([b[4], b[5]]);
-        let revents = if fd < 0 { 0 } else { bits(k, fd as usize, events) };
+        let revents = if fd < 0 { 0 } else { pollfd::report(events, ready(k, fd as usize, pollfd::requested(events))) };
         if !k.me().space.copy_out(gva(at + 6), &revents.to_ne_bytes()) {
             return neg(EFAULT);
         }
-        ready += u64::from(revents != 0);
+        nready += u64::from(revents != 0);
     }
-    settle(k, ready, tmo).unwrap_or_else(|v| v)
+    settle(k, nready, tmo).unwrap_or_else(|v| v)
+}
+
+/// Reads `bytes(n)` bytes of a descriptor set at `at` (0: an empty set) as 64-bit words.
+fn read_set(k: &mut Kernel, at: u64, n: usize, out: &mut [u64; fdset::MAX_WORDS]) -> bool {
+    if at == 0 {
+        return true;
+    }
+    let mut raw = [0u8; fdset::MAX_WORDS * 8];
+    let len = fdset::bytes(n);
+    if !k.me().space.copy_in(gva(at), &mut raw[..len]) {
+        return false;
+    }
+    for (w, c) in out.iter_mut().zip(raw.as_chunks::<8>().0) {
+        *w = u64::from_le_bytes(*c);
+    }
+    true
+}
+
+fn write_set(k: &mut Kernel, at: u64, n: usize, words: &[u64; fdset::MAX_WORDS]) -> bool {
+    if at == 0 {
+        return true;
+    }
+    let mut raw = [0u8; fdset::MAX_WORDS * 8];
+    for (c, w) in raw.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        *c = w.to_le_bytes();
+    }
+    k.me().space.copy_out(gva(at), &raw[..fdset::bytes(n)])
 }
 
 /// `pselect6(n, readfds, writefds, exceptfds, timeout, sigmask)`.
 pub fn pselect6(k: &mut Kernel, n: u64, sets: [u64; 3], tmo: u64) -> u64 {
-    let n = n as usize;
-    if n > FD_SETSIZE {
+    let n = usize::try_from(n).unwrap_or(usize::MAX);
+    if !fdset::nfds_ok(n) {
         return neg(EINVAL);
     }
-    let words = n.div_ceil(8);
-    let mut input = [[0u8; FD_SETSIZE / 8]; 3];
-    let mut output = [[0u8; FD_SETSIZE / 8]; 3];
+    let mut input = [[0u64; fdset::MAX_WORDS]; 3];
     for (i, at) in sets.iter().enumerate() {
-        if *at != 0 && !k.me().space.copy_in(gva(*at), &mut input[i][..words]) {
+        if !read_set(k, *at, n, &mut input[i]) {
             return neg(EFAULT);
         }
     }
-    let mut ready = 0u64;
-    for fd in 0..n {
-        let (rd, wr) = (input[0][fd / 8] >> (fd % 8) & 1 != 0, input[1][fd / 8] >> (fd % 8) & 1 != 0);
-        if !rd && !wr {
-            continue;
-        }
-        let want = if rd { net::POLLIN } else { 0 } | if wr { net::POLLOUT } else { 0 };
-        let got = bits(k, fd, want);
-        if got & net::POLLNVAL != 0 {
+    let mut output = [[0u64; fdset::MAX_WORDS]; 3];
+    let mut nready = 0u64;
+    for want in fdset::interests(&input[0], &input[1], n) {
+        if matches!(state_of(k, want.fd), FdState::Missing) {
             return neg(crate::syscall::EBADF);
         }
-        if rd && got & (net::POLLIN | net::POLLHUP | net::POLLERR) != 0 {
-            output[0][fd / 8] |= 1 << (fd % 8);
-            ready += 1;
-        }
-        if wr && got & (net::POLLOUT | net::POLLERR) != 0 {
-            output[1][fd / 8] |= 1 << (fd % 8);
-            ready += 1;
-        }
+        let revents = ready(k, want.fd, want.requested());
+        let (head, tail) = output.split_at_mut(1);
+        nready += want.record(revents, &mut head[0], &mut tail[0]);
     }
-    let result = settle(k, ready, tmo);
-    if let Ok(v) = result {
-        // Done (ready or timed out): the sets say which descriptors are ready.
-        for (i, at) in sets.iter().enumerate() {
-            if *at != 0 && !k.me().space.copy_out(gva(*at), &output[i][..words]) {
-                return neg(EFAULT);
+    match settle(k, nready, tmo) {
+        Ok(v) => {
+            // Done (ready or timed out): the sets say which descriptors are ready.
+            for (i, at) in sets.iter().enumerate() {
+                if !write_set(k, *at, n, &output[i]) {
+                    return neg(EFAULT);
+                }
             }
+            v
         }
-        return v;
+        Err(_) => 0,
     }
-    0
 }
 
 /// The core of `nanosleep` and `clock_nanosleep`: `ns` from now, kept across restarts.

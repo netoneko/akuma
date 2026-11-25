@@ -40,7 +40,7 @@
   "crates/akuma-kernel-core": 42,
   "crates/akuma-kernel-glue": 99,
   "crates/akuma-kernel-tests-amd64": 3,
-  "crates/akuma-kernel-wasm": 332,
+  "crates/akuma-kernel-wasm": 336,
   "crates/akuma-kvm-abi": 18,
   "crates/akuma-kvm-amd64": 481,
   "crates/akuma-lapic-amd64": 2,

@@ -44,8 +44,6 @@ pub const SIGSEGV: i32 = 11;
 /// the top (the `SVC` is re-executed), so over-waking costs a retry and nothing else.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Wait {
-    PipeRead(u8),
-    PipeWrite(u8),
     /// A timer: until the host clock reaches this many nanoseconds.
     Until(u64),
     /// Anything the host or another process did (`kernel::bump`) since generation `seen`, or the host clock passing

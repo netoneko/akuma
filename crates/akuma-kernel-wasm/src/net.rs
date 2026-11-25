@@ -20,6 +20,10 @@ use crate::kernel::{self, Kernel};
 use crate::mem::Global;
 use crate::process::{State, Wait, gva};
 use crate::syscall::{EBADF, EFAULT, EINVAL, neg};
+use akuma_syscalls_linux::io::IoVec;
+use akuma_syscalls_linux::net::MsgHdr;
+use akuma_syscalls_net::sockaddr::{self, SockaddrError};
+use akuma_syscalls_poll::readiness::FdState;
 
 pub const NSOCK: usize = 32;
 pub const RX_SIZE: usize = 16 << 10;
@@ -50,11 +54,6 @@ pub const EV_CONNECTED: u32 = 1;
 pub const EV_ERROR: u32 = 2;
 pub const EV_EOF: u32 = 3;
 
-pub const POLLIN: i16 = 1;
-pub const POLLOUT: i16 = 4;
-pub const POLLERR: i16 = 8;
-pub const POLLHUP: i16 = 16;
-pub const POLLNVAL: i16 = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conn {
@@ -239,24 +238,16 @@ pub fn release(id: u8) {
     }
 }
 
-/// What `ppoll` reports for socket `id` given the `events` asked for.
+/// What the readiness map needs to know about socket `id`. A stream that is not connected and not connecting is
+/// `dead` (it reports `POLLHUP` and nothing else); `peer_closed` is the host's end-of-file.
 #[must_use]
-pub fn poll_bits(id: u8, events: i16) -> i16 {
+pub fn fd_state(id: u8) -> FdState {
     let s = sock(id);
-    let mut r = 0;
-    if events & POLLIN != 0 && s.readable() {
-        r |= POLLIN;
+    if s.dgram {
+        FdState::Udp { can_recv: s.readable(), can_send: true }
+    } else {
+        FdState::Tcp { dead: s.state == Conn::Unconnected, can_recv: s.len > 0 || s.eof, can_send: s.state == Conn::Connected, peer_closed: s.eof }
     }
-    if events & POLLOUT != 0 && (s.dgram || s.state == Conn::Connected || s.error != 0) {
-        r |= POLLOUT;
-    }
-    if s.error != 0 {
-        r |= POLLERR;
-    }
-    if s.eof && s.len == 0 {
-        r |= POLLHUP;
-    }
-    r
 }
 
 fn this_fd(k: &mut Kernel, fd: u64) -> Result<u8, u64> {
@@ -292,19 +283,19 @@ pub fn socket(k: &mut Kernel, domain: u64, ty: u64, proto: u64) -> u64 {
     }
 }
 
-/// Reads a `sockaddr_in` at `at`: `(ip, port)`.
+/// Reads a `sockaddr_in` at `at`: `(ip, port)`. The wire format is `akuma_syscalls_net::sockaddr`'s.
 fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<([u8; 4], u16), u64> {
-    if len < 8 {
+    let mut raw = [0u8; sockaddr::SOCKADDR_IN_LEN];
+    if len < raw.len() as u64 {
         return Err(EINVAL);
     }
-    let mut b = [0u8; 8];
-    if !k.me().space.copy_in(at, &mut b) {
+    if !k.me().space.copy_in(at, &mut raw) {
         return Err(EFAULT);
     }
-    if u16::from_ne_bytes([b[0], b[1]]) != 2 {
-        return Err(EAFNOSUPPORT);
-    }
-    Ok(([b[4], b[5], b[6], b[7]], u16::from_be_bytes([b[2], b[3]])))
+    sockaddr::decode_sockaddr_in(len, &raw).map_err(|e| match e {
+        SockaddrError::TooShort => EINVAL,
+        SockaddrError::NotInet => EAFNOSUPPORT,
+    })
 }
 
 /// The `(sockaddr, socklen_t *)` pair of a call that returns an address; `None` if the caller wants none.
@@ -314,14 +305,11 @@ fn addr_out(at: VirtAddr, len_at: VirtAddr) -> Option<(VirtAddr, VirtAddr)> {
 
 fn write_addr(k: &mut Kernel, out: Option<(VirtAddr, VirtAddr)>, ip: [u8; 4], port: u16) -> u64 {
     let Some((at, len_ptr)) = out else { return 0 };
-    let mut b = [0u8; 16];
-    b[..2].copy_from_slice(&2u16.to_ne_bytes());
-    b[2..4].copy_from_slice(&port.to_be_bytes());
-    b[4..8].copy_from_slice(&ip);
+    let raw = sockaddr::encode_sockaddr_in(ip, port);
     let p = k.me();
     let Some(cap) = p.space.get_u64(len_ptr).map(|w| w & 0xffff_ffff) else { return neg(EFAULT) };
-    let n = (cap as usize).min(16);
-    if !p.space.copy_out(at, &b[..n]) || !p.space.copy_out(len_ptr, &16u32.to_ne_bytes()) {
+    let n = usize::try_from(cap).unwrap_or(usize::MAX).min(raw.len());
+    if !p.space.copy_out(at, &raw[..n]) || !p.space.copy_out(len_ptr, &(raw.len() as u32).to_ne_bytes()) {
         return neg(EFAULT);
     }
     0
@@ -588,17 +576,27 @@ pub fn is_nonblock(id: u8) -> bool {
     sock(id).nonblock
 }
 
-/// The first non-empty `iovec` of a `msghdr` (`base`, `len`), or `(0, 0)`.
-fn first_iov(k: &mut Kernel, msg: u64) -> Option<(u64, u64, u64)> {
-    let p = k.me();
-    let (iov, cnt) = (p.space.get_u64(gva(msg + 16))?, p.space.get_u64(gva(msg + 24))?);
-    for i in 0..cnt.min(16) {
-        let (base, len) = (p.space.get_u64(gva(iov + 16 * i))?, p.space.get_u64(gva(iov + 16 * i + 8))?);
-        if len > 0 {
-            return Some((base, len, i));
+/// Reads the `msghdr` at `msg`.
+fn read_msghdr(k: &mut Kernel, msg: u64) -> Option<MsgHdr> {
+    let mut h = MsgHdr::default();
+    k.me().space.copy_in(gva(msg), akuma_pod::bytes_of_mut(&mut h)).then_some(h)
+}
+
+/// The `i`th `iovec` of a message.
+fn read_iov(k: &mut Kernel, h: &MsgHdr, i: u64) -> Option<IoVec> {
+    let mut v = IoVec::default();
+    k.me().space.copy_in(gva(h.msg_iov + 16 * i), akuma_pod::bytes_of_mut(&mut v)).then_some(v)
+}
+
+/// The first non-empty `iovec` of a message (`(0, 0)` if there is none).
+fn first_iov(k: &mut Kernel, h: &MsgHdr) -> Option<(u64, u64)> {
+    for i in 0..u64::from(h.msg_iovlen).min(16) {
+        let v = read_iov(k, h, i)?;
+        if v.iov_len > 0 {
+            return Some((v.iov_base, v.iov_len as u64));
         }
     }
-    Some((0, 0, 0))
+    Some((0, 0))
 }
 
 /// `sendmsg`: a stream sends every iovec in turn; a datagram socket sends the first (one datagram per call).
@@ -607,29 +605,20 @@ pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
         Ok(i) => i,
         Err(e) => return neg(e),
     };
-    let p = k.me();
-    let (Some(name), Some(iov), Some(cnt)) =
-        (p.space.get_u64(gva(msg)), p.space.get_u64(gva(msg + 16)), p.space.get_u64(gva(msg + 24)))
-    else {
-        return neg(EFAULT);
-    };
-    let namelen = p.space.get_u64(gva(msg + 8)).map_or(0, |w| w & 0xffff_ffff);
+    let Some(h) = read_msghdr(k, msg) else { return neg(EFAULT) };
     if sock(id).dgram {
-        return match first_iov(k, msg) {
-            Some((base, len, _)) => send(k, fd, base, len, name, namelen),
+        return match first_iov(k, &h) {
+            Some((base, len)) => send(k, fd, base, len, h.msg_name, u64::from(h.msg_namelen)),
             None => neg(EFAULT),
         };
     }
     let mut total = 0u64;
-    for i in 0..cnt.min(16) {
-        let p = k.me();
-        let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + 16 * i)), p.space.get_u64(gva(iov + 16 * i + 8))) else {
-            return if total > 0 { total } else { neg(EFAULT) };
-        };
-        if len == 0 {
+    for i in 0..u64::from(h.msg_iovlen).min(16) {
+        let Some(v) = read_iov(k, &h, i) else { return if total > 0 { total } else { neg(EFAULT) } };
+        if v.iov_len == 0 {
             continue;
         }
-        let r = send(k, fd, base, len, 0, 0);
+        let r = send(k, fd, v.iov_base, v.iov_len as u64, 0, 0);
         if r.cast_signed() < 0 {
             return if total > 0 { total } else { r };
         }
@@ -641,16 +630,17 @@ pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
 /// `recvmsg`: reads into the first non-empty iovec (a short read is legal on a stream); `msg_name` gets a datagram's
 /// source, `msg_controllen` and `msg_flags` read 0.
 pub fn recvmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
-    let Some((base, len, _)) = first_iov(k, msg) else { return neg(EFAULT) };
-    let name = k.me().space.get_u64(gva(msg)).unwrap_or(0);
-    let r = recv(k, fd, base, len, name, if name == 0 { 0 } else { msg + 8 });
+    let Some(mut h) = read_msghdr(k, msg) else { return neg(EFAULT) };
+    let Some((base, len)) = first_iov(k, &h) else { return neg(EFAULT) };
+    // `msg_namelen` is a value-result `u32` at offset 8, which is what `write_addr` updates.
+    let r = recv(k, fd, base, len, h.msg_name, if h.msg_name == 0 { 0 } else { msg + 8 });
     if r.cast_signed() >= 0 && !matches!(k.me().state, State::Blocked(_)) {
-        let p = k.me();
-        let _ = p.space.copy_out(gva(msg + 40), &0u64.to_ne_bytes());
-        let _ = p.space.copy_out(gva(msg + 48), &0u32.to_ne_bytes());
-        if name == 0 {
-            let _ = p.space.copy_out(gva(msg + 8), &0u32.to_ne_bytes());
+        if h.msg_name == 0 {
+            h.msg_namelen = 0;
         }
+        h.msg_controllen = 0;
+        h.msg_flags = 0;
+        let _ = k.me().space.copy_out(gva(msg), akuma_pod::bytes_of(&h));
     }
     r
 }
