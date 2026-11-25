@@ -1,0 +1,20 @@
+[package]
+name = "akuma-kernel-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "Akuma's wasm64 machine half (PoC): the kernel runs as a wasm module, user space is aarch64 ELF run by unkernel's kwemu CPU through include/kw_emu.h (ABI 4)."
+
+# Not in `default-members`, and it builds only for `--target wasm64-unknown-unknown -Zbuild-std=core`
+# (see README.md); on any other target the crate is empty, so a workspace `cargo check` is unaffected.
+# The wasm module is `cargo rustc --crate-type cdylib` (poc build.sh in unkernel); a cdylib here would warn on every other target.
+[lib]
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
+
+# Only the wasm64 build uses them (the crate is empty on every other target, where an unused dependency would warn).
+[target.'cfg(target_arch = "wasm64")'.dependencies]
+akuma-elf-exec = { path = "../akuma-elf-exec" }
+akuma-primitives = { path = "../akuma-primitives" }
+akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }

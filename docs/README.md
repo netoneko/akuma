@@ -471,6 +471,7 @@ anything reached only from `akuma_exec::init`). When the archive says *fixed*, a
 | Taoxichuan (the minimal composed kernel: boot, process model, scheduling, syscall table, gaps) | [`taoxichuan/docs/README.md`](../taoxichuan/docs/README.md) | **C** |
 | The tokio syscall surface (`akuma-runtime-tokio`: which calls glue serves for a tokio kernel) | [`reference/subsystems/syscalls/runtime-tokio.md`](reference/subsystems/syscalls/runtime-tokio.md) | B |
 | Boot / MMU / DTB | [`reference/subsystems/boot.md`](reference/subsystems/boot.md) | B |
+| Wasm (Akuma as a wasm64 module on unkernel's kwemu CPU; proof of concept) | [`reference/subsystems/wasm.md`](reference/subsystems/wasm.md) | **C** |
 | KVM (SVM hypervisor, Linux/Akuma guests, `/dev/kvm0`, `vm = true`) | [`reference/subsystems/kvm.md`](reference/subsystems/kvm.md) | **C** |
 | Memory (PMM, heap, COW) | [`reference/subsystems/memory.md`](reference/subsystems/memory.md) | **C** |
 | Scheduler / threads | [`reference/subsystems/scheduler.md`](reference/subsystems/scheduler.md) | A |

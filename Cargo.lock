@@ -685,6 +685,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-kernel-wasm"
+version = "0.1.0"
+dependencies = [
+ "akuma-elf-exec",
+ "akuma-primitives",
+ "akuma-syscalls-linux",
+]
+
+[[package]]
 name = "akuma-kvm-abi"
 version = "0.1.0"
 
