@@ -24,13 +24,14 @@ use crate::tmpfs::{self, Kind};
 use crate::sv48::AddressSpace;
 use crate::syscall::{self, EFAULT, EINVAL, ENOMEM, neg};
 
+use akuma_syscalls_linux::{proc::wait_options::WNOHANG, signal::SIGCHLD};
+use akuma_syscalls_proc::{exec::{Budget, string_cost}, exit::wait_status};
+
 pub const NTASK: usize = 16;
 const EAGAIN: u64 = 11;
 const ECHILD: u64 = 10;
 const ENOEXEC: u64 = 8;
 const E2BIG: u64 = 7;
-const WNOHANG: u64 = 1;
-const SIGCHLD: u64 = 17;
 /// Instructions a process runs before the next one gets the CPU.
 const SLICE: u64 = 2_000_000;
 /// Consecutive faults at one place before the loop calls it a fault loop. A first touch is legitimately three:
@@ -224,7 +225,8 @@ impl Kernel {
             ran = true;
             self.run_task(i);
             if self.tasks[0].state == State::Zombie {
-                let status = self.tasks[0].exit.unwrap_or(0);
+                let code = self.tasks[0].exit.unwrap_or(0);
+                let status = if code < 0 { 128 - code } else { code };
                 self.report(status);
                 return Step::Done(status);
             }
@@ -432,7 +434,7 @@ impl Kernel {
 
     /// `clone` with the flags of a plain `fork` (`SIGCHLD`, optionally a new stack): the child is an eager copy.
     pub fn fork(&mut self, flags: u64, stack: u64) -> u64 {
-        if flags & !0xff != 0 || flags & 0xff != SIGCHLD {
+        if flags != u64::from(SIGCHLD) {
             host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork only)\n"));
             return neg(syscall::ENOSYS);
         }
@@ -454,7 +456,6 @@ impl Kernel {
             }
             c.layout = p.layout;
             c.exit = None;
-            c.signal = 0;
             let forked = p.table().fork_copy(|_| true);
             (c.names, c.cloexec, c.nonblock) = (forked.names, forked.cloexec, forked.nonblock);
             c.cwd = p.cwd;
@@ -506,7 +507,7 @@ impl Kernel {
         }
         if let Some(j) = (0..NTASK).find(|j| self.is_child_of(cur, *j, sel) && self.tasks[*j].state == State::Zombie) {
             let t = &self.tasks[j];
-            let word: i32 = if t.signal != 0 { t.signal } else { (t.exit.unwrap_or(0) & 0xff) << 8 };
+            let word = wait_status(t.exit.unwrap_or(0));
             let cpid = t.pid;
             if status != 0 && !self.tasks[cur].space.copy_out(gva(status), &word.to_le_bytes()) {
                 return neg(EFAULT);
@@ -514,7 +515,7 @@ impl Kernel {
             self.tasks[j].state = State::Free;
             return cpid as u64;
         }
-        if options & WNOHANG != 0 {
+        if options & WNOHANG as u64 != 0 {
             return 0;
         }
         self.tasks[cur].state = State::Blocked(Wait::Child(sel));
@@ -552,10 +553,11 @@ impl Kernel {
         };
 
         // The strings are copied out of the old image before it goes.
-        let buf = EXEC_BUF.get();
-        let mut spans = [(0usize, 0usize); MAX_STRINGS];
-        let (mut count, mut off) = (0usize, 0usize);
-        let mut argc = 0usize;
+        let mut scratch = EXEC_BUF.get().as_mut_slice();
+        // The scratch limit counts payload only. Reserve stack overhead for every slot.
+        let mut budget = Budget::new(MAX_STRINGS, EXEC_STRINGS, EXEC_STRINGS + MAX_STRINGS * string_cost(0));
+        let mut strings = [""; MAX_STRINGS];
+        let (mut argc, mut invalid_utf8) = (0, false);
         for (vec, is_argv) in [(argv, true), (envp, false)] {
             // A null vector (`envp` may be) is empty.
             for k in 0..if vec == 0 { 0 } else { MAX_STRINGS as u64 + 1 } {
@@ -563,24 +565,24 @@ impl Kernel {
                 if ptr == 0 {
                     break;
                 }
-                if count == MAX_STRINGS {
+                let Some(len) = self.tasks[i].space.copy_in_cstr(gva(ptr), scratch) else { return neg(E2BIG) };
+                let index = budget.strings();
+                if budget.charge(len).is_err() {
                     return neg(E2BIG);
                 }
-                let Some(len) = self.tasks[i].space.copy_in_cstr(gva(ptr), &mut buf[off..]) else { return neg(E2BIG) };
-                spans[count] = (off, len);
-                count += 1;
-                off += len;
+                let (bytes, rest) = scratch.split_at_mut(len);
+                scratch = rest;
+                match core::str::from_utf8(bytes) {
+                    Ok(arg) => strings[index] = arg,
+                    Err(_) => invalid_utf8 = true,
+                }
             }
             if is_argv {
-                argc = count;
+                argc = budget.strings();
             }
         }
-        let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
-        for (s, (o, l)) in strings.iter_mut().zip(&spans[..count]) {
-            let Ok(t) = core::str::from_utf8(&buf[*o..*o + *l]) else { return neg(EINVAL) };
-            *s = t;
-        }
-        let (av, ev) = strings[..count].split_at(argc);
+        if invalid_utf8 { return neg(EINVAL) }
+        let (av, ev) = strings[..budget.strings()].split_at(argc);
 
         let Some(fresh) = AddressSpace::new() else { return neg(ENOMEM) };
         let interp = match interp_for(image) {

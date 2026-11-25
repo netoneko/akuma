@@ -698,6 +698,7 @@ dependencies = [
  "akuma-syscalls-mem",
  "akuma-syscalls-net",
  "akuma-syscalls-poll",
+ "akuma-syscalls-proc",
  "akuma-user-layout",
  "akuma-user-walk",
  "linked_list_allocator",

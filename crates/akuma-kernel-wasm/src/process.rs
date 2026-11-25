@@ -78,10 +78,8 @@ pub struct Process {
     pub regs: Regs,
     /// Where `mmap` places things and where the break is: `akuma_user_layout`'s decisions, `Copy` across a fork.
     pub layout: UserLayout,
-    /// Set when the process has terminated: its exit status, `128 + signal` after a fatal signal.
+    /// Set when the process has terminated: its exit code or the negative fatal signal.
     pub exit: Option<i32>,
-    /// The fatal signal, or 0.
-    pub signal: i32,
     /// The descriptor table: `akuma_fdtable`'s three parts (names, close-on-exec set, non-blocking set).
     pub names: Names<Fd>,
     pub cloexec: FlagSet,
@@ -136,7 +134,6 @@ impl Process {
         regs: Regs::ZERO,
         layout: UserLayout::new(MMAP_BASE, MMAP_SIZE),
         exit: None,
-        signal: 0,
         names: Names::new(),
         cloexec: FlagSet::new(),
         nonblock: FlagSet::new(),
@@ -267,8 +264,7 @@ impl Process {
     /// Terminates the process as a fatal signal would.
     pub fn die(&mut self, sig: i32, why: core::fmt::Arguments<'_>) {
         host::print(format_args!("[akuma] pid {}: {why} (signal {sig}) pc=0x{:x}\n", self.pid, self.regs.pc));
-        self.signal = sig;
-        self.exit = Some(128 + sig);
+        self.exit = Some(-sig);
     }
 
 
