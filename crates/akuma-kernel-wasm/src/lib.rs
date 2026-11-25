@@ -18,10 +18,12 @@
 // `core::arch::wasm64` (`memory_grow`, `unreachable`) is gated behind this feature on the pinned nightly.
 #![feature(simd_wasm64)]
 
+pub mod fs;
 pub mod host;
 pub mod kw;
 pub mod mem;
 pub mod process;
+pub mod rootfs;
 pub mod sv48;
 pub mod syscall;
 
@@ -47,6 +49,13 @@ pub extern "C" fn akuma_image_buf(len: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_args_buf(len: usize) -> usize {
     if len <= ARGS_MAX { ARGS.addr() } else { 0 }
+}
+
+/// Where the host writes the root file system, a ustar archive (at most 32 MiB); 0 when `len` does not fit.
+/// Optional: without it the file system is empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_rootfs_buf(len: usize) -> usize {
+    rootfs::buf(len)
 }
 
 /// Bit 0: trace every syscall and fault on the console (`[trace] ...`). Off by default.

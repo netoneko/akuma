@@ -248,6 +248,25 @@ impl AddressSpace {
         true
     }
 
+    /// Copies the NUL-terminated user string at `va` into `out` (without the NUL); its length, or `None` if it
+    /// faults or does not end within `out`.
+    #[must_use]
+    pub fn copy_in_cstr(&self, va: VirtAddr, out: &mut [u8]) -> Option<usize> {
+        let mut done = 0;
+        while done < out.len() {
+            let (pa, room) = self.user_page(va + done, false, false)?;
+            let n = room.min(out.len() - done);
+            if !mem::read_bytes(pa, &mut out[done..done + n]) {
+                return None;
+            }
+            if let Some(nul) = out[done..done + n].iter().position(|c| *c == 0) {
+                return Some(done + nul);
+            }
+            done += n;
+        }
+        None
+    }
+
     pub fn put_u64(&mut self, va: VirtAddr, v: u64) -> bool {
         self.copy_out(va, &v.to_le_bytes())
     }

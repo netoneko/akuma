@@ -5,6 +5,7 @@
 //! decisions about the image (`akuma-elf-exec::program`) and the initial stack (`stack::build_stack`) are the
 //! shared crates'; the mapping is [`crate::sv48`]'s.
 
+use crate::fs::{self, Fd};
 use crate::host;
 use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
@@ -60,6 +61,7 @@ pub struct Process {
     pub brk: u64,
     pub mmap_top: u64,
     pub exit: Option<i32>,
+    pub fds: [Fd; fs::NFD],
     pub rng: u64,
     /// Nanoseconds slept so far, added to the host clock (see `syscall::nanosleep`).
     pub clock_skew_ns: u64,
@@ -113,6 +115,7 @@ pub fn boot_and_run(image: &[u8], args: &[u8], argc: usize) -> i32 {
         brk: 0,
         mmap_top: MMAP_BASE,
         exit: None,
+        fds: fs::new_table(),
         rng: 0x9e37_79b9_7f4a_7c15,
         clock_skew_ns: 0,
         stats: Stats::default(),

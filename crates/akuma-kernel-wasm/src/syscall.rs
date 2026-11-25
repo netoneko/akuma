@@ -6,6 +6,7 @@
 //! `akuma-syscalls-glue` cannot simply be called from here; `docs/reference/subsystems/wasm.md`). Everything else
 //! answers `ENOSYS`, which is what libc expects of a kernel that lacks a call.
 
+use crate::fs;
 use crate::host;
 use crate::process::{Process, gva, page_up};
 use akuma_syscalls_linux::nr;
@@ -23,7 +24,8 @@ const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 const PAGE_MASK: u64 = 4095;
 
-const fn neg(errno: u64) -> u64 {
+#[must_use]
+pub const fn neg(errno: u64) -> u64 {
     0u64.wrapping_sub(errno)
 }
 
@@ -42,18 +44,21 @@ pub fn dispatch(p: &mut Process) {
         }
         nr::WRITE => write(p, a[0], a[1], a[2]),
         nr::WRITEV => writev(p, a[0], a[1], a[2]),
-        nr::READ => {
-            if a[0] == 0 {
-                0 // stdin: EOF
-            } else {
-                neg(EBADF)
-            }
-        }
         nr::IOCTL => neg(ENOTTY),
-        nr::OPENAT | nr::FACCESSAT | nr::READLINKAT => neg(ENOENT),
-        nr::CLOSE | nr::FUTEX | nr::SET_ROBUST_LIST | nr::SCHED_YIELD | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
+        nr::OPENAT => fs::openat(p, a[0], a[1], a[2]),
+        nr::CLOSE => fs::close(p, a[0]),
+        nr::READ => fs::read(p, a[0], a[1], a[2]),
+        nr::PREAD64 => fs::pread(p, a[0], a[1], a[2], a[3]),
+        nr::LSEEK => fs::lseek(p, a[0], a[1], a[2]),
+        nr::FSTAT => fs::fstat(p, a[0], a[1]),
+        nr::NEWFSTATAT => fs::fstatat(p, a[0], a[1], a[2], a[3]),
+        nr::FACCESSAT => fs::faccessat(p, a[1]),
+        nr::GETDENTS64 => fs::getdents64(p, a[0], a[1], a[2]),
+        nr::GETCWD => fs::getcwd(p, a[0], a[1]),
+        nr::READLINKAT => neg(ENOENT), // no symlinks in the rootfs
+        nr::FCNTL => 0,
+        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SCHED_YIELD | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
         nr::NANOSLEEP => nanosleep(p, a[0]),
-        nr::LSEEK => neg(ESPIPE),
         // Akuma's own calls that libakuma's native ABI makes: microseconds since boot, and the TLS base.
         nr::UPTIME => p.now_ns() / 1_000,
         nr::SET_TPIDR_EL0 => {

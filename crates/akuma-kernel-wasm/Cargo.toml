@@ -16,5 +16,6 @@ workspace = true
 # Only the wasm64 build uses them (the crate is empty on every other target, where an unused dependency would warn).
 [target.'cfg(target_arch = "wasm64")'.dependencies]
 akuma-elf-exec = { path = "../akuma-elf-exec" }
+akuma-pod = { path = "../akuma-pod" }
 akuma-primitives = { path = "../akuma-primitives" }
 akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }

@@ -3,7 +3,7 @@
 Current-state architecture of `crates/akuma-kernel-wasm`, the machine half that runs Akuma as a wasm64 module
 on [unkernel](https://github.com/pithings/unkernel)'s software CPU. Proof of concept.
 
-> **Stability: C (active risk).** One process, one CPU, no scheduler, no file system. It runs static aarch64
+> **Stability: C (active risk).** One process, one CPU, no scheduler, a read-only archive for a file system. It runs static aarch64
 > programs to completion and nothing else. Treat every section under "Not done" as the real specification of
 > what is missing.
 
@@ -44,10 +44,12 @@ per-architecture `UserAddressSpace`).
 | `mem` | Guest "physical" RAM: a region of linear memory (`phys_base = 0`), bump frames, bounds-checked accessors. Safe functions over one stated check. |
 | `sv48` | `AddressSpace`: Sv48 PTEs, demand-paged reservations, the fault path (populate / accessed / dirty), `copy_in`/`copy_out` by walking the tables. |
 | `process` | Load (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from, the event loop. |
+| `rootfs` | The root file system: a read-only ustar archive the host hands over, parsed in place on every lookup (no heap, no index). Symlinks and `prefix`-field names are skipped. |
+| `fs` | The file syscalls over `rootfs`: `openat`, `close`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `faccessat`, `getdents64`, `getcwd`; 32 descriptors; writes are `EROFS`; paths resolve from `/` (no `chdir`). |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`, every call answers without sleeping. |
 | `host` | The two imports (`env.host_write`, `env.host_now_ns`). |
 
-The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_run`, `akuma_trace`; the host (unkernel's
+The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_rootfs_buf` (optional), `akuma_run`, `akuma_trace`; the host (unkernel's
 `poc/akuma/host.mjs`) writes the ELF and the arguments, calls `akuma_run`, gets the exit status.
 
 Reused from the tree: `akuma-elf-exec` (placement facts, the auxv vocabulary, the stack builder),
@@ -60,7 +62,7 @@ The unkernel side builds kwemu and the host page; the script drives both (checko
 `akuma-poc`; needs Zig 0.16 and Chrome with memory64, 133 or later):
 
 ```bash
-(cd ../unkernel && poc/akuma/build.sh test)       # 11 guests in headless Chrome, ~4 min cold
+(cd ../unkernel && poc/akuma/build.sh test)       # 12 guests in headless Chrome, ~4 min cold
 (cd ../unkernel && poc/akuma/build.sh run akuma-echo2)
 # The kernel alone (KWEMU_LIB_DIR = a directory with libkwemu.a):
 KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown-unknown \
@@ -69,7 +71,7 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core --target wasm64-unknown
 
 ## Verify
 
-`poc/akuma/build.sh test` runs, each to its exit status and an expected line: musl `hello` (exit 42, TLS, argv,
+`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `fstest` (stdio, `stat`, `readdir`, `lseek`, `EROFS`/`ENOENT`, a 16 KB read, over the archive), musl `hello` (exit 42, TLS, argv,
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
@@ -100,8 +102,8 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
    threads switch stacks in asm. Wasm cannot; unkernel's Linux uses JSPI (`wasm_switch_to`, a suspending import)
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations
    ("return to the scheduler"). `akuma-syscalls-glue::handle_syscall` cannot be called from the loop until then. **L.**
-4. **A file system.** An in-memory `akuma_ext2::BlockDevice` over a disk image the host provides, or a
-   `MemoryFilesystem` populated from a tar; then `openat`/`read`/`getdents64`. busybox needs it. **M.**
+4. **A writable file system.** The read-only archive is the stand-in; the real one is `akuma-vfs` over an
+   `akuma_ext2::BlockDevice` (needs a heap, so a wasm global allocator first), with `chdir`, symlinks, `write`/`creat`. **M.**
 5. **The JIT.** kwemu built with `-Dkwemu-jit=true` imports `unkernel.kw_host_jit_*` and owns 1024 slots of the
    module's function table; the PoC host does not provide them (the interpreter tier only). **M.**
 6. **`fork`/`execve`/signals/threads,** and file-backed or shared `mmap`. **L.**
