@@ -18,6 +18,7 @@ workspace = true
 [target.'cfg(target_arch = "wasm64")'.dependencies]
 akuma-affinity = { path = "../akuma-affinity" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }
+akuma-exec-core = { path = "../akuma-exec-core" }
 akuma-fdtable = { path = "../akuma-fdtable" }
 akuma-net = { path = "../akuma-net", default-features = false }
 akuma-pipes = { path = "../akuma-pipes" }

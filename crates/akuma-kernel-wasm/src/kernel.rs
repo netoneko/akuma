@@ -21,7 +21,7 @@ use crate::host;
 use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
 use crate::pipe::Pipes;
-use crate::process::{PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
+use crate::process::{Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
 use crate::rootfs::{self, disk};
 use akuma_rootfs::Kind;
 use crate::sv48::AddressSpace;
@@ -89,18 +89,6 @@ pub fn bump() {
 #[must_use]
 pub fn generation() -> u64 {
     *GEN.get()
-}
-
-/// Two distinct elements of a slice.
-fn two_mut<T>(slice: &mut [T], first: usize, second: usize) -> (&mut T, &mut T) {
-    debug_assert_ne!(first, second);
-    if first < second {
-        let (head, tail) = slice.split_at_mut(second);
-        (&mut head[first], &mut tail[0])
-    } else {
-        let (head, tail) = slice.split_at_mut(first);
-        (&mut tail[0], &mut head[second])
-    }
 }
 
 /// Boots the machine and loads `image` as pid 1; [`step`] then runs it.
@@ -188,7 +176,10 @@ impl Kernel {
     fn wake(&mut self, i: usize) -> bool {
         let ok = match self.tasks[i].state {
             State::Ready => true,
-            State::Blocked(Wait::Child(sel)) => self.has_zombie_child(i, sel) || !self.has_child(i, sel),
+            State::Blocked(Wait::Child(sel)) => {
+                let (any, zombie) = self.children(i, sel);
+                zombie.is_some() || !any
+            }
             State::Blocked(Wait::Until(at)) => host::now_ns() >= at,
             State::Blocked(Wait::Event { seen, deadline }) => generation() != seen || (deadline != 0 && host::now_ns() >= deadline),
             State::Free | State::Zombie => false,
@@ -204,12 +195,15 @@ impl Kernel {
         j != parent && t.state != State::Free && t.ppid == self.tasks[parent].pid && (sel <= 0 || t.pid == sel)
     }
 
-    fn has_child(&self, parent: usize, sel: i32) -> bool {
-        (0..NTASK).any(|j| self.is_child_of(parent, j, sel))
-    }
-
-    fn has_zombie_child(&self, parent: usize, sel: i32) -> bool {
-        (0..NTASK).any(|j| self.is_child_of(parent, j, sel) && self.tasks[j].state == State::Zombie)
+    fn children(&self, parent: usize, sel: i32) -> (bool, Option<usize>) {
+        let mut any = false;
+        for j in (0..NTASK).filter(|&j| self.is_child_of(parent, j, sel)) {
+            any = true;
+            if self.tasks[j].state == State::Zombie {
+                return (true, Some(j));
+            }
+        }
+        (any, None)
     }
 
     /// One round-robin pass. `Done` once pid 1 has exited.
@@ -440,35 +434,34 @@ impl Kernel {
         let Some(space) = self.tasks[cur].space.fork() else { return neg_errno(ENOMEM) };
         let pid = self.next_pid;
         self.next_pid += 1;
-        {
-            let (p, c) = two_mut(&mut *self.tasks, cur, ci);
-            c.state = State::Ready;
-            c.pid = pid;
-            c.ppid = p.pid;
-            c.space = space;
-            c.regs = p.regs;
-            c.regs.x[0] = 0;
-            if stack != 0 {
-                c.regs.sp = stack;
-            }
-            c.layout = p.layout;
-            c.exit = None;
-            let forked = p.table().fork_copy(|_| true);
-            (c.names, c.cloexec, c.nonblock) = (forked.names, forked.cloexec, forked.nonblock);
-            c.cwd = p.cwd;
-            c.umask = p.umask;
-            disk().hold(c.cwd);
-            c.rng = p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9);
-            c.sleep_until = 0;
-            c.last_fault = (u64::MAX, 0);
-            c.repeats = 0;
-            let info = c.info_page();
-            let _ = c.space.poke(gva(PROCESS_INFO_ADDR), &info);
+        let p = &mut self.tasks[cur];
+        let forked = p.table().fork_copy(|_| true);
+        let mut regs = p.regs;
+        regs.x[0] = 0;
+        if stack != 0 {
+            regs.sp = stack;
         }
-        let held: alloc::vec::Vec<Fd> = self.tasks[ci].names.values().copied().collect();
-        for f in &held {
+        let child = Process {
+            state: State::Ready,
+            pid,
+            ppid: p.pid,
+            space,
+            regs,
+            layout: p.layout,
+            names: forked.names,
+            cloexec: forked.cloexec,
+            nonblock: forked.nonblock,
+            cwd: p.cwd,
+            umask: p.umask,
+            rng: p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9),
+            ..Process::EMPTY
+        };
+        disk().hold(child.cwd);
+        for f in child.names.values() {
             self.retain_refs(f);
         }
+        self.tasks[ci] = child;
+        let _ = self.tasks[ci].write_process_info();
         self.stats.forks += 1;
         pid as u64
     }
@@ -499,10 +492,11 @@ impl Kernel {
         let cur = self.cur;
         let sel = pid as i32;
         let sel = if sel > 0 { sel } else { -1 };
-        if !self.has_child(cur, sel) {
+        let (any, zombie) = self.children(cur, sel);
+        if !any {
             return neg_errno(ECHILD);
         }
-        if let Some(j) = (0..NTASK).find(|j| self.is_child_of(cur, *j, sel) && self.tasks[*j].state == State::Zombie) {
+        if let Some(j) = zombie {
             let t = &self.tasks[j];
             let word = wait_status(t.exit.unwrap_or(0));
             let cpid = t.pid;
@@ -535,19 +529,7 @@ impl Kernel {
         if disk().kind(node) != Kind::File {
             return neg_errno(EACCES);
         }
-        // An image still in the archive is read in place; one written by the guest is gathered into the scratch
-        // buffer (the boot image is long since loaded).
-        let image: &[u8] = if let Some(bytes) = disk().contiguous(node) {
-            bytes
-        } else {
-            let scratch = crate::image_scratch();
-            let len = usize::try_from(disk().get(node).size).unwrap_or(usize::MAX);
-            if len > scratch.len() {
-                return neg_errno(ENOEXEC);
-            }
-            let got = disk().read(node, 0, &mut scratch[..len]);
-            &scratch[..got]
-        };
+        let Some(image) = image_bytes(node, crate::image_scratch) else { return neg_errno(ENOEXEC) };
 
         // The strings are copied out of the old image before it goes.
         let mut scratch = EXEC_BUF.get().as_mut_slice();
@@ -625,14 +607,17 @@ fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
     if disk().kind(ino) != Kind::File {
         return Err("the interpreter is not a file");
     }
-    if let Some(bytes) = disk().contiguous(ino) {
-        return Ok(Some(bytes));
+    image_bytes(ino, crate::interp_scratch).map(Some).ok_or("the interpreter is too large")
+}
+
+/// Borrow an unchanged archive member, or gather a guest-written executable into host scratch.
+fn image_bytes(ino: akuma_rootfs::Ino, buffer: fn() -> &'static mut [u8]) -> Option<&'static [u8]> {
+    let fs = disk();
+    if let Some(bytes) = fs.contiguous(ino) {
+        return Some(bytes);
     }
-    let scratch = crate::interp_scratch();
-    let len = usize::try_from(disk().get(ino).size).unwrap_or(usize::MAX);
-    if len > scratch.len() {
-        return Err("the interpreter is too large");
-    }
-    let got = disk().read(ino, 0, &mut scratch[..len]);
-    Ok(Some(&scratch[..got]))
+    let len = usize::try_from(fs.get(ino).size).ok()?;
+    let scratch = buffer().get_mut(..len)?;
+    let got = fs.read(ino, 0, scratch);
+    Some(&scratch[..got])
 }

@@ -7,6 +7,7 @@
 
 use akuma_primitives::errno::{EFAULT, EINVAL, ENOMEM};
 use crate::fs::{self, Fd};
+use akuma_exec_core::process::{PROCESS_INFO_ADDR, ProcessInfo};
 use akuma_fdtable::{FdTable, FlagSet, Names};
 use crate::host;
 use crate::kw::{Cpu, Regs};
@@ -31,11 +32,6 @@ pub type UserLayout = Layout<1, HOLES, 1>;
 const MAX_SEGS: usize = 16;
 /// The initial stack block (strings and vectors), written in the kernel and copied to the user stack.
 const STACK_BLOCK: usize = 64 << 10;
-/// Where Akuma's kernel maps the read-only `ProcessInfo` page (`libakuma::PROCESS_INFO_ADDR`).
-///
-/// `pid: u32`, `ppid: u32`, `box_id: u64`, then zeroes, 1024 bytes in all. libakuma's `getpid` reads it instead of
-/// making a syscall.
-pub const PROCESS_INFO_ADDR: u64 = 0x1000;
 /// `HWCAP_FP | HWCAP_ASIMD`: what every kwemu build runs.
 const HWCAP: u64 = 3;
 /// Debug flags set by the host through `akuma_trace`; bit 0 traces syscalls and faults.
@@ -200,9 +196,8 @@ impl Process {
             if ii.get(18..20) != Some(&[183, 0]) {
                 return Err("the interpreter is not an aarch64 image");
             }
-            let mut isegs = [LoadSeg { vaddr: 0, offset: 0, filesz: 0, memsz: 0, flags: 0 }; MAX_SEGS];
-            let n = akuma_elf_exec::load_segments(ii, akuma_elf_exec::INTERP_BASE, &mut isegs).map_err(|_| "malformed interpreter")?;
-            self.map_segments(cpu, ii, &isegs[..n])?;
+            let n = akuma_elf_exec::load_segments(ii, akuma_elf_exec::INTERP_BASE, &mut segs).map_err(|_| "malformed interpreter")?;
+            self.map_segments(cpu, ii, &segs[..n])?;
             entry = akuma_elf_exec::interp_entry(ii, akuma_elf_exec::INTERP_BASE).map_err(|_| "interpreter has no entry")?;
             base = akuma_elf_exec::at_base(true, akuma_elf_exec::INTERP_BASE);
         }
@@ -245,20 +240,14 @@ impl Process {
         Ok(())
     }
 
-    /// The `ProcessInfo` page native Akuma programs read their pid from. Read-only to the program.
-    pub fn map_process_info(&mut self, cpu: &mut Cpu) -> bool {
-        let info = self.info_page();
-        self.space.reserve(cpu, gva(PROCESS_INFO_ADDR), gva(PROCESS_INFO_ADDR + PAGE), PROT_R, false)
-            && self.space.poke(gva(PROCESS_INFO_ADDR), &info)
+    fn map_process_info(&mut self, cpu: &mut Cpu) -> bool {
+        let addr = VirtAddr::new(PROCESS_INFO_ADDR);
+        self.space.reserve(cpu, addr, addr + PAGE as usize, PROT_R, false) && self.write_process_info()
     }
 
-    /// The first 16 bytes of the `ProcessInfo` page: `pid`, `ppid`, `box_id` 0.
-    #[must_use]
-    pub fn info_page(&self) -> [u8; 16] {
-        let mut info = [0u8; 16];
-        info[..4].copy_from_slice(&self.pid.to_le_bytes());
-        info[4..8].copy_from_slice(&self.ppid.to_le_bytes());
-        info
+    pub fn write_process_info(&mut self) -> bool {
+        let info = ProcessInfo::new(self.pid.cast_unsigned(), self.ppid.cast_unsigned(), 0);
+        self.space.poke(VirtAddr::new(PROCESS_INFO_ADDR), akuma_pod::bytes_of(&info))
     }
 
     /// Terminates the process as a fatal signal would.
