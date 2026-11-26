@@ -7,7 +7,7 @@
 //! The kernel calls the host on `connect`, `send`, `close` and for each UDP datagram (`host::net_*`); the host
 //! answers between steps through exports (`akuma_net_event`, `akuma_net_rx_buf`/`_space`/`_commit`) and the kernel
 //! wakes whoever waits (`kernel::bump`). A blocked `connect`/`recv`/`ppoll` restarts like every other blocking call
-//! (`crate::kernel`): its saved phase is `connect_pending` and `Process::sleep_until`.
+//! (`crate::kernel`): a blocking connect saves its phase in `connect_pending`.
 //!
 //! One address-space fact is pinned: this machine is `10.0.2.15`, the gateway `10.0.2.2`, the resolver `10.0.2.3`
 //! (the QEMU user-network numbers), so `getsockname` and `/etc/resolv.conf` have something to say.
@@ -25,7 +25,7 @@ use crate::fs::Fd;
 use crate::host;
 use crate::kernel::{self, Kernel};
 use crate::mem::Global;
-use crate::process::{State, Wait, gva};
+use crate::process::{State, gva};
 use akuma_syscalls_linux::io::IoVec;
 use akuma_syscalls_linux::net::MsgHdr;
 use akuma_syscalls_net::sockaddr::{self, SockaddrError};
@@ -231,10 +231,6 @@ fn this_fd(k: &mut Kernel, fd: u64) -> Result<u8, i32> {
     }
 }
 
-fn block(k: &mut Kernel, deadline: u64) {
-    k.me().state = State::Blocked(Wait::Event { seen: kernel::generation(), deadline });
-}
-
 // ---- syscalls ----
 
 pub fn socket(k: &mut Kernel, domain: u64, ty: u64, proto: u64) -> u64 {
@@ -304,7 +300,7 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
             s.connect_pending = false;
             return core::mem::take(&mut s.error).wrapping_neg();
         }
-        block(k, 0);
+        k.block_until_change();
         return 0;
     }
     let peer = match read_addr(k, addr, len) {
@@ -330,7 +326,7 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         return neg_errno(EINPROGRESS);
     }
     s.connect_pending = true;
-    block(k, 0);
+    k.block_until_change();
     0
 }
 
@@ -411,16 +407,13 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
     if s.eof && s.error != 0 {
         return core::mem::take(&mut s.error).wrapping_neg();
     }
-    let mut done = 0u64;
-    while done < len {
-        let n = ((len - done) as usize).min(chunk.len());
-        if !k.me().space.copy_in(gva(buf + done), &mut chunk[..n]) {
-            return if done > 0 { done } else { neg_errno(EFAULT) };
+    akuma_user_walk::transfer_chunks(len, &mut chunk, |done, bytes| {
+        if !k.me().space.copy_in(gva(buf + done), bytes) {
+            return Err(EFAULT);
         }
-        host::net_send(u32::from(id), &chunk[..n]);
-        done += n as u64;
-    }
-    done
+        host::net_send(u32::from(id), bytes);
+        Ok(bytes.len())
+    }).unwrap_or_else(neg_errno)
 }
 
 /// `recvfrom`/`recv`/`read`: `from`, `fromlen` (user pointers, 0 if unwanted) receive a datagram's source.
@@ -472,7 +465,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
     if s.nonblock {
         return neg_errno(EAGAIN);
     }
-    block(k, 0);
+    k.block_until_change();
     0
 }
 

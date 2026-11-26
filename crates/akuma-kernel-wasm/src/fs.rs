@@ -207,29 +207,20 @@ pub fn file_io(p: &mut Process, fd: u64, buf: VirtAddr, len: u64, offset: Option
     let start = offset.unwrap_or_else(|| {
         if write && flags & FLAG_APPEND != 0 { disk().get(ino).size } else { pos }
     });
-    let mut chunk = [0u8; CHUNK];
-    let mut done = 0;
-    while done < len {
-        let bytes = &mut chunk[..(len - done).min(CHUNK as u64) as usize];
+    let count = akuma_user_walk::transfer_chunks(len, &mut [0; CHUNK], |done, bytes| {
         let user = buf + done as usize;
         let at = start + done;
-        let step = if write {
+        if write {
             if p.space.copy_in(user, bytes) { disk().write(ino, at, bytes, now()) } else { Err(EFAULT) }
         } else {
             let n = disk().read(ino, at, bytes);
             if n == 0 || p.space.copy_out(user, &bytes[..n]) { Ok(n) } else { Err(EFAULT) }
-        };
-        match step {
-            Ok(n) => {
-                done += n as u64;
-                if n < bytes.len() {
-                    break;
-                }
-            }
-            Err(e) if done == 0 => return neg_errno(e),
-            Err(_) => break,
         }
-    }
+    });
+    let done = match count {
+        Ok(n) => n,
+        Err(e) => return neg_errno(e),
+    };
     if offset.is_none() {
         p.put_fd(fd, Fd::File { ino, pos: start + done, flags });
     }
@@ -477,76 +468,63 @@ pub fn readlinkat(p: &mut Process, dirfd: u64, path: u64, out: u64, size: u64) -
     if p.space.copy_out(gva(out), &t[..n]) { n as u64 } else { neg_errno(EFAULT) }
 }
 
-pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
-    match resolve(p, dirfd, gva(path), true) {
-        Ok(ino) => {
-            disk().get_mut(ino).mode = mode as u16 & 0o7777;
-            0
-        }
-        Err(e) => neg_errno(e),
-    }
+fn chmod(ino: Ino, mode: u64) {
+    disk().get_mut(ino).mode = mode as u16 & 0o7777;
 }
 
-pub fn fchmod(p: &mut Process, fd: u64, mode: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => {
-            disk().get_mut(ino).mode = mode as u16 & 0o7777;
-            0
-        }
-        None => neg_errno(EBADF),
-        Some(_) => 0,
-    }
+pub fn fchmodat(p: &Process, dirfd: u64, path: VirtAddr, mode: u64) -> Result<u64, i32> {
+    chmod(resolve(p, dirfd, path, true)?, mode);
+    Ok(0)
 }
 
-/// `fchownat` and `fchown`: the owner is recorded, nothing checks it. -1 leaves a field alone.
-#[must_use]
-pub fn chown_ino(ino: Ino, uid: u64, gid: u64) -> u64 {
+pub fn fchmod(p: &Process, fd: u64, mode: u64) -> Result<u64, i32> {
+    if let Some(ino) = p.fd(fd).ok_or(EBADF)?.inode() {
+        chmod(ino, mode);
+    }
+    Ok(0)
+}
+
+/// -1 leaves the corresponding ownership field alone.
+fn chown_ino(ino: Ino, uid: u32, gid: u32) {
     let n = disk().get_mut(ino);
-    if uid as u32 != u32::MAX {
-        n.uid = uid as u32;
+    if uid != u32::MAX {
+        n.uid = uid;
     }
-    if gid as u32 != u32::MAX {
-        n.gid = gid as u32;
-    }
-    0
-}
-
-pub fn fchownat(p: &mut Process, dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> u64 {
-    match resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0) {
-        Ok(ino) => chown_ino(ino, uid, gid),
-        Err(e) => neg_errno(e),
+    if gid != u32::MAX {
+        n.gid = gid;
     }
 }
 
-pub fn fchown(p: &mut Process, fd: u64, uid: u64, gid: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => chown_ino(ino, uid, gid),
-        None => neg_errno(EBADF),
-        Some(_) => 0,
+pub fn fchownat(p: &Process, dirfd: u64, path: VirtAddr, uid: u64, gid: u64, flags: u64) -> Result<u64, i32> {
+    let ino = resolve(p, dirfd, path, flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0)?;
+    chown_ino(ino, uid as u32, gid as u32);
+    Ok(0)
+}
+
+pub fn fchown(p: &Process, fd: u64, uid: u64, gid: u64) -> Result<u64, i32> {
+    if let Some(ino) = p.fd(fd).ok_or(EBADF)?.inode() {
+        chown_ino(ino, uid as u32, gid as u32);
     }
+    Ok(0)
 }
 
 /// `utimensat(dirfd, path, times, flags)`: only the modification time is kept.
-pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
-    let inode = if path == 0 {
-        p.fd(dirfd).and_then(Fd::inode).ok_or(EBADF)
+pub fn utimensat(p: &Process, dirfd: u64, path: VirtAddr, times: VirtAddr, flags: u64) -> Result<u64, i32> {
+    let ino = if path.get() == 0 {
+        p.fd(dirfd).and_then(Fd::inode).ok_or(EBADF)?
     } else {
-        resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0)
+        resolve(p, dirfd, path, flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0)?
     };
-    let ino = match inode {
-        Ok(ino) => ino,
-        Err(e) => return neg_errno(e),
-    };
-    let mtime = if times == 0 {
+    let mtime = if times.get() == 0 {
         now()
     } else {
-        let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(times + 16)), p.space.get_u64(gva(times + 24))) else { return neg_errno(EFAULT) };
-        match nsec.cast_signed() {
-            UTIME_OMIT => return 0,
+        let ts: akuma_syscalls_linux::time::Timespec = p.space.read_val(times + 16).ok_or(EFAULT)?;
+        match ts.tv_nsec {
+            UTIME_OMIT => return Ok(0),
             UTIME_NOW => now(),
-            _ => sec,
+            _ => ts.tv_sec.cast_unsigned(),
         }
     };
     disk().get_mut(ino).mtime = mtime;
-    0
+    Ok(0)
 }

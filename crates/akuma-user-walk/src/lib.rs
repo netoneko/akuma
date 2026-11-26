@@ -80,6 +80,33 @@ pub fn copy_to<W: Walk>(w: &W, dst_va: u64, src: &[u8]) -> bool {
     true
 }
 
+/// Transfer through a caller-owned scratch buffer.
+///
+/// Each step returns a count within the supplied slice or an error. A short count ends the transfer.
+/// An error is returned only before any completed bytes; otherwise the completed count is returned.
+pub fn transfer_chunks<E>(
+    len: u64,
+    scratch: &mut [u8],
+    mut step: impl FnMut(u64, &mut [u8]) -> Result<usize, E>,
+) -> Result<u64, E> {
+    let mut done = 0;
+    while done < len && !scratch.is_empty() {
+        let count = (len - done).min(scratch.len() as u64) as usize;
+        let chunk = &mut scratch[..count];
+        match step(done, chunk) {
+            Ok(n) => {
+                done += n as u64;
+                if n < chunk.len() {
+                    break;
+                }
+            }
+            Err(e) if done == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(done)
+}
+
 /// Why a string or an array read stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {

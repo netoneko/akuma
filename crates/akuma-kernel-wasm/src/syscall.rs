@@ -76,13 +76,12 @@ pub fn dispatch(k: &mut Kernel) {
         nr::LINKAT => neg_errno(EPERM), // the tmpfs has no hard links
         nr::CHDIR => fs::chdir(k.me(), a[0]),
         nr::FCHDIR => fs::fchdir(k.me(), a[0]),
-        nr::FCHMOD => fs::fchmod(k.me(), a[0], a[1]),
-        nr::FCHMODAT => fs::fchmodat(k.me(), a[0], a[1], a[2]),
-        nr::FCHOWN => fs::fchown(k.me(), a[0], a[1], a[2]),
-        nr::FCHOWNAT => fs::fchownat(k.me(), a[0], a[1], a[2], a[3], a[4]),
-        nr::UTIMENSAT => fs::utimensat(k.me(), a[0], a[1], a[2], a[3]),
-        nr::STATFS => fs::statfs(k.me(), a[1]),
-        nr::FSTATFS => fs::statfs(k.me(), a[1]),
+        nr::FCHMOD => fs::fchmod(k.me(), a[0], a[1]).unwrap_or_else(neg_errno),
+        nr::FCHMODAT => fs::fchmodat(k.me(), a[0], gva(a[1]), a[2]).unwrap_or_else(neg_errno),
+        nr::FCHOWN => fs::fchown(k.me(), a[0], a[1], a[2]).unwrap_or_else(neg_errno),
+        nr::FCHOWNAT => fs::fchownat(k.me(), a[0], gva(a[1]), a[2], a[3], a[4]).unwrap_or_else(neg_errno),
+        nr::UTIMENSAT => fs::utimensat(k.me(), a[0], gva(a[1]), gva(a[2]), a[3]).unwrap_or_else(neg_errno),
+        nr::STATFS | nr::FSTATFS => fs::statfs(k.me(), a[1]),
         nr::FSYNC | nr::FDATASYNC | nr::SYNC | nr::FLOCK | nr::FALLOCATE => 0,
         nr::UMASK => {
             let p = k.me();
@@ -194,18 +193,9 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
 /// `read` on a device: `/dev/null` is empty, `/dev/zero` zeros, `/dev/urandom` random bytes, `/dev/tty` end of file.
 fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
     match dev {
-        crate::rootfs::DEV_ZERO => {
-            let zeros = [0u8; 256];
-            let mut done = 0u64;
-            while done < len {
-                let n = (len - done).min(zeros.len() as u64) as usize;
-                if !p.space.copy_out(gva(buf + done), &zeros[..n]) {
-                    return if done > 0 { done } else { neg_errno(EFAULT) };
-                }
-                done += n as u64;
-            }
-            len
-        }
+        crate::rootfs::DEV_ZERO => akuma_user_walk::transfer_chunks(len, &mut [0; 256], |done, zeros| {
+            p.space.copy_out(gva(buf + done), zeros).then_some(zeros.len()).ok_or(EFAULT)
+        }).unwrap_or_else(neg_errno),
         crate::rootfs::DEV_RANDOM => getrandom(p, buf, len),
         _ => 0,
     }
@@ -343,16 +333,10 @@ pub fn clock_now(clock: u64) -> u64 {
 }
 
 fn getrandom(p: &mut Process, buf: u64, len: u64) -> u64 {
-    let mut done = 0u64;
-    while done < len {
+    akuma_user_walk::transfer_chunks(len, &mut [0; 8], |done, bytes| {
         let word = p.random().to_le_bytes();
-        let n = (len - done).min(8) as usize;
-        if !p.space.copy_out(gva(buf + done), &word[..n]) {
-            return if done > 0 { done } else { neg_errno(EFAULT) };
-        }
-        done += n as u64;
-    }
-    len
+        p.space.copy_out(gva(buf + done), &word[..bytes.len()]).then_some(bytes.len()).ok_or(EFAULT)
+    }).unwrap_or_else(neg_errno)
 }
 
 fn uname(p: &mut Process, buf: u64) -> u64 {

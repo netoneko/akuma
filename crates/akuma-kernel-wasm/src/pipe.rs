@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Akuma contributors
-//! Pipes: a 4 KiB ring and the two reference counts that decide end of file and broken pipe.
-//!
-//! A pipe is a fixed slot in a static table (16 of them), so a pipe allocates nothing. `read` and `write` never
-//! sleep: a call that cannot make progress marks the process blocked and returns, and the scheduler runs the
-//! `SVC` again once the pipe could answer (`crate::kernel`'s restart model). A `write` that fits only in part
-//! returns the bytes taken, which is what a blocking `write(2)` on a pipe may do for a large buffer.
+//! Pipe syscalls over `akuma_pipes`. A blocked call restarts when the pipe changes.
 
 use akuma_primitives::errno::{EFAULT, EMFILE, EPIPE, neg_errno};
 use crate::fs::Fd;
@@ -13,6 +8,7 @@ use crate::kernel::Kernel;
 use crate::process::gva;
 use akuma_pipes::{PipeId, PipeTable, WriteOutcome};
 use akuma_syscalls_poll::readiness::FdState;
+use akuma_user_walk::transfer_chunks;
 
 pub const SIGPIPE: i32 = 13;
 /// Bytes moved between user memory and the pipe per step (a stack buffer, so no allocation).
@@ -25,19 +21,15 @@ pub type Pipes = PipeTable<()>;
 /// `pipe2(fds, flags)`: two descriptors, read end first, written to `fds` as two `i32`.
 pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
     let cloexec = flags & u64::from(akuma_syscalls_linux::flags::open::O_CLOEXEC) != 0;
-    let id = k.pipes.create(); // one reader and one writer already, which the two `install`s below would double
+    if k.me().names.len() > crate::fs::NFD - 2 {
+        return neg_errno(EMFILE);
+    }
+    // Creation already holds one reference for each of these descriptors.
+    let id = k.pipes.create();
     let cur = k.cur;
-    let installed = k.install(cur, Fd::Pipe { id, write: false }, 0, cloexec).and_then(|r| {
-        let w = k.install(cur, Fd::Pipe { id, write: true }, 0, cloexec);
-        if w.is_none() {
-            k.close_fd(cur, r);
-        }
-        w.map(|w| (r, w))
-    });
-    // The creation references go: each end is now held by exactly its descriptor.
-    let _ = k.pipes.close_read(id);
-    let _ = k.pipes.close_write(id);
-    let Some((r, w)) = installed else { return neg_errno(EMFILE) };
+    let p = k.me();
+    let r = p.install(Fd::Pipe { id, write: false }, 0, cloexec).expect("two free descriptors");
+    let w = p.install(Fd::Pipe { id, write: true }, 0, cloexec).expect("two free descriptors");
     let out = [i32::try_from(r).unwrap_or(-1), i32::try_from(w).unwrap_or(-1)];
     if k.tasks[cur].space.copy_out(gva(fds), akuma_pod::bytes_of(&out)) {
         0
@@ -50,65 +42,45 @@ pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
 
 /// `read` on a pipe: what is there; 0 at end of file; blocks (restarts) if empty with a writer left.
 pub fn read(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
-    let cur = k.cur;
-    let mut done = 0usize;
-    let want = usize::try_from(len).unwrap_or(usize::MAX);
-    let mut chunk = [0u8; CHUNK];
-    while done < want {
-        let take = (want - done).min(CHUNK);
-        let (got, _) = k.pipes.read(id, &mut chunk[..take]);
+    transfer_chunks(len, &mut [0; CHUNK], |done, chunk| {
+        let (got, _) = k.pipes.read(id, chunk);
         if got.bytes == 0 {
-            if done == 0 && !got.eof && want > 0 {
+            if done == 0 && !got.eof {
                 k.block_until_change();
             }
-            break;
+            return Ok(0);
         }
-        if !k.tasks[cur].space.copy_out(gva(buf + done as u64), &chunk[..got.bytes]) {
-            // The bytes are gone from the pipe; report what already arrived, or the fault.
-            return if done > 0 { done as u64 } else { neg_errno(EFAULT) };
+        if !k.me().space.copy_out(gva(buf + done), &chunk[..got.bytes]) {
+            return Err(EFAULT);
         }
         crate::kernel::bump();
-        done += got.bytes;
-        if got.bytes < take {
-            break;
-        }
-    }
-    done as u64
+        Ok(got.bytes)
+    }).unwrap_or_else(neg_errno)
 }
 
-/// `write` on a pipe: what fits (a short count, never data dropped); blocks (restarts) if full; SIGPIPE and `EPIPE`
-/// with no reader.
+/// A full pipe blocks only before the first byte. Losing its reader raises SIGPIPE.
 pub fn write(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
-    let cur = k.cur;
-    let mut done = 0usize;
-    let want = usize::try_from(len).unwrap_or(usize::MAX);
-    let mut chunk = [0u8; CHUNK];
-    while done < want {
-        let take = (want - done).min(CHUNK);
-        if !k.tasks[cur].space.copy_in(gva(buf + done as u64), &mut chunk[..take]) {
-            return if done > 0 { done as u64 } else { neg_errno(EFAULT) };
+    transfer_chunks(len, &mut [0; CHUNK], |done, chunk| {
+        if !k.me().space.copy_in(gva(buf + done), chunk) {
+            return Err(EFAULT);
         }
-        match k.pipes.write(id, &chunk[..take]).0 {
-            WriteOutcome::Wrote(0) => {
-                if done == 0 {
-                    k.block_until_change();
-                }
-                break;
+        match k.pipes.write(id, chunk).0 {
+            WriteOutcome::Wrote(0) if done == 0 => {
+                k.block_until_change();
+                Ok(0)
             }
             WriteOutcome::Wrote(n) => {
-                crate::kernel::bump();
-                done += n;
-                if n < take {
-                    break;
+                if n != 0 {
+                    crate::kernel::bump();
                 }
+                Ok(n)
             }
             WriteOutcome::BrokenPipe | WriteOutcome::NoSuchPipe => {
-                k.tasks[cur].die(SIGPIPE, format_args!("write to a pipe with no reader"));
-                return neg_errno(EPIPE);
+                k.me().die(SIGPIPE, format_args!("write to a pipe with no reader"));
+                Err(EPIPE)
             }
         }
-    }
-    done as u64
+    }).unwrap_or_else(neg_errno)
 }
 
 /// What the readiness map needs to know about one end of pipe `id`.
