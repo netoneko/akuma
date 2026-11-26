@@ -161,6 +161,16 @@ mod socket_constants_tests {
         const { assert!(EPHEMERAL_PORT_START < EPHEMERAL_PORT_END) };
     }
 
+    /// The boot seed moves the one counter every allocator draws from (it used to move a second, unused copy).
+    #[test]
+    fn the_seed_moves_the_shared_ephemeral_counter() {
+        use crate::socket::{alloc_ephemeral_port, seed_ephemeral_port};
+        seed_ephemeral_port(u16::MAX);
+        let first = alloc_ephemeral_port();
+        assert_eq!(first, EPHEMERAL_PORT_START + u16::MAX % 16000);
+        assert_eq!(alloc_ephemeral_port(), first + 1);
+    }
+
     #[test]
     fn max_sockets_reasonable() {
         // Should support at least a modest number of concurrent connections

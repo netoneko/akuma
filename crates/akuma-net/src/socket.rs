@@ -6,7 +6,6 @@
 use alloc::vec::Vec;
 #[cfg(feature = "smoltcp")]
 use alloc::collections::VecDeque;
-#[cfg(feature = "smoltcp")]
 use core::sync::atomic::{AtomicU16, Ordering};
 #[cfg(feature = "smoltcp")]
 use core::task::Waker;
@@ -73,8 +72,8 @@ pub const EPHEMERAL_PORT_START: u16 = 49152;
 /// Ephemeral port range end
 pub const EPHEMERAL_PORT_END: u16 = 65535;
 
-/// Global atomic for ephemeral port allocation
-#[cfg(feature = "smoltcp")]
+/// The one ephemeral-port counter: every local port the kernel picks (smoltcp's `tcp_connect`, `bind(0)`,
+/// `connect`, a UDP send, the wasm kernel's sockets) comes from it, so no two allocators can hand out one port.
 static NEXT_EPHEMERAL_PORT: AtomicU16 = AtomicU16::new(EPHEMERAL_PORT_START);
 
 // ============================================================================
@@ -351,9 +350,14 @@ impl KernelSocket {
 // Helpers
 // ============================================================================
 
-/// Allocate an ephemeral port
-#[cfg(feature = "smoltcp")]
-fn alloc_ephemeral_port() -> u16 {
+/// Starts the counter at `EPHEMERAL_PORT_START + entropy % 16000`, so the first port after boot is not guessable.
+pub fn seed_ephemeral_port(entropy: u16) {
+    NEXT_EPHEMERAL_PORT.store(EPHEMERAL_PORT_START + entropy % 16000, Ordering::Relaxed);
+}
+
+/// The next ephemeral port, wrapping from `EPHEMERAL_PORT_END` to `EPHEMERAL_PORT_START`.
+#[must_use]
+pub fn alloc_ephemeral_port() -> u16 {
     let port = NEXT_EPHEMERAL_PORT.fetch_add(1, Ordering::Relaxed);
     if port == EPHEMERAL_PORT_END {
         NEXT_EPHEMERAL_PORT.store(EPHEMERAL_PORT_START, Ordering::Relaxed);

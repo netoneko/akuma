@@ -31,7 +31,6 @@ pub(crate) const SOCKET_SOFT_CAP_START: usize = if MAX_SOCKETS < 128 { MAX_SOCKE
 
 pub(crate) const TCP_RX_BUFFER_SIZE: usize = 16384;
 pub(crate) const TCP_TX_BUFFER_SIZE: usize = 16384;
-pub(crate) const EPHEMERAL_PORT_START: u16 = 49152;
 pub(crate) const SOCKET_GC_TIMEOUT_US: u64 = 30_000_000; // 30 seconds
 
 /// How long a TCP socket may sit in `SynSent` before the connect is abandoned.
@@ -51,18 +50,6 @@ pub(crate) const SOCKET_GC_TIMEOUT_US: u64 = 30_000_000; // 30 seconds
 /// four bugs eliminating. Scoping the deadline to `SynSent` here keeps the
 /// connect bounded without putting a ceiling on idle time.
 pub(crate) const CONNECT_TIMEOUT_US: u64 = 10_000_000; // 10 s, matching finish_connect_wait
-
-pub(crate) static NEXT_EPHEMERAL_PORT: AtomicU16 = AtomicU16::new(EPHEMERAL_PORT_START);
-
-pub(crate) fn alloc_ephemeral_port() -> u16 {
-    let port = NEXT_EPHEMERAL_PORT.fetch_add(1, Ordering::Relaxed);
-    if port == 65535 {
-        NEXT_EPHEMERAL_PORT.store(EPHEMERAL_PORT_START, Ordering::Relaxed);
-        EPHEMERAL_PORT_START
-    } else {
-        port
-    }
-}
 
 /// Whether DHCP is enabled. Set during `init()`.
 pub(crate) static DHCP_ENABLED: AtomicBool = AtomicBool::new(false);

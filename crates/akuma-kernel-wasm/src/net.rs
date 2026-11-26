@@ -16,7 +16,7 @@ use akuma_primitives::errno::{
     EAFNOSUPPORT, EAGAIN, EALREADY, EBADF, EDESTADDRREQ, EFAULT, EINPROGRESS, EINVAL, EISCONN, EMFILE,
     ENOTCONN, ENOTSOCK, EPIPE, EPROTONOSUPPORT, neg_errno,
 };
-use akuma_net::socket::{EPHEMERAL_PORT_START, SocketAddrV4, socket_const::{AF_INET, SOCK_DGRAM, SOCK_STREAM}};
+use akuma_net::socket::{SocketAddrV4, alloc_ephemeral_port, socket_const::{AF_INET, SOCK_DGRAM, SOCK_STREAM}};
 use akuma_net::socket_table::SocketTable;
 use akuma_syscalls_linux::flags::open::{O_CLOEXEC, O_NONBLOCK};
 use akuma_primitives::addr::VirtAddr;
@@ -116,7 +116,6 @@ impl Socket {
 }
 
 static SOCKETS: Global<SocketTable<Socket, NSOCK>> = Global::new(SocketTable::EMPTY);
-static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL_PORT_START);
 
 fn sock(id: u8) -> &'static mut Socket {
     SOCKETS.get().get_mut(usize::from(id)).expect("open socket descriptor")
@@ -347,9 +346,7 @@ pub fn bind(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
 fn ephemeral(id: u8) -> u16 {
     let s = sock(id);
     if s.local_port == 0 {
-        let p = NEXT_PORT.get();
-        s.local_port = *p;
-        *p = if *p >= 65000 { EPHEMERAL_PORT_START } else { *p + 1 };
+        s.local_port = alloc_ephemeral_port();
     }
     s.local_port
 }

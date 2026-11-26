@@ -34,7 +34,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::task::Poll;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spinning_top::Spinlock;
 
 use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage, PollResult};

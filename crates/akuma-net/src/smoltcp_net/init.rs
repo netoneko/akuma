@@ -106,10 +106,7 @@ fn build(
     // boot no longer leaves from 49152.
     let mut start = [0u8; 2];
     (runtime().rng_fill)(&mut start);
-    super::consts::NEXT_EPHEMERAL_PORT.store(
-        super::consts::EPHEMERAL_PORT_START + u16::from_le_bytes(start) % 16000,
-        core::sync::atomic::Ordering::Relaxed,
-    );
+    crate::socket::seed_ephemeral_port(u16::from_le_bytes(start));
 
     let mut iface = Interface::new(config, &mut device, timestamp);
 
