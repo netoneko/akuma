@@ -4,77 +4,45 @@
 //!
 //! The kernel is a wasm module; there is no MMU, no exception level and no interrupt controller. User space is
 //! unmodified aarch64 ELF, executed by **kwemu**, a software EL0 CPU that unkernel links into its kernel and that
-//! this module links too (`libkwemu.a`). The contract is unkernel's `include/kw_emu.h`, ABI 4: the kernel owns a
-//! `struct kw_cpu` and a `struct kw_regs`, calls `kw_run`, gets an event back (syscall, fault, budget, ...), and
-//! maintains the user page tables, in RISC-V Sv48 layout, that kwemu walks itself.
+//! this module links too (`libkwemu.a`, or `kwemu-jit.o` with the JIT tier). The contract is unkernel's
+//! `include/kw_emu.h`, ABI 4: the kernel owns a `struct kw_cpu` and a `struct kw_regs`, calls `kw_run`, gets an event
+//! back (syscall, fault, budget, ...), and maintains the user page tables, in RISC-V Sv48 layout, that kwemu walks.
+//!
+//! The kernel itself is `akuma-restart-kernel`. This crate is only what is kwemu's or JavaScript's: [`kw`] the FFI
+//! and the one place the CPU storage is touched (it implements `machine::Cpu`), [`host`] the JS imports (installed
+//! as the kernel's `host::Host`), [`mem`] guest RAM (linear memory, `phys_base = 0`, handed to `akuma-pmm`),
+//! [`heap`] the allocator, and the `akuma_*` exports below.
 //!
 //! wasm64 on purpose: Akuma's address vocabulary is `usize` for guest virtual addresses, and a 48-bit aarch64 VA
-//! does not fit a 32-bit `usize`. With memory64 `usize` is 64 bits, so the shared crates build unchanged
-//! (`docs/reference/subsystems/wasm.md`).
-//!
-//! Layering, leaf first: [`kw`] the FFI and the one place the CPU storage is touched, [`mem`] guest RAM (linear
-//! memory, `phys_base = 0`, handed to `akuma-pmm`), `akuma_mmu::UserAddressSpace` the page tables and user copies,
-//! [`process`] the exec and the event loop, [`syscall`] the dispatcher.
+//! does not fit a 32-bit `usize` (`docs/reference/subsystems/wasm.md`).
 #![no_std]
 #![cfg(target_arch = "wasm64")]
 // `core::arch::wasm64` (`memory_grow`, `unreachable`) is gated behind this feature on the pinned nightly.
 #![feature(simd_wasm64)]
 
-extern crate alloc;
-
-pub mod eventfd;
-pub mod fs;
-pub mod host;
 pub mod heap;
-pub mod kernel;
+pub mod host;
 pub mod kw;
 pub mod mem;
-pub mod net;
-pub mod pipe;
-pub mod poll;
-pub mod process;
-pub mod procfs;
-pub mod rootfs;
-pub mod signal;
-pub mod syscall;
-pub mod tty;
 
-use mem::Global;
+use akuma_restart_kernel::mem::Global;
+use akuma_restart_kernel::{kernel, net, rootfs, tty};
 
-/// Largest ELF image the host may hand over.
-const IMAGE_MAX: usize = 16 << 20;
-/// Largest NUL-separated `argv` + `envp` block the host may hand over.
-const ARGS_MAX: usize = 64 << 10;
 /// Physical RAM the guest gets, in bytes.
 const RAM_BYTES: u64 = 256 << 20;
 
-static IMAGE: Global<[u8; IMAGE_MAX]> = Global::new([0; IMAGE_MAX]);
-const INTERP_MAX: usize = 4 << 20;
-static INTERP: Global<[u8; INTERP_MAX]> = Global::new([0; INTERP_MAX]);
-static ARGS: Global<[u8; ARGS_MAX]> = Global::new([0; ARGS_MAX]);
+static CPU: Global<Option<kw::Cpu>> = Global::new(None);
 
-/// Where an interpreter written by the guest is gathered while a program is being loaded.
-#[must_use]
-pub fn interp_scratch() -> &'static mut [u8] {
-    &mut INTERP.get()[..]
-}
-
-/// The image buffer once the boot image has been loaded: `execve` gathers a file written by the guest into it.
-#[must_use]
-pub fn image_scratch() -> &'static mut [u8] {
-    &mut IMAGE.get()[..]
-}
-
-/// Where the host writes the ELF image (at most [`IMAGE_MAX`] bytes), or 0 when `len` does not fit.
+/// Where the host writes the ELF image, or 0 when `len` does not fit.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_image_buf(len: usize) -> usize {
-    if len <= IMAGE_MAX { IMAGE.addr() } else { 0 }
+    akuma_restart_kernel::image_buf(len)
 }
 
 /// Where the host writes the `argv` then `envp` strings, NUL-terminated each; 0 when `len` does not fit.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_args_buf(len: usize) -> usize {
-    if len <= ARGS_MAX { ARGS.addr() } else { 0 }
+    akuma_restart_kernel::args_buf(len)
 }
 
 /// Where the host writes the root file system, a ustar archive (at most 48 MiB); 0 when `len` does not fit.
@@ -87,7 +55,7 @@ pub extern "C" fn akuma_rootfs_buf(len: usize) -> usize {
 /// Bit 0: trace every syscall and fault on the console (`[trace] ...`). Off by default.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_trace(flags: u32) {
-    *process::TRACE.get() = flags;
+    *akuma_restart_kernel::process::TRACE.get() = flags;
 }
 
 /// Boots the machine and loads the image as pid 1: 0, or a negative code (-1 no RAM, -2 ABI mismatch, -3 cannot
@@ -97,15 +65,16 @@ pub extern "C" fn akuma_trace(flags: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_start(image_len: usize, args_len: usize, argc: usize) -> i32 {
     heap::init();
-    if image_len > IMAGE_MAX || args_len > ARGS_MAX {
-        return -3;
-    }
+    host::install();
     if !mem::init(RAM_BYTES) {
         return -1;
     }
-    let image = &IMAGE.get()[..image_len];
-    let args = &ARGS.get()[..args_len];
-    kernel::start(image, args, argc)
+    let Some(cpu) = kw::Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
+        akuma_restart_kernel::host::print(format_args!("[akuma] kwemu ABI is not {}\n", kw::ABI_VERSION));
+        return -2;
+    };
+    let cpu = CPU.get().insert(cpu);
+    akuma_restart_kernel::start(cpu, image_len, args_len, argc)
 }
 
 static STATUS: Global<i32> = Global::new(0);
@@ -179,6 +148,7 @@ pub extern "C" fn akuma_net_rx_peer(id: u32, ip: u32, port: u32) {
 /// buffers cannot be allocated. Without it stdin is end of file and output is passed through unchanged.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_tty_open(rows: u32, cols: u32) -> i32 {
+    heap::init(); // the terminal's buffers are the first allocation when the host opens it before akuma_start
     if tty::open(rows as u16, cols as u16) { 0 } else { -1 }
 }
 
@@ -202,6 +172,6 @@ pub extern "C" fn akuma_tty_resize(rows: u32, cols: u32) {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    host::print(format_args!("akuma panic: {info}\n"));
+    akuma_restart_kernel::host::print(format_args!("akuma panic: {info}\n"));
     core::arch::wasm64::unreachable()
 }

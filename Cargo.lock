@@ -688,30 +688,10 @@ dependencies = [
 name = "akuma-kernel-wasm"
 version = "0.1.0"
 dependencies = [
- "akuma-affinity",
- "akuma-elf-exec",
- "akuma-exec-core",
- "akuma-fdtable",
  "akuma-mmu",
- "akuma-net",
- "akuma-pipes",
  "akuma-pmm",
- "akuma-pod",
  "akuma-primitives",
- "akuma-procfs",
- "akuma-rootfs",
- "akuma-sigframe-aarch64",
- "akuma-syscalls-eventfd",
- "akuma-syscalls-linux",
- "akuma-syscalls-mem",
- "akuma-syscalls-net",
- "akuma-syscalls-poll",
- "akuma-syscalls-proc",
- "akuma-syscalls-signal",
- "akuma-tty",
- "akuma-user-layout",
- "akuma-user-walk",
- "akuma-vfs",
+ "akuma-restart-kernel",
  "linked_list_allocator",
 ]
 
@@ -1011,6 +991,36 @@ dependencies = [
 [[package]]
 name = "akuma-reclock"
 version = "0.1.0"
+
+[[package]]
+name = "akuma-restart-kernel"
+version = "0.1.0"
+dependencies = [
+ "akuma-affinity",
+ "akuma-elf-exec",
+ "akuma-exec-core",
+ "akuma-fdtable",
+ "akuma-mmu",
+ "akuma-net",
+ "akuma-pipes",
+ "akuma-pmm",
+ "akuma-pod",
+ "akuma-primitives",
+ "akuma-procfs",
+ "akuma-rootfs",
+ "akuma-sigframe-aarch64",
+ "akuma-syscalls-eventfd",
+ "akuma-syscalls-linux",
+ "akuma-syscalls-mem",
+ "akuma-syscalls-net",
+ "akuma-syscalls-poll",
+ "akuma-syscalls-proc",
+ "akuma-syscalls-signal",
+ "akuma-tty",
+ "akuma-user-layout",
+ "akuma-user-walk",
+ "akuma-vfs",
+]
 
 [[package]]
 name = "akuma-ring3-amd64"

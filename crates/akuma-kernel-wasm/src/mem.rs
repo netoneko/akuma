@@ -8,35 +8,8 @@
 //! native allocator and `akuma-mmu`'s checked physical copies serve this machine unchanged.
 
 use akuma_pmm::{PmmConfig, PmmHooks};
-use core::cell::UnsafeCell;
 
-pub const PAGE: u64 = 4096;
 const WASM_PAGE: u64 = 65536;
-
-/// A `static` cell for a single-threaded module (this build has no atomics and no second thread).
-pub struct Global<T>(UnsafeCell<T>);
-
-// SAFETY: the module is single-threaded: no atomics feature, no shared memory, and the host never re-enters it
-// while an export runs.
-unsafe impl<T> Sync for Global<T> {}
-
-impl<T> Global<T> {
-    pub const fn new(v: T) -> Self {
-        Self(UnsafeCell::new(v))
-    }
-
-    /// The contents. Callers hold the result only for the length of one operation.
-    #[allow(clippy::mut_from_ref)]
-    pub fn get(&self) -> &mut T {
-        // SAFETY: single-threaded (above), and no caller keeps two results live at once.
-        unsafe { &mut *self.0.get() }
-    }
-
-    /// The address of the contents, for handing to the host.
-    pub fn addr(&self) -> usize {
-        self.0.get() as usize
-    }
-}
 
 /// Claims `bytes` of fresh linear memory as guest RAM and gives all of it to the PMM. False if the host refuses
 /// to grow.
@@ -56,16 +29,4 @@ pub fn init(bytes: u64) -> bool {
     let base = old * WASM_PAGE as usize;
     akuma_pmm::init(base, pages * WASM_PAGE as usize, base);
     true
-}
-
-/// Frames the guest RAM holds.
-#[must_use]
-pub fn frames_total() -> u64 {
-    akuma_pmm::stats().0 as u64
-}
-
-/// Frames in use: handed out and not returned.
-#[must_use]
-pub fn frames_used() -> u64 {
-    akuma_pmm::stats().1 as u64
 }

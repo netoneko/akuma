@@ -7,7 +7,7 @@
 //! is eight words; the rest of its `KW_CPU_SIZE` bytes (TLBs, decoded blocks) belong to the emulator and are
 //! never named here.
 
-use crate::mem::Global;
+use akuma_restart_kernel::mem::Global;
 use akuma_primitives::addr::{PhysAddr, VirtAddr};
 
 /// The ABI this module was written against. `kw_abi_version()` must agree, as in the Linux kernel's `tlb.c`.
@@ -15,25 +15,8 @@ pub const ABI_VERSION: u32 = 4;
 /// Bytes the emulator needs for one CPU.
 pub const KW_CPU_SIZE: usize = 9 * 1024 * 1024;
 
-/// `struct kw_regs`: one task's A64 register state.
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-pub struct Regs {
-    pub x: [u64; 31],
-    pub sp: u64,
-    pub pc: u64,
-    pub nzcv: u32,
-    pub fpcr: u32,
-    pub fpsr: u32,
-    /// Padding in the header's layout; keep it zero.
-    pub pad: u32,
-    pub tpidr_el0: u64,
-    pub v: [[u64; 2]; 32],
-}
-
-impl Regs {
-    pub const ZERO: Self = Self { x: [0; 31], sp: 0, pc: 0, nzcv: 0, fpcr: 0, fpsr: 0, pad: 0, tpidr_el0: 0, v: [[0; 2]; 32] };
-}
+/// `struct kw_regs` is the kernel's register file (`machine::Regs`, written in this layout); checked below.
+pub use akuma_restart_kernel::machine::{Event, Regs};
 
 /// `struct kw_event`.
 #[repr(C)]
@@ -70,23 +53,6 @@ const _: () = {
     assert!(core::mem::size_of::<RawCpu>() == 72);
 };
 
-/// Why `kw_run` returned (`enum kw_event_kind`, with its details).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The instruction budget is used up: the timer-tick point.
-    Budget,
-    /// `SVC`: number in `x8`, arguments in `x0..x5`; `pc` is already past it.
-    Syscall,
-    /// A page fault; `pc` is at the faulting instruction.
-    Fault { addr: u64, access: Access },
-    /// Unallocated or unimplemented encoding, `UDF`, `HLT`, `HVC`, `SMC`, a system register EL0 may not touch.
-    Illegal { insn: u64 },
-    Breakpoint { insn: u64 },
-    Misaligned { addr: u64 },
-    /// `*irq_pending` became non-zero.
-    Interrupt,
-    Unknown(u32),
-}
 
 pub use akuma_mmu::Access;
 
@@ -133,21 +99,24 @@ impl Cpu {
         Some(Self { raw })
     }
 
+}
+
+/// The kernel's CPU.
+impl akuma_restart_kernel::machine::Cpu for Cpu {
     /// As `ERET` does on hardware: a store-exclusive after a trap return must fail.
-    pub fn clear_reservation(&mut self) {
+    fn clear_reservation(&mut self) {
         // SAFETY: `self.raw` is the live CPU.
         unsafe { kw_clear_reservation(self.raw) }
     }
 
     /// Instructions retired so far.
-    #[must_use]
-    pub fn icount(&self) -> u64 {
+    fn icount(&self) -> u64 {
         // SAFETY: `self.raw` is the live CPU and `icount` is in the public head.
         unsafe { (*self.raw).icount }
     }
 
     /// Runs `regs` for at most `budget` instructions, until an event.
-    pub fn run(&mut self, regs: &mut Regs, budget: u64) -> Event {
+    fn run(&mut self, regs: &mut Regs, budget: u64) -> Event {
         // SAFETY: `self.raw` is the live CPU, `regs` a valid 16-aligned `kw_regs`; `kw_run` never re-enters the
         // kernel and reads guest memory only through the page tables `set_pgd` named.
         let (kind, ev) = unsafe {

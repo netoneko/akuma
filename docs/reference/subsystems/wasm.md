@@ -37,12 +37,21 @@ Verified 2026-11-25 with `cargo check -Zbuild-std=core,alloc --target wasm64-unk
 
 ## Layout
 
-`crates/akuma-kernel-wasm`, empty on every target but `wasm64`:
+Two crates, both empty on every target but `wasm64` (2026-11-26):
+
+- **`crates/akuma-restart-kernel`**: the kernel: everything below except `kw` and `mem`, about 4,300 lines. It has no
+  machine: the CPU is a `machine::Cpu` (run a slice, instruction count, clear the exclusive monitor, and `akuma_mmu::Mmu`
+  for the page-table root and TLB), the console, clocks and network a `host::Host` table, guest RAM whatever `akuma-pmm`
+  was given. `machine::Regs` is the EL0 register file in `kw_regs`'s layout. It is wasm64-only only because its address
+  space is `akuma-mmu`'s Sv48 half, which is `cfg(target_arch = "wasm64")`; building that half on the host is what
+  would make the kernel host-testable.
+- **`crates/akuma-kernel-wasm`**: the machine half, about 450 lines: `kw` (kwemu as `machine::Cpu`), `host` (the JS
+  imports as `host::Host`), `mem` (guest RAM from `memory.grow`), `heap` (the allocator), and the `akuma_*` exports.
 
 | Module | Owns |
 |---|---|
-| `kw` | The FFI to kwemu and the one place its storage is touched: `Regs`/`Event` (layouts asserted against the header), a safe `Cpu` (`run`, `set_pgd`, `flush_range`, `clear_reservation`). |
-| `mem` | Guest "physical" RAM: a region of linear memory (`phys_base = 0`) handed to `akuma-pmm`, plus the single-threaded `Global` cell. |
+| `kw` (machine half) | The FFI to kwemu and the one place its storage is touched: `Regs`/`Event` (layouts asserted against the header), a safe `Cpu` (`run`, `set_pgd`, `flush_range`, `clear_reservation`). |
+| `mem` (machine half) | Guest "physical" RAM: a region of linear memory (`phys_base = 0`) handed to `akuma-pmm`, plus the single-threaded `Global` cell. |
 | (`akuma-mmu`) | `UserAddressSpace`, the crate's wasm64 half: Sv48 leaves on `akuma_pagetable::walk` with `sv48::Layout`, demand-paged reservations, the fault path (populate / accessed / dirty), user copies through `akuma-user-walk`. `kw::Cpu` implements its `Mmu` trait. |
 | `process` | One process's state (`Process`, `State`, `Wait`) and the loader (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from. |
 | `kernel` | The process table (16 slots), the round-robin scheduler and the `kw_run` event loop, `fork` (eager copy), `wait4`, `execve` (from the archive), `kill`, descriptor install/close/`dup3`. |

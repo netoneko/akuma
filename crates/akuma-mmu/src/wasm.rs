@@ -109,7 +109,7 @@ impl UserAddressSpace {
     }
 
     /// Makes this the space `mmu` walks.
-    pub fn activate(&self, mmu: &mut impl Mmu) {
+    pub fn activate(&self, mmu: &mut (impl Mmu + ?Sized)) {
         mmu.set_root(self.root);
     }
 
@@ -164,7 +164,7 @@ impl UserAddressSpace {
 
     /// Reserves `start..end` (page-aligned) with `prot`. An already-present page keeps its frame and takes the
     /// new protection; with `merge` it keeps its old protection too (two ELF segments that share a page).
-    pub fn reserve(&mut self, mmu: &mut impl Mmu, start: VirtAddr, end: VirtAddr, prot: u64, merge: bool) -> bool {
+    pub fn reserve(&mut self, mmu: &mut (impl Mmu + ?Sized), start: VirtAddr, end: VirtAddr, prot: u64, merge: bool) -> bool {
         let keep = if merge { PROT_BITS } else { 0 };
         let mut va = start;
         while va < end {
@@ -177,7 +177,7 @@ impl UserAddressSpace {
     }
 
     /// Unmaps `start..end`, returning its frames to the allocator.
-    pub fn unmap(&mut self, mmu: &mut impl Mmu, start: VirtAddr, end: VirtAddr) {
+    pub fn unmap(&mut self, mmu: &mut (impl Mmu + ?Sized), start: VirtAddr, end: VirtAddr) {
         walk::for_each_leaf::<sv48::Layout, Ram>(self.root, start.get(), end.get(), |_, slot, pte| {
             free_leaf(pte);
             slot.set(0);
@@ -186,7 +186,7 @@ impl UserAddressSpace {
     }
 
     /// Changes the protection of the present or reserved pages in `start..end`.
-    pub fn protect(&mut self, mmu: &mut impl Mmu, start: VirtAddr, end: VirtAddr, prot: u64) {
+    pub fn protect(&mut self, mmu: &mut (impl Mmu + ?Sized), start: VirtAddr, end: VirtAddr, prot: u64) {
         walk::for_each_leaf::<sv48::Layout, Ram>(self.root, start.get(), end.get(), |_, slot, pte| {
             if pte & (V | RESERVED) != 0 {
                 reprotect(slot, prot, 0);
@@ -205,7 +205,7 @@ impl UserAddressSpace {
 
     /// Resolves a page fault the emulator reported. True: retry the instruction. False: the access is illegal
     /// (SIGSEGV).
-    pub fn fault(&mut self, mmu: &mut impl Mmu, va: VirtAddr, access: Access) -> bool {
+    pub fn fault(&mut self, mmu: &mut (impl Mmu + ?Sized), va: VirtAddr, access: Access) -> bool {
         let Some(slot) = self.slot(va, false) else { return false };
         let pte = slot.get();
         if pte & V == 0 {

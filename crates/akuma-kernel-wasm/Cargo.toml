@@ -3,7 +3,7 @@ name = "akuma-kernel-wasm"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
-description = "Akuma's wasm64 machine half (PoC): the kernel runs as a wasm module, user space is aarch64 ELF run by unkernel's kwemu CPU through include/kw_emu.h (ABI 4)."
+description = "Akuma's wasm64 machine half (PoC): kwemu (unkernel's software EL0 CPU, include/kw_emu.h ABI 4) as akuma-restart-kernel's CPU, the JavaScript imports as its host, guest RAM, the heap, and the module's exports."
 
 # Not in `default-members`, and it builds only for `--target wasm64-unknown-unknown -Zbuild-std=core`
 # (see README.md); on any other target the crate is empty, so a workspace `cargo check` is unaffected.
@@ -16,34 +16,11 @@ workspace = true
 
 # Only the wasm64 build uses them (the crate is empty on every other target, where an unused dependency would warn).
 [target.'cfg(target_arch = "wasm64")'.dependencies]
-akuma-affinity = { path = "../akuma-affinity" }
-akuma-elf-exec = { path = "../akuma-elf-exec" }
-akuma-exec-core = { path = "../akuma-exec-core" }
-akuma-fdtable = { path = "../akuma-fdtable" }
-# The user address space (its wasm64 half: the Sv48 tables kwemu walks) and the frame allocator under it.
+# The kernel: everything that is not kwemu's or JavaScript's.
+akuma-restart-kernel = { path = "../akuma-restart-kernel" }
+# `Mmu` (what kwemu's page-table root and TLB are to the address spaces) and the frame allocator guest RAM goes to.
 akuma-mmu = { path = "../akuma-mmu" }
 akuma-pmm = { path = "../akuma-pmm" }
-akuma-net = { path = "../akuma-net", default-features = false }
-akuma-pipes = { path = "../akuma-pipes" }
-akuma-rootfs = { path = "../akuma-rootfs" }
-akuma-syscalls-eventfd = { path = "../akuma-syscalls-eventfd" }
-akuma-syscalls-mem = { path = "../akuma-syscalls-mem" }
-akuma-user-layout = { path = "../akuma-user-layout" }
-akuma-user-walk = { path = "../akuma-user-walk" }
-akuma-pod = { path = "../akuma-pod" }
-# /proc: the tree (what a path is, what a directory lists) and the stat/status/cmdline byte formats.
-akuma-procfs = { path = "../akuma-procfs" }
 akuma-primitives = { path = "../akuma-primitives" }
-akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }
-akuma-syscalls-net = { path = "../akuma-syscalls-net" }
-# The console as a terminal: the pty engine (line discipline, termios, VMIN/VTIME), host on the master side.
-akuma-tty = { path = "../akuma-tty" }
-akuma-syscalls-poll = { path = "../akuma-syscalls-poll" }
-akuma-syscalls-proc = { path = "../akuma-syscalls-proc" }
-# rt_sigaction's table and the fatal-or-dropped decision a terminal signal or kill() takes.
-akuma-syscalls-signal = { path = "../akuma-syscalls-signal" }
-# The rt_sigframe a handler finds at its sp: the AArch64 kernel's layout, asserted offsets and all.
-akuma-sigframe-aarch64 = { path = "../akuma-sigframe-aarch64" }
-akuma-vfs = { path = "../akuma-vfs" }
 # The kernel heap, so the alloc-based crates of the tree (pipes, vfs, ...) can be reused as they are.
 linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }

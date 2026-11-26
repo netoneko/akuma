@@ -39,7 +39,6 @@ fn tty() -> Option<&'static mut PtyPair<()>> {
 
 /// Makes the console a terminal of `rows` x `cols`. False if its buffers cannot be allocated.
 pub fn open(rows: u16, cols: u16) -> bool {
-    crate::heap::init();
     if TTY.get().is_none() {
         let Some(mut pair) = PtyPair::try_new() else { return false };
         pair.set_locked(false);

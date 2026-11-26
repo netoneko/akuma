@@ -10,7 +10,7 @@ use crate::fs::{self, Fd};
 use akuma_exec_core::process::{PROCESS_INFO_ADDR, ProcessInfo};
 use akuma_fdtable::{FdTable, FlagSet, Names};
 use crate::host;
-use crate::kw::{Cpu, Regs};
+use crate::machine::{Cpu, Regs};
 use crate::mem::{Global, PAGE};
 use akuma_primitives::addr::VirtAddr;
 use akuma_mmu::{PROT_R, PROT_W, PROT_X, UserAddressSpace};
@@ -200,7 +200,7 @@ fn page_down(v: u64) -> u64 {
 
 impl Process {
     /// Maps `segs` of `image` (already rebased) and copies their file bytes in.
-    fn map_segments(&mut self, cpu: &mut Cpu, image: &[u8], segs: &[LoadSeg]) -> Result<(), &'static str> {
+    fn map_segments(&mut self, cpu: &mut dyn Cpu, image: &[u8], segs: &[LoadSeg]) -> Result<(), &'static str> {
         for seg in segs {
             let start = page_down(seg.vaddr);
             let end = page_up(seg.vaddr.checked_add(seg.memsz).ok_or("segment wraps")?);
@@ -245,7 +245,7 @@ impl Process {
         self.exe_len = n as u8;
     }
 
-    pub fn load(&mut self, cpu: &mut Cpu, image: &[u8], interp: Option<&[u8]>, argv: &[&str], envp: &[&str]) -> Result<(), &'static str> {
+    pub fn load(&mut self, cpu: &mut dyn Cpu, image: &[u8], interp: Option<&[u8]>, argv: &[&str], envp: &[&str]) -> Result<(), &'static str> {
         // `program` does not look at `e_machine`; kwemu runs aarch64 and nothing else.
         if image.get(18..20) != Some(&[183, 0]) {
             return Err("not an aarch64 image");
@@ -306,7 +306,7 @@ impl Process {
         Ok(())
     }
 
-    fn map_process_info(&mut self, cpu: &mut Cpu) -> bool {
+    fn map_process_info(&mut self, cpu: &mut dyn Cpu) -> bool {
         let addr = VirtAddr::new(PROCESS_INFO_ADDR);
         self.space.reserve(cpu, addr, addr + PAGE as usize, PROT_R, false) && self.write_process_info()
     }
@@ -329,7 +329,7 @@ impl Process {
         self.rng
     }
 
-    pub fn mmap_anon(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool) -> Result<u64, i32> {
+    pub fn mmap_anon(&mut self, cpu: &mut dyn Cpu, hint: u64, len: u64, prot: u64, fixed: bool) -> Result<u64, i32> {
         if len == 0 {
             return Err(EINVAL);
         }
@@ -352,7 +352,7 @@ impl Process {
     }
 
     /// A private file mapping by eager copy: `len` bytes of `ino` from `off`, the rest of the last page zero.
-    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: akuma_rootfs::Ino, off: u64) -> Result<u64, i32> {
+    pub fn mmap_file(&mut self, cpu: &mut dyn Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: akuma_rootfs::Ino, off: u64) -> Result<u64, i32> {
         if off & (PAGE - 1) != 0 {
             return Err(EINVAL);
         }
@@ -374,7 +374,7 @@ impl Process {
         Ok(va)
     }
 
-    pub fn set_brk(&mut self, cpu: &mut Cpu, want: u64) -> u64 {
+    pub fn set_brk(&mut self, cpu: &mut dyn Cpu, want: u64) -> u64 {
         let old_end = page_up(self.layout.brk());
         match self.layout.brk_plan(want) {
             Brk::Refuse => return self.layout.brk(),

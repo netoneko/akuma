@@ -18,7 +18,7 @@ use akuma_primitives::errno::{
 };
 use crate::fs::{self, Fd};
 use crate::host;
-use crate::kw::{Cpu, Event, Regs};
+use crate::machine::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
 use crate::pipe::Pipes;
 use crate::process::{Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
@@ -51,7 +51,7 @@ pub struct Stats {
 }
 
 pub struct Kernel {
-    pub cpu: Cpu,
+    pub cpu: &'static mut dyn Cpu,
     pub tasks: &'static mut [Process; NTASK],
     pub pipes: Pipes,
     /// The slot of the process that is running (or was last).
@@ -95,17 +95,14 @@ pub fn generation() -> u64 {
 
 /// Boots the machine and loads `image` as pid 1; [`step`] then runs it.
 ///
-/// Returns 0, or a negative code: -1 no RAM, -2 ABI mismatch, -3 cannot load.
+/// Returns 0, or a negative code: -1 no RAM, -3 cannot load.
 #[must_use]
-pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
+pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) -> i32 {
     fn fail(code: i32, msg: core::fmt::Arguments<'_>) -> i32 {
         host::print(format_args!("[akuma] {msg}\n"));
         code
     }
-    let Some(cpu) = Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
-        return fail(-2, format_args!("kwemu ABI is not {}", crate::kw::ABI_VERSION));
-    };
-    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, slice_start: 0, stats: Stats::default(), t0: host::now_ns() };
+    let kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, slice_start: 0, stats: Stats::default(), t0: host::now_ns() };
 
     let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
     let mut n = 0;
@@ -138,7 +135,7 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
             }
         };
         init.set_cmdline(argv);
-        if let Err(why) = init.load(&mut kern.cpu, image, interp, argv, envp) {
+        if let Err(why) = init.load(&mut *kern.cpu, image, interp, argv, envp) {
             return fail(-3, format_args!("cannot load the program: {why}"));
         }
         for n in 0..3u8 {
@@ -176,13 +173,13 @@ impl Kernel {
     }
 
     /// The CPU and the running process, for the calls that edit the page tables.
-    pub fn cpu_and_me(&mut self) -> (&mut Cpu, &mut Process) {
-        (&mut self.cpu, &mut self.tasks[self.cur])
+    pub fn cpu_and_me(&mut self) -> (&mut dyn Cpu, &mut Process) {
+        (&mut *self.cpu, &mut self.tasks[self.cur])
     }
 
     fn switch_to(&mut self, i: usize) {
         if self.active != Some(i) {
-            self.tasks[i].space.activate(&mut self.cpu);
+            self.tasks[i].space.activate(&mut *self.cpu);
             self.active = Some(i);
         }
     }
@@ -335,7 +332,7 @@ impl Kernel {
                     p.last_fault = here;
                     if p.repeats > FAULT_LOOP {
                         p.die(SIGSEGV, format_args!("fault loop at 0x{addr:x}"));
-                    } else if !p.space.fault(&mut self.cpu, gva(addr), access) {
+                    } else if !p.space.fault(&mut *self.cpu, gva(addr), access) {
                         p.die(SIGSEGV, format_args!("segfault ({access:?}) at 0x{addr:x}"));
                     }
                     self.cpu.clear_reservation();
@@ -640,7 +637,7 @@ impl Kernel {
         let old = core::mem::replace(&mut p.space, fresh);
         p.layout.reset_for_exec();
         p.regs = Regs::ZERO;
-        if let Err(why) = p.load(&mut self.cpu, image, interp, av, ev) {
+        if let Err(why) = p.load(&mut *self.cpu, image, interp, av, ev) {
             host::print(format_args!("[akuma] execve: {why}\n"));
             p.space = old;
             (p.layout, p.regs) = saved;

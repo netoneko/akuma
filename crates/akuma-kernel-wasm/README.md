@@ -1,13 +1,14 @@
 # akuma-kernel-wasm
 
-Akuma's wasm64 machine half (proof of concept): the kernel as a wasm module, aarch64 user space run by
-unkernel's kwemu CPU. Architecture, build, verification and the work list: `docs/reference/subsystems/wasm.md`.
+Akuma's wasm64 machine half (proof of concept): the kernel (`akuma-restart-kernel`) as a wasm module, aarch64 user
+space run by unkernel's kwemu CPU. This crate is only kwemu, the JavaScript imports, guest RAM, the heap and the exports. Architecture, build, verification and the work list: `docs/reference/subsystems/wasm.md`.
 
 Empty on every target but `wasm64-unknown-unknown`. Build the module with unkernel's `poc/akuma/build.sh`
 (it supplies `libkwemu.a` and the host page), or directly:
 
 ```bash
-KWEMU_LIB_DIR=/dir/with/libkwemu.a cargo rustc --release -Zbuild-std=core,alloc \
+# with kwemu's JIT tier; KWEMU_LIB_DIR=/dir/with/libkwemu.a instead links the interpreter alone
+KWEMU_JIT_OBJ=/path/to/kwemu-jit.o cargo rustc --release -Zbuild-std=core,alloc \
     --target wasm64-unknown-unknown -p akuma-kernel-wasm --crate-type cdylib
 ```
 
