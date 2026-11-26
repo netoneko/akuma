@@ -55,6 +55,10 @@ pub enum Fd {
     Dev(u8),
     /// An `eventfd` of [`crate::eventfd`].
     Event { id: u8 },
+    /// A `/proc` file ([`crate::procfs`]), rendered at each read; `pos` is the offset into it.
+    Proc { node: akuma_procfs::tree::Node, pos: u32 },
+    /// A `/proc` directory; `cursor` counts the records `getdents64` has returned.
+    ProcDir { node: akuma_procfs::tree::Node, cursor: u32 },
 }
 
 impl Fd {
@@ -311,6 +315,8 @@ fn put_stat(p: &mut Process, st: &Stat, out: u64) -> u64 {
 pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
     match p.fd(fd) {
         // A character device: what `isatty`-style probes and stdio's buffering choice look at.
+        // The console is `/dev/console`'s node, so `ttyname` (readlink `/proc/self/fd/0`, then compare `stat`s) holds.
+        Some(Fd::Console(_)) if let Some(ino) = console_node() => put_stat(p, &stat_of(ino), out),
         Some(Fd::Console(_) | Fd::Dev(_)) => put_stat(p, &Stat { st_mode: S_IFCHR | 0o620, st_nlink: 1, st_blksize: 1024, ..Stat::default() }, out),
         Some(Fd::Pipe { .. }) => put_stat(p, &Stat { st_mode: S_IFIFO | 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
         Some(Fd::Event { .. }) => put_stat(p, &Stat { st_mode: 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
@@ -318,6 +324,12 @@ pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => put_stat(p, &stat_of(ino), out),
         _ => neg_errno(EBADF),
     }
+}
+
+/// `/dev/console`'s inode, if the root file system has one.
+fn console_node() -> Option<Ino> {
+    let fs = disk();
+    fs.lookup(akuma_rootfs::ROOT, b"dev").and_then(|dev| fs.lookup(dev, b"console"))
 }
 
 pub fn fstatat(p: &mut Process, dirfd: u64, path: u64, out: u64, flags: u64) -> u64 {

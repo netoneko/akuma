@@ -23,6 +23,9 @@ use akuma_primitives::addr::VirtAddr;
 use akuma_syscalls_linux::{IoVec, nr};
 use akuma_syscalls_linux::flags::{fcntl::*, map::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED}, open, prot::PROT_WRITE};
 
+/// Which unimplemented syscall numbers have been reported (`dispatch`).
+static UNIMPLEMENTED: crate::mem::Global<[u64; 8]> = crate::mem::Global::new([0; 8]);
+
 /// The most an `mmap` may ask for: the slab's size.
 const VA_LIMIT: usize = 0x2e_0000_0000;
 
@@ -48,6 +51,14 @@ pub fn dispatch(k: &mut Kernel) {
         nr::WRITE => write(k, a[0], a[1], a[2]),
         nr::WRITEV => vectored_io(k, a[0], gva(a[1]), a[2], write),
         nr::IOCTL => ioctl(k, a[0], a[1], a[2]),
+        nr::OPENAT if let Some(r) = crate::procfs::openat(k, a[0], a[1], a[2]) => r,
+        nr::NEWFSTATAT if let Some(r) = crate::procfs::fstatat(k, a[0], a[1], a[2], a[3] & u64::from(akuma_syscalls_linux::flags::at::AT_SYMLINK_NOFOLLOW) != 0) => r,
+        nr::FACCESSAT | nr::FACCESSAT2 if let Some(r) = crate::procfs::faccessat(k, a[0], a[1]) => r,
+        nr::READLINKAT if let Some(r) = crate::procfs::readlinkat(k, a[0], a[1], a[2], a[3]) => r,
+        nr::GETDENTS64 if matches!(k.me().fd(a[0]), Some(Fd::ProcDir { .. })) => crate::procfs::getdents64(k, a[0], a[1], a[2]),
+        nr::PREAD64 if matches!(k.me().fd(a[0]), Some(Fd::Proc { .. })) => crate::procfs::read(k, a[0], a[1], a[2], Some(a[3])),
+        nr::LSEEK if matches!(k.me().fd(a[0]), Some(Fd::Proc { .. } | Fd::ProcDir { .. })) => crate::procfs::lseek(k, a[0], a[1], a[2]),
+        nr::FSTAT if let Some(Fd::Proc { node, .. } | Fd::ProcDir { node, .. }) = k.me().fd(a[0]) => crate::procfs::fstat(k, node, a[1]),
         nr::OPENAT => fs::openat(k.me(), a[0], gva(a[1]), a[2], a[3]).unwrap_or_else(neg_errno),
         nr::CLOSE => {
             if k.close_fd(cur, a[0] as usize) {
@@ -110,6 +121,8 @@ pub fn dispatch(k: &mut Kernel) {
             }
             return;
         }
+        nr::SETITIMER => crate::signal::setitimer(k.me(), a[0], a[1], a[2]),
+        nr::GETITIMER => crate::signal::getitimer(k.me(), a[0], a[1]),
         nr::RT_SIGPROCMASK => crate::signal::sigprocmask(k.me(), a[0], a[1], a[2], a[3]),
         nr::RT_SIGPENDING => crate::signal::sigpending(k.me(), a[0]),
         nr::RT_SIGSUSPEND => crate::signal::sigsuspend(k.me(), a[0], a[1]),
@@ -180,10 +193,16 @@ pub fn dispatch(k: &mut Kernel) {
             if a[1] < 8 || !k.me().space.put_u64(gva(a[2]), mask) { neg_errno(EINVAL) } else { 8 }
         }
         nr::UNAME => uname(k.me(), a[0]),
+        nr::SYSINFO => sysinfo(k, a[0]),
         nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
         nr::TGKILL => k.kill(a[1], a[2]),
         _ => {
-            host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
+            // Once per number: a program that falls back (`cat` without `sendfile`) would otherwise fill the console.
+            let seen = UNIMPLEMENTED.get();
+            if n < 512 && seen[n as usize / 64] & (1 << (n % 64)) == 0 {
+                seen[n as usize / 64] |= 1 << (n % 64);
+                host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
+            }
             neg_errno(ENOSYS)
         }
     };
@@ -202,6 +221,8 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
         Some(Fd::Dev(dev)) => read_dev(k.me(), u64::from(dev), buf, len),
         Some(Fd::Event { id }) => eventfd::read(k, id, buf, len),
+        Some(Fd::Proc { .. }) => crate::procfs::read(k, fd, buf, len, None),
+        Some(Fd::ProcDir { .. }) => neg_errno(akuma_primitives::errno::EISDIR),
         Some(Fd::Console(_)) if crate::tty::attached() => crate::tty::read(k, fd, buf, len),
         Some(Fd::Console(_)) => 0,
         _ => fs::file_io(k.me(), fd, gva(buf), len, None, false),
@@ -382,6 +403,21 @@ fn getrandom(p: &mut Process, buf: u64, len: u64) -> u64 {
         let word = p.random().to_le_bytes();
         p.space.copy_out(gva(buf + done), &word[..bytes.len()]).then_some(bytes.len()).ok_or(EFAULT)
     }).unwrap_or_else(neg_errno)
+}
+
+/// `sysinfo`: uptime, RAM in frames of this machine (no swap), the process count. `free` and `uptime` read it.
+fn sysinfo(k: &mut Kernel, out: u64) -> u64 {
+    let page = crate::mem::PAGE;
+    let total = crate::mem::frames_total() * page;
+    let info = akuma_syscalls_linux::proc::Sysinfo {
+        uptime: i64::try_from(host::now_ns() / 1_000_000_000).unwrap_or(0),
+        totalram: total,
+        freeram: total.saturating_sub(crate::mem::frames_used() * page),
+        procs: k.tasks.iter().filter(|t| matches!(t.state, State::Ready | State::Blocked(_))).count() as u16,
+        mem_unit: 1,
+        ..Default::default()
+    };
+    if k.me().space.copy_out(gva(out), akuma_pod::bytes_of(&info)) { 0 } else { neg_errno(EFAULT) }
 }
 
 fn uname(p: &mut Process, buf: u64) -> u64 {

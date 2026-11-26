@@ -61,6 +61,8 @@ pub struct Kernel {
     next_pid: i32,
     /// Set by `sched_yield`: the running process gives up the rest of its slice.
     pub yield_now: bool,
+    /// Host time the running slice started, so CPU time read mid-slice (`/proc`) includes it.
+    pub slice_start: u64,
     pub stats: Stats,
     /// Host clock when the machine started, for the closing statistics.
     t0: u64,
@@ -103,7 +105,7 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     let Some(cpu) = Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
         return fail(-2, format_args!("kwemu ABI is not {}", crate::kw::ABI_VERSION));
     };
-    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, stats: Stats::default(), t0: host::now_ns() };
+    let mut kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, slice_start: 0, stats: Stats::default(), t0: host::now_ns() };
 
     let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
     let mut n = 0;
@@ -135,6 +137,7 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
                 return -3;
             }
         };
+        init.set_cmdline(argv);
         if let Err(why) = init.load(&mut kern.cpu, image, interp, argv, envp) {
             return fail(-3, format_args!("cannot load the program: {why}"));
         }
@@ -160,6 +163,13 @@ pub fn step() -> Step {
 }
 
 impl Kernel {
+    /// Slot `i`'s CPU time so far, the running slice included.
+    #[must_use]
+    pub fn cpu_ns(&self, i: usize) -> u64 {
+        let running = if i == self.cur { host::now_ns().saturating_sub(self.slice_start) } else { 0 };
+        self.tasks[i].cpu_ns + running
+    }
+
     /// The running process.
     pub fn me(&mut self) -> &mut Process {
         &mut self.tasks[self.cur]
@@ -219,6 +229,7 @@ impl Kernel {
     /// One round-robin pass. `Done` once pid 1 has exited.
     fn step(&mut self) -> Step {
         let mut ran = false;
+        crate::signal::fire_alarms(self);
         for i in 0..NTASK {
             // Checked before each slice too: a terminal signal ends pid 1 between steps.
             if let Some(done) = self.init_done() {
@@ -228,7 +239,9 @@ impl Kernel {
                 continue;
             }
             ran = true;
+            self.slice_start = host::now_ns();
             self.run_task(i);
+            self.tasks[i].cpu_ns += host::now_ns().saturating_sub(self.slice_start);
         }
         if let Some(done) = self.init_done() {
             return done;
@@ -237,7 +250,7 @@ impl Kernel {
             return Step::Busy;
         }
         // Nothing can run: wait for the earliest timer, or for the host.
-        let (mut next, mut external) = (None::<u64>, false);
+        let (mut next, mut external) = (crate::signal::next_alarm(self), false);
         for t in self.tasks.iter() {
             match t.state {
                 State::Blocked(Wait::Until(at)) => next = Some(next.map_or(at, |n| n.min(at))),
@@ -489,6 +502,10 @@ impl Kernel {
             rng: p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9),
             sigs: p.sigs,
             sig_mask: p.sig_mask,
+            cmdline: p.cmdline,
+            cmdline_len: p.cmdline_len,
+            exe: p.exe,
+            exe_len: p.exe_len,
             ..Process::EMPTY
         };
         disk().hold(child.cwd);
@@ -631,6 +648,12 @@ impl Kernel {
         }
         drop(old);
         self.tasks[i].sigs.reset_for_exec();
+        self.tasks[i].set_cmdline(av);
+        // The name as executed (`/bin/cat`, not the `busybox` it links to): what Linux's `comm` is cut from.
+        let mut exe = [0u8; 1024];
+        if let Some(n) = self.tasks[i].space.copy_in_cstr(gva(path), &mut exe) {
+            self.tasks[i].set_exe(&exe[..n]);
+        }
         self.active = None;
         self.switch_to(i);
         for (_, f) in self.tasks[i].table().sweep_cloexec() {

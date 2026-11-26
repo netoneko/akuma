@@ -221,6 +221,7 @@ pub const PREADV: u64 = 69;
 pub const PWRITEV: u64 = 70;
 pub const PREADV2: u64 = 286;
 pub const PWRITEV2: u64 = 287;
+pub const GETITIMER: u64 = 102;
 pub const SETITIMER: u64 = 103;
 pub const MEMBARRIER: u64 = 283;
 /// `memfd_create(name, flags)`: an anonymous file (served as an unlinked temp file).

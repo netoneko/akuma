@@ -698,6 +698,7 @@ dependencies = [
  "akuma-pmm",
  "akuma-pod",
  "akuma-primitives",
+ "akuma-procfs",
  "akuma-rootfs",
  "akuma-sigframe-aarch64",
  "akuma-syscalls-eventfd",

@@ -31,7 +31,7 @@ fn state_of(k: &Kernel, fd: usize) -> FdState {
         Some(Fd::Event { id }) => crate::eventfd::fd_state(id),
         Some(Fd::Console(_)) => crate::tty::fd_state(),
         // Files, directories and devices never make a caller wait.
-        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Dev(_)) => FdState::Unmodelled,
+        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Dev(_) | Fd::Proc { .. } | Fd::ProcDir { .. }) => FdState::Unmodelled,
     }
 }
 

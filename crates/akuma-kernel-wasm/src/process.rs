@@ -104,7 +104,21 @@ pub struct Process {
     pub suspend_mask: Option<u64>,
     /// Woken from a blocked call by a signal: delivery decides between restarting the call and `-EINTR`.
     pub interrupted: bool,
+    /// `argv` as the program was started with, NUL after each (truncated at the buffer), for `/proc/<pid>/cmdline`.
+    pub cmdline: [u8; CMDLINE_MAX],
+    pub cmdline_len: u16,
+    /// The path `execve` ran (empty for pid 1, which the host loaded), for `comm` and `/proc/<pid>/exe`.
+    pub exe: [u8; EXE_MAX],
+    pub exe_len: u8,
+    /// Host time spent running this process, for `/proc/<pid>/stat`'s `utime`.
+    pub cpu_ns: u64,
+    /// `ITIMER_REAL`: the host-clock deadline (0: disarmed) and the reload interval, in nanoseconds.
+    pub alarm_at: u64,
+    pub alarm_every: u64,
 }
+
+const CMDLINE_MAX: usize = 256;
+const EXE_MAX: usize = 128;
 
 impl Process {
     /// The descriptor table's state machine over this process's three parts.
@@ -159,6 +173,13 @@ impl Process {
         sig_kernel: 0,
         suspend_mask: None,
         interrupted: false,
+        cmdline: [0; CMDLINE_MAX],
+        cmdline_len: 0,
+        exe: [0; EXE_MAX],
+        exe_len: 0,
+        cpu_ns: 0,
+        alarm_at: 0,
+        alarm_every: 0,
     };
 }
 
@@ -199,6 +220,31 @@ impl Process {
     /// Maps the segments, builds the initial stack and points `regs` at the entry. A dynamically linked `image` needs
     /// its interpreter's bytes in `interp`: they go at `INTERP_BASE`, `AT_BASE` says so, and the interpreter's entry,
     /// not the program's, is where the process starts.
+    /// Records `argv` for `/proc/<pid>/cmdline`.
+    pub fn set_cmdline(&mut self, argv: &[&str]) {
+        let mut n = 0;
+        for a in argv {
+            let take = a.len().min(CMDLINE_MAX - n - 1);
+            if take < a.len() && take == 0 {
+                break;
+            }
+            self.cmdline[n..n + take].copy_from_slice(&a.as_bytes()[..take]);
+            self.cmdline[n + take] = 0;
+            n += take + 1;
+            if n >= CMDLINE_MAX - 1 {
+                break;
+            }
+        }
+        self.cmdline_len = n as u16;
+    }
+
+    /// Records the executed path, for `comm` and `/proc/<pid>/exe`.
+    pub fn set_exe(&mut self, path: &[u8]) {
+        let n = path.len().min(EXE_MAX);
+        self.exe[..n].copy_from_slice(&path[..n]);
+        self.exe_len = n as u8;
+    }
+
     pub fn load(&mut self, cpu: &mut Cpu, image: &[u8], interp: Option<&[u8]>, argv: &[&str], envp: &[&str]) -> Result<(), &'static str> {
         // `program` does not look at `e_machine`; kwemu runs aarch64 and nothing else.
         if image.get(18..20) != Some(&[183, 0]) {

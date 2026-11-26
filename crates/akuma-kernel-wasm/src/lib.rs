@@ -33,6 +33,7 @@ pub mod net;
 pub mod pipe;
 pub mod poll;
 pub mod process;
+pub mod procfs;
 pub mod rootfs;
 pub mod signal;
 pub mod syscall;

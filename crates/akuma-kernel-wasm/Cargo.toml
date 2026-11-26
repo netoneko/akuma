@@ -31,6 +31,8 @@ akuma-syscalls-mem = { path = "../akuma-syscalls-mem" }
 akuma-user-layout = { path = "../akuma-user-layout" }
 akuma-user-walk = { path = "../akuma-user-walk" }
 akuma-pod = { path = "../akuma-pod" }
+# /proc: the tree (what a path is, what a directory lists) and the stat/status/cmdline byte formats.
+akuma-procfs = { path = "../akuma-procfs" }
 akuma-primitives = { path = "../akuma-primitives" }
 akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }
 akuma-syscalls-net = { path = "../akuma-syscalls-net" }

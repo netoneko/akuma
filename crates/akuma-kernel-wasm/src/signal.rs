@@ -23,6 +23,7 @@ use akuma_pod::{bytes_of, bytes_of_mut};
 use akuma_primitives::errno::{EFAULT, EINTR, EINVAL, neg_errno};
 use akuma_sigframe_aarch64::{FPSIMD_MAGIC, RtSigFrame, SIGFRAME_SIGINFO, SIGFRAME_SIZE, SIGFRAME_UCONTEXT};
 use akuma_syscalls_linux::nr;
+use akuma_syscalls_linux::time::{Itimerval, Timeval};
 use akuma_syscalls_signal::{
     Action, Disposition, SA_RESETHAND, SIGKILL, TkillAction, UNBLOCKABLE, bit, fatal_by_default, next_deliverable,
     procmask, tkill_action,
@@ -34,6 +35,7 @@ use crate::process::{Process, State, Wait, gva};
 /// `si_code` for a signal sent by a process (`kill`) and by the kernel (the terminal, a child's exit).
 const SI_USER: i32 = 0;
 const SI_KERNEL: i32 = 0x80;
+const SIGALRM: u64 = 14;
 /// `PSTATE` bits a handler's return may set: the condition flags (kwemu keeps them in this layout).
 const NZCV: u64 = 0xF000_0000;
 
@@ -176,6 +178,63 @@ pub fn sigprocmask(p: &mut Process, how: u64, set: u64, old: u64, size: u64) -> 
 /// `rt_sigpending(set, sigsetsize)`.
 pub fn sigpending(p: &mut Process, set: u64) -> u64 {
     if p.space.put_u64(gva(set), p.sig_pending & p.sig_mask) { 0 } else { neg_errno(EFAULT) }
+}
+
+/// `setitimer(which, new, old)`: `ITIMER_REAL` only, which raises `SIGALRM` ([`fire_alarms`]). The wire struct and its
+/// field decoding are `akuma_syscalls_linux::time::Itimerval`'s.
+pub fn setitimer(p: &mut Process, which: u64, new: u64, old: u64) -> u64 {
+    if which != 0 {
+        return neg_errno(akuma_primitives::errno::EINVAL);
+    }
+    if old != 0 && !p.space.copy_out(gva(old), bytes_of(&current_itimer(p))) {
+        return neg_errno(EFAULT);
+    }
+    if new != 0 {
+        let mut v = Itimerval::default();
+        if !p.space.copy_in(gva(new), bytes_of_mut(&mut v)) {
+            return neg_errno(EFAULT);
+        }
+        let ns = |t: Timeval| {
+            let (s, us) = t.bits();
+            s.saturating_mul(1_000_000_000).saturating_add(us.saturating_mul(1_000))
+        };
+        let (value, every) = (ns(v.it_value), ns(v.it_interval));
+        p.alarm_at = if value == 0 { 0 } else { crate::host::now_ns().saturating_add(value).max(1) };
+        p.alarm_every = if value == 0 { 0 } else { every };
+    }
+    0
+}
+
+/// `getitimer(which, out)`.
+pub fn getitimer(p: &mut Process, which: u64, out: u64) -> u64 {
+    if which != 0 {
+        return neg_errno(akuma_primitives::errno::EINVAL);
+    }
+    if p.space.copy_out(gva(out), bytes_of(&current_itimer(p))) { 0 } else { neg_errno(EFAULT) }
+}
+
+fn current_itimer(p: &Process) -> Itimerval {
+    let us = |ns: u64| Timeval::from_bits(ns / 1_000_000_000, ns % 1_000_000_000 / 1_000);
+    let left = if p.alarm_at == 0 { 0 } else { p.alarm_at.saturating_sub(crate::host::now_ns()).max(1_000) };
+    Itimerval { it_interval: us(p.alarm_every), it_value: us(left) }
+}
+
+/// Posts `SIGALRM` to every process whose `ITIMER_REAL` has run out, and reloads the periodic ones.
+pub fn fire_alarms(k: &mut Kernel) {
+    let now = crate::host::now_ns();
+    for j in 0..crate::kernel::NTASK {
+        let t = &mut k.tasks[j];
+        if t.alarm_at != 0 && now >= t.alarm_at && matches!(t.state, State::Ready | State::Blocked(_)) {
+            t.alarm_at = if t.alarm_every == 0 { 0 } else { now.saturating_add(t.alarm_every) };
+            post(k, j, SIGALRM, true);
+        }
+    }
+}
+
+/// The earliest armed `ITIMER_REAL`, for the scheduler's idle wait.
+#[must_use]
+pub fn next_alarm(k: &Kernel) -> Option<u64> {
+    k.tasks.iter().filter(|t| t.alarm_at != 0 && matches!(t.state, State::Ready | State::Blocked(_))).map(|t| t.alarm_at).min()
 }
 
 /// `rt_sigsuspend(mask, sigsetsize)`: waits under `mask` until a handler runs.

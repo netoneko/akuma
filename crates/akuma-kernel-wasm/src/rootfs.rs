@@ -50,7 +50,12 @@ pub fn buf(len: usize) -> usize {
 
 pub fn mount(now: u64) -> usize {
     let fs = disk();
-    fs.mount(&BLOB.get()[..*LEN.get()], now) + devices(fs, now)
+    let made = fs.mount(&BLOB.get()[..*LEN.get()], now) + devices(fs, now);
+    // The mount point `ls /` shows; what is under it is `crate::procfs`'s.
+    if fs.lookup(ROOT, b"proc").is_none() {
+        let _ = fs.create(ROOT, b"proc", Kind::Dir, 0o555, now);
+    }
+    made
 }
 
 /// Makes `/dev` and its character devices if the archive did not.
