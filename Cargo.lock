@@ -1519,6 +1519,9 @@ version = "0.1.0"
 [[package]]
 name = "akuma-user-walk"
 version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
 
 [[package]]
 name = "akuma-usermode-amd64"

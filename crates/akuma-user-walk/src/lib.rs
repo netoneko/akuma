@@ -14,6 +14,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use akuma_primitives::addr::VirtAddr;
 
 /// First address the user half cannot reach: the canonical boundary.
 pub const USER_END: u64 = 0x0000_8000_0000_0000;
@@ -86,6 +87,25 @@ pub enum Fault {
     Bad,
     /// No terminator within the cap: Linux answers `E2BIG`, never `EFAULT`.
     TooLong,
+}
+
+/// Copy a NUL-terminated user string into caller-owned storage, returning the length before the NUL.
+pub fn read_cstr_into<W: Walk>(w: &W, mut va: VirtAddr, out: &mut [u8]) -> Result<usize, Fault> {
+    let mut done = 0;
+    while done < out.len() {
+        let raw = va.get() as u64;
+        let n = page_remaining(raw).min(out.len() - done);
+        let chunk = &mut out[done..done + n];
+        if !w.read_page(raw, chunk) {
+            return Err(Fault::Bad);
+        }
+        if let Some(nul) = chunk.iter().position(|&b| b == 0) {
+            return Ok(done + nul);
+        }
+        done += n;
+        va = VirtAddr::new(va.get().wrapping_add(n));
+    }
+    Err(Fault::TooLong)
 }
 
 /// Read a NUL-terminated string of at most `max` bytes (excluding the NUL), a page at a time.

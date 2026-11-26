@@ -57,7 +57,7 @@ pub fn dispatch(k: &mut Kernel) {
             }
         }
         nr::READ => read(k, a[0], a[1], a[2]),
-        nr::PREAD64 => fs::pread(k.me(), a[0], a[1], a[2], a[3]),
+        nr::PREAD64 => fs::file_io(k.me(), a[0], gva(a[1]), a[2], Some(a[3]), false),
         nr::LSEEK => fs::lseek(k.me(), a[0], a[1], a[2]),
         nr::FSTAT => fs::fstat(k.me(), a[0], a[1]),
         nr::NEWFSTATAT => fs::fstatat(k.me(), a[0], a[1], a[2], a[3]),
@@ -65,7 +65,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::GETDENTS64 => fs::getdents64(k.me(), a[0], gva(a[1]), a[2]),
         nr::GETCWD => fs::getcwd(k.me(), a[0], a[1]),
         nr::READLINKAT => fs::readlinkat(k.me(), a[0], a[1], a[2], a[3]),
-        nr::PWRITE64 => fs::pwrite(k.me(), a[0], a[1], a[2], a[3]),
+        nr::PWRITE64 => fs::file_io(k.me(), a[0], gva(a[1]), a[2], Some(a[3]), true),
         nr::READV => vectored_io(k, a[0], gva(a[1]), a[2], read),
         nr::FTRUNCATE => fs::ftruncate(k.me(), a[0], a[1]),
         nr::TRUNCATE => fs::truncate(k.me(), a[0], a[1]),
@@ -186,7 +186,8 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
         Some(Fd::Dev(dev)) => read_dev(k.me(), u64::from(dev), buf, len),
         Some(Fd::Event { id }) => eventfd::read(k, id, buf, len),
-        _ => fs::read(k.me(), fd, buf, len),
+        Some(Fd::Console(_)) => 0,
+        _ => fs::file_io(k.me(), fd, gva(buf), len, None, false),
     }
 }
 
@@ -260,7 +261,7 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         Some(Fd::Socket { .. }) => net::send(k, fd, buf, len, 0, 0),
         Some(Fd::Event { id }) => eventfd::write(k, id, buf, len),
         Some(Fd::Dev(_)) => len, // every device swallows writes (the terminal's output is the console's, not this file's)
-        Some(Fd::File { .. } | Fd::Dir { .. }) => fs::write(k.me(), fd, buf, len),
+        Some(Fd::File { .. } | Fd::Dir { .. }) => fs::file_io(k.me(), fd, gva(buf), len, None, true),
         _ => neg_errno(EBADF),
     }
 }

@@ -68,9 +68,15 @@ fn cstr_ends_at_the_nul_even_before_an_unmapped_page() {
     // "abc\0" at the very end of the last mapped page.
     assert!(copy_to(&m, 0x1000 + 4096 - 4, b"abc\0"));
     assert_eq!(read_cstr(&m, 0x1000 + 4096 - 4, 64).as_deref(), Ok(&b"abc"[..]));
+    let mut out = [0; 64];
+    let start = VirtAddr::new(0x1ffc);
+    assert_eq!(read_cstr_into(&m, start, &mut out), Ok(3));
+    assert_eq!(&out[..3], b"abc");
+    assert_eq!(read_cstr_into(&m, start, &mut out[..3]), Err(Fault::TooLong));
     // No NUL before the hole: Bad, not TooLong.
     assert!(copy_to(&m, 0x1000 + 4096 - 3, b"xyz"));
     assert_eq!(read_cstr(&m, 0x1000 + 4096 - 3, 64), Err(Fault::Bad));
+    assert_eq!(read_cstr_into(&m, start + 1, &mut out), Err(Fault::Bad));
 }
 
 #[test]

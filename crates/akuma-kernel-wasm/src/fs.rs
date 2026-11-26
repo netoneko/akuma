@@ -57,16 +57,25 @@ pub enum Fd {
     Event { id: u8 },
 }
 
+impl Fd {
+    fn inode(self) -> Option<Ino> {
+        match self {
+            Self::File { ino, .. } | Self::Dir { ino, .. } => Some(ino),
+            _ => None,
+        }
+    }
+}
+
 /// A descriptor gains a holder (`dup`, `fork`).
 pub fn retain(f: &Fd) {
-    if let Fd::File { ino, .. } | Fd::Dir { ino, .. } = *f {
+    if let Some(ino) = f.inode() {
         disk().hold(ino);
     }
 }
 
 /// A descriptor loses a holder (`close`, `exit`).
 pub fn release(f: &Fd) {
-    if let Fd::File { ino, .. } | Fd::Dir { ino, .. } = *f {
+    if let Some(ino) = f.inode() {
         disk().release(ino);
     }
 }
@@ -82,7 +91,11 @@ fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, i32> {
     if dirfd as i32 == AT_FDCWD {
         return Ok(p.cwd);
     }
-    match p.fd(dirfd) {
+    dir_inode(p, dirfd)
+}
+
+fn dir_inode(p: &Process, fd: u64) -> Result<Ino, i32> {
+    match p.fd(fd) {
         Some(Fd::Dir { ino, .. }) => Ok(ino),
         None => Err(EBADF),
         Some(_) => Err(ENOTDIR),
@@ -180,97 +193,47 @@ pub fn openat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64, mode: u64
     }
 }
 
-fn read_into_user(p: &mut Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, i32> {
-    let mut chunk = [0u8; CHUNK];
-    let mut done = 0u64;
-    while done < len {
-        let want = (len - done).min(CHUNK as u64) as usize;
-        let n = disk().read(ino, pos, &mut chunk[..want]);
-        if n == 0 {
-            break;
-        }
-        if !p.space.copy_out(gva(buf + done), &chunk[..n]) {
-            return if done > 0 { Ok(done) } else { Err(EFAULT) };
-        }
-        done += n as u64;
-        pos += n as u64;
-        if n < want {
-            break;
-        }
+pub fn file_io(p: &mut Process, fd: u64, buf: VirtAddr, len: u64, offset: Option<u64>, write: bool) -> u64 {
+    let (ino, pos, flags) = match p.fd(fd) {
+        Some(Fd::File { ino, pos, flags }) => (ino, pos, flags),
+        Some(Fd::Dir { .. }) => return neg_errno(EISDIR),
+        Some(_) if offset.is_some() => return neg_errno(ESPIPE),
+        _ => return neg_errno(EBADF),
+    };
+    let access = if write { FLAG_W } else { FLAG_R };
+    if flags & access == 0 {
+        return neg_errno(EBADF);
     }
-    Ok(done)
-}
-
-fn write_from_user(p: &Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, i32> {
+    let start = offset.unwrap_or_else(|| {
+        if write && flags & FLAG_APPEND != 0 { disk().get(ino).size } else { pos }
+    });
     let mut chunk = [0u8; CHUNK];
-    let mut done = 0u64;
+    let mut done = 0;
     while done < len {
-        let want = (len - done).min(CHUNK as u64) as usize;
-        if !p.space.copy_in(gva(buf + done), &mut chunk[..want]) {
-            return if done > 0 { Ok(done) } else { Err(EFAULT) };
-        }
-        match disk().write(ino, pos, &chunk[..want], now()) {
+        let bytes = &mut chunk[..(len - done).min(CHUNK as u64) as usize];
+        let user = buf + done as usize;
+        let at = start + done;
+        let step = if write {
+            if p.space.copy_in(user, bytes) { disk().write(ino, at, bytes, now()) } else { Err(EFAULT) }
+        } else {
+            let n = disk().read(ino, at, bytes);
+            if n == 0 || p.space.copy_out(user, &bytes[..n]) { Ok(n) } else { Err(EFAULT) }
+        };
+        match step {
             Ok(n) => {
                 done += n as u64;
-                pos += n as u64;
-                if n < want {
+                if n < bytes.len() {
                     break;
                 }
             }
-            Err(e) => return if done > 0 { Ok(done) } else { Err(e) },
+            Err(e) if done == 0 => return neg_errno(e),
+            Err(_) => break,
         }
     }
-    Ok(done)
-}
-
-pub fn read(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::Console(_)) => 0, // no input: end of file
-        Some(Fd::File { ino, pos, flags }) if flags & FLAG_R != 0 => match read_into_user(p, ino, pos, buf, len) {
-            Ok(n) => {
-                p.put_fd(fd, Fd::File { ino, pos: pos + n, flags });
-                n
-            }
-            Err(e) => neg_errno(e),
-        },
-        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
-        _ => neg_errno(EBADF),
+    if offset.is_none() {
+        p.put_fd(fd, Fd::File { ino, pos: start + done, flags });
     }
-}
-
-pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
-    let Some(Fd::File { ino, pos, flags }) = p.fd(fd) else {
-        return neg_errno(if matches!(p.fd(fd), Some(Fd::Dir { .. })) { EISDIR } else { EBADF });
-    };
-    if flags & FLAG_W == 0 {
-        return neg_errno(EBADF);
-    }
-    let at = if flags & FLAG_APPEND != 0 { disk().get(ino).size } else { pos };
-    match write_from_user(p, ino, at, buf, len) {
-        Ok(n) => {
-            p.put_fd(fd, Fd::File { ino, pos: at + n, flags });
-            n
-        }
-        Err(e) => neg_errno(e),
-    }
-}
-
-pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_R != 0 => read_into_user(p, ino, off, buf, len).unwrap_or_else(neg_errno),
-        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg_errno(ESPIPE),
-        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
-        _ => neg_errno(EBADF),
-    }
-}
-
-pub fn pwrite(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => write_from_user(p, ino, off, buf, len).unwrap_or_else(neg_errno),
-        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg_errno(ESPIPE),
-        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
-        _ => neg_errno(EBADF),
-    }
+    done
 }
 
 pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
@@ -445,13 +408,7 @@ pub fn chdir(p: &mut Process, path: u64) -> u64 {
 }
 
 pub fn fchdir(p: &mut Process, fd: u64) -> u64 {
-    match p.fd(fd) {
-        Some(Fd::Dir { ino, .. }) => {
-            set_cwd(p, ino)
-        }
-        None => neg_errno(EBADF),
-        Some(_) => neg_errno(ENOTDIR),
-    }
+    dir_inode(p, fd).map_or_else(neg_errno, |ino| set_cwd(p, ino))
 }
 
 fn set_cwd(p: &mut Process, ino: Ino) -> u64 {
@@ -571,16 +528,14 @@ pub fn fchown(p: &mut Process, fd: u64, uid: u64, gid: u64) -> u64 {
 
 /// `utimensat(dirfd, path, times, flags)`: only the modification time is kept.
 pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
-    let ino = if path == 0 {
-        match p.fd(dirfd) {
-            Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => ino,
-            _ => return neg_errno(EBADF),
-        }
+    let inode = if path == 0 {
+        p.fd(dirfd).and_then(Fd::inode).ok_or(EBADF)
     } else {
-        match resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0) {
-            Ok(i) => i,
-            Err(e) => return neg_errno(e),
-        }
+        resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0)
+    };
+    let ino = match inode {
+        Ok(ino) => ino,
+        Err(e) => return neg_errno(e),
     };
     let mtime = if times == 0 {
         now()

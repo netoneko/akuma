@@ -321,19 +321,7 @@ impl AddressSpace {
     /// faults or does not end within `out`.
     #[must_use]
     pub fn copy_in_cstr(&self, va: VirtAddr, out: &mut [u8]) -> Option<usize> {
-        let mut done = 0;
-        while done < out.len() {
-            let (pa, room) = self.user_page(va + done, false, false)?;
-            let n = room.min(out.len() - done);
-            if !mem::read_bytes(pa, &mut out[done..done + n]) {
-                return None;
-            }
-            if let Some(nul) = out[done..done + n].iter().position(|c| *c == 0) {
-                return Some(done + nul);
-            }
-            done += n;
-        }
-        None
+        akuma_user_walk::read_cstr_into(&UserPages { space: self, force: false }, va, out).ok()
     }
 
     pub fn put_u64(&mut self, va: VirtAddr, v: u64) -> bool {
