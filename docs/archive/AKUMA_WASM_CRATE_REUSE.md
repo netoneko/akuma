@@ -98,4 +98,5 @@ checkpoint runs. In a timing trace, the peer closed about 14 seconds after its
 first TLS response. The guest sent its next flight about 3 seconds after the
 close. A control with the process-only checkpoint and the same curl archive
 also reproduced the TLS EOF. The HTTP and redirection portions can still pass
-in a run where HTTPS fails, so each output line is checked independently.
+in a run where HTTPS fails, so each output line is checked independently. The network
+check passed on every staged build when run serially after the Chrome tests.
