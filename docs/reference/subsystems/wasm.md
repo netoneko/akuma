@@ -53,18 +53,21 @@ Verified 2026-11-25 with `cargo check -Zbuild-std=core,alloc --target wasm64-unk
 | `eventfd` | `eventfd2`: 16 counters a process can read, write and poll (c-ares wakes its resolver with one). |
 | `net` | AF_INET sockets: 32 static slots in `akuma-net::socket_table::SocketTable`, with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. The `sockaddr_in` wire format is `akuma_syscalls_net::sockaddr`'s and `sendmsg`/`recvmsg` read `akuma_syscalls_linux::net::MsgHdr`/`io::IoVec`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
 | `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. Readiness is `akuma_syscalls_poll`'s map (`readiness`, `pollfd`, `fdset`), the one the other kernels use, so a hung-up pipe or dead socket reads the same here; the kernel only says what kind of thing each descriptor is (`FdState`). |
+| `tty` | The console as a terminal, for an interactive host: one `akuma_tty::pty::PtyPair` (the pty engine the other kernels run) with the **host as the master side**. Typed bytes (`akuma_tty_input`) are master writes, so the N_TTY discipline does editing, echo, `ICRNL` and `ISIG`; console writes are slave writes (`ONLCR`) drained to `host_write(1)`. `TCGETS`/`TCSETS*`/`TIOCGWINSZ`/`TIOCSWINSZ`/`FIONREAD`/`TCFLSH` are the pair's; `VMIN`/`VTIME` are its read decisions, with the deadline in `Process::sleep_until`. Readiness is `FdState::Pty`. `/dev/tty` and `/dev/console` open as the console while it is a terminal. Off unless the host calls `akuma_tty_open`. |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
 | `host` | The imports: `host_write`, `host_now_ns` (monotonic), `host_wall_ns` (`CLOCK_REALTIME`), `host_net_{connect,send,close,udp}`. |
 
 The module exports `akuma_image_buf`, `akuma_args_buf`, `akuma_rootfs_buf` (optional), `akuma_trace`, `akuma_start`,
-`akuma_step`, `akuma_status`, `akuma_wake_at` and the `akuma_net_*` family. The host (unkernel's `poc/akuma/host.mjs`)
+`akuma_step`, `akuma_status`, `akuma_wake_at`, the `akuma_net_*` family and, for an interactive console,
+`akuma_tty_open(rows, cols)` (before `akuma_start`), `akuma_tty_in_buf`, `akuma_tty_input(n)` (returns how many bytes
+it took; the host offers the rest after a step) and `akuma_tty_resize`. The host (unkernel's `poc/akuma/host.mjs`)
 writes the ELF and the arguments, calls `akuma_start`, then `akuma_step` in a loop: 1 = more to do, 2 = idle (wait for
 a backend event or `akuma_wake_at`, then step again), 0 = pid 1 exited (`akuma_status`). The kernel therefore never
 blocks the JS event loop, which is what lets timers and the network make progress. Network backends are JS objects
 (`host.mjs`: `wsNet` for a WebSocket-to-TCP proxy plus DNS over HTTPS, `loopbackNet` for tests).
 
 Reused from the tree: `akuma-elf-exec` (placement facts, the auxv vocabulary, the stack builder),
-`akuma-syscalls-linux` (numbers, `MsgHdr`/`IoVec`), `akuma-pipes` (pipe table), `akuma-syscalls-poll` (readiness, pollfd, fdset), `akuma-syscalls-net` (sockaddr), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
+`akuma-syscalls-linux` (numbers, `MsgHdr`/`IoVec`), `akuma-pipes` (pipe table), `akuma-tty` (the console's line discipline, termios and winsize wire images), `akuma-syscalls-signal` (the `rt_sigaction` table, its exec reset, and `tkill_action`, which decides whether a signal ends a process), `akuma-syscalls-poll` (readiness, pollfd, fdset), `akuma-syscalls-net` (sockaddr), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
 page table or `kw_run`.
 
 ## Build and run
@@ -76,6 +79,7 @@ The unkernel side builds kwemu and the host page; the script drives both (checko
 (cd ../unkernel && poc/akuma/build.sh test)       # 13 guests in headless Chrome
 (cd ../unkernel && poc/akuma/build.sh apk-demo)   # Alpine's static apk installs a package (fetches 2 files once), ~4 min cold
 (cd ../unkernel && poc/akuma/build.sh run akuma-echo2)
+(cd ../unkernel && poc/akuma/run-node.mjs --shell)   # an interactive busybox sh on this terminal (exit or ^D ends it)
 # The kernel alone (KWEMU_LIB_DIR = a directory with libkwemu.a):
 KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-unknown-unknown \
     -p akuma-kernel-wasm --crate-type cdylib
@@ -87,6 +91,10 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-u
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
+
+The console terminal has no automated gate yet. To check it by hand: `run-node.mjs --shell` under a terminal (or a Python `pty`
+with a window size set); `busybox stty size` prints the host's size, `[ -t 0 ]` holds, backspace edits the line, `busybox cat`
+echoes and returns lines and ^D ends it, and ^C during `busybox sleep 30` ends the sleep (`$?` = 130) while the shell lives on.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
 warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
@@ -107,8 +115,14 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - `mmap` of a file (`MAP_PRIVATE`, or `MAP_SHARED` read-only) is an **eager copy**: the range is reserved and the file bytes are written in at call time (`Process::mmap_file`); a later write to the file is not seen, and a writable `MAP_SHARED` is `EINVAL`.
 - Frames are `akuma-pmm`'s, with its ledgers and quarantine off, so a freed frame is reused at once. A process's memory is freed on `exit`, `execve` (both by `UserAddressSpace`'s `Drop`) and `munmap`; file data is freed on the last `unlink`+`close`.
 - `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
-  instead of sharing it; permissions are not enforced (everyone is root); there are no signal handlers (a signal ends the target unless it is `SIGCHLD`/`SIGCONT`/
-  `SIGURG`/`SIGWINCH`).
+  instead of sharing it; permissions are not enforced (everyone is root). **Signal handlers are recorded, never run**: `rt_sigaction` fills
+  `akuma_syscalls_signal::SigTable` and `tkill_action` decides, so a signal ends its target only when it is fatal by default
+  and the target left it `SIG_DFL`; a caught signal is dropped like an ignored one. That is what lets a shell survive ^C. It
+  also differs from Linux: busybox ash's SIGINT handler re-raises the signal when the shell is not interactive, so
+  `sh -c 'kill -INT $$'` ends the shell on Linux and does not end it here.
+- **One session, one process group.** `getpgid`, `getsid` and `TIOCGPGRP` answer 1, while `setpgid` and `TIOCSPGRP` are accepted and change
+  nothing, so a job-control shell's `tcgetpgrp() == getpgrp()` handshake completes. A terminal signal (`ISIG`) goes to every
+  process (`Kernel::signal_all`) and is decided per process, as above.
 - **A timed wait keeps its deadline in `Process::sleep_until`** (0 = no call under way, `u64::MAX` = no timeout) so the restart
   after a wake does not start the clock again; any pipe, socket or child change calls `kernel::bump`, which ends every
   `Wait::Event`, and the call re-reads its descriptors from the top.
@@ -134,7 +148,7 @@ The heap made the alloc-based crates usable, and pipes and the poll/select/socka
 2. **User access.** `akuma-user-access` and `akuma-mmu::read_current_user_val` dereference the live TTBR0 mapping;
    the wasm path needs the software walk (`akuma-user-walk::Walk` is the policy) in every copy, string and prefault
    path. A tree-wide inventory of direct dereferences is a prerequisite. **L.**
-3. **Blocking, the rest.** Restart (above) serves pipes, `wait4`, sockets, `ppoll`/`pselect6` and sleeps; futex, `epoll` and stdin still need wait records
+3. **Blocking, the rest.** Restart (above) serves pipes, `wait4`, sockets, `ppoll`/`pselect6` and sleeps; futex and `epoll` still need wait records (the console's stdin restarts like a pipe)
    with state across the wait (Codex's census: 29 wait sites, only the pre-effect ones restart safely). Akuma's dispatcher parks (`schedule_blocking`: pipes, stdin, futex, poll, child waits) and its
    threads switch stacks in asm. Wasm cannot; unkernel's Linux uses JSPI (`wasm_switch_to`, a suspending import)
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations
