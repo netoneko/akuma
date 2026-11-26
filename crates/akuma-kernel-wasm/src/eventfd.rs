@@ -6,6 +6,7 @@
 //! (`F_SETFL` changes it) and the wait (a read of zero or a write at the ceiling restarts on `kernel::bump`).
 //! c-ares wakes its resolver with one.
 
+use akuma_primitives::errno::{EBADF, EFAULT, EINVAL, EMFILE, neg_errno};
 use akuma_syscalls_eventfd::{EFD_NONBLOCK, EventFdTable};
 use akuma_syscalls_poll::readiness::FdState;
 
@@ -13,7 +14,6 @@ use crate::fs::Fd;
 use crate::kernel::{self, Kernel};
 use crate::mem::Global;
 use crate::process::gva;
-use crate::syscall::{EFAULT, EINVAL, neg};
 
 const NEVENT: usize = 16;
 
@@ -37,10 +37,10 @@ pub fn release(id: u8) {
 
 pub fn create(k: &mut Kernel, init: u64, flags: u64) -> u64 {
     // `eventfd2` takes `initval` as an unsigned int and `flags` as an int.
-    let (Ok(init), Ok(flags)) = (u32::try_from(init & 0xffff_ffff), u32::try_from(flags & 0xffff_ffff)) else { return neg(EINVAL) };
+    let (Ok(init), Ok(flags)) = (u32::try_from(init & 0xffff_ffff), u32::try_from(flags & 0xffff_ffff)) else { return neg_errno(EINVAL) };
     let slot = match TABLE.get().create(init, flags) {
         Ok(s) => s,
-        Err(e) => return neg(e as u64),
+        Err(e) => return neg_errno(e),
     };
     let id = slot as u8;
     NONBLOCK.get()[slot] = flags & EFD_NONBLOCK != 0;
@@ -49,14 +49,14 @@ pub fn create(k: &mut Kernel, init: u64, flags: u64) -> u64 {
         n as u64
     } else {
         TABLE.get().close(slot);
-        neg(crate::fs::EMFILE)
+        neg_errno(EMFILE)
     }
 }
 
 /// What to do with a would-block answer: `EAGAIN` for a non-blocking descriptor, else wait and restart.
 fn would_block(k: &mut Kernel, id: u8, errno: i32) -> u64 {
     if NONBLOCK.get()[usize::from(id)] {
-        return neg(errno as u64);
+        return neg_errno(errno);
     }
     k.block_until_change();
     0
@@ -64,28 +64,28 @@ fn would_block(k: &mut Kernel, id: u8, errno: i32) -> u64 {
 
 pub fn read(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
     if len < 8 {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     match TABLE.get().read(usize::from(id)) {
         Some(Ok(v)) => {
             if !k.me().space.copy_out(gva(buf), &v.to_ne_bytes()) {
-                return neg(EFAULT);
+                return neg_errno(EFAULT);
             }
             kernel::bump();
             8
         }
         Some(Err(e)) => would_block(k, id, e),
-        None => neg(crate::syscall::EBADF),
+        None => neg_errno(EBADF),
     }
 }
 
 pub fn write(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
     if len < 8 {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
-    let Some(v) = k.me().space.get_u64(gva(buf)) else { return neg(EFAULT) };
+    let Some(v) = k.me().space.get_u64(gva(buf)) else { return neg_errno(EFAULT) };
     if v == u64::MAX {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     match TABLE.get().write(usize::from(id), v) {
         Some(Ok(())) => {
@@ -93,7 +93,7 @@ pub fn write(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
             8
         }
         Some(Err(e)) => would_block(k, id, e),
-        None => neg(crate::syscall::EBADF),
+        None => neg_errno(EBADF),
     }
 }
 

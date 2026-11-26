@@ -8,6 +8,9 @@
 //! here, `docs/reference/subsystems/wasm.md`). Everything else answers `ENOSYS`, which is what libc expects of a
 //! kernel that lacks a call.
 
+use akuma_primitives::errno::{
+    EBADF, EFAULT, EINVAL, ENODEV, ENOMEM, ENOSYS, ENOTTY, EOPNOTSUPP, EPERM, Errno, neg_errno,
+};
 use crate::fs::{self, Fd};
 use crate::host;
 use crate::kernel::Kernel;
@@ -18,15 +21,6 @@ use crate::poll;
 use crate::process::{Process, State, gva, page_up};
 use akuma_syscalls_linux::nr;
 
-pub const ENOENT: u64 = 2;
-pub const EBADF: u64 = 9;
-pub const ENOMEM: u64 = 12;
-pub const EFAULT: u64 = 14;
-pub const EINVAL: u64 = 22;
-pub const ENOTTY: u64 = 25;
-pub const ESPIPE: u64 = 29;
-pub const ENOSYS: u64 = 38;
-
 const MAP_FIXED: u64 = 0x10;
 /// The most an `mmap` may ask for: the slab's size.
 const VA_LIMIT: usize = 0x2e_0000_0000;
@@ -35,13 +29,8 @@ const MAP_SHARED_TYPE: u64 = 0x3;
 const MAP_SHARED: u64 = 0x1;
 const PROT_WRITE_BIT: u64 = 0x2;
 
-#[must_use]
-pub const fn neg(errno: u64) -> u64 {
-    0u64.wrapping_sub(errno)
-}
-
 fn is_err(ret: u64) -> bool {
-    ret > neg(4096) // the top 4095 values are -errno
+    Errno::from_negated(ret).is_some()
 }
 
 /// Serves the trap the running process's `regs` describes and stores the result in `x0`.
@@ -67,7 +56,7 @@ pub fn dispatch(k: &mut Kernel) {
             if k.close_fd(cur, a[0] as usize) {
                 0
             } else {
-                neg(EBADF)
+                neg_errno(EBADF)
             }
         }
         nr::READ => read(k, a[0], a[1], a[2]),
@@ -87,7 +76,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::UNLINKAT => fs::unlinkat(k.me(), a[0], a[1], a[2]),
         nr::RENAMEAT | nr::RENAMEAT2 => fs::renameat(k.me(), a[0], a[1], a[2], a[3]),
         nr::SYMLINKAT => fs::symlinkat(k.me(), a[0], a[1], a[2]),
-        nr::LINKAT => neg(fs::EPERM), // the tmpfs has no hard links
+        nr::LINKAT => neg_errno(EPERM), // the tmpfs has no hard links
         nr::CHDIR => fs::chdir(k.me(), a[0]),
         nr::FCHDIR => fs::fchdir(k.me(), a[0]),
         nr::FCHMOD => fs::fchmod(k.me(), a[0], a[1]),
@@ -123,7 +112,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::SOCKET => net::socket(k, a[0], a[1], a[2]),
         nr::CONNECT => net::connect(k, a[0], gva(a[1]), a[2]),
         nr::BIND => net::bind(k, a[0], gva(a[1]), a[2]),
-        nr::LISTEN | nr::ACCEPT | nr::ACCEPT4 => neg(net::EOPNOTSUPP),
+        nr::LISTEN | nr::ACCEPT | nr::ACCEPT4 => neg_errno(EOPNOTSUPP),
         nr::GETSOCKNAME => net::getsockname(k, a[0], gva(a[1]), gva(a[2])),
         nr::GETPEERNAME => net::getpeername(k, a[0], gva(a[1]), gva(a[2])),
         nr::SENDTO => net::send(k, a[0], a[1], a[2], a[4], a[5]),
@@ -151,7 +140,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::MUNMAP => {
             let (cpu, p) = k.cpu_and_me();
             match p.layout.munmap(a[0], a[1]) {
-                Err(_) => neg(EINVAL),
+                Err(_) => neg_errno(EINVAL),
                 Ok(slab) => {
                     // Whatever is there goes, in the slab or not; only a slab range returns to the holes.
                     p.space.unmap(cpu, gva(a[0]), gva(a[0].saturating_add(page_up(a[1]))));
@@ -170,19 +159,19 @@ pub fn dispatch(k: &mut Kernel) {
         nr::CLOCK_GETTIME => {
             let p = k.me();
             let ns = clock_now(a[0]);
-            if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg(EFAULT) }
+            if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg_errno(EFAULT) }
         }
         nr::GETRANDOM => getrandom(k.me(), a[0], a[1]),
         nr::SCHED_GETAFFINITY => {
             let mask = akuma_affinity::report(0, 1); // Default affinity, one CPU.
-            if a[1] < 8 || !k.me().space.put_u64(gva(a[2]), mask) { neg(EINVAL) } else { 8 }
+            if a[1] < 8 || !k.me().space.put_u64(gva(a[2]), mask) { neg_errno(EINVAL) } else { 8 }
         }
         nr::UNAME => uname(k.me(), a[0]),
         nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
         nr::TGKILL => k.kill(a[1], a[2]),
         _ => {
             host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
-            neg(ENOSYS)
+            neg_errno(ENOSYS)
         }
     };
     let p = k.me();
@@ -196,7 +185,7 @@ pub fn dispatch(k: &mut Kernel) {
 fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
     match k.me().fd(fd) {
         Some(Fd::Pipe { id, write: false }) => pipe::read(k, id, buf, len),
-        Some(Fd::Pipe { .. }) => neg(EBADF),
+        Some(Fd::Pipe { .. }) => neg_errno(EBADF),
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
         Some(Fd::Dev(dev)) => read_dev(k.me(), u64::from(dev), buf, len),
         Some(Fd::Event { id }) => eventfd::read(k, id, buf, len),
@@ -213,7 +202,7 @@ fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
             while done < len {
                 let n = (len - done).min(zeros.len() as u64) as usize;
                 if !p.space.copy_out(gva(buf + done), &zeros[..n]) {
-                    return if done > 0 { done } else { neg(EFAULT) };
+                    return if done > 0 { done } else { neg_errno(EFAULT) };
                 }
                 done += n as u64;
             }
@@ -229,7 +218,7 @@ fn readv(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
     for i in 0..cnt {
         let p = k.me();
         let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
-            return if total > 0 { total } else { neg(EFAULT) };
+            return if total > 0 { total } else { neg_errno(EFAULT) };
         };
         let r = read(k, fd, base, len);
         if matches!(k.me().state, State::Blocked(_)) {
@@ -258,7 +247,7 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_SETFL: u64 = 4;
     const F_DUPFD_CLOEXEC: u64 = 1030;
     let p = k.me();
-    let Some(f) = p.fd(fd) else { return neg(EBADF) };
+    let Some(f) = p.fd(fd) else { return neg_errno(EBADF) };
     let n = fd as u32; // `p.fd` succeeded, so `fd` fits
     match cmd {
         F_DUPFD | F_DUPFD_CLOEXEC => k.dup(fd, arg, cmd == F_DUPFD_CLOEXEC),
@@ -299,14 +288,14 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
                 host::write(host_fd, bytes);
                 done += bytes.len() as u64;
             });
-            if ok || done > 0 { done } else { neg(EFAULT) }
+            if ok || done > 0 { done } else { neg_errno(EFAULT) }
         }
         Some(Fd::Pipe { id, write: true }) => pipe::write(k, id, buf, len),
         Some(Fd::Socket { .. }) => net::send(k, fd, buf, len, 0, 0),
         Some(Fd::Event { id }) => eventfd::write(k, id, buf, len),
         Some(Fd::Dev(_)) => len, // every device swallows writes (the terminal's output is the console's, not this file's)
         Some(Fd::File { .. } | Fd::Dir { .. }) => fs::write(k.me(), fd, buf, len),
-        _ => neg(EBADF),
+        _ => neg_errno(EBADF),
     }
 }
 
@@ -315,7 +304,7 @@ fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
     for i in 0..cnt {
         let p = k.me();
         let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
-            return if total > 0 { total } else { neg(EFAULT) };
+            return if total > 0 { total } else { neg_errno(EFAULT) };
         };
         let r = write(k, fd, base, len);
         if matches!(k.me().state, State::Blocked(_)) {
@@ -340,32 +329,32 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     let [addr, len, prot, flags, fd, off] = a;
     let fixed = flags & MAP_FIXED != 0;
     if akuma_syscalls_mem::mmap::fixed_addr_unaligned_einval(addr as usize, flags as u32) {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     if akuma_syscalls_mem::mmap::len_too_large(len as usize, VA_LIMIT) {
-        return neg(ENOMEM);
+        return neg_errno(ENOMEM);
     }
     if flags & MAP_ANONYMOUS != 0 {
         let (cpu, p) = k.cpu_and_me();
         return match p.mmap_anon(cpu, addr, len, prot, fixed) {
             Ok(va) => va,
-            Err(e) => neg(e),
+            Err(e) => neg_errno(e),
         };
     }
     // A file mapping is a copy made now (`MAP_PRIVATE`; a read-only `MAP_SHARED` looks the same). A writable shared
     // mapping would have to write back, which this kernel does not do.
     let ino = match k.me().fd(fd) {
         Some(Fd::File { ino, .. }) => ino,
-        None => return neg(EBADF),
-        Some(_) => return neg(19), // ENODEV
+        None => return neg_errno(EBADF),
+        Some(_) => return neg_errno(ENODEV),
     };
     if flags & MAP_SHARED_TYPE == MAP_SHARED && prot & PROT_WRITE_BIT != 0 {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     let (cpu, p) = k.cpu_and_me();
     match p.mmap_file(cpu, addr, len, prot, fixed, ino, off) {
         Ok(va) => va,
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -376,7 +365,7 @@ fn ioctl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
     {
         return r;
     }
-    neg(ENOTTY)
+    neg_errno(ENOTTY)
 }
 
 /// The time on `clock` in nanoseconds: wall time for the realtime clocks, the host's monotonic clock otherwise.
@@ -391,7 +380,7 @@ fn getrandom(p: &mut Process, buf: u64, len: u64) -> u64 {
         let word = p.random().to_le_bytes();
         let n = (len - done).min(8) as usize;
         if !p.space.copy_out(gva(buf + done), &word[..n]) {
-            return if done > 0 { done } else { neg(EFAULT) };
+            return if done > 0 { done } else { neg_errno(EFAULT) };
         }
         done += n as u64;
     }
@@ -403,6 +392,6 @@ fn uname(p: &mut Process, buf: u64) -> u64 {
     for (i, s) in ["Linux", "akuma", "6.12.0-akuma", "#1 wasm64", "aarch64", ""].iter().enumerate() {
         u[i * 65..i * 65 + s.len()].copy_from_slice(s.as_bytes());
     }
-    if p.space.copy_out(gva(buf), &u) { 0 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(buf), &u) { 0 } else { neg_errno(EFAULT) }
 }
 

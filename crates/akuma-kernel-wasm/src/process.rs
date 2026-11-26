@@ -5,6 +5,7 @@
 //! The decisions about the image (`akuma-elf-exec::program`) and the initial stack (`stack::build_stack`) are the
 //! shared crates'; the mapping is [`crate::sv48`]'s; the loop that runs processes is [`crate::kernel`]'s.
 
+use akuma_primitives::errno::{EFAULT, EINVAL, ENOMEM};
 use crate::fs::{self, Fd};
 use akuma_fdtable::{FdTable, FlagSet, Names};
 use crate::host;
@@ -12,7 +13,6 @@ use crate::kw::{Cpu, Regs};
 use crate::mem::{Global, PAGE};
 use akuma_primitives::addr::VirtAddr;
 use crate::sv48::{AddressSpace, PROT_R, PROT_W, PROT_X};
-use crate::syscall;
 use akuma_elf_exec::stack::{self, AT_CLKTCK, AT_ENTRY, AT_EXECFN, AT_HWCAP, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE};
 use akuma_elf_exec::{LoadSeg, PF_W, PF_X};
 use akuma_user_layout::{Brk, Layout, page_span};
@@ -267,7 +267,6 @@ impl Process {
         self.exit = Some(-sig);
     }
 
-
     pub fn random(&mut self) -> u64 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
@@ -275,11 +274,11 @@ impl Process {
         self.rng
     }
 
-    pub fn mmap_anon(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool) -> Result<u64, u64> {
+    pub fn mmap_anon(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool) -> Result<u64, i32> {
         if len == 0 {
-            return Err(syscall::EINVAL);
+            return Err(EINVAL);
         }
-        let len = page_span(len).ok_or(syscall::ENOMEM)?;
+        let len = page_span(len).ok_or(ENOMEM)?;
         let va = if fixed {
             self.space.unmap(cpu, gva(hint), gva(hint + len));
             if self.layout.in_slab(hint, len) {
@@ -287,20 +286,20 @@ impl Process {
             }
             hint
         } else {
-            self.layout.alloc(len).ok_or(syscall::ENOMEM)?
+            self.layout.alloc(len).ok_or(ENOMEM)?
         };
         if self.space.reserve(cpu, gva(va), gva(va + len), prot, false) {
             Ok(va)
         } else {
             self.layout.release(va, va + len);
-            Err(syscall::ENOMEM)
+            Err(ENOMEM)
         }
     }
 
     /// A private file mapping by eager copy: `len` bytes of `ino` from `off`, the rest of the last page zero.
-    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: akuma_rootfs::Ino, off: u64) -> Result<u64, u64> {
+    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: akuma_rootfs::Ino, off: u64) -> Result<u64, i32> {
         if off & (PAGE - 1) != 0 {
-            return Err(syscall::EINVAL);
+            return Err(EINVAL);
         }
         // A PROT_NONE reservation first: it fixes the address, and the bytes go in through `poke`, which ignores protection.
         let va = self.mmap_anon(cpu, hint, len, prot, fixed)?;
@@ -313,7 +312,7 @@ impl Process {
                 break;
             }
             if !self.space.poke(gva(va + done), &chunk[..got]) {
-                return Err(syscall::EFAULT);
+                return Err(EFAULT);
             }
             done += got as u64;
         }

@@ -7,15 +7,13 @@
 //! `SVC` again once the pipe could answer (`crate::kernel`'s restart model). A `write` that fits only in part
 //! returns the bytes taken, which is what a blocking `write(2)` on a pipe may do for a large buffer.
 
+use akuma_primitives::errno::{EFAULT, EMFILE, EPIPE, neg_errno};
 use crate::fs::Fd;
 use crate::kernel::Kernel;
 use crate::process::gva;
-use crate::fs::EMFILE;
 use akuma_pipes::{PipeId, PipeTable, WriteOutcome};
 use akuma_syscalls_poll::readiness::FdState;
-use crate::syscall::{EFAULT, neg};
 
-pub const EPIPE: u64 = 32;
 pub const SIGPIPE: i32 = 13;
 /// Bytes moved between user memory and the pipe per step (a stack buffer, so no allocation).
 const CHUNK: usize = 4096;
@@ -39,7 +37,7 @@ pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
     // The creation references go: each end is now held by exactly its descriptor.
     let _ = k.pipes.close_read(id);
     let _ = k.pipes.close_write(id);
-    let Some((r, w)) = installed else { return neg(EMFILE) };
+    let Some((r, w)) = installed else { return neg_errno(EMFILE) };
     let mut out = [0u8; 8];
     out[..4].copy_from_slice(&i32::try_from(r).unwrap_or(-1).to_le_bytes());
     out[4..].copy_from_slice(&i32::try_from(w).unwrap_or(-1).to_le_bytes());
@@ -48,7 +46,7 @@ pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
     } else {
         k.close_fd(cur, r);
         k.close_fd(cur, w);
-        neg(EFAULT)
+        neg_errno(EFAULT)
     }
 }
 
@@ -69,7 +67,7 @@ pub fn read(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
         }
         if !k.tasks[cur].space.copy_out(gva(buf + done as u64), &chunk[..got.bytes]) {
             // The bytes are gone from the pipe; report what already arrived, or the fault.
-            return if done > 0 { done as u64 } else { neg(EFAULT) };
+            return if done > 0 { done as u64 } else { neg_errno(EFAULT) };
         }
         crate::kernel::bump();
         done += got.bytes;
@@ -90,7 +88,7 @@ pub fn write(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
     while done < want {
         let take = (want - done).min(CHUNK);
         if !k.tasks[cur].space.copy_in(gva(buf + done as u64), &mut chunk[..take]) {
-            return if done > 0 { done as u64 } else { neg(EFAULT) };
+            return if done > 0 { done as u64 } else { neg_errno(EFAULT) };
         }
         match k.pipes.write(id, &chunk[..take]).0 {
             WriteOutcome::Wrote(0) => {
@@ -108,7 +106,7 @@ pub fn write(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
             }
             WriteOutcome::BrokenPipe | WriteOutcome::NoSuchPipe => {
                 k.tasks[cur].die(SIGPIPE, format_args!("write to a pipe with no reader"));
-                return neg(EPIPE);
+                return neg_errno(EPIPE);
             }
         }
     }

@@ -13,6 +13,9 @@
 //!
 //! `fork` copies the address space eagerly (no copy-on-write); `execve` loads from the root file system archive.
 
+use akuma_primitives::errno::{
+    E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ESRCH, neg_errno,
+};
 use crate::fs::{self, Fd};
 use crate::host;
 use crate::kw::{Cpu, Event, Regs};
@@ -22,16 +25,12 @@ use crate::process::{PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRA
 use crate::rootfs::{self, disk};
 use akuma_rootfs::Kind;
 use crate::sv48::AddressSpace;
-use crate::syscall::{self, EFAULT, EINVAL, ENOMEM, neg};
+use crate::syscall;
 
 use akuma_syscalls_linux::{proc::wait_options::WNOHANG, signal::SIGCHLD};
 use akuma_syscalls_proc::{exec::{Budget, string_cost}, exit::wait_status};
 
 pub const NTASK: usize = 16;
-const EAGAIN: u64 = 11;
-const ECHILD: u64 = 10;
-const ENOEXEC: u64 = 8;
-const E2BIG: u64 = 7;
 /// Instructions a process runs before the next one gets the CPU.
 const SLICE: u64 = 2_000_000;
 /// Consecutive faults at one place before the loop calls it a fault loop. A first touch is legitimately three:
@@ -365,18 +364,18 @@ impl Kernel {
     /// `dup`, and `fcntl(F_DUPFD*)`: a copy of `fd` at the lowest free descriptor `>= min`.
     pub fn dup(&mut self, fd: u64, min: u64, cloexec: bool) -> u64 {
         let i = self.cur;
-        let (Ok(fd), Ok(min)) = (u32::try_from(fd), u32::try_from(min)) else { return neg(syscall::EBADF) };
+        let (Ok(fd), Ok(min)) = (u32::try_from(fd), u32::try_from(min)) else { return neg_errno(EBADF) };
         let mut t = self.tasks[i].table();
         if t.with(fd, |_| ()).is_none() {
-            return neg(syscall::EBADF);
+            return neg_errno(EBADF);
         }
         if min as usize >= fs::NFD {
-            return neg(EINVAL);
+            return neg_errno(EINVAL);
         }
         if t.free_below(min, fs::NFD as u32).is_none() {
-            return neg(fs::EMFILE);
+            return neg_errno(EMFILE);
         }
-        let Some(d) = t.dup_min(fd, min, cloexec) else { return neg(syscall::EBADF) };
+        let Some(d) = t.dup_min(fd, min, cloexec) else { return neg_errno(EBADF) };
         self.retain_refs(&d.payload);
         u64::from(d.fd)
     }
@@ -384,12 +383,12 @@ impl Kernel {
     /// `dup3(old, new, flags)`.
     pub fn dup3(&mut self, old: u64, new: u64, flags: u64) -> u64 {
         let i = self.cur;
-        let (Ok(o), Ok(n)) = (u32::try_from(old), u32::try_from(new)) else { return neg(syscall::EBADF) };
+        let (Ok(o), Ok(n)) = (u32::try_from(old), u32::try_from(new)) else { return neg_errno(EBADF) };
         if self.tasks[i].fd(old).is_none() {
-            return neg(syscall::EBADF);
+            return neg_errno(EBADF);
         }
         if new as usize >= fs::NFD {
-            return neg(EINVAL);
+            return neg_errno(EINVAL);
         }
         match self.tasks[i].table().dup_to(o, n, flags & fs::O_CLOEXEC != 0) {
             Ok(d) => {
@@ -399,8 +398,8 @@ impl Kernel {
                 }
                 new
             }
-            Err(akuma_fdtable::DupError::BadFd) => neg(syscall::EBADF),
-            Err(akuma_fdtable::DupError::SameFd) => neg(EINVAL),
+            Err(akuma_fdtable::DupError::BadFd) => neg_errno(EBADF),
+            Err(akuma_fdtable::DupError::SameFd) => neg_errno(EINVAL),
         }
     }
 
@@ -435,11 +434,11 @@ impl Kernel {
     pub fn fork(&mut self, flags: u64, stack: u64) -> u64 {
         if flags != u64::from(SIGCHLD) {
             host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork only)\n"));
-            return neg(syscall::ENOSYS);
+            return neg_errno(ENOSYS);
         }
         let cur = self.cur;
-        let Some(ci) = (0..NTASK).find(|j| self.tasks[*j].state == State::Free) else { return neg(EAGAIN) };
-        let Some(space) = self.tasks[cur].space.fork() else { return neg(ENOMEM) };
+        let Some(ci) = (0..NTASK).find(|j| self.tasks[*j].state == State::Free) else { return neg_errno(EAGAIN) };
+        let Some(space) = self.tasks[cur].space.fork() else { return neg_errno(ENOMEM) };
         let pid = self.next_pid;
         self.next_pid += 1;
         {
@@ -479,10 +478,10 @@ impl Kernel {
     /// ends the target.
     pub fn kill(&mut self, pid: u64, sig: u64) -> u64 {
         let Some(j) = (0..NTASK).find(|j| self.tasks[*j].pid == pid as i32 && matches!(self.tasks[*j].state, State::Ready | State::Blocked(_))) else {
-            return neg(3); // ESRCH
+            return neg_errno(ESRCH);
         };
         if sig > 64 {
-            return neg(EINVAL);
+            return neg_errno(EINVAL);
         }
         // 0 probes; SIGCHLD, SIGCONT, SIGURG and SIGWINCH are ignored unless caught.
         if matches!(sig, 0 | 17 | 18 | 23 | 28) {
@@ -502,14 +501,14 @@ impl Kernel {
         let sel = pid as i32;
         let sel = if sel > 0 { sel } else { -1 };
         if !self.has_child(cur, sel) {
-            return neg(ECHILD);
+            return neg_errno(ECHILD);
         }
         if let Some(j) = (0..NTASK).find(|j| self.is_child_of(cur, *j, sel) && self.tasks[*j].state == State::Zombie) {
             let t = &self.tasks[j];
             let word = wait_status(t.exit.unwrap_or(0));
             let cpid = t.pid;
             if status != 0 && !self.tasks[cur].space.copy_out(gva(status), &word.to_le_bytes()) {
-                return neg(EFAULT);
+                return neg_errno(EFAULT);
             }
             self.tasks[j].state = State::Free;
             return cpid as u64;
@@ -532,10 +531,10 @@ impl Kernel {
         let i = self.cur;
         let node = match fs::resolve_user(&self.tasks[i], gva(path)) {
             Ok(n) => n,
-            Err(e) => return neg(e),
+            Err(e) => return neg_errno(e),
         };
         if disk().kind(node) != Kind::File {
-            return neg(13); // EACCES
+            return neg_errno(EACCES);
         }
         // An image still in the archive is read in place; one written by the guest is gathered into the scratch
         // buffer (the boot image is long since loaded).
@@ -545,7 +544,7 @@ impl Kernel {
             let scratch = crate::image_scratch();
             let len = usize::try_from(disk().get(node).size).unwrap_or(usize::MAX);
             if len > scratch.len() {
-                return neg(ENOEXEC);
+                return neg_errno(ENOEXEC);
             }
             let got = disk().read(node, 0, &mut scratch[..len]);
             &scratch[..got]
@@ -560,14 +559,14 @@ impl Kernel {
         for (vec, is_argv) in [(argv, true), (envp, false)] {
             // A null vector (`envp` may be) is empty.
             for k in 0..if vec == 0 { 0 } else { MAX_STRINGS as u64 + 1 } {
-                let Some(ptr) = self.tasks[i].space.get_u64(gva(vec + 8 * k)) else { return neg(EFAULT) };
+                let Some(ptr) = self.tasks[i].space.get_u64(gva(vec + 8 * k)) else { return neg_errno(EFAULT) };
                 if ptr == 0 {
                     break;
                 }
-                let Some(len) = self.tasks[i].space.copy_in_cstr(gva(ptr), scratch) else { return neg(E2BIG) };
+                let Some(len) = self.tasks[i].space.copy_in_cstr(gva(ptr), scratch) else { return neg_errno(E2BIG) };
                 let index = budget.strings();
                 if budget.charge(len).is_err() {
-                    return neg(E2BIG);
+                    return neg_errno(E2BIG);
                 }
                 let (bytes, rest) = scratch.split_at_mut(len);
                 scratch = rest;
@@ -580,15 +579,15 @@ impl Kernel {
                 argc = budget.strings();
             }
         }
-        if invalid_utf8 { return neg(EINVAL) }
+        if invalid_utf8 { return neg_errno(EINVAL) }
         let (av, ev) = strings[..budget.strings()].split_at(argc);
 
-        let Some(fresh) = AddressSpace::new() else { return neg(ENOMEM) };
+        let Some(fresh) = AddressSpace::new() else { return neg_errno(ENOMEM) };
         let interp = match interp_for(image) {
             Ok(i) => i,
             Err(why) => {
                 host::print(format_args!("[akuma] execve: {why}\n"));
-                return neg(ENOEXEC);
+                return neg_errno(ENOEXEC);
             }
         };
         let p = &mut self.tasks[i];
@@ -601,7 +600,7 @@ impl Kernel {
             p.space.destroy();
             p.space = old;
             (p.layout, p.regs) = saved;
-            return neg(ENOEXEC);
+            return neg_errno(ENOEXEC);
         }
         old.destroy();
         self.active = None;

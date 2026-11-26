@@ -8,12 +8,12 @@
 //! (`kernel::bump`: a pipe, a socket, a child changed) or the deadline passes; either way the call runs again from
 //! the top and re-reads the descriptors.
 
+use akuma_primitives::errno::{EBADF, EFAULT, EINVAL, neg_errno};
 use crate::fs::Fd;
 use crate::host;
 use crate::kernel::{self, Kernel};
 use crate::net;
 use crate::process::{State, Wait, gva};
-use crate::syscall::{EFAULT, EINVAL, neg};
 use akuma_syscalls_poll::fdset;
 use akuma_syscalls_poll::pollfd;
 use akuma_syscalls_poll::readiness::{FdState, readiness};
@@ -59,7 +59,7 @@ fn settle(k: &mut Kernel, ready: u64, tmo: u64) -> Result<u64, u64> {
         if tmo == 0 {
             k.me().sleep_until = NO_TIMEOUT;
         } else {
-            let Some(ns) = read_timespec(k, tmo) else { return Ok(neg(EINVAL)) };
+            let Some(ns) = read_timespec(k, tmo) else { return Ok(neg_errno(EINVAL)) };
             if ns == 0 {
                 return Ok(0);
             }
@@ -79,20 +79,20 @@ fn settle(k: &mut Kernel, ready: u64, tmo: u64) -> Result<u64, u64> {
 /// `ppoll(fds, nfds, tmo, sigmask, sigsetsize)`.
 pub fn ppoll(k: &mut Kernel, fds: u64, nfds: u64, tmo: u64) -> u64 {
     if nfds > fdset::MAX_FDS as u64 {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     let mut nready = 0u64;
     for i in 0..nfds {
         let at = fds + i * 8;
         let mut b = [0u8; 8];
         if !k.me().space.copy_in(gva(at), &mut b) {
-            return neg(EFAULT);
+            return neg_errno(EFAULT);
         }
         let fd = i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
         let events = i16::from_ne_bytes([b[4], b[5]]);
         let revents = if fd < 0 { 0 } else { pollfd::report(events, ready(k, fd as usize, pollfd::requested(events))) };
         if !k.me().space.copy_out(gva(at + 6), &revents.to_ne_bytes()) {
-            return neg(EFAULT);
+            return neg_errno(EFAULT);
         }
         nready += u64::from(revents != 0);
     }
@@ -130,19 +130,19 @@ fn write_set(k: &mut Kernel, at: u64, n: usize, words: &[u64; fdset::MAX_WORDS])
 pub fn pselect6(k: &mut Kernel, n: u64, sets: [u64; 3], tmo: u64) -> u64 {
     let n = usize::try_from(n).unwrap_or(usize::MAX);
     if !fdset::nfds_ok(n) {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     let mut input = [[0u64; fdset::MAX_WORDS]; 3];
     for (i, at) in sets.iter().enumerate() {
         if !read_set(k, *at, n, &mut input[i]) {
-            return neg(EFAULT);
+            return neg_errno(EFAULT);
         }
     }
     let mut output = [[0u64; fdset::MAX_WORDS]; 3];
     let mut nready = 0u64;
     for want in fdset::interests(&input[0], &input[1], n) {
         if matches!(state_of(k, want.fd), FdState::Missing) {
-            return neg(crate::syscall::EBADF);
+            return neg_errno(EBADF);
         }
         let revents = ready(k, want.fd, want.requested());
         let (head, tail) = output.split_at_mut(1);
@@ -153,7 +153,7 @@ pub fn pselect6(k: &mut Kernel, n: u64, sets: [u64; 3], tmo: u64) -> u64 {
             // Done (ready or timed out): the sets say which descriptors are ready.
             for (i, at) in sets.iter().enumerate() {
                 if !write_set(k, *at, n, &output[i]) {
-                    return neg(EFAULT);
+                    return neg_errno(EFAULT);
                 }
             }
             v
@@ -182,13 +182,13 @@ pub fn sleep_for(k: &mut Kernel, ns: u64) -> u64 {
 pub fn nanosleep(k: &mut Kernel, req: u64) -> u64 {
     match read_timespec(k, req) {
         Some(ns) => sleep_for(k, ns),
-        None => neg(if k.me().space.get_u64(gva(req)).is_none() { EFAULT } else { EINVAL }),
+        None => neg_errno(if k.me().space.get_u64(gva(req)).is_none() { EFAULT } else { EINVAL }),
     }
 }
 
 /// `clock_nanosleep(clock, flags, req, rem)`: with `TIMER_ABSTIME` the request is a time on `clock`.
 pub fn clock_nanosleep(k: &mut Kernel, clock: u64, flags: u64, req: u64) -> u64 {
-    let Some(ns) = read_timespec(k, req) else { return neg(EINVAL) };
+    let Some(ns) = read_timespec(k, req) else { return neg_errno(EINVAL) };
     let ns = if flags & 1 != 0 { ns.saturating_sub(crate::syscall::clock_now(clock)) } else { ns };
     sleep_for(k, ns)
 }

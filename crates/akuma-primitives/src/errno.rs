@@ -160,6 +160,7 @@ errno_table! {
     EMFILE = 24;
     ENOTTY = 25;
     ETXTBSY = 26;
+    EFBIG = 27;
     ENOSPC = 28;
     ESPIPE = 29;
     EROFS = 30;
@@ -194,6 +195,7 @@ errno_table! {
     /// Distinct from `EPROTONOSUPPORT`: the protocol exists, this socket is the
     /// wrong type for it.
     EPROTOTYPE = 91;
+    EPROTONOSUPPORT = 93;
     /// Returned by the extended-attribute syscall arms. Must be encoded as
     /// `x0 = -95` (`0xffff_ffa9`), never `!95` — that is `-96`
     /// ([`EPFNOSUPPORT`]) and breaks musl and Go callers.
@@ -322,6 +324,7 @@ mod tests {
             ("ENODEV", ENODEV, 19),
             ("ENOTDIR", ENOTDIR, 20),
             ("EISDIR", EISDIR, 21),
+            ("EFBIG", EFBIG, 27),
             ("ENOSPC", ENOSPC, 28),
             ("ESPIPE", ESPIPE, 29),
             ("EPIPE", EPIPE, 32),
@@ -336,6 +339,7 @@ mod tests {
             ("ENOTSOCK", ENOTSOCK, 88),
             ("EMSGSIZE", EMSGSIZE, 90),
             ("EPROTOTYPE", EPROTOTYPE, 91),
+            ("EPROTONOSUPPORT", EPROTONOSUPPORT, 93),
             ("EAFNOSUPPORT", EAFNOSUPPORT, 97),
             ("EADDRNOTAVAIL", EADDRNOTAVAIL, 99),
             ("ENETDOWN", ENETDOWN, 100),

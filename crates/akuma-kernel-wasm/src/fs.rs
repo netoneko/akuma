@@ -7,24 +7,16 @@
 //! read or written through a 4 KiB stack chunk. Permissions are not enforced (every process is root), `dup` and
 //! `fork` copy a file's offset instead of sharing it, and there are no hard links (`link` is `EPERM`).
 
+use akuma_primitives::errno::{
+    EBADF, EBUSY, EEXIST, EFAULT, EINVAL, EISDIR, ELOOP, EMFILE, ENAMETOOLONG, ENOENT, ENOTDIR, ERANGE,
+    ESPIPE, neg_errno,
+};
 use crate::process::{Process, gva};
-use crate::syscall::{EBADF, EFAULT, EINVAL, ENOENT, ESPIPE, neg};
 use crate::rootfs::disk;
 use akuma_rootfs::{Ino, Kind};
 use akuma_primitives::addr::VirtAddr;
 use akuma_syscalls_linux::dirent;
 use akuma_syscalls_linux::stat::{Stat, Statfs};
-
-pub const EISDIR: u64 = 21;
-pub const ENOTDIR: u64 = 20;
-pub const EMFILE: u64 = 24;
-pub const EROFS: u64 = 30;
-pub const ERANGE: u64 = 34;
-pub const ENAMETOOLONG: u64 = 36;
-pub const ELOOP: u64 = 40;
-pub const EPERM: u64 = 1;
-pub const EXDEV: u64 = 18;
-pub const EBUSY: u64 = 16;
 
 const PATH_MAX: usize = 1024;
 const CHUNK: usize = 4096;
@@ -97,7 +89,7 @@ fn now() -> u64 {
 // ---- paths ----
 
 /// The directory a relative path starts from: the working directory, or the directory descriptor `dirfd`.
-fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, u64> {
+fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, i32> {
     if dirfd & 0xffff_ffff == AT_FDCWD {
         return Ok(p.cwd);
     }
@@ -109,7 +101,7 @@ fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, u64> {
 }
 
 /// Copies the user path at `at` into `buf`; its length.
-fn read_path(p: &Process, at: VirtAddr, buf: &mut [u8; PATH_MAX]) -> Result<usize, u64> {
+fn read_path(p: &Process, at: VirtAddr, buf: &mut [u8; PATH_MAX]) -> Result<usize, i32> {
     match p.space.copy_in_cstr(at, buf) {
         Some(0) => Err(ENOENT),
         Some(n) => Ok(n),
@@ -118,21 +110,21 @@ fn read_path(p: &Process, at: VirtAddr, buf: &mut [u8; PATH_MAX]) -> Result<usiz
 }
 
 /// Resolves the user path, returning the inode.
-fn resolve(p: &Process, dirfd: u64, path: u64, follow: bool) -> Result<Ino, u64> {
+fn resolve(p: &Process, dirfd: u64, path: u64, follow: bool) -> Result<Ino, i32> {
     let mut buf = [0u8; PATH_MAX];
     let n = read_path(p, gva(path), &mut buf)?;
     disk().resolve(start_dir(p, dirfd)?, &buf[..n], follow)
 }
 
 /// The inode of the user path `path`, followed through symlinks, for the loader.
-pub fn resolve_user(p: &Process, path: VirtAddr) -> Result<Ino, u64> {
+pub fn resolve_user(p: &Process, path: VirtAddr) -> Result<Ino, i32> {
     let mut buf = [0u8; PATH_MAX];
     let n = read_path(p, path, &mut buf)?;
     disk().resolve(p.cwd, &buf[..n], true)
 }
 
 /// The directory that holds the last component of `path`, and that component's range in `path`.
-fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, usize), u64> {
+fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, usize), i32> {
     let mut end = buf.len();
     while end > 1 && buf[end - 1] == b'/' {
         end -= 1;
@@ -140,7 +132,7 @@ fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, u
     let start = buf[..end].iter().rposition(|c| *c == b'/').map_or(0, |i| i + 1);
     let name = &buf[start..end];
     if name.is_empty() || name == b"." || name == b".." {
-        return Err(EEXIST_OR_BUSY);
+        return Err(EEXIST);
     }
     let dir = if start == 0 { start_dir(p, dirfd)? } else { disk().resolve(start_dir(p, dirfd)?, &buf[..start], true)? };
     if disk().kind(dir) != Kind::Dir {
@@ -148,9 +140,6 @@ fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, u
     }
     Ok((dir, start, end))
 }
-
-/// What `mkdir("/")`, `unlink(".")` and the like are told: the name exists and cannot be the target.
-const EEXIST_OR_BUSY: u64 = akuma_rootfs::EEXIST;
 
 // ---- descriptors ----
 
@@ -160,7 +149,7 @@ fn alloc_fd(p: &mut Process, fd: &Fd, cloexec: bool) -> u64 {
             retain(fd);
             i as u64
         }
-        None => neg(EMFILE),
+        None => neg_errno(EMFILE),
     }
 }
 
@@ -169,34 +158,34 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
     let mut buf = [0u8; PATH_MAX];
     let n = match read_path(p, gva(path), &mut buf) {
         Ok(n) => n,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let path = &buf[..n];
     let start = match start_dir(p, dirfd) {
         Ok(s) => s,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let follow = flags & O_NOFOLLOW == 0;
     let ino = if flags & O_CREAT != 0 {
         let (dir, s, e) = match parent_and_name(p, dirfd, path) {
             Ok(v) => v,
-            Err(e) => return neg(if e == EEXIST_OR_BUSY { EISDIR } else { e }),
+            Err(e) => return neg_errno(if e == EEXIST { EISDIR } else { e }),
         };
         match disk().lookup(dir, &path[s..e]) {
-            Some(_) if flags & O_EXCL != 0 => return neg(akuma_rootfs::EEXIST),
+            Some(_) if flags & O_EXCL != 0 => return neg_errno(EEXIST),
             Some(_) => match disk().resolve(start, path, follow) {
                 Ok(i) => i,
-                Err(e) => return neg(e),
+                Err(e) => return neg_errno(e),
             },
             None => match disk().create(dir, &path[s..e], Kind::File, (mode as u16 & 0o7777) & !p.umask, now()) {
                 Ok(i) => i,
-                Err(e) => return neg(e),
+                Err(e) => return neg_errno(e),
             },
         }
     } else {
         match disk().resolve(start, path, follow) {
             Ok(i) => i,
-            Err(e) => return neg(e),
+            Err(e) => return neg_errno(e),
         }
     };
     let acc = flags & O_ACCMODE;
@@ -208,28 +197,28 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
     match disk().kind(ino) {
         Kind::Dir => {
             if fl & FLAG_W != 0 {
-                return neg(EISDIR);
+                return neg_errno(EISDIR);
             }
             alloc_fd(p, &Fd::Dir { ino, cursor: 0 }, cloexec)
         }
-        Kind::Symlink => neg(ELOOP), // only reached with O_NOFOLLOW
+        Kind::Symlink => neg_errno(ELOOP), // only reached with O_NOFOLLOW
         Kind::Char => alloc_fd(p, &Fd::Dev(u8::try_from(disk().get(ino).size).unwrap_or(0)), cloexec),
         _ => {
             if flags & O_DIRECTORY != 0 {
-                return neg(ENOTDIR);
+                return neg_errno(ENOTDIR);
             }
             if flags & O_TRUNC != 0
                 && fl & FLAG_W != 0
                 && let Err(e) = disk().truncate(ino, 0, now())
             {
-                return neg(e);
+                return neg_errno(e);
             }
             alloc_fd(p, &Fd::File { ino, pos: 0, flags: fl }, cloexec)
         }
     }
 }
 
-fn read_into_user(p: &mut Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, u64> {
+fn read_into_user(p: &mut Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, i32> {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0u64;
     while done < len {
@@ -250,7 +239,7 @@ fn read_into_user(p: &mut Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -
     Ok(done)
 }
 
-fn write_from_user(p: &Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, u64> {
+fn write_from_user(p: &Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> Result<u64, i32> {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0u64;
     while done < len {
@@ -280,19 +269,19 @@ pub fn read(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
                 p.put_fd(fd, Fd::File { ino, pos: pos + n, flags });
                 n
             }
-            Err(e) => neg(e),
+            Err(e) => neg_errno(e),
         },
-        Some(Fd::Dir { .. }) => neg(EISDIR),
-        _ => neg(EBADF),
+        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
+        _ => neg_errno(EBADF),
     }
 }
 
 pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(Fd::File { ino, pos, flags }) = p.fd(fd) else {
-        return neg(if matches!(p.fd(fd), Some(Fd::Dir { .. })) { EISDIR } else { EBADF });
+        return neg_errno(if matches!(p.fd(fd), Some(Fd::Dir { .. })) { EISDIR } else { EBADF });
     };
     if flags & FLAG_W == 0 {
-        return neg(EBADF);
+        return neg_errno(EBADF);
     }
     let at = if flags & FLAG_APPEND != 0 { disk().get(ino).size } else { pos };
     match write_from_user(p, ino, at, buf, len) {
@@ -300,25 +289,25 @@ pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
             p.put_fd(fd, Fd::File { ino, pos: at + n, flags });
             n
         }
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
 pub fn pread(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
     match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_R != 0 => read_into_user(p, ino, off, buf, len).unwrap_or_else(neg),
-        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
-        Some(Fd::Dir { .. }) => neg(EISDIR),
-        _ => neg(EBADF),
+        Some(Fd::File { ino, flags, .. }) if flags & FLAG_R != 0 => read_into_user(p, ino, off, buf, len).unwrap_or_else(neg_errno),
+        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg_errno(ESPIPE),
+        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
+        _ => neg_errno(EBADF),
     }
 }
 
 pub fn pwrite(p: &mut Process, fd: u64, buf: u64, len: u64, off: u64) -> u64 {
     match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => write_from_user(p, ino, off, buf, len).unwrap_or_else(neg),
-        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
-        Some(Fd::Dir { .. }) => neg(EISDIR),
-        _ => neg(EBADF),
+        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => write_from_user(p, ino, off, buf, len).unwrap_or_else(neg_errno),
+        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg_errno(ESPIPE),
+        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
+        _ => neg_errno(EBADF),
     }
 }
 
@@ -329,12 +318,12 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
                 SEEK_SET => 0,
                 SEEK_CUR => pos,
                 SEEK_END => disk().get(ino).size,
-                _ => return neg(EINVAL),
+                _ => return neg_errno(EINVAL),
             };
             // `off` is a signed offset in a u64 register: add it modulo 2^64 and refuse a result "below zero".
             let np = base.wrapping_add(off);
             if np >= 1 << 62 {
-                return neg(EINVAL);
+                return neg_errno(EINVAL);
             }
             p.put_fd(fd, Fd::File { ino, pos: np, flags });
             np
@@ -343,25 +332,25 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
             p.put_fd(fd, Fd::Dir { ino, cursor: 0 });
             0
         }
-        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg(ESPIPE),
-        Some(Fd::Dir { .. }) => neg(EINVAL),
-        _ => neg(EBADF),
+        Some(Fd::Console(_) | Fd::Dev(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. }) => neg_errno(ESPIPE),
+        Some(Fd::Dir { .. }) => neg_errno(EINVAL),
+        _ => neg_errno(EBADF),
     }
 }
 
 pub fn ftruncate(p: &mut Process, fd: u64, len: u64) -> u64 {
     match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => disk().truncate(ino, len, now()).map_or_else(neg, |()| 0),
-        Some(Fd::Dir { .. }) => neg(EISDIR),
-        _ => neg(EBADF),
+        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => disk().truncate(ino, len, now()).map_or_else(neg_errno, |()| 0),
+        Some(Fd::Dir { .. }) => neg_errno(EISDIR),
+        _ => neg_errno(EBADF),
     }
 }
 
 pub fn truncate(p: &mut Process, path: u64, len: u64) -> u64 {
     match resolve(p, AT_FDCWD, path, true) {
-        Ok(ino) if disk().kind(ino) == Kind::File => disk().truncate(ino, len, now()).map_or_else(neg, |()| 0),
-        Ok(_) => neg(EISDIR),
-        Err(e) => neg(e),
+        Ok(ino) if disk().kind(ino) == Kind::File => disk().truncate(ino, len, now()).map_or_else(neg_errno, |()| 0),
+        Ok(_) => neg_errno(EISDIR),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -395,7 +384,7 @@ fn stat_of(ino: Ino) -> Stat {
 }
 
 fn put_stat(p: &mut Process, st: &Stat, out: u64) -> u64 {
-    if p.space.copy_out(gva(out), akuma_pod::bytes_of(st)) { 0 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(out), akuma_pod::bytes_of(st)) { 0 } else { neg_errno(EFAULT) }
 }
 
 pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
@@ -406,7 +395,7 @@ pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
         Some(Fd::Event { .. }) => put_stat(p, &Stat { st_mode: 0o600, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
         Some(Fd::Socket { .. }) => put_stat(p, &Stat { st_mode: S_IFSOCK | 0o777, st_nlink: 1, st_blksize: 4096, ..Stat::default() }, out),
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => put_stat(p, &stat_of(ino), out),
-        _ => neg(EBADF),
+        _ => neg_errno(EBADF),
     }
 }
 
@@ -416,12 +405,12 @@ pub fn fstatat(p: &mut Process, dirfd: u64, path: u64, out: u64, flags: u64) -> 
     }
     match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
         Ok(ino) => put_stat(p, &stat_of(ino), out),
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
 pub fn faccessat(p: &mut Process, dirfd: u64, path: u64) -> u64 {
-    resolve(p, dirfd, path, true).map_or_else(neg, |_| 0)
+    resolve(p, dirfd, path, true).map_or_else(neg_errno, |_| 0)
 }
 
 pub fn statfs(p: &mut Process, out: u64) -> u64 {
@@ -439,7 +428,7 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
         f_frsize: 4096,
         ..Statfs::default()
     };
-    if p.space.copy_out(gva(out), akuma_pod::bytes_of(&st)) { 0 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(out), akuma_pod::bytes_of(&st)) { 0 } else { neg_errno(EFAULT) }
 }
 
 // ---- directories ----
@@ -447,7 +436,7 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
 #[allow(clippy::many_single_char_names)] // as `openat`
 pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(Fd::Dir { ino, cursor }) = p.fd(fd) else {
-        return neg(if matches!(p.fd(fd), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
+        return neg_errno(if matches!(p.fd(fd), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
     };
     let mut rec = [0u8; 2048];
     let cap = (len as usize).min(rec.len());
@@ -480,10 +469,10 @@ pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
         cur = next;
     }
     if written == 0 {
-        return if more { neg(EINVAL) } else { 0 };
+        return if more { neg_errno(EINVAL) } else { 0 };
     }
     if !p.space.copy_out(gva(buf), &rec[..written]) {
-        return neg(EFAULT);
+        return neg_errno(EFAULT);
     }
     p.put_fd(fd, Fd::Dir { ino, cursor: cur });
     written as u64
@@ -493,19 +482,19 @@ pub fn getcwd(p: &mut Process, buf: u64, size: u64) -> u64 {
     let mut out = [0u8; PATH_MAX + 1];
     let path = match disk().path(p.cwd, &mut out) {
         Ok(path) => path,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     if path.len() as u64 > size {
-        return neg(ERANGE);
+        return neg_errno(ERANGE);
     }
-    if p.space.copy_out(gva(buf), path) { path.len() as u64 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(buf), path) { path.len() as u64 } else { neg_errno(EFAULT) }
 }
 
 pub fn chdir(p: &mut Process, path: u64) -> u64 {
     match resolve(p, AT_FDCWD, path, true) {
         Ok(ino) if disk().kind(ino) == Kind::Dir => set_cwd(p, ino),
-        Ok(_) => neg(ENOTDIR),
-        Err(e) => neg(e),
+        Ok(_) => neg_errno(ENOTDIR),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -514,8 +503,8 @@ pub fn fchdir(p: &mut Process, fd: u64) -> u64 {
         Some(Fd::Dir { ino, .. }) => {
             set_cwd(p, ino)
         }
-        None => neg(EBADF),
-        Some(_) => neg(ENOTDIR),
+        None => neg_errno(EBADF),
+        Some(_) => neg_errno(ENOTDIR),
     }
 }
 
@@ -532,84 +521,84 @@ pub fn mkdirat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
     let mut buf = [0u8; PATH_MAX];
     let n = match read_path(p, gva(path), &mut buf) {
         Ok(n) => n,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let (dir, s, e) = match parent_and_name(p, dirfd, &buf[..n]) {
         Ok(v) => v,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
-    disk().create(dir, &buf[s..e], Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map_or_else(neg, |_| 0)
+    disk().create(dir, &buf[s..e], Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map_or_else(neg_errno, |_| 0)
 }
 
 pub fn unlinkat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
     let mut buf = [0u8; PATH_MAX];
     let n = match read_path(p, gva(path), &mut buf) {
         Ok(n) => n,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let (dir, s, e) = match parent_and_name(p, dirfd, &buf[..n]) {
         Ok(v) => v,
-        Err(e) => return neg(if e == EEXIST_OR_BUSY { EBUSY } else { e }),
+        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
     };
-    let Some(ino) = disk().lookup(dir, &buf[s..e]) else { return neg(ENOENT) };
+    let Some(ino) = disk().lookup(dir, &buf[s..e]) else { return neg_errno(ENOENT) };
     let is_dir = disk().kind(ino) == Kind::Dir;
     if is_dir && flags & AT_REMOVEDIR == 0 {
-        return neg(EISDIR);
+        return neg_errno(EISDIR);
     }
     if !is_dir && flags & AT_REMOVEDIR != 0 {
-        return neg(ENOTDIR);
+        return neg_errno(ENOTDIR);
     }
-    disk().unlink(ino, now()).map_or_else(neg, |()| 0)
+    disk().unlink(ino, now()).map_or_else(neg_errno, |()| 0)
 }
 
 pub fn renameat(p: &mut Process, olddir: u64, old: u64, newdir: u64, new: u64) -> u64 {
     let (mut ob, mut nb) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
     let (on, nn) = match (read_path(p, gva(old), &mut ob), read_path(p, gva(new), &mut nb)) {
         (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return neg(e),
+        (Err(e), _) | (_, Err(e)) => return neg_errno(e),
     };
     let (odir, os, oe) = match parent_and_name(p, olddir, &ob[..on]) {
         Ok(v) => v,
-        Err(e) => return neg(if e == EEXIST_OR_BUSY { EBUSY } else { e }),
+        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
     };
     let (ndir, ns, ne) = match parent_and_name(p, newdir, &nb[..nn]) {
         Ok(v) => v,
-        Err(e) => return neg(if e == EEXIST_OR_BUSY { EBUSY } else { e }),
+        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
     };
-    let Some(ino) = disk().lookup(odir, &ob[os..oe]) else { return neg(ENOENT) };
-    disk().rename(ino, ndir, &nb[ns..ne], now()).map_or_else(neg, |()| 0)
+    let Some(ino) = disk().lookup(odir, &ob[os..oe]) else { return neg_errno(ENOENT) };
+    disk().rename(ino, ndir, &nb[ns..ne], now()).map_or_else(neg_errno, |()| 0)
 }
 
 pub fn symlinkat(p: &mut Process, target: u64, dirfd: u64, link: u64) -> u64 {
     let (mut tb, mut lb) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
     let (tn, ln) = match (read_path(p, gva(target), &mut tb), read_path(p, gva(link), &mut lb)) {
         (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return neg(e),
+        (Err(e), _) | (_, Err(e)) => return neg_errno(e),
     };
     if tn > 255 {
-        return neg(ENAMETOOLONG);
+        return neg_errno(ENAMETOOLONG);
     }
     let (dir, s, e) = match parent_and_name(p, dirfd, &lb[..ln]) {
         Ok(v) => v,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     match disk().create(dir, &lb[s..e], Kind::Symlink, 0o777, now()) {
-        Ok(ino) => disk().write(ino, 0, &tb[..tn], now()).map_or_else(neg, |_| 0),
-        Err(e) => neg(e),
+        Ok(ino) => disk().write(ino, 0, &tb[..tn], now()).map_or_else(neg_errno, |_| 0),
+        Err(e) => neg_errno(e),
     }
 }
 
 pub fn readlinkat(p: &mut Process, dirfd: u64, path: u64, out: u64, size: u64) -> u64 {
     let ino = match resolve(p, dirfd, path, false) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     if disk().kind(ino) != Kind::Symlink {
-        return neg(EINVAL);
+        return neg_errno(EINVAL);
     }
     let mut t = [0u8; 256];
     let n = disk().read(ino, 0, &mut t).min(size as usize);
-    if p.space.copy_out(gva(out), &t[..n]) { n as u64 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(out), &t[..n]) { n as u64 } else { neg_errno(EFAULT) }
 }
 
 pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
@@ -618,7 +607,7 @@ pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
             disk().get_mut(ino).mode = mode as u16 & 0o7777;
             0
         }
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -628,7 +617,7 @@ pub fn fchmod(p: &mut Process, fd: u64, mode: u64) -> u64 {
             disk().get_mut(ino).mode = mode as u16 & 0o7777;
             0
         }
-        None => neg(EBADF),
+        None => neg_errno(EBADF),
         Some(_) => 0,
     }
 }
@@ -649,14 +638,14 @@ pub fn chown_ino(ino: Ino, uid: u64, gid: u64) -> u64 {
 pub fn fchownat(p: &mut Process, dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> u64 {
     match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
         Ok(ino) => chown_ino(ino, uid, gid),
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
 pub fn fchown(p: &mut Process, fd: u64, uid: u64, gid: u64) -> u64 {
     match p.fd(fd) {
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => chown_ino(ino, uid, gid),
-        None => neg(EBADF),
+        None => neg_errno(EBADF),
         Some(_) => 0,
     }
 }
@@ -668,18 +657,18 @@ pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64)
     let ino = if path == 0 {
         match p.fd(dirfd) {
             Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => ino,
-            _ => return neg(EBADF),
+            _ => return neg_errno(EBADF),
         }
     } else {
         match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
             Ok(i) => i,
-            Err(e) => return neg(e),
+            Err(e) => return neg_errno(e),
         }
     };
     let mtime = if times == 0 {
         now()
     } else {
-        let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(times + 16)), p.space.get_u64(gva(times + 24))) else { return neg(EFAULT) };
+        let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(times + 16)), p.space.get_u64(gva(times + 24))) else { return neg_errno(EFAULT) };
         match nsec {
             UTIME_OMIT => return 0,
             UTIME_NOW => now(),

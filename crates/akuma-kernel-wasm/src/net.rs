@@ -12,6 +12,10 @@
 //! One address-space fact is pinned: this machine is `10.0.2.15`, the gateway `10.0.2.2`, the resolver `10.0.2.3`
 //! (the QEMU user-network numbers), so `getsockname` and `/etc/resolv.conf` have something to say.
 
+use akuma_primitives::errno::{
+    EAFNOSUPPORT, EAGAIN, EALREADY, EBADF, EDESTADDRREQ, EFAULT, EINPROGRESS, EINVAL, EISCONN, EMFILE,
+    ENOTCONN, ENOTSOCK, EPIPE, EPROTONOSUPPORT, neg_errno,
+};
 use akuma_primitives::addr::VirtAddr;
 
 use crate::fs::Fd;
@@ -19,7 +23,6 @@ use crate::host;
 use crate::kernel::{self, Kernel};
 use crate::mem::Global;
 use crate::process::{State, Wait, gva};
-use crate::syscall::{EBADF, EFAULT, EINVAL, neg};
 use akuma_syscalls_linux::io::IoVec;
 use akuma_syscalls_linux::net::MsgHdr;
 use akuma_syscalls_net::sockaddr::{self, SockaddrError};
@@ -29,19 +32,6 @@ pub const NSOCK: usize = 32;
 pub const RX_SIZE: usize = 16 << 10;
 const DGRAM_SLOTS: usize = 4;
 const DGRAM_MAX: usize = 1500;
-
-pub const EAGAIN: u64 = 11;
-pub const EAFNOSUPPORT: u64 = 97;
-pub const EPROTONOSUPPORT: u64 = 93;
-pub const EOPNOTSUPP: u64 = 95;
-pub const EISCONN: u64 = 106;
-pub const ENOTCONN: u64 = 107;
-pub const EINPROGRESS: u64 = 115;
-pub const EALREADY: u64 = 114;
-pub const ECONNREFUSED: u64 = 111;
-pub const EPIPE: u64 = 32;
-pub const ENOTSOCK: u64 = 88;
-pub const EDESTADDRREQ: u64 = 89;
 
 const AF_INET: u64 = 2;
 const SOCK_STREAM: u64 = 1;
@@ -53,7 +43,6 @@ const SOCK_CLOEXEC: u64 = 0o2000000;
 pub const EV_CONNECTED: u32 = 1;
 pub const EV_ERROR: u32 = 2;
 pub const EV_EOF: u32 = 3;
-
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conn {
@@ -250,7 +239,7 @@ pub fn fd_state(id: u8) -> FdState {
     }
 }
 
-fn this_fd(k: &mut Kernel, fd: u64) -> Result<u8, u64> {
+fn this_fd(k: &mut Kernel, fd: u64) -> Result<u8, i32> {
     match k.me().fd(fd) {
         Some(Fd::Socket { id }) => Ok(id),
         None => Err(EBADF),
@@ -266,25 +255,25 @@ fn block(k: &mut Kernel, deadline: u64) {
 
 pub fn socket(k: &mut Kernel, domain: u64, ty: u64, proto: u64) -> u64 {
     if domain != AF_INET {
-        return neg(EAFNOSUPPORT);
+        return neg_errno(EAFNOSUPPORT);
     }
     let kind = ty & 0xf;
     if (kind != SOCK_STREAM && kind != SOCK_DGRAM) || proto > 17 {
-        return neg(EPROTONOSUPPORT);
+        return neg_errno(EPROTONOSUPPORT);
     }
-    let Some(id) = SOCKETS.get().iter().position(|s| !s.used) else { return neg(crate::fs::EMFILE) };
+    let Some(id) = SOCKETS.get().iter().position(|s| !s.used) else { return neg_errno(EMFILE) };
     *sock(id as u8) = Socket { used: true, dgram: kind == SOCK_DGRAM, nonblock: ty & SOCK_NONBLOCK != 0, ..Socket::FREE };
     let cur = k.cur;
     if let Some(n) = k.install(cur, Fd::Socket { id: id as u8 }, 0, ty & SOCK_CLOEXEC != 0) {
         n as u64
     } else {
         *sock(id as u8) = Socket::FREE;
-        neg(crate::fs::EMFILE)
+        neg_errno(EMFILE)
     }
 }
 
 /// Reads a `sockaddr_in` at `at`: `(ip, port)`. The wire format is `akuma_syscalls_net::sockaddr`'s.
-fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<([u8; 4], u16), u64> {
+fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<([u8; 4], u16), i32> {
     let mut raw = [0u8; sockaddr::SOCKADDR_IN_LEN];
     if len < raw.len() as u64 {
         return Err(EINVAL);
@@ -307,10 +296,10 @@ fn write_addr(k: &mut Kernel, out: Option<(VirtAddr, VirtAddr)>, ip: [u8; 4], po
     let Some((at, len_ptr)) = out else { return 0 };
     let raw = sockaddr::encode_sockaddr_in(ip, port);
     let p = k.me();
-    let Some(cap) = p.space.get_u64(len_ptr).map(|w| w & 0xffff_ffff) else { return neg(EFAULT) };
+    let Some(cap) = p.space.get_u64(len_ptr).map(|w| w & 0xffff_ffff) else { return neg_errno(EFAULT) };
     let n = usize::try_from(cap).unwrap_or(usize::MAX).min(raw.len());
     if !p.space.copy_out(at, &raw[..n]) || !p.space.copy_out(len_ptr, &(raw.len() as u32).to_ne_bytes()) {
-        return neg(EFAULT);
+        return neg_errno(EFAULT);
     }
     0
 }
@@ -318,7 +307,7 @@ fn write_addr(k: &mut Kernel, out: Option<(VirtAddr, VirtAddr)>, ip: [u8; 4], po
 pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let s = sock(id);
     if s.connect_pending {
@@ -329,14 +318,14 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         }
         if s.error != 0 {
             s.connect_pending = false;
-            return neg(core::mem::take(&mut s.error));
+            return core::mem::take(&mut s.error).wrapping_neg();
         }
         block(k, 0);
         return 0;
     }
     let (ip, port) = match read_addr(k, addr, len) {
         Ok(v) => v,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     if s.dgram {
         s.peer_ip = ip;
@@ -345,8 +334,8 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         return 0;
     }
     match s.state {
-        Conn::Connected => return neg(EISCONN),
-        Conn::Connecting => return neg(EALREADY),
+        Conn::Connected => return neg_errno(EISCONN),
+        Conn::Connecting => return neg_errno(EALREADY),
         Conn::Unconnected => {}
     }
     s.peer_ip = ip;
@@ -356,7 +345,7 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
     s.eof = false;
     host::net_connect(u32::from(id), u32::from_be_bytes(ip), port);
     if s.nonblock {
-        return neg(EINPROGRESS);
+        return neg_errno(EINPROGRESS);
     }
     s.connect_pending = true;
     block(k, 0);
@@ -366,14 +355,14 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
 pub fn bind(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     match read_addr(k, addr, len) {
         Ok((_, port)) => {
             sock(id).local_port = port;
             0
         }
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -390,7 +379,7 @@ fn ephemeral(id: u8) -> u16 {
 pub fn getsockname(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u64 {
     match this_fd(k, fd) {
         Ok(id) => write_addr(k, addr_out(addr, len), [10, 0, 2, 15], ephemeral(id)),
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -399,11 +388,11 @@ pub fn getpeername(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u6
         Ok(id) => {
             let s = sock(id);
             if s.state != Conn::Connected {
-                return neg(ENOTCONN);
+                return neg_errno(ENOTCONN);
             }
             write_addr(k, addr_out(addr, len), s.peer_ip, s.peer_port)
         }
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
@@ -411,7 +400,7 @@ pub fn getpeername(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u6
 pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -> u64 {
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let s = sock(id);
     let mut chunk = [0u8; DGRAM_MAX];
@@ -419,32 +408,32 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
         let (ip, port) = if dest != 0 {
             match read_addr(k, gva(dest), dlen) {
                 Ok(v) => v,
-                Err(e) => return neg(e),
+                Err(e) => return neg_errno(e),
             }
         } else if s.state == Conn::Connected {
             (s.peer_ip, s.peer_port)
         } else {
-            return neg(EDESTADDRREQ);
+            return neg_errno(EDESTADDRREQ);
         };
         let n = (len as usize).min(DGRAM_MAX);
         if !k.me().space.copy_in(gva(buf), &mut chunk[..n]) {
-            return neg(EFAULT);
+            return neg_errno(EFAULT);
         }
         ephemeral(id);
         host::net_udp(u32::from(id), u32::from_be_bytes(ip), port, &chunk[..n]);
         return n as u64;
     }
     if s.state != Conn::Connected {
-        return neg(if s.error != 0 || s.eof { EPIPE } else { ENOTCONN });
+        return neg_errno(if s.error != 0 || s.eof { EPIPE } else { ENOTCONN });
     }
     if s.eof && s.error != 0 {
-        return neg(core::mem::take(&mut s.error));
+        return core::mem::take(&mut s.error).wrapping_neg();
     }
     let mut done = 0u64;
     while done < len {
         let n = ((len - done) as usize).min(chunk.len());
         if !k.me().space.copy_in(gva(buf + done), &mut chunk[..n]) {
-            return if done > 0 { done } else { neg(EFAULT) };
+            return if done > 0 { done } else { neg_errno(EFAULT) };
         }
         host::net_send(u32::from(id), &chunk[..n]);
         done += n as u64;
@@ -456,7 +445,7 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
 pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64) -> u64 {
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let s = sock(id);
     if s.dgram {
@@ -464,7 +453,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
             let d = s.dgs[s.dg_head];
             let n = usize::from(d.len).min(len as usize);
             if !k.me().space.copy_out(gva(buf), &d.data[..n]) {
-                return neg(EFAULT);
+                return neg_errno(EFAULT);
             }
             s.dg_head = (s.dg_head + 1) % DGRAM_SLOTS;
             s.dg_count -= 1;
@@ -473,7 +462,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
             return n as u64;
         }
         if s.error != 0 {
-            return neg(core::mem::take(&mut s.error));
+            return core::mem::take(&mut s.error).wrapping_neg();
         }
     } else {
         if s.len > 0 {
@@ -482,7 +471,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
                 let seg_end = (s.head + s.len).min(RX_SIZE);
                 let n = (seg_end - s.head).min(len as usize - done);
                 if !k.me().space.copy_out(gva(buf + done as u64), &s.rx[s.head..s.head + n]) {
-                    return if done > 0 { done as u64 } else { neg(EFAULT) };
+                    return if done > 0 { done as u64 } else { neg_errno(EFAULT) };
                 }
                 s.head = (s.head + n) % RX_SIZE;
                 s.len -= n;
@@ -492,14 +481,14 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
             return done as u64;
         }
         if s.eof {
-            return if s.error != 0 { neg(core::mem::take(&mut s.error)) } else { 0 };
+            return if s.error != 0 { core::mem::take(&mut s.error).wrapping_neg() } else { 0 };
         }
         if s.state == Conn::Unconnected {
-            return neg(ENOTCONN);
+            return neg_errno(ENOTCONN);
         }
     }
     if s.nonblock {
-        return neg(EAGAIN);
+        return neg_errno(EAGAIN);
     }
     block(k, 0);
     0
@@ -513,12 +502,12 @@ pub fn shutdown(k: &mut Kernel, fd: u64, how: u64) -> u64 {
             }
             0
         }
-        Err(e) => neg(e),
+        Err(e) => neg_errno(e),
     }
 }
 
 pub fn setsockopt(k: &mut Kernel, fd: u64) -> u64 {
-    this_fd(k, fd).map_or_else(neg, |_| 0)
+    this_fd(k, fd).map_or_else(neg_errno, |_| 0)
 }
 
 pub fn getsockopt(k: &mut Kernel, fd: u64, level: u64, name: u64, out: u64, outlen: u64) -> u64 {
@@ -527,7 +516,7 @@ pub fn getsockopt(k: &mut Kernel, fd: u64, level: u64, name: u64, out: u64, outl
     const SO_ERROR: u64 = 4;
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
     let s = sock(id);
     let val: u32 = if level == SOL_SOCKET && name == SO_ERROR {
@@ -540,7 +529,7 @@ pub fn getsockopt(k: &mut Kernel, fd: u64, level: u64, name: u64, out: u64, outl
     if out != 0 && outlen != 0 {
         let p = k.me();
         if !p.space.copy_out(gva(out), &val.to_ne_bytes()) || !p.space.copy_out(gva(outlen), &4u32.to_ne_bytes()) {
-            return neg(EFAULT);
+            return neg_errno(EFAULT);
         }
     }
     0
@@ -554,14 +543,14 @@ pub fn ioctl(k: &mut Kernel, id: u8, cmd: u64, arg: u64) -> Option<u64> {
         FIONBIO => {
             let mut b = [0u8; 4];
             if !k.me().space.copy_in(gva(arg), &mut b) {
-                return Some(neg(EFAULT));
+                return Some(neg_errno(EFAULT));
             }
             sock(id).nonblock = u32::from_ne_bytes(b) != 0;
             Some(0)
         }
         FIONREAD => {
             let n = u32::try_from(sock(id).len).unwrap_or(0);
-            Some(if k.me().space.copy_out(gva(arg), &n.to_ne_bytes()) { 0 } else { neg(EFAULT) })
+            Some(if k.me().space.copy_out(gva(arg), &n.to_ne_bytes()) { 0 } else { neg_errno(EFAULT) })
         }
         _ => None,
     }
@@ -603,18 +592,18 @@ fn first_iov(k: &mut Kernel, h: &MsgHdr) -> Option<(u64, u64)> {
 pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
     let id = match this_fd(k, fd) {
         Ok(i) => i,
-        Err(e) => return neg(e),
+        Err(e) => return neg_errno(e),
     };
-    let Some(h) = read_msghdr(k, msg) else { return neg(EFAULT) };
+    let Some(h) = read_msghdr(k, msg) else { return neg_errno(EFAULT) };
     if sock(id).dgram {
         return match first_iov(k, &h) {
             Some((base, len)) => send(k, fd, base, len, h.msg_name, u64::from(h.msg_namelen)),
-            None => neg(EFAULT),
+            None => neg_errno(EFAULT),
         };
     }
     let mut total = 0u64;
     for i in 0..u64::from(h.msg_iovlen).min(16) {
-        let Some(v) = read_iov(k, &h, i) else { return if total > 0 { total } else { neg(EFAULT) } };
+        let Some(v) = read_iov(k, &h, i) else { return if total > 0 { total } else { neg_errno(EFAULT) } };
         if v.iov_len == 0 {
             continue;
         }
@@ -630,8 +619,8 @@ pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
 /// `recvmsg`: reads into the first non-empty iovec (a short read is legal on a stream); `msg_name` gets a datagram's
 /// source, `msg_controllen` and `msg_flags` read 0.
 pub fn recvmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
-    let Some(mut h) = read_msghdr(k, msg) else { return neg(EFAULT) };
-    let Some((base, len)) = first_iov(k, &h) else { return neg(EFAULT) };
+    let Some(mut h) = read_msghdr(k, msg) else { return neg_errno(EFAULT) };
+    let Some((base, len)) = first_iov(k, &h) else { return neg_errno(EFAULT) };
     // `msg_namelen` is a value-result `u32` at offset 8, which is what `write_addr` updates.
     let r = recv(k, fd, base, len, h.msg_name, if h.msg_name == 0 { 0 } else { msg + 8 });
     if r.cast_signed() >= 0 && !matches!(k.me().state, State::Blocked(_)) {

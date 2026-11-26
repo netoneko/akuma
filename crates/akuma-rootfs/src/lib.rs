@@ -10,18 +10,18 @@
 //! files stay in the archive (`Backing::Archive`, read in place) until first written, when they are copied into
 //! frames.
 //!
-//! Callers get errnos as `u64`; this module knows nothing about processes or descriptors.
+//! Callers get positive Linux errnos; this module knows nothing about processes or descriptors.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod archive;
 
+use akuma_primitives::errno::{EEXIST, EFBIG, EINVAL, EISDIR, ELOOP, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, ENOTEMPTY};
 use akuma_primitives::addr::{PAGE_SIZE, PhysAddr};
 
 const PAGE: u64 = PAGE_SIZE as u64;
 const MAX_LINKS: u32 = 8;
-const ELOOP: u64 = 40;
 
 pub const NINODE: usize = 4096;
 pub const NAME_MAX: usize = 255;
@@ -32,16 +32,6 @@ const DIRECT: usize = 12;
 const PER_FRAME: u64 = PAGE / 8;
 /// The most pages a file can address.
 const MAX_PAGES: u64 = DIRECT as u64 + PER_FRAME + PER_FRAME * PER_FRAME;
-
-pub const ENOENT: u64 = 2;
-pub const EEXIST: u64 = 17;
-pub const ENOTDIR: u64 = 20;
-pub const EISDIR: u64 = 21;
-pub const EINVAL: u64 = 22;
-pub const ENOSPC: u64 = 28;
-pub const ENAMETOOLONG: u64 = 36;
-pub const ENOTEMPTY: u64 = 39;
-pub const EFBIG: u64 = 27;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -167,7 +157,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Writes the absolute path and its terminating NUL into the end of `out`.
-    pub fn path<'b>(&self, mut ino: Ino, out: &'b mut [u8]) -> Result<&'b [u8], u64> {
+    pub fn path<'b>(&self, mut ino: Ino, out: &'b mut [u8]) -> Result<&'b [u8], i32> {
         let Some((nul, path)) = out.split_last_mut() else { return Err(ENAMETOOLONG) };
         *nul = 0;
         let mut start = path.len();
@@ -188,11 +178,11 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Resolves a path from `start`, or from the root if it begins with `/`.
-    pub fn resolve(&mut self, start: Ino, path: &[u8], follow_last: bool) -> Result<Ino, u64> {
+    pub fn resolve(&mut self, start: Ino, path: &[u8], follow_last: bool) -> Result<Ino, i32> {
         self.walk(start, path, follow_last, 0)
     }
 
-    fn walk(&mut self, start: Ino, path: &[u8], follow_last: bool, depth: u32) -> Result<Ino, u64> {
+    fn walk(&mut self, start: Ino, path: &[u8], follow_last: bool, depth: u32) -> Result<Ino, i32> {
         if path.is_empty() {
             return Err(ENOENT);
         }
@@ -246,7 +236,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// A new, empty inode of `kind` named `name` under `dir`.
-    pub fn create(&mut self, dir: Ino, name: &[u8], kind: Kind, mode: u16, now: u64) -> Result<Ino, u64> {
+    pub fn create(&mut self, dir: Ino, name: &[u8], kind: Kind, mode: u16, now: u64) -> Result<Ino, i32> {
         if self.get(dir).kind != Kind::Dir {
             return Err(ENOTDIR);
         }
@@ -275,7 +265,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Removes a name. The inode lives on while it is open.
-    pub fn unlink(&mut self, ino: Ino, now: u64) -> Result<(), u64> {
+    pub fn unlink(&mut self, ino: Ino, now: u64) -> Result<(), i32> {
         if ino == ROOT {
             return Err(EINVAL);
         }
@@ -312,7 +302,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Moves `ino` to `new_dir`/`new_name`, replacing an existing target of a compatible kind.
-    pub fn rename(&mut self, ino: Ino, new_dir: Ino, new_name: &[u8], now: u64) -> Result<(), u64> {
+    pub fn rename(&mut self, ino: Ino, new_dir: Ino, new_name: &[u8], now: u64) -> Result<(), i32> {
         if new_name.is_empty() || new_name.len() > NAME_MAX {
             return Err(if new_name.is_empty() { ENOENT } else { ENAMETOOLONG });
         }
@@ -420,7 +410,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Copies an archive-backed file into frames so that it can be written.
-    fn materialize(&mut self, ino: Ino) -> Result<(), u64> {
+    fn materialize(&mut self, ino: Ino) -> Result<(), i32> {
         let Backing::Archive { start, len } = self.get(ino).backing else { return Ok(()) };
         self.get_mut(ino).backing = Backing::Pages;
         let src = &self.archive.expect("archive-backed inode")[start..start + len];
@@ -468,7 +458,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Writes `data` at `off`, growing the file; the count written (short if the frames run out).
-    pub fn write(&mut self, ino: Ino, off: u64, data: &[u8], now: u64) -> Result<usize, u64> {
+    pub fn write(&mut self, ino: Ino, off: u64, data: &[u8], now: u64) -> Result<usize, i32> {
         if off.checked_add(data.len() as u64).is_none_or(|end| end > MAX_PAGES * PAGE) {
             return Err(EFBIG);
         }
@@ -491,7 +481,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     }
 
     /// Sets the length: shrinking frees the pages past it, growing leaves a hole.
-    pub fn truncate(&mut self, ino: Ino, len: u64, now: u64) -> Result<(), u64> {
+    pub fn truncate(&mut self, ino: Ino, len: u64, now: u64) -> Result<(), i32> {
         if len > MAX_PAGES * PAGE {
             return Err(EFBIG);
         }
