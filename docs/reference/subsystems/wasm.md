@@ -165,8 +165,12 @@ The heap made the alloc-based crates usable, and pipes and the poll/select/socka
    for exactly this. Either run the existing runtime on JSPI task stacks, or give syscalls explicit continuations
    ("return to the scheduler"). `akuma-syscalls-glue::handle_syscall` cannot be called from the loop until then. **L.**
 4. **Lazy file `mmap`, `ext2`.** File mappings use eager copies. The root filesystem uses a volatile inode table and reads untouched files from the ustar image in place. See the [crate reuse notes](../../archive/AKUMA_WASM_CRATE_REUSE.md) for the ext2 evaluation. **M.**
-5. **The JIT.** kwemu built with `-Dkwemu-jit=true` imports `unkernel.kw_host_jit_*` and owns 1024 slots of the
-   module's function table; the PoC host does not provide them (the interpreter tier only). **M.**
+5. **Emulation speed.** kwemu's JIT tier is on (`build.rs`: `KWEMU_JIT_OBJ` = `kwemu-jit.o`, the table exported;
+   `host.mjs`'s `jitHost` compiles and installs the blocks; `KWEMU_JIT=0` in `poc/akuma/build.sh` links the interpreter
+   alone). Measured 2026-11-26 under Node: `apk update` 29 s -> 17 s, `apk add curl` 118 s -> 76 s, about 11 M guest
+   instructions/s. A CPU profile puts 39% in compiled blocks, 21% in the interpreter, 18% in `kw_run`, and under 1% in
+   this kernel (root file system, page tables, syscalls) and in the network path, so what is left is kwemu's: its compile
+   threshold (16384 instead of 131072 changed nothing) and the cost of leaving and entering compiled code. **M** (kwemu).
 6. **Threads, `sigaltstack`, `vfork`/`CLONE_VM`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
 7. **A browser matrix.** Chrome only; others need unkernel's `memory64` lowering. **S.**
 
