@@ -20,6 +20,9 @@ akuma-affinity = { path = "../akuma-affinity" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }
 akuma-exec-core = { path = "../akuma-exec-core" }
 akuma-fdtable = { path = "../akuma-fdtable" }
+# The user address space (its wasm64 half: the Sv48 tables kwemu walks) and the frame allocator under it.
+akuma-mmu = { path = "../akuma-mmu" }
+akuma-pmm = { path = "../akuma-pmm" }
 akuma-net = { path = "../akuma-net", default-features = false }
 akuma-pipes = { path = "../akuma-pipes" }
 akuma-rootfs = { path = "../akuma-rootfs" }

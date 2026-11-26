@@ -32,8 +32,8 @@ lowers the same way).
 Verified 2026-11-25 with `cargo check -Zbuild-std=core,alloc --target wasm64-unknown-unknown`: `akuma-pod`,
 `akuma-user-walk`, `akuma-syscalls-linux`, `akuma-syscalls-abi`, `akuma-fdtable`, `akuma-params`,
 `akuma-primitives`, `akuma-vfs`, `akuma-ext2`, `akuma-syscalls`, `akuma-syscalls-mem`, `akuma-mmap`,
-`akuma-user-space`, `akuma-cow`, `akuma-elf-exec` all compile. `akuma-elf` does not (it names `akuma-mmu`'s
-per-architecture `UserAddressSpace`).
+`akuma-user-space`, `akuma-cow`, `akuma-elf-exec` all compile. So do `akuma-pagetable`, `akuma-pmm` and
+`akuma-mmu`, which has a wasm64 half (`src/wasm.rs`) and supplies this kernel's `UserAddressSpace`.
 
 ## Layout
 
@@ -42,8 +42,8 @@ per-architecture `UserAddressSpace`).
 | Module | Owns |
 |---|---|
 | `kw` | The FFI to kwemu and the one place its storage is touched: `Regs`/`Event` (layouts asserted against the header), a safe `Cpu` (`run`, `set_pgd`, `flush_range`, `clear_reservation`). |
-| `mem` | Guest "physical" RAM: a region of linear memory (`phys_base = 0`), bump frames, bounds-checked accessors. Safe functions over one stated check. |
-| `sv48` | `AddressSpace`: Sv48 PTEs, demand-paged reservations, the fault path (populate / accessed / dirty), `copy_in`/`copy_out` by walking the tables. |
+| `mem` | Guest "physical" RAM: a region of linear memory (`phys_base = 0`) handed to `akuma-pmm`, plus the single-threaded `Global` cell. |
+| (`akuma-mmu`) | `UserAddressSpace`, the crate's wasm64 half: Sv48 leaves on `akuma_pagetable::walk` with `sv48::Layout`, demand-paged reservations, the fault path (populate / accessed / dirty), user copies through `akuma-user-walk`. `kw::Cpu` implements its `Mmu` trait. |
 | `process` | One process's state (`Process`, `State`, `Wait`) and the loader (`akuma_elf_exec::program` + `stack::build_stack`), the `ProcessInfo` page at `0x1000` that native Akuma programs read their pid from. |
 | `kernel` | The process table (16 slots), the round-robin scheduler and the `kw_run` event loop, `fork` (eager copy), `wait4`, `execve` (from the archive), `kill`, descriptor install/close/`dup3`. |
 | `pipe` | The pipe syscalls (`pipe2`, `read`, `write`, `dup`) over `akuma_pipes::PipeTable` (64 KiB pipes, end counts, `SIGPIPE`/`EPIPE`, short writes); the table's waiter tokens are unused because a blocked call restarts on `kernel::bump`. |
@@ -105,7 +105,7 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
   That is correct only for a call with no effect before it blocks: `read`/`write` on a pipe block only when they moved
   nothing (a partial `write` returns its count), `wait4` only with no zombie child. A new blocking call must keep to it.
 - `mmap` of a file (`MAP_PRIVATE`, or `MAP_SHARED` read-only) is an **eager copy**: the range is reserved and the file bytes are written in at call time (`Process::mmap_file`); a later write to the file is not seen, and a writable `MAP_SHARED` is `EINVAL`.
-- Frames are recycled (`mem::free_frame`); a process's memory is freed on `exit`, `execve` and `munmap`; file data is freed on the last `unlink`+`close`.
+- Frames are `akuma-pmm`'s, with its ledgers and quarantine off, so a freed frame is reused at once. A process's memory is freed on `exit`, `execve` (both by `UserAddressSpace`'s `Drop`) and `munmap`; file data is freed on the last `unlink`+`close`.
 - `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
   instead of sharing it; permissions are not enforced (everyone is root); there are no signal handlers (a signal ends the target unless it is `SIGCHLD`/`SIGCONT`/
   `SIGURG`/`SIGWINCH`).
@@ -127,9 +127,10 @@ The heap made the alloc-based crates usable, and pipes and the poll/select/socka
 
 ## Not done (work list, in order)
 
-1. **Pluggable address space.** `akuma-mmu`'s `UserAddressSpace` is selected per `target_arch` and the callers reach
-   TTBR0 and raw PTEs directly; the wasm backend (`sv48`) is a parallel implementation. Making it a second backend
-   behind the same surface lets `akuma-mmap`, `akuma-user-space` and `akuma-cow` (fork) serve it. **L.**
+1. **Pluggable address space.** `akuma-mmu`'s `UserAddressSpace` has a wasm64 half, on the same walk and the same
+   PMM as the other two ([four walks, one descent](../../archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md)). It keeps its
+   own surface: reservations live in the PTEs rather than in `akuma-mmap` regions, there is no frame ledger, and
+   `fork` is an eager copy rather than `akuma-cow`'s. Serving it from those crates is the remaining step. **M.**
 2. **User access.** `akuma-user-access` and `akuma-mmu::read_current_user_val` dereference the live TTBR0 mapping;
    the wasm path needs the software walk (`akuma-user-walk::Walk` is the policy) in every copy, string and prefault
    path. A tree-wide inventory of direct dereferences is a prerequisite. **L.**

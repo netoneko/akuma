@@ -11,3 +11,5 @@ workspace = true
 # The entry format: bits, `step_down`, `entry_span`. Pure and forbid(unsafe_code);
 # this crate adds the memory access.
 akuma-pte-amd64 = { path = "../akuma-pte-amd64" }
+# `VirtAddr`, which the walk (`walk.rs`) takes.
+akuma-primitives = { path = "../akuma-primitives" }

@@ -12,9 +12,9 @@
 //! does not fit a 32-bit `usize`. With memory64 `usize` is 64 bits, so the shared crates build unchanged
 //! (`docs/reference/subsystems/wasm.md`).
 //!
-//! Layering, leaf first: [`kw`] the FFI and the one place the CPU storage is touched, [`mem`] the physical frames
-//! (linear memory, `phys_base = 0`), [`sv48`] the page tables and user copies, [`process`] the exec and the event
-//! loop, [`syscall`] the dispatcher.
+//! Layering, leaf first: [`kw`] the FFI and the one place the CPU storage is touched, [`mem`] guest RAM (linear
+//! memory, `phys_base = 0`, handed to `akuma-pmm`), `akuma_mmu::UserAddressSpace` the page tables and user copies,
+//! [`process`] the exec and the event loop, [`syscall`] the dispatcher.
 #![no_std]
 #![cfg(target_arch = "wasm64")]
 // `core::arch::wasm64` (`memory_grow`, `unreachable`) is gated behind this feature on the pinned nightly.
@@ -34,7 +34,6 @@ pub mod pipe;
 pub mod poll;
 pub mod process;
 pub mod rootfs;
-pub mod sv48;
 pub mod syscall;
 
 use mem::Global;

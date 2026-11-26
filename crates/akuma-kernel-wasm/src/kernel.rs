@@ -24,7 +24,7 @@ use crate::pipe::Pipes;
 use crate::process::{Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
 use crate::rootfs::{self, disk};
 use akuma_rootfs::Kind;
-use crate::sv48::AddressSpace;
+use akuma_mmu::UserAddressSpace;
 use crate::syscall;
 
 use akuma_syscalls_linux::{proc::wait_options::WNOHANG, signal::SIGCHLD};
@@ -121,7 +121,7 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     if *crate::process::TRACE.get() & 1 != 0 {
         host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", disk().used()));
     }
-    let Some(space) = AddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
+    let Some(space) = UserAddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
     {
         let init = &mut kern.tasks[0];
         init.state = State::Ready;
@@ -405,7 +405,7 @@ impl Kernel {
         }
         disk().release(self.tasks[i].cwd);
         self.tasks[i].cwd = akuma_rootfs::ROOT;
-        self.tasks[i].space.destroy();
+        self.tasks[i].space = UserAddressSpace::EMPTY;
         if self.active == Some(i) {
             self.active = None;
         }
@@ -563,7 +563,7 @@ impl Kernel {
         if invalid_utf8 { return neg_errno(EINVAL) }
         let (av, ev) = strings[..budget.strings()].split_at(argc);
 
-        let Some(fresh) = AddressSpace::new() else { return neg_errno(ENOMEM) };
+        let Some(fresh) = UserAddressSpace::new() else { return neg_errno(ENOMEM) };
         let interp = match interp_for(image) {
             Ok(i) => i,
             Err(why) => {
@@ -573,17 +573,16 @@ impl Kernel {
         };
         let p = &mut self.tasks[i];
         let saved = (p.layout, p.regs);
-        let mut old = core::mem::replace(&mut p.space, fresh);
+        let old = core::mem::replace(&mut p.space, fresh);
         p.layout.reset_for_exec();
         p.regs = Regs::ZERO;
         if let Err(why) = p.load(&mut self.cpu, image, interp, av, ev) {
             host::print(format_args!("[akuma] execve: {why}\n"));
-            p.space.destroy();
             p.space = old;
             (p.layout, p.regs) = saved;
             return neg_errno(ENOEXEC);
         }
-        old.destroy();
+        drop(old);
         self.active = None;
         self.switch_to(i);
         for (_, f) in self.tasks[i].table().sweep_cloexec() {

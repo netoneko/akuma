@@ -692,8 +692,10 @@ dependencies = [
  "akuma-elf-exec",
  "akuma-exec-core",
  "akuma-fdtable",
+ "akuma-mmu",
  "akuma-net",
  "akuma-pipes",
+ "akuma-pmm",
  "akuma-pod",
  "akuma-primitives",
  "akuma-rootfs",
@@ -802,6 +804,7 @@ dependencies = [
  "akuma-primitives",
  "akuma-pte-amd64",
  "akuma-user-space",
+ "akuma-user-walk",
  "log",
  "spinning_top 0.3.0",
 ]
@@ -905,6 +908,7 @@ version = "0.1.0"
 name = "akuma-pagetable"
 version = "0.1.0"
 dependencies = [
+ "akuma-primitives",
  "akuma-pte-amd64",
 ]
 

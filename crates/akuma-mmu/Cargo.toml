@@ -70,6 +70,10 @@ log = { version = "0.4", default-features = false }
 
 # AArch64 only: an amd64 kernel boots without a device tree, and compiling the
 # reader into one costs ~1,000 audit lines it never reaches.
+# The wasm64 half's user copies (`src/wasm.rs`): the page-chunked loops every other user-copy path shares.
+[target.'cfg(target_arch = "wasm64")'.dependencies]
+akuma-user-walk = { path = "../akuma-user-walk" }
+
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 # The FDT reader. Here rather than only at the boot call site so that `locate`'s
 # "this pointer is mapped" obligation is discharged against the boot identity

@@ -12,6 +12,7 @@
 //! PMM, a process's also record each frame in its ledger, and that difference is
 //! the closure's, not a flag.
 
+use akuma_primitives::addr::VirtAddr;
 use akuma_pte_amd64::{self as pte, Step};
 
 use crate::walk::{self, Format, Stop, frame_table};
@@ -54,7 +55,7 @@ pub fn lookup<'a, M: PhysMap>(root: u64, va: usize) -> Lookup<'a> {
         us_all &= entry & pte::US != 0;
         rw_all &= entry & pte::RW != 0;
     };
-    let walked = walk::descend::<M>(root, va, |slot, level| {
+    let walked = walk::descend::<M>(root, VirtAddr::new(va), |slot, level| {
         let entry = slot.get();
         if pte::is_present(entry) {
             and(entry);
@@ -111,7 +112,7 @@ pub fn leaf_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
 /// leaf (`leaf_slot` reports only a present one).
 #[must_use]
 pub fn leaf_table_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
-    walk::follow::<Layout, M>(root, va).ok()
+    walk::follow::<Layout, M>(root, VirtAddr::new(va)).ok()
 }
 
 /// Copy the bytes of the page `va` is mapped to (under `root`) at `va`'s offset into `out`. The range must
@@ -183,7 +184,7 @@ pub fn map_leaf<M: PhysMap>(
     user: bool,
     mut alloc_table: impl FnMut() -> Option<u64>,
 ) -> bool {
-    let walked = walk::descend::<M>(root, va, |slot, _| match pte::step_down(slot.get(), user) {
+    let walked = walk::descend::<M>(root, VirtAddr::new(va), |slot, _| match pte::step_down(slot.get(), user) {
         Step::Large => None,
         Step::Table { frame, widened } => {
             if let Some(wide) = widened {

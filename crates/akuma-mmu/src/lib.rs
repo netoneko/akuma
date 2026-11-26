@@ -203,7 +203,14 @@ use akuma_mmap::PhysFrame;
 // Both architectures' `UserAddressSpace` carries one — the AArch64 struct since
 // `akuma-user-space` was split out, the x86_64 one since B3 widened it
 // (`docs/archive/AKUMA_SELF_HOSTING_AMD64.md`).
+#[cfg(not(target_arch = "wasm64"))]
 use akuma_user_space::{FrameLedger, MappingPins};
+
+/// The wasm64 half: the Sv48 address space unkernel's kwemu walks.
+#[cfg(target_arch = "wasm64")]
+mod wasm;
+#[cfg(target_arch = "wasm64")]
+pub use wasm::{Access, Mmu, PROT_R, PROT_W, PROT_X, UserAddressSpace};
 use akuma_primitives::irq::IrqGuard;
 
 /// `(first page, page count)` covering `len` bytes from `va_start`, or `None` if `va_start + len` wraps. A range that wraps is
@@ -722,6 +729,7 @@ impl akuma_pagetable::PhysMap for KernelPhysMap {
 
 /// The AArch64 descriptor format, for `akuma_pagetable::walk`.
 use akuma_pagetable::aarch64::Layout as Desc;
+use akuma_primitives::addr::VirtAddr;
 use akuma_pagetable::walk;
 
 /// The physical root of the table `l0` names, for the shared walk.
@@ -1997,13 +2005,13 @@ impl UserAddressSpace {
     pub fn map_page(&mut self, va: usize, pa: usize, user_flags: u64) -> Result<(), &'static str> {
         if va & (PAGE_SIZE - 1) != 0 || pa & (PAGE_SIZE - 1) != 0 { return Err("Addresses must be page-aligned"); }
         let entry = (pa as u64) | flags::VALID | flags::TABLE | flags::AF | flags::NG | attr_index(MAIR_NORMAL_WB) | flags::SH_INNER | user_flags;
-        self.l3_slot_creating(va)?.set(entry);
+        self.l3_slot_creating(VirtAddr::new(va))?.set(entry);
         Ok(())
     }
 
     /// The L3 slot for `va`, building each missing table on the way and splitting a block it meets into pages
     /// (the identity-mapped kernel RAM is 2 MiB blocks); every new table is recorded in the ledger for `Drop`.
-    fn l3_slot_creating(&self, va: usize) -> Result<akuma_pagetable::Slot<'static>, &'static str> {
+    fn l3_slot_creating(&self, va: VirtAddr) -> Result<akuma_pagetable::Slot<'static>, &'static str> {
         walk::descend::<KernelPhysMap>(self.l0_frame.addr as u64, va, |slot, level| {
             let entry = slot.get();
             if let Some(next) = <Desc as walk::Format>::next_table(entry, level) {
@@ -2032,7 +2040,7 @@ impl UserAddressSpace {
         // No AP bits => AP[2:1]=0b00 = EL1 RW, EL0 none. Device-nGnRnE + Outer-shareable, PXN|UXN.
         let entry = (pa as u64) | flags::VALID | flags::TABLE | flags::AF | flags::NG
             | attr_index(MAIR_DEVICE_NGNRNE) | flags::SH_OUTER | flags::PXN | flags::UXN;
-        self.l3_slot_creating(va)?.set(entry);
+        self.l3_slot_creating(VirtAddr::new(va))?.set(entry);
         Ok(())
     }
 
@@ -4290,7 +4298,7 @@ fn map_user_page_inner(
     let mut allocated_tables = TableFrames::default();
     let ttbr0: u64 = akuma_cpu::sysreg::ttbr0_el1();
     let l0_addr = ttbr0 & 0x0000_FFFF_FFFF_F000;
-    let walked = walk::descend::<KernelPhysMap>(l0_addr, va, |slot, _| {
+    let walked = walk::descend::<KernelPhysMap>(l0_addr, VirtAddr::new(va), |slot, _| {
         let (next, frame) = get_or_create_table_atomic(slot);
         if let Some(frame) = frame { allocated_tables.push(frame); }
         (next != 0).then_some(next as u64)
@@ -4395,7 +4403,7 @@ fn current_user_l3_pte(va: usize) -> Option<akuma_pagetable::Slot<'static>> {
 /// duration of the walk, and of any use made of the returned slot.
 #[inline]
 fn l3_slot_in(l0: &akuma_pagetable::Table, va: usize) -> Option<akuma_pagetable::Slot<'static>> {
-    walk::follow::<Desc, KernelPhysMap>(root_of(l0), va).ok()
+    walk::follow::<Desc, KernelPhysMap>(root_of(l0), VirtAddr::new(va)).ok()
 }
 
 /// Overwrite the current address space's PTE for an ALREADY-MAPPED `va` with a new

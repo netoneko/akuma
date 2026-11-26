@@ -88,12 +88,7 @@ pub enum Event {
     Unknown(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
-    Read,
-    Write,
-    Exec,
-}
+pub use akuma_mmu::Access;
 
 unsafe extern "C" {
     fn kw_cpu_init(cpu: *mut RawCpu);
@@ -138,20 +133,6 @@ impl Cpu {
         Some(Self { raw })
     }
 
-    /// Switches the address space to the table at physical address `pgd`: drops the TLB and the exclusive monitor.
-    pub fn set_pgd(&mut self, pgd: PhysAddr) {
-        // SAFETY: `self.raw` is the live CPU; `pgd` is only walked later, by `kw_run`, under the contract that it
-        // names a root table in RAM (the address space keeps that true).
-        unsafe { kw_set_pgd(self.raw, pgd.get()) }
-    }
-
-    /// Forgets translations (and decoded code) for `start..end`. Required after every PTE change that could be
-    /// cached, and after the kernel writes code.
-    pub fn flush_range(&mut self, start: VirtAddr, end: VirtAddr) {
-        // SAFETY: `self.raw` is the live CPU.
-        unsafe { kw_flush_tlb_range(self.raw, start.get() as u64, end.get() as u64) }
-    }
-
     /// As `ERET` does on hardware: a store-exclusive after a trap return must fail.
     pub fn clear_reservation(&mut self) {
         // SAFETY: `self.raw` is the live CPU.
@@ -191,5 +172,22 @@ impl Cpu {
             6 => Event::Interrupt,
             k => Event::Unknown(k),
         }
+    }
+}
+
+/// The MMU `akuma_mmu`'s wasm address spaces are walked by.
+impl akuma_mmu::Mmu for Cpu {
+    /// Switches to the table at physical address `root`: drops the TLB and the exclusive monitor.
+    fn set_root(&mut self, root: u64) {
+        // SAFETY: `self.raw` is the live CPU; `root` is only walked later, by `kw_run`, under the contract that it
+        // names a root table in RAM (the address space keeps that true).
+        unsafe { kw_set_pgd(self.raw, root) }
+    }
+
+    /// Forgets translations (and decoded code) for `start..end`. Required after every PTE change that could be
+    /// cached, and after the kernel writes code.
+    fn flush(&mut self, start: VirtAddr, end: VirtAddr) {
+        // SAFETY: `self.raw` is the live CPU.
+        unsafe { kw_flush_tlb_range(self.raw, start.get() as u64, end.get() as u64) }
     }
 }

@@ -13,16 +13,16 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1700
-- **Docs contributing at least one fix:** 503
+- **Total distinct fixes counted:** 1701
+- **Docs contributing at least one fix:** 504
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 262 | 15.4% | 44 |
-| Memory & Virtual Memory | 205 | 12.1% | 73 |
+| Memory & Virtual Memory | 206 | 12.1% | 74 |
 | Scheduler & Process Management | 161 | 9.5% | 55 |
-| SMP & Locking | 142 | 8.4% | 61 |
+| SMP & Locking | 142 | 8.3% | 61 |
 | Networking | 106 | 6.2% | 40 |
 | Userspace Apps & Libraries | 59 | 3.5% | 25 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 98 | 5.8% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1700** | **100.0%** | **503** |
+| **Total** | **1701** | **100.0%** | **504** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -370,7 +370,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/CODEX_CODE_MODE_HOST_KEEPALIVE.md
 - `getrandom(buf, 0)` returned `EFAULT` for the dangling pointer (address 1) Rust passes for an empty slice, because `sys_getrandom` validated `buf` before looking at `len`; Linux answers 0, so a zero-length request now returns 0 first (codex-code-mode-host's runtime process hit it)
 
-## Memory & Virtual Memory (205 fixes, 73 docs)
+## Memory & Virtual Memory (206 fixes, 74 docs)
+
+### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
+- `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`
 
 ### docs/archive/BUN_MEMORY_STUDY.md
 - GIC/UART MMIO collision with the heap

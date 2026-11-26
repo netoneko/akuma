@@ -13,6 +13,8 @@
 //! arithmetic rather than restating it. [`follow`] is the read-only descent, [`create`] the allocating one, and
 //! [`for_each_leaf`] the range scan that skips an absent subtree whole.
 
+use akuma_primitives::addr::VirtAddr;
+
 use crate::{ENTRIES, PhysMap, Slot, Table, index};
 
 /// What an entry above the leaf level means to a walk.
@@ -47,8 +49,8 @@ pub(crate) fn frame_table<'a, M: PhysMap>(pa: u64) -> &'a Table {
 ///
 /// # Errors
 /// The level `step` stopped at, and the entry it held then.
-pub fn descend<'a, M: PhysMap>(root: u64, va: usize, mut step: impl FnMut(Slot<'a>, u32) -> Option<u64>) -> Result<Slot<'a>, Stop> {
-    let mut table = root;
+pub fn descend<'a, M: PhysMap>(root: u64, va: VirtAddr, mut step: impl FnMut(Slot<'a>, u32) -> Option<u64>) -> Result<Slot<'a>, Stop> {
+    let (va, mut table) = (va.get(), root);
     for level in (2..=4).rev() {
         let slot = frame_table::<M>(table).slot(index(va, level));
         table = step(slot, level).ok_or_else(|| Stop { level, entry: slot.get() })?;
@@ -60,7 +62,7 @@ pub fn descend<'a, M: PhysMap>(root: u64, va: usize, mut step: impl FnMut(Slot<'
 ///
 /// # Errors
 /// Where an absent entry or a block ended the walk.
-pub fn follow<'a, F: Format, M: PhysMap>(root: u64, va: usize) -> Result<Slot<'a>, Stop> {
+pub fn follow<'a, F: Format, M: PhysMap>(root: u64, va: VirtAddr) -> Result<Slot<'a>, Stop> {
     descend::<M>(root, va, |slot, level| F::next_table(slot.get(), level))
 }
 
@@ -71,7 +73,7 @@ pub fn follow<'a, F: Format, M: PhysMap>(root: u64, va: usize) -> Result<Slot<'a
 /// [`descend`]).
 pub fn create<'a, F: Format, M: PhysMap>(
     root: u64,
-    va: usize,
+    va: VirtAddr,
     mut alloc: impl FnMut() -> Option<u64>,
     link: impl Fn(u64) -> u64,
 ) -> Option<Slot<'a>> {
@@ -98,7 +100,7 @@ pub fn create<'a, F: Format, M: PhysMap>(
 pub fn for_each_leaf<'a, F: Format, M: PhysMap>(root: u64, start: usize, end: usize, mut f: impl FnMut(usize, Slot<'a>, u64)) {
     let mut va = start & !(span(1) - 1);
     while va < end {
-        let next = match follow::<F, M>(root, va) {
+        let next = match follow::<F, M>(root, VirtAddr::new(va)) {
             Err(stop) => (va | (span(stop.level) - 1)).checked_add(1),
             Ok(slot) => {
                 let base = va & !(span(2) - 1);
@@ -144,6 +146,9 @@ pub fn free_tree<F: Format, M: PhysMap>(root: u64, leaf: &mut impl FnMut(u64), f
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn v(va: usize) -> VirtAddr {
+        VirtAddr::new(va)
+    }
 
     const FRAMES: usize = 16;
 
@@ -179,22 +184,22 @@ mod tests {
     fn create_follow_scan_and_free() {
         let link = |f: u64| f | 1;
         let a = 0x7f12_3456_7000usize;
-        assert_eq!(follow::<Toy, Fake>(0, a).err(), Some(Stop { level: 4, entry: 0 }));
-        create::<Toy, Fake>(0, a, alloc, link).unwrap().set(0xa000 | 1);
-        create::<Toy, Fake>(0, a + 0x1000, alloc, link).unwrap().set(0xb000 | 1);
+        assert_eq!(follow::<Toy, Fake>(0, v(a)).err(), Some(Stop { level: 4, entry: 0 }));
+        create::<Toy, Fake>(0, v(a), alloc, link).unwrap().set(0xa000 | 1);
+        create::<Toy, Fake>(0, v(a + 0x1000), alloc, link).unwrap().set(0xb000 | 1);
         // A second gigabyte, and a block one level up that stops a walk and is skipped whole by a scan.
         let b = 0x7f12_8000_0000usize;
-        create::<Toy, Fake>(0, b, alloc, link).unwrap().set(0xc000 | 1);
+        create::<Toy, Fake>(0, v(b), alloc, link).unwrap().set(0xc000 | 1);
         let block = 0x7f12_8020_0000usize;
-        let Err(stop) = descend::<Fake>(0, block, |s, level| {
+        let Err(stop) = descend::<Fake>(0, v(block), |s, level| {
             if level == 2 {
                 s.set(0x20_0003);
             }
             Toy::next_table(s.get(), level)
         }) else { panic!() };
         assert_eq!(stop, Stop { level: 2, entry: 0x20_0003 });
-        assert!(create::<Toy, Fake>(0, block, alloc, link).is_none(), "a block is not split");
-        assert_eq!(follow::<Toy, Fake>(0, a).unwrap().get(), 0xa001);
+        assert!(create::<Toy, Fake>(0, v(block), alloc, link).is_none(), "a block is not split");
+        assert_eq!(follow::<Toy, Fake>(0, v(a)).unwrap().get(), 0xa001);
 
         let mut seen = [0usize; 4];
         let mut n = 0;
@@ -209,7 +214,7 @@ mod tests {
             n += 1;
         });
         assert_eq!(n, 1, "the end bound is exclusive and the start is honoured");
-        assert_eq!(follow::<Toy, Fake>(0, a + 0x1000).unwrap().get(), 0xb005);
+        assert_eq!(follow::<Toy, Fake>(0, v(a + 0x1000)).unwrap().get(), 0xb005);
 
         let (mut leaves, mut tables) = (0, 0);
         free_tree::<Toy, Fake>(0, &mut |_| leaves += 1, &mut |_| tables += 1);

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Akuma contributors
 //! The wasm host's boot-image buffer and the frame backend for akuma-rootfs.
 
-use crate::mem::{self, Global};
+use crate::mem::Global;
 use akuma_primitives::addr::PhysAddr;
 use akuma_rootfs::{Frames, Kind, ROOT, RootFs};
 use akuma_vfs::dev::{self, DevProbe};
@@ -24,12 +24,15 @@ pub struct WasmFrames;
 impl Frames for WasmFrames {
     const INITIAL: Self = Self;
 
-    fn alloc_frame(&self) -> Option<PhysAddr> { mem::alloc_frame() }
-    fn free_frame(&self, frame: PhysAddr) { mem::free_frame(frame); }
-    fn read64(&self, at: PhysAddr) -> Option<u64> { mem::read64(at) }
-    fn write64(&self, at: PhysAddr, value: u64) -> bool { mem::write64(at, value) }
-    fn read_bytes(&self, at: PhysAddr, out: &mut [u8]) -> bool { mem::read_bytes(at, out) }
-    fn write_bytes(&self, at: PhysAddr, data: &[u8]) -> bool { mem::write_bytes(at, data) }
+    fn alloc_frame(&self) -> Option<PhysAddr> { akuma_pmm::alloc_page_zeroed().map(|pa| PhysAddr::new(pa as u64)) }
+    fn free_frame(&self, frame: PhysAddr) { akuma_pmm::free_page(frame.get() as usize, 0); }
+    fn read64(&self, at: PhysAddr) -> Option<u64> {
+        let mut word = [0; 8];
+        self.read_bytes(at, &mut word).then(|| u64::from_le_bytes(word))
+    }
+    fn write64(&self, at: PhysAddr, value: u64) -> bool { self.write_bytes(at, &value.to_le_bytes()) }
+    fn read_bytes(&self, at: PhysAddr, out: &mut [u8]) -> bool { akuma_mmu::copy_from_phys(at.get() as usize, out) }
+    fn write_bytes(&self, at: PhysAddr, data: &[u8]) -> bool { akuma_mmu::copy_to_phys(at.get() as usize, data) }
 }
 
 pub fn disk() -> &'static mut RootFs<'static, WasmFrames> {

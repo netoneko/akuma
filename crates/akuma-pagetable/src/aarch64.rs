@@ -12,6 +12,8 @@
 //! back whole by [`lookup`]. Table descriptors are written with no `APTable`/
 //! `XNTable` restriction, so the leaf alone decides access.
 
+use akuma_primitives::addr::VirtAddr;
+
 use crate::walk::{self, Format, Stop};
 use crate::{PhysMap, Slot};
 
@@ -52,7 +54,7 @@ pub const fn entry_span(level: u32) -> u64 {
 /// Walk `root` down to whatever maps `va`. `root` is a promise; see the crate docs.
 #[must_use]
 pub fn lookup<'a, M: PhysMap>(root: u64, va: usize) -> Lookup<'a> {
-    match walk::follow::<Layout, M>(root, va) {
+    match walk::follow::<Layout, M>(root, VirtAddr::new(va)) {
         // A block at L0 is a reserved encoding, which reads as unmapped.
         Err(Stop { level, entry }) if entry & VALID != 0 && level < 4 => Lookup::Block { level, entry },
         Err(Stop { level, .. }) => Lookup::Missing { level },
@@ -83,7 +85,7 @@ pub fn translate<M: PhysMap>(root: u64, va: usize) -> Option<u64> {
 /// leaf still has a slot - a demand-paging record lives in one.)
 #[must_use]
 pub fn leaf_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
-    walk::follow::<Layout, M>(root, va).ok()
+    walk::follow::<Layout, M>(root, VirtAddr::new(va)).ok()
 }
 
 /// Clear the valid page descriptor for `va`, returning the frame it mapped. The
@@ -106,7 +108,7 @@ pub fn unmap<M: PhysMap>(root: u64, va: usize) -> Option<u64> {
 /// visible to the walker before a translation can use it.
 pub fn map_leaf<M: PhysMap>(root: u64, va: usize, entry: u64, alloc_table: impl FnMut() -> Option<u64>) -> bool {
     let link = |frame: u64| (frame & ADDR_MASK) | VALID | TABLE_OR_PAGE;
-    walk::create::<Layout, M>(root, va, alloc_table, link).map(|slot| slot.set(entry)).is_some()
+    walk::create::<Layout, M>(root, VirtAddr::new(va), alloc_table, link).map(|slot| slot.set(entry)).is_some()
 }
 
 #[cfg(test)]
