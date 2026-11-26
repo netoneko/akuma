@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! Sockets: AF_INET `SOCK_STREAM` and `SOCK_DGRAM`, bridged to the host.
 //!

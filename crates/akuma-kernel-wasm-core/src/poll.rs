@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! `ppoll` and `pselect6`, and the timed sleeps, on the restart model of [`crate::kernel`].
 //!

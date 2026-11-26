@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! One process: its state, and loading a static aarch64 ELF into it.
 //!
 //! The decisions about the image (`akuma-elf-exec::program`) and the initial stack (`stack::build_stack`) are the
-//! shared crates'; the mapping is `akuma_mmu::UserAddressSpace`'s; the loop that runs processes is [`crate::kernel`]'s.
+//! shared crates'; the mapping is `akuma_mmu::sv48::UserAddressSpace`'s; the loop that runs processes is [`crate::kernel`]'s.
 
 use akuma_primitives::errno::{EFAULT, EINVAL, ENOMEM};
 use crate::fs::{self, Fd};
@@ -13,7 +13,7 @@ use crate::host;
 use crate::machine::{Cpu, Regs};
 use crate::mem::{Global, PAGE};
 use akuma_primitives::addr::VirtAddr;
-use akuma_mmu::{PROT_R, PROT_W, PROT_X, UserAddressSpace};
+use akuma_mmu::sv48::{PROT_R, PROT_W, PROT_X, UserAddressSpace};
 use akuma_elf_exec::stack::{self, AT_CLKTCK, AT_ENTRY, AT_EXECFN, AT_HWCAP, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE};
 use akuma_elf_exec::{LoadSeg, PF_W, PF_X};
 use akuma_user_layout::{Brk, Layout, page_span};

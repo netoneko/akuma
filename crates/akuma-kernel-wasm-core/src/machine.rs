@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! The CPU this kernel runs processes on: an EL0 AArch64 core that executes until an event, behind [`Cpu`].
 //!
@@ -6,7 +6,7 @@
 //! description of the EL0 user state, so a machine that is not kwemu can use it as is; the machine half checks the
 //! layout against its own header (`akuma-kernel-wasm`'s `kw.rs` does).
 
-pub use akuma_mmu::Access;
+pub use akuma_mmu::sv48::Access;
 
 /// One process's A64 user register state.
 #[repr(C, align(16))]
@@ -47,8 +47,8 @@ pub enum Event {
     Unknown(u32),
 }
 
-/// The CPU, and (through `akuma_mmu::Mmu`) the page-table root and TLB it walks the address spaces with.
-pub trait Cpu: akuma_mmu::Mmu {
+/// The CPU, and (through `akuma_mmu::sv48::Mmu`) the page-table root and TLB it walks the address spaces with.
+pub trait Cpu: akuma_mmu::sv48::Mmu {
     /// Runs `regs` for at most `budget` instructions, until an event.
     fn run(&mut self, regs: &mut Regs, budget: u64) -> Event;
     /// Instructions retired so far.

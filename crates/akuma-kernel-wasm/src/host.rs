@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Akuma contributors
 //! What the JavaScript host provides (imports from the wasm module `env`): the console, two clocks and the network,
-//! installed as `akuma_restart_kernel::host::Host` by [`install`].
+//! installed as `akuma_kernel_wasm_core::host::Host` by [`install`].
 
 
 #[link(wasm_import_module = "env")]
@@ -24,7 +24,7 @@ unsafe extern "C" {
 
 /// Hands the imports to the kernel. Once, before it starts.
 pub fn install() {
-    akuma_restart_kernel::host::install(akuma_restart_kernel::host::Host {
+    akuma_kernel_wasm_core::host::install(akuma_kernel_wasm_core::host::Host {
         // SAFETY (each): the host reads `len` bytes at `ptr` during the call and keeps nothing, or takes plain
         // integers; it never re-enters the module.
         write: |fd, bytes| unsafe { host_write(fd, bytes.as_ptr(), bytes.len()) },

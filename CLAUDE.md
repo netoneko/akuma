@@ -272,7 +272,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `akuma-pagetable::walk` is **the one 4-level descent** (2026-11-26): `descend`/`follow`/`create`/`for_each_leaf`/
   `free_tree` over a per-format `Format` (`aarch64::Layout`, `amd64::Layout`, `sv48::Layout`), with the walker's own
   work (ledgering, block shatter, widening, CAS install) in a closure. `akuma-mmu`'s AArch64 half and its wasm64 half
-  (`src/wasm.rs`, the Sv48 space unkernel's kwemu walks) both use it. **Never open-code a per-level index loop**
+  (`src/sv48.rs`, the Sv48 space unkernel's kwemu walks) both use it. **Never open-code a per-level index loop**
   (`docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md`).
   `akuma-cow` is the copy-on-write **write-fault decision** and nothing else:
   `(live PTE writable?, PTE CoW-marked?, share count)` -> `Retry` / `Fault` /

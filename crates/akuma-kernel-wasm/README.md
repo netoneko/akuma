@@ -1,6 +1,6 @@
 # akuma-kernel-wasm
 
-Akuma's wasm64 machine half (proof of concept): the kernel (`akuma-restart-kernel`) as a wasm module, aarch64 user
+Akuma's wasm64 machine half (proof of concept): the kernel (`akuma-kernel-wasm-core`) as a wasm module, aarch64 user
 space run by unkernel's kwemu CPU. This crate is only kwemu, the JavaScript imports, guest RAM, the heap and the exports. Architecture, build, verification and the work list: `docs/reference/subsystems/wasm.md`.
 
 Empty on every target but `wasm64-unknown-unknown`. Build the module with unkernel's `poc/akuma/build.sh`

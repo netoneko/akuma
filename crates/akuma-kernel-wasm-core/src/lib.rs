@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! A whole small Akuma kernel for a software EL0 CPU, without its machine.
 //!
@@ -13,7 +13,6 @@
 //! kernel (`akuma-kernel-wasm`) supplies all three from unkernel's kwemu and the JavaScript host, and is otherwise
 //! only its exports (`docs/reference/subsystems/wasm.md`). Split out of it 2026-11-26.
 #![no_std]
-#![cfg(target_arch = "wasm64")]
 
 extern crate alloc;
 

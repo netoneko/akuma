@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! `/proc`, so `ps`, `top`, `free`, `uptime` and `ttyname` work.
 //!

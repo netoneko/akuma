@@ -38,6 +38,10 @@ bkl-smp = ["akuma-bkl/bkl-smp", "akuma-primitives/bkl-smp"]
 # (R6): with the feature off, `unmap_present` is the present-leaf walk only.
 lazy-release-sweep = []
 
+# The Sv48 address space (`src/sv48.rs`) on a target other than wasm64, where it is always built: the host tests of
+# `akuma-kernel-wasm-core` run its kernel over this half. Adds nothing to the native kernels unless asked for.
+sv48 = ["dep:akuma-user-walk"]
+
 [dependencies]
 akuma-pod = { path = "../akuma-pod" }
 # The amd64 entry format (bits, encoder, PteProt/MemAttr) and the table accessor
@@ -67,10 +71,12 @@ akuma-bkl = { path = "../akuma-bkl" }
 spinning_top = "0.3"
 # Three `log::debug!` sites on the address-space free path ([FORK-DBG], [MMU]).
 log = { version = "0.4", default-features = false }
+# The Sv48 half's user copies (`src/sv48.rs`): the page-chunked loops every other user-copy path shares.
+akuma-user-walk = { path = "../akuma-user-walk", optional = true }
 
 # AArch64 only: an amd64 kernel boots without a device tree, and compiling the
 # reader into one costs ~1,000 audit lines it never reaches.
-# The wasm64 half's user copies (`src/wasm.rs`): the page-chunked loops every other user-copy path shares.
+# On wasm64 the Sv48 half is always built, so its dependency is too.
 [target.'cfg(target_arch = "wasm64")'.dependencies]
 akuma-user-walk = { path = "../akuma-user-walk" }
 

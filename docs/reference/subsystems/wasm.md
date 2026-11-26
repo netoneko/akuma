@@ -33,19 +33,19 @@ Verified 2026-11-25 with `cargo check -Zbuild-std=core,alloc --target wasm64-unk
 `akuma-user-walk`, `akuma-syscalls-linux`, `akuma-syscalls-abi`, `akuma-fdtable`, `akuma-params`,
 `akuma-primitives`, `akuma-vfs`, `akuma-ext2`, `akuma-syscalls`, `akuma-syscalls-mem`, `akuma-mmap`,
 `akuma-user-space`, `akuma-cow`, `akuma-elf-exec` all compile. So do `akuma-pagetable`, `akuma-pmm` and
-`akuma-mmu`, which has a wasm64 half (`src/wasm.rs`) and supplies this kernel's `UserAddressSpace`.
+`akuma-mmu`, which has a wasm64 half (`src/sv48.rs`, `akuma_mmu::sv48`) and supplies this kernel's `UserAddressSpace`.
 
 ## Layout
 
-Two crates, both empty on every target but `wasm64` (2026-11-26):
+Two crates (2026-11-26):
 
-- **`crates/akuma-restart-kernel`**: the kernel: everything below except `kw` and `mem`, about 4,300 lines. It has no
+- **`crates/akuma-kernel-wasm-core`**: the kernel: everything below except `kw` and `mem`, about 4,300 lines. It has no
   machine: the CPU is a `machine::Cpu` (run a slice, instruction count, clear the exclusive monitor, and `akuma_mmu::Mmu`
   for the page-table root and TLB), the console, clocks and network a `host::Host` table, guest RAM whatever `akuma-pmm`
-  was given. `machine::Regs` is the EL0 register file in `kw_regs`'s layout. It is wasm64-only only because its address
-  space is `akuma-mmu`'s Sv48 half, which is `cfg(target_arch = "wasm64")`; building that half on the host is what
-  would make the kernel host-testable.
-- **`crates/akuma-kernel-wasm`**: the machine half, about 450 lines: `kw` (kwemu as `machine::Cpu`), `host` (the JS
+  was given. `machine::Regs` is the EL0 register file in `kw_regs`'s layout. It builds on every target: its address
+  space is `akuma_mmu::sv48`, always built on wasm64 and elsewhere behind `akuma-mmu`'s `sv48` feature, which this
+  crate turns on. BSD-2-Clause: it links nothing of kwemu's.
+- **`crates/akuma-kernel-wasm`**: the machine half, empty on every target but `wasm64`, about 450 lines: `kw` (kwemu as `machine::Cpu`), `host` (the JS
   imports as `host::Host`), `mem` (guest RAM from `memory.grow`), `heap` (the allocator), and the `akuma_*` exports.
 
 | Module | Owns |
@@ -108,6 +108,12 @@ The console terminal is gated by `build.sh test`'s last case: `shell.html` in he
 (`isatty`, ^C during `sleep` reaching the shell's handler as `$?` = 130, the exit status). By hand: `run-node.mjs --shell`
 under a terminal; `stty size` prints the host's size, backspace edits, `cat` echoes lines and ^D ends it, ^C on a half-typed
 line gives a fresh prompt.
+
+Host tests: `cargo test -p akuma-kernel-wasm-core --target <host>` (in the pre-commit hook's per-crate loop) boots the
+kernel on a fake `machine::Cpu` over a real `akuma-pmm` on a host arena (`tests/common/mod.rs`). A program is one Rust
+function per instruction slot, indexed by `pc`, each doing what its `SVC` would, so a restart re-runs the same slot.
+They cover ELF load, `write`, `exit_group`, `clone` + `wait4`'s copied-out status, and a pipe `read` that blocks and
+restarts. A new syscall gets one there before the browser.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
 warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
@@ -197,4 +203,5 @@ crate checks it at boot.
 
 ## License
 
-GPL-2.0-or-later, as kwemu, which the module links (`crates/akuma-kernel-wasm/LICENSE`).
+`akuma-kernel-wasm` is GPL-2.0-or-later, as kwemu, which it links (`crates/akuma-kernel-wasm/LICENSE`).
+`akuma-kernel-wasm-core` links no kwemu and is BSD-2-Clause, as the rest of the tree.

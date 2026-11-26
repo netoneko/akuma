@@ -1,25 +1,25 @@
 [package]
-name = "akuma-restart-kernel"
+name = "akuma-kernel-wasm-core"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-2.0-or-later"
+license = "BSD-2-Clause"
 description = "A whole small Akuma kernel for a software EL0 CPU, without its machine: processes, fork/exec/wait, the syscall dispatcher, files over akuma-rootfs, pipes, AF_INET sockets with the host as the NIC, poll, signals with handler delivery, the console terminal (akuma-tty), /proc. Blocking is a restart (no kernel stacks). The CPU, the clocks, the console and the network arrive through machine::Cpu and host::Host; akuma-kernel-wasm supplies them from kwemu and JavaScript."
 
-# Only wasm64 builds it today: its address space is akuma-mmu's Sv48 half, which is cfg(target_arch = "wasm64").
-# On every other target the crate is empty, so a workspace `cargo check` is unaffected.
+# Builds on any target: its address space is akuma-mmu's Sv48 half (the `sv48` feature off wasm64), and nothing in it
+# is wasm's. The host tests (`tests/`) run it over a fake CPU and a real PMM on a host arena.
 [lib]
 crate-type = ["rlib"]
 
 [lints]
 workspace = true
 
-[target.'cfg(target_arch = "wasm64")'.dependencies]
+[dependencies]
 akuma-affinity = { path = "../akuma-affinity" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }
 akuma-exec-core = { path = "../akuma-exec-core" }
 akuma-fdtable = { path = "../akuma-fdtable" }
 # The user address space (akuma-mmu's Sv48 half, walked by a software CPU) and the frame allocator under it.
-akuma-mmu = { path = "../akuma-mmu" }
+akuma-mmu = { path = "../akuma-mmu", features = ["sv48"] }
 akuma-pmm = { path = "../akuma-pmm" }
 akuma-net = { path = "../akuma-net", default-features = false }
 akuma-pipes = { path = "../akuma-pipes" }

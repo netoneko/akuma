@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! The kernel: a table of processes, a scheduler, and the calls that make and end them.
 //!
@@ -24,7 +24,7 @@ use crate::pipe::Pipes;
 use crate::process::{Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
 use crate::rootfs::{self, disk};
 use akuma_rootfs::Kind;
-use akuma_mmu::UserAddressSpace;
+use akuma_mmu::sv48::UserAddressSpace;
 use crate::syscall;
 
 use akuma_syscalls_linux::{proc::wait_options::WNOHANG, signal::SIGCHLD};

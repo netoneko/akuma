@@ -7,7 +7,7 @@
 //! is eight words; the rest of its `KW_CPU_SIZE` bytes (TLBs, decoded blocks) belong to the emulator and are
 //! never named here.
 
-use akuma_restart_kernel::mem::Global;
+use akuma_kernel_wasm_core::mem::Global;
 use akuma_primitives::addr::{PhysAddr, VirtAddr};
 
 /// The ABI this module was written against. `kw_abi_version()` must agree, as in the Linux kernel's `tlb.c`.
@@ -16,7 +16,7 @@ pub const ABI_VERSION: u32 = 4;
 pub const KW_CPU_SIZE: usize = 9 * 1024 * 1024;
 
 /// `struct kw_regs` is the kernel's register file (`machine::Regs`, written in this layout); checked below.
-pub use akuma_restart_kernel::machine::{Event, Regs};
+pub use akuma_kernel_wasm_core::machine::{Event, Regs};
 
 /// `struct kw_event`.
 #[repr(C)]
@@ -54,7 +54,7 @@ const _: () = {
 };
 
 
-pub use akuma_mmu::Access;
+pub use akuma_mmu::sv48::Access;
 
 unsafe extern "C" {
     fn kw_cpu_init(cpu: *mut RawCpu);
@@ -102,7 +102,7 @@ impl Cpu {
 }
 
 /// The kernel's CPU.
-impl akuma_restart_kernel::machine::Cpu for Cpu {
+impl akuma_kernel_wasm_core::machine::Cpu for Cpu {
     /// As `ERET` does on hardware: a store-exclusive after a trap return must fail.
     fn clear_reservation(&mut self) {
         // SAFETY: `self.raw` is the live CPU.
@@ -145,7 +145,7 @@ impl akuma_restart_kernel::machine::Cpu for Cpu {
 }
 
 /// The MMU `akuma_mmu`'s wasm address spaces are walked by.
-impl akuma_mmu::Mmu for Cpu {
+impl akuma_mmu::sv48::Mmu for Cpu {
     /// Switches to the table at physical address `root`: drops the TLB and the exclusive monitor.
     fn set_root(&mut self, root: u64) {
         // SAFETY: `self.raw` is the live CPU; `root` is only walked later, by `kw_run`, under the contract that it

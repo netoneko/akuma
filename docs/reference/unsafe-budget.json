@@ -138,7 +138,7 @@
     "crates/akuma-port": 4,
     "crates/akuma-primitives": 11,
     "crates/akuma-psci": 2,
-    "crates/akuma-restart-kernel": 2,
+    "crates/akuma-kernel-wasm-core": 2,
     "crates/akuma-ring3-amd64": 4,
     "crates/akuma-sched-amd64": 4,
     "crates/akuma-slot-table": 3,

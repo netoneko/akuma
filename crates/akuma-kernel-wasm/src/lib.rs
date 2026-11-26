@@ -8,7 +8,7 @@
 //! `include/kw_emu.h`, ABI 4: the kernel owns a `struct kw_cpu` and a `struct kw_regs`, calls `kw_run`, gets an event
 //! back (syscall, fault, budget, ...), and maintains the user page tables, in RISC-V Sv48 layout, that kwemu walks.
 //!
-//! The kernel itself is `akuma-restart-kernel`. This crate is only what is kwemu's or JavaScript's: [`kw`] the FFI
+//! The kernel itself is `akuma-kernel-wasm-core`. This crate is only what is kwemu's or JavaScript's: [`kw`] the FFI
 //! and the one place the CPU storage is touched (it implements `machine::Cpu`), [`host`] the JS imports (installed
 //! as the kernel's `host::Host`), [`mem`] guest RAM (linear memory, `phys_base = 0`, handed to `akuma-pmm`),
 //! [`heap`] the allocator, and the `akuma_*` exports below.
@@ -25,8 +25,8 @@ pub mod host;
 pub mod kw;
 pub mod mem;
 
-use akuma_restart_kernel::mem::Global;
-use akuma_restart_kernel::{kernel, net, rootfs, tty};
+use akuma_kernel_wasm_core::mem::Global;
+use akuma_kernel_wasm_core::{kernel, net, rootfs, tty};
 
 /// Physical RAM the guest gets, in bytes.
 const RAM_BYTES: u64 = 256 << 20;
@@ -36,13 +36,13 @@ static CPU: Global<Option<kw::Cpu>> = Global::new(None);
 /// Where the host writes the ELF image, or 0 when `len` does not fit.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_image_buf(len: usize) -> usize {
-    akuma_restart_kernel::image_buf(len)
+    akuma_kernel_wasm_core::image_buf(len)
 }
 
 /// Where the host writes the `argv` then `envp` strings, NUL-terminated each; 0 when `len` does not fit.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_args_buf(len: usize) -> usize {
-    akuma_restart_kernel::args_buf(len)
+    akuma_kernel_wasm_core::args_buf(len)
 }
 
 /// Where the host writes the root file system, a ustar archive (at most 48 MiB); 0 when `len` does not fit.
@@ -55,7 +55,7 @@ pub extern "C" fn akuma_rootfs_buf(len: usize) -> usize {
 /// Bit 0: trace every syscall and fault on the console (`[trace] ...`). Off by default.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_trace(flags: u32) {
-    *akuma_restart_kernel::process::TRACE.get() = flags;
+    *akuma_kernel_wasm_core::process::TRACE.get() = flags;
 }
 
 /// Boots the machine and loads the image as pid 1: 0, or a negative code (-1 no RAM, -2 ABI mismatch, -3 cannot
@@ -70,11 +70,11 @@ pub extern "C" fn akuma_start(image_len: usize, args_len: usize, argc: usize) ->
         return -1;
     }
     let Some(cpu) = kw::Cpu::take(akuma_primitives::addr::PhysAddr::new(0)) else {
-        akuma_restart_kernel::host::print(format_args!("[akuma] kwemu ABI is not {}\n", kw::ABI_VERSION));
+        akuma_kernel_wasm_core::host::print(format_args!("[akuma] kwemu ABI is not {}\n", kw::ABI_VERSION));
         return -2;
     };
     let cpu = CPU.get().insert(cpu);
-    akuma_restart_kernel::start(cpu, image_len, args_len, argc)
+    akuma_kernel_wasm_core::start(cpu, image_len, args_len, argc)
 }
 
 static STATUS: Global<i32> = Global::new(0);
@@ -172,6 +172,6 @@ pub extern "C" fn akuma_tty_resize(rows: u32, cols: u32) {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    akuma_restart_kernel::host::print(format_args!("akuma panic: {info}\n"));
+    akuma_kernel_wasm_core::host::print(format_args!("akuma panic: {info}\n"));
     core::arch::wasm64::unreachable()
 }

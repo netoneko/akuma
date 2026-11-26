@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (C) 2026 Akuma contributors
 //! The single-threaded `static` cell, and what the kernel reads of guest RAM: its page size and frame counts. RAM
 //! itself is the machine's: it hands a region to `akuma-pmm` before [`crate::start`].

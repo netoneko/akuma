@@ -206,11 +206,13 @@ use akuma_mmap::PhysFrame;
 #[cfg(not(target_arch = "wasm64"))]
 use akuma_user_space::{FrameLedger, MappingPins};
 
-/// The wasm64 half: the Sv48 address space unkernel's kwemu walks.
+/// The wasm64 half: the Sv48 address space unkernel's kwemu walks. Also built on any target with the `sv48` feature,
+/// so the kernel that uses it (`akuma-kernel-wasm-core`) can be host-tested; there it sits beside the native half.
+#[cfg(any(target_arch = "wasm64", feature = "sv48"))]
+pub mod sv48;
+/// On wasm64 the Sv48 space is this crate's only one, and the shared inode-pin `impl` below is on it.
 #[cfg(target_arch = "wasm64")]
-mod wasm;
-#[cfg(target_arch = "wasm64")]
-pub use wasm::{Access, Mmu, PROT_R, PROT_W, PROT_X, UserAddressSpace};
+use sv48::UserAddressSpace;
 use akuma_primitives::irq::IrqGuard;
 
 /// `(first page, page count)` covering `len` bytes from `va_start`, or `None` if `va_start + len` wraps. A range that wraps is

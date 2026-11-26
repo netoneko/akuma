@@ -3,7 +3,7 @@ name = "akuma-kernel-wasm"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
-description = "Akuma's wasm64 machine half (PoC): kwemu (unkernel's software EL0 CPU, include/kw_emu.h ABI 4) as akuma-restart-kernel's CPU, the JavaScript imports as its host, guest RAM, the heap, and the module's exports."
+description = "Akuma's wasm64 machine half (PoC): kwemu (unkernel's software EL0 CPU, include/kw_emu.h ABI 4) as akuma-kernel-wasm-core's CPU, the JavaScript imports as its host, guest RAM, the heap, and the module's exports."
 
 # Not in `default-members`, and it builds only for `--target wasm64-unknown-unknown -Zbuild-std=core`
 # (see README.md); on any other target the crate is empty, so a workspace `cargo check` is unaffected.
@@ -17,7 +17,7 @@ workspace = true
 # Only the wasm64 build uses them (the crate is empty on every other target, where an unused dependency would warn).
 [target.'cfg(target_arch = "wasm64")'.dependencies]
 # The kernel: everything that is not kwemu's or JavaScript's.
-akuma-restart-kernel = { path = "../akuma-restart-kernel" }
+akuma-kernel-wasm-core = { path = "../akuma-kernel-wasm-core" }
 # `Mmu` (what kwemu's page-table root and TLB are to the address spaces) and the frame allocator guest RAM goes to.
 akuma-mmu = { path = "../akuma-mmu" }
 akuma-pmm = { path = "../akuma-pmm" }
