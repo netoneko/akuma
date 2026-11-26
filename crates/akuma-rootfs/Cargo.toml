@@ -1,0 +1,12 @@
+[package]
+name = "akuma-rootfs"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "Allocation-free writable root filesystem over an in-place ustar image and caller-supplied frames"
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-primitives = { path = "../akuma-primitives" }

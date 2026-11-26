@@ -19,8 +19,8 @@ use crate::kw::{Cpu, Event, Regs};
 use crate::mem::{self, Global, PAGE};
 use crate::pipe::Pipes;
 use crate::process::{PROCESS_INFO_ADDR, Process, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, State, Wait, gva};
-use crate::rootfs;
-use crate::tmpfs::{self, Kind};
+use crate::rootfs::{self, disk};
+use akuma_rootfs::Kind;
 use crate::sv48::AddressSpace;
 use crate::syscall::{self, EFAULT, EINVAL, ENOMEM, neg};
 
@@ -131,10 +131,9 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     }
     let (argv, envp) = strings[..n].split_at(argc.min(n));
 
-    tmpfs::init(host::wall_ns() / 1_000_000_000);
-    let imported = rootfs::import(host::wall_ns() / 1_000_000_000);
+    let imported = rootfs::mount(host::wall_ns() / 1_000_000_000);
     if *crate::process::TRACE.get() & 1 != 0 {
-        host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", tmpfs::used()));
+        host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", disk().used()));
     }
     let Some(space) = AddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
     {
@@ -412,8 +411,8 @@ impl Kernel {
         for (_, f) in self.tasks[i].table().close_range(0, u32::MAX) {
             self.release_refs(&f);
         }
-        tmpfs::release(self.tasks[i].cwd);
-        self.tasks[i].cwd = tmpfs::ROOT;
+        disk().release(self.tasks[i].cwd);
+        self.tasks[i].cwd = akuma_rootfs::ROOT;
         self.tasks[i].space.destroy();
         if self.active == Some(i) {
             self.active = None;
@@ -460,7 +459,7 @@ impl Kernel {
             (c.names, c.cloexec, c.nonblock) = (forked.names, forked.cloexec, forked.nonblock);
             c.cwd = p.cwd;
             c.umask = p.umask;
-            tmpfs::hold(c.cwd);
+            disk().hold(c.cwd);
             c.rng = p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9);
             c.sleep_until = 0;
             c.last_fault = (u64::MAX, 0);
@@ -535,20 +534,20 @@ impl Kernel {
             Ok(n) => n,
             Err(e) => return neg(e),
         };
-        if tmpfs::kind(node) != Kind::File {
+        if disk().kind(node) != Kind::File {
             return neg(13); // EACCES
         }
         // An image still in the archive is read in place; one written by the guest is gathered into the scratch
         // buffer (the boot image is long since loaded).
-        let image: &[u8] = if let Some(bytes) = tmpfs::contiguous(node) {
+        let image: &[u8] = if let Some(bytes) = disk().contiguous(node) {
             bytes
         } else {
             let scratch = crate::image_scratch();
-            let len = usize::try_from(tmpfs::get(node).size).unwrap_or(usize::MAX);
+            let len = usize::try_from(disk().get(node).size).unwrap_or(usize::MAX);
             if len > scratch.len() {
                 return neg(ENOEXEC);
             }
-            let got = tmpfs::read(node, 0, &mut scratch[..len]);
+            let got = disk().read(node, 0, &mut scratch[..len]);
             &scratch[..got]
         };
 
@@ -615,7 +614,7 @@ impl Kernel {
     }
 }
 
-/// The interpreter a dynamically linked `image` names (`PT_INTERP`), read from the tmpfs: in place if it is still in
+/// The interpreter a dynamically linked `image` names (`PT_INTERP`), read from the root filesystem: in place if it is still in
 /// the boot archive, else gathered into the interpreter scratch buffer. `None` for a static image.
 fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
     let path = match akuma_elf_exec::interp_path(image) {
@@ -624,18 +623,18 @@ fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
         Err(_) => return Err("malformed ELF"),
     };
     let path = path.strip_suffix(&[0]).unwrap_or(path);
-    let ino = fs::lookup_abs(path).map_err(|_| "the interpreter is not in the file system")?;
-    if tmpfs::kind(ino) != Kind::File {
+    let ino = disk().resolve(akuma_rootfs::ROOT, path, true).map_err(|_| "the interpreter is not in the file system")?;
+    if disk().kind(ino) != Kind::File {
         return Err("the interpreter is not a file");
     }
-    if let Some(bytes) = tmpfs::contiguous(ino) {
+    if let Some(bytes) = disk().contiguous(ino) {
         return Ok(Some(bytes));
     }
     let scratch = crate::interp_scratch();
-    let len = usize::try_from(tmpfs::get(ino).size).unwrap_or(usize::MAX);
+    let len = usize::try_from(disk().get(ino).size).unwrap_or(usize::MAX);
     if len > scratch.len() {
         return Err("the interpreter is too large");
     }
-    let got = tmpfs::read(ino, 0, &mut scratch[..len]);
+    let got = disk().read(ino, 0, &mut scratch[..len]);
     Ok(Some(&scratch[..got]))
 }

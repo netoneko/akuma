@@ -36,7 +36,6 @@ pub mod process;
 pub mod rootfs;
 pub mod sv48;
 pub mod syscall;
-pub mod tmpfs;
 
 use mem::Global;
 
@@ -76,7 +75,7 @@ pub extern "C" fn akuma_args_buf(len: usize) -> usize {
     if len <= ARGS_MAX { ARGS.addr() } else { 0 }
 }
 
-/// Where the host writes the root file system, a ustar archive (at most 32 MiB); 0 when `len` does not fit.
+/// Where the host writes the root file system, a ustar archive (at most 48 MiB); 0 when `len` does not fit.
 /// Optional: without it the file system is empty.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_rootfs_buf(len: usize) -> usize {

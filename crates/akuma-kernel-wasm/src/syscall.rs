@@ -207,7 +207,7 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
 /// `read` on a device: `/dev/null` is empty, `/dev/zero` zeros, `/dev/urandom` random bytes, `/dev/tty` end of file.
 fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
     match dev {
-        crate::tmpfs::DEV_ZERO => {
+        crate::rootfs::DEV_ZERO => {
             let zeros = [0u8; 256];
             let mut done = 0u64;
             while done < len {
@@ -219,7 +219,7 @@ fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
             }
             len
         }
-        crate::tmpfs::DEV_RANDOM => getrandom(p, buf, len),
+        crate::rootfs::DEV_RANDOM => getrandom(p, buf, len),
         _ => 0,
     }
 }

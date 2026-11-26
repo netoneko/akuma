@@ -693,6 +693,7 @@ dependencies = [
  "akuma-pipes",
  "akuma-pod",
  "akuma-primitives",
+ "akuma-rootfs",
  "akuma-syscalls-eventfd",
  "akuma-syscalls-linux",
  "akuma-syscalls-mem",
@@ -701,6 +702,7 @@ dependencies = [
  "akuma-syscalls-proc",
  "akuma-user-layout",
  "akuma-user-walk",
+ "akuma-vfs",
  "linked_list_allocator",
 ]
 
@@ -1006,6 +1008,13 @@ dependencies = [
  "akuma-cpu",
  "akuma-elf-exec",
  "akuma-gdt",
+]
+
+[[package]]
+name = "akuma-rootfs"
+version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
 ]
 
 [[package]]

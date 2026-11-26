@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Akuma contributors
-//! File syscalls over [`crate::tmpfs`]: a fixed table of 64 descriptors per process, path resolution with symbolic
+//! File syscalls over [`akuma_rootfs`]: a fixed table of 64 descriptors per process, path resolution with symbolic
 //! links, a working directory, and the calls that read and change the tree.
 //!
 //! Every call answers without sleeping and none allocates: a path is copied into a 1 KiB stack buffer, a file is
@@ -9,7 +9,8 @@
 
 use crate::process::{Process, gva};
 use crate::syscall::{EBADF, EFAULT, EINVAL, ENOENT, ESPIPE, neg};
-use crate::tmpfs::{self, Ino, Kind, ROOT};
+use crate::rootfs::disk;
+use akuma_rootfs::{Ino, Kind};
 use akuma_primitives::addr::VirtAddr;
 use akuma_syscalls_linux::dirent;
 use akuma_syscalls_linux::stat::{Stat, Statfs};
@@ -26,7 +27,6 @@ pub const EXDEV: u64 = 18;
 pub const EBUSY: u64 = 16;
 
 const PATH_MAX: usize = 1024;
-const MAX_LINKS: u32 = 8;
 const CHUNK: usize = 4096;
 pub const NFD: usize = 64;
 
@@ -70,7 +70,7 @@ pub enum Fd {
     File { ino: Ino, pos: u64, flags: u8 },
     /// A directory; `cursor` is the next position of `getdents64`'s stream (0 `.`, 1 `..`, then inode index + 2).
     Dir { ino: Ino, cursor: u32 },
-    /// A character device: [`tmpfs::DEV_NULL`], `DEV_ZERO`, `DEV_RANDOM`, `DEV_TTY`.
+    /// A character device: [`crate::rootfs::DEV_NULL`], `DEV_ZERO`, `DEV_RANDOM`, `DEV_TTY`.
     Dev(u8),
     /// An `eventfd` of [`crate::eventfd`].
     Event { id: u8 },
@@ -79,14 +79,14 @@ pub enum Fd {
 /// A descriptor gains a holder (`dup`, `fork`).
 pub fn retain(f: &Fd) {
     if let Fd::File { ino, .. } | Fd::Dir { ino, .. } = *f {
-        tmpfs::hold(ino);
+        disk().hold(ino);
     }
 }
 
 /// A descriptor loses a holder (`close`, `exit`).
 pub fn release(f: &Fd) {
     if let Fd::File { ino, .. } | Fd::Dir { ino, .. } = *f {
-        tmpfs::release(ino);
+        disk().release(ino);
     }
 }
 
@@ -95,55 +95,6 @@ fn now() -> u64 {
 }
 
 // ---- paths ----
-
-/// Resolves `path` from `start` (or from the root if it begins with `/`). A symbolic link is followed in the
-/// middle of a path, and at the end only if `follow_last`.
-fn walk(start: Ino, path: &[u8], follow_last: bool, depth: u32) -> Result<Ino, u64> {
-    if path.is_empty() {
-        return Err(ENOENT);
-    }
-    let mut cur = if path[0] == b'/' { ROOT } else { start };
-    let mut rest = path;
-    loop {
-        while let Some(r) = rest.strip_prefix(b"/") {
-            rest = r;
-        }
-        if rest.is_empty() {
-            return Ok(cur);
-        }
-        let end = rest.iter().position(|c| *c == b'/').unwrap_or(rest.len());
-        let (comp, tail) = rest.split_at(end);
-        rest = tail;
-        let last = rest.iter().all(|c| *c == b'/');
-        match comp {
-            b"." => {}
-            b".." => cur = tmpfs::get(cur).parent,
-            name => {
-                if tmpfs::kind(cur) != Kind::Dir {
-                    return Err(ENOTDIR);
-                }
-                let mut child = tmpfs::lookup(cur, name).ok_or(ENOENT)?;
-                if tmpfs::kind(child) == Kind::Symlink && (!last || follow_last) {
-                    if depth >= MAX_LINKS {
-                        return Err(ELOOP);
-                    }
-                    let mut target = [0u8; 256];
-                    let n = tmpfs::read(child, 0, &mut target);
-                    child = walk(cur, &target[..n], true, depth + 1)?;
-                }
-                if !last && tmpfs::kind(child) != Kind::Dir {
-                    return Err(ENOTDIR);
-                }
-                cur = child;
-            }
-        }
-    }
-}
-
-/// Resolves an absolute path the kernel itself holds (an ELF's interpreter).
-pub fn lookup_abs(path: &[u8]) -> Result<Ino, u64> {
-    walk(ROOT, path, true, 0)
-}
 
 /// The directory a relative path starts from: the working directory, or the directory descriptor `dirfd`.
 fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, u64> {
@@ -170,14 +121,14 @@ fn read_path(p: &Process, at: VirtAddr, buf: &mut [u8; PATH_MAX]) -> Result<usiz
 fn resolve(p: &Process, dirfd: u64, path: u64, follow: bool) -> Result<Ino, u64> {
     let mut buf = [0u8; PATH_MAX];
     let n = read_path(p, gva(path), &mut buf)?;
-    walk(start_dir(p, dirfd)?, &buf[..n], follow, 0)
+    disk().resolve(start_dir(p, dirfd)?, &buf[..n], follow)
 }
 
 /// The inode of the user path `path`, followed through symlinks, for the loader.
 pub fn resolve_user(p: &Process, path: VirtAddr) -> Result<Ino, u64> {
     let mut buf = [0u8; PATH_MAX];
     let n = read_path(p, path, &mut buf)?;
-    walk(p.cwd, &buf[..n], true, 0)
+    disk().resolve(p.cwd, &buf[..n], true)
 }
 
 /// The directory that holds the last component of `path`, and that component's range in `path`.
@@ -191,15 +142,15 @@ fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, u
     if name.is_empty() || name == b"." || name == b".." {
         return Err(EEXIST_OR_BUSY);
     }
-    let dir = if start == 0 { start_dir(p, dirfd)? } else { walk(start_dir(p, dirfd)?, &buf[..start], true, 0)? };
-    if tmpfs::kind(dir) != Kind::Dir {
+    let dir = if start == 0 { start_dir(p, dirfd)? } else { disk().resolve(start_dir(p, dirfd)?, &buf[..start], true)? };
+    if disk().kind(dir) != Kind::Dir {
         return Err(ENOTDIR);
     }
     Ok((dir, start, end))
 }
 
 /// What `mkdir("/")`, `unlink(".")` and the like are told: the name exists and cannot be the target.
-const EEXIST_OR_BUSY: u64 = tmpfs::EEXIST;
+const EEXIST_OR_BUSY: u64 = akuma_rootfs::EEXIST;
 
 // ---- descriptors ----
 
@@ -231,19 +182,19 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
             Ok(v) => v,
             Err(e) => return neg(if e == EEXIST_OR_BUSY { EISDIR } else { e }),
         };
-        match tmpfs::lookup(dir, &path[s..e]) {
-            Some(_) if flags & O_EXCL != 0 => return neg(tmpfs::EEXIST),
-            Some(_) => match walk(start, path, follow, 0) {
+        match disk().lookup(dir, &path[s..e]) {
+            Some(_) if flags & O_EXCL != 0 => return neg(akuma_rootfs::EEXIST),
+            Some(_) => match disk().resolve(start, path, follow) {
                 Ok(i) => i,
                 Err(e) => return neg(e),
             },
-            None => match tmpfs::create(dir, &path[s..e], Kind::File, (mode as u16 & 0o7777) & !p.umask, now()) {
+            None => match disk().create(dir, &path[s..e], Kind::File, (mode as u16 & 0o7777) & !p.umask, now()) {
                 Ok(i) => i,
                 Err(e) => return neg(e),
             },
         }
     } else {
-        match walk(start, path, follow, 0) {
+        match disk().resolve(start, path, follow) {
             Ok(i) => i,
             Err(e) => return neg(e),
         }
@@ -254,7 +205,7 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
         fl |= FLAG_APPEND;
     }
     let cloexec = flags & O_CLOEXEC != 0;
-    match tmpfs::kind(ino) {
+    match disk().kind(ino) {
         Kind::Dir => {
             if fl & FLAG_W != 0 {
                 return neg(EISDIR);
@@ -262,14 +213,14 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
             alloc_fd(p, &Fd::Dir { ino, cursor: 0 }, cloexec)
         }
         Kind::Symlink => neg(ELOOP), // only reached with O_NOFOLLOW
-        Kind::Char => alloc_fd(p, &Fd::Dev(u8::try_from(tmpfs::get(ino).size).unwrap_or(0)), cloexec),
+        Kind::Char => alloc_fd(p, &Fd::Dev(u8::try_from(disk().get(ino).size).unwrap_or(0)), cloexec),
         _ => {
             if flags & O_DIRECTORY != 0 {
                 return neg(ENOTDIR);
             }
             if flags & O_TRUNC != 0
                 && fl & FLAG_W != 0
-                && let Err(e) = tmpfs::truncate(ino, 0, now())
+                && let Err(e) = disk().truncate(ino, 0, now())
             {
                 return neg(e);
             }
@@ -283,7 +234,7 @@ fn read_into_user(p: &mut Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -
     let mut done = 0u64;
     while done < len {
         let want = (len - done).min(CHUNK as u64) as usize;
-        let n = tmpfs::read(ino, pos, &mut chunk[..want]);
+        let n = disk().read(ino, pos, &mut chunk[..want]);
         if n == 0 {
             break;
         }
@@ -307,7 +258,7 @@ fn write_from_user(p: &Process, ino: Ino, mut pos: u64, buf: u64, len: u64) -> R
         if !p.space.copy_in(gva(buf + done), &mut chunk[..want]) {
             return if done > 0 { Ok(done) } else { Err(EFAULT) };
         }
-        match tmpfs::write(ino, pos, &chunk[..want], now()) {
+        match disk().write(ino, pos, &chunk[..want], now()) {
             Ok(n) => {
                 done += n as u64;
                 pos += n as u64;
@@ -343,7 +294,7 @@ pub fn write(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     if flags & FLAG_W == 0 {
         return neg(EBADF);
     }
-    let at = if flags & FLAG_APPEND != 0 { tmpfs::get(ino).size } else { pos };
+    let at = if flags & FLAG_APPEND != 0 { disk().get(ino).size } else { pos };
     match write_from_user(p, ino, at, buf, len) {
         Ok(n) => {
             p.put_fd(fd, Fd::File { ino, pos: at + n, flags });
@@ -377,7 +328,7 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
             let base = match whence {
                 SEEK_SET => 0,
                 SEEK_CUR => pos,
-                SEEK_END => tmpfs::get(ino).size,
+                SEEK_END => disk().get(ino).size,
                 _ => return neg(EINVAL),
             };
             // `off` is a signed offset in a u64 register: add it modulo 2^64 and refuse a result "below zero".
@@ -400,7 +351,7 @@ pub fn lseek(p: &mut Process, fd: u64, off: u64, whence: u64) -> u64 {
 
 pub fn ftruncate(p: &mut Process, fd: u64, len: u64) -> u64 {
     match p.fd(fd) {
-        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => tmpfs::truncate(ino, len, now()).map_or_else(neg, |()| 0),
+        Some(Fd::File { ino, flags, .. }) if flags & FLAG_W != 0 => disk().truncate(ino, len, now()).map_or_else(neg, |()| 0),
         Some(Fd::Dir { .. }) => neg(EISDIR),
         _ => neg(EBADF),
     }
@@ -408,7 +359,7 @@ pub fn ftruncate(p: &mut Process, fd: u64, len: u64) -> u64 {
 
 pub fn truncate(p: &mut Process, path: u64, len: u64) -> u64 {
     match resolve(p, AT_FDCWD, path, true) {
-        Ok(ino) if tmpfs::kind(ino) == Kind::File => tmpfs::truncate(ino, len, now()).map_or_else(neg, |()| 0),
+        Ok(ino) if disk().kind(ino) == Kind::File => disk().truncate(ino, len, now()).map_or_else(neg, |()| 0),
         Ok(_) => neg(EISDIR),
         Err(e) => neg(e),
     }
@@ -417,7 +368,7 @@ pub fn truncate(p: &mut Process, path: u64, len: u64) -> u64 {
 // ---- stat ----
 
 fn stat_of(ino: Ino) -> Stat {
-    let n = tmpfs::get(ino);
+    let n = disk().get(ino);
     let (bits, size, nlink) = match n.kind {
         Kind::File => (S_IFREG, n.size, 1),
         Kind::Dir => (S_IFDIR, 4096, 2),
@@ -482,9 +433,9 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
         f_blocks: total,
         f_bfree: total - used,
         f_bavail: total - used,
-        f_files: i64::try_from(tmpfs::NINODE).unwrap_or(0),
-        f_ffree: i64::try_from(tmpfs::NINODE - tmpfs::used()).unwrap_or(0),
-        f_namelen: i64::try_from(tmpfs::NAME_MAX).unwrap_or(0),
+        f_files: i64::try_from(akuma_rootfs::NINODE).unwrap_or(0),
+        f_ffree: i64::try_from(akuma_rootfs::NINODE - disk().used()).unwrap_or(0),
+        f_namelen: i64::try_from(akuma_rootfs::NAME_MAX).unwrap_or(0),
         f_frsize: 4096,
         ..Statfs::default()
     };
@@ -506,27 +457,15 @@ pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
         // The entry at `cur`: `.`, `..`, then each child in table order.
         let (name, d_type, child_ino, next): (&[u8], u8, u64, u32) = match cur {
             0 => (b".", dirent::DT_DIR, u64::from(ino) + 1, 1),
-            1 => (b"..", dirent::DT_DIR, u64::from(tmpfs::get(ino).parent) + 1, 2),
+            1 => (b"..", dirent::DT_DIR, u64::from(disk().get(ino).parent) + 1, 2),
             c => {
-                let mut i = (c - 2) as usize;
-                let found = loop {
-                    i += 1; // inode 0 is the root, never a child
-                    if i >= tmpfs::NINODE {
-                        break None;
-                    }
-                    let n = tmpfs::get(i as Ino);
-                    if n.kind != Kind::Free && n.parent == ino && !n.is_unlinked() {
-                        break Some(i);
-                    }
-                };
-                let Some(i) = found else { break };
-                let n = tmpfs::get(i as Ino);
+                let Some((i, n)) = disk().children(ino, (c - 2) as usize + 1).next() else { break };
                 let t = match n.kind {
                     Kind::Dir => dirent::DT_DIR,
                     Kind::Symlink => dirent::DT_LNK,
                     _ => dirent::DT_REG,
                 };
-                (n.name(), t, i as u64 + 1, i as u32 + 2)
+                (n.name(), t, u64::from(i) + 1, u32::from(i) + 2)
             }
         };
         let rl = dirent::reclen(name.len());
@@ -551,37 +490,20 @@ pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
 }
 
 pub fn getcwd(p: &mut Process, buf: u64, size: u64) -> u64 {
-    // Walk up through the parents, filling the path from the end.
-    let mut tmp = [0u8; PATH_MAX];
-    let mut at = PATH_MAX;
-    let mut cur = p.cwd;
-    while cur != ROOT {
-        let name = tmpfs::get(cur).name();
-        if at < name.len() + 1 {
-            return neg(ENAMETOOLONG);
-        }
-        at -= name.len();
-        tmp[at..at + name.len()].copy_from_slice(name);
-        at -= 1;
-        tmp[at] = b'/';
-        cur = tmpfs::get(cur).parent;
-    }
-    if at == PATH_MAX {
-        at -= 1;
-        tmp[at] = b'/';
-    }
-    let len = PATH_MAX - at;
-    if (len as u64) + 1 > size {
+    let mut out = [0u8; PATH_MAX + 1];
+    let path = match disk().path(p.cwd, &mut out) {
+        Ok(path) => path,
+        Err(e) => return neg(e),
+    };
+    if path.len() as u64 > size {
         return neg(ERANGE);
     }
-    let mut out = [0u8; PATH_MAX + 1];
-    out[..len].copy_from_slice(&tmp[at..]);
-    if p.space.copy_out(gva(buf), &out[..=len]) { (len + 1) as u64 } else { neg(EFAULT) }
+    if p.space.copy_out(gva(buf), path) { path.len() as u64 } else { neg(EFAULT) }
 }
 
 pub fn chdir(p: &mut Process, path: u64) -> u64 {
     match resolve(p, AT_FDCWD, path, true) {
-        Ok(ino) if tmpfs::kind(ino) == Kind::Dir => set_cwd(p, ino),
+        Ok(ino) if disk().kind(ino) == Kind::Dir => set_cwd(p, ino),
         Ok(_) => neg(ENOTDIR),
         Err(e) => neg(e),
     }
@@ -598,8 +520,8 @@ pub fn fchdir(p: &mut Process, fd: u64) -> u64 {
 }
 
 fn set_cwd(p: &mut Process, ino: Ino) -> u64 {
-    tmpfs::hold(ino);
-    tmpfs::release(p.cwd);
+    disk().hold(ino);
+    disk().release(p.cwd);
     p.cwd = ino;
     0
 }
@@ -616,7 +538,7 @@ pub fn mkdirat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
         Ok(v) => v,
         Err(e) => return neg(e),
     };
-    tmpfs::create(dir, &buf[s..e], Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map_or_else(neg, |_| 0)
+    disk().create(dir, &buf[s..e], Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map_or_else(neg, |_| 0)
 }
 
 pub fn unlinkat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
@@ -629,15 +551,15 @@ pub fn unlinkat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
         Ok(v) => v,
         Err(e) => return neg(if e == EEXIST_OR_BUSY { EBUSY } else { e }),
     };
-    let Some(ino) = tmpfs::lookup(dir, &buf[s..e]) else { return neg(ENOENT) };
-    let is_dir = tmpfs::kind(ino) == Kind::Dir;
+    let Some(ino) = disk().lookup(dir, &buf[s..e]) else { return neg(ENOENT) };
+    let is_dir = disk().kind(ino) == Kind::Dir;
     if is_dir && flags & AT_REMOVEDIR == 0 {
         return neg(EISDIR);
     }
     if !is_dir && flags & AT_REMOVEDIR != 0 {
         return neg(ENOTDIR);
     }
-    tmpfs::unlink(ino, now()).map_or_else(neg, |()| 0)
+    disk().unlink(ino, now()).map_or_else(neg, |()| 0)
 }
 
 pub fn renameat(p: &mut Process, olddir: u64, old: u64, newdir: u64, new: u64) -> u64 {
@@ -654,8 +576,8 @@ pub fn renameat(p: &mut Process, olddir: u64, old: u64, newdir: u64, new: u64) -
         Ok(v) => v,
         Err(e) => return neg(if e == EEXIST_OR_BUSY { EBUSY } else { e }),
     };
-    let Some(ino) = tmpfs::lookup(odir, &ob[os..oe]) else { return neg(ENOENT) };
-    tmpfs::rename(ino, ndir, &nb[ns..ne], now()).map_or_else(neg, |()| 0)
+    let Some(ino) = disk().lookup(odir, &ob[os..oe]) else { return neg(ENOENT) };
+    disk().rename(ino, ndir, &nb[ns..ne], now()).map_or_else(neg, |()| 0)
 }
 
 pub fn symlinkat(p: &mut Process, target: u64, dirfd: u64, link: u64) -> u64 {
@@ -671,8 +593,8 @@ pub fn symlinkat(p: &mut Process, target: u64, dirfd: u64, link: u64) -> u64 {
         Ok(v) => v,
         Err(e) => return neg(e),
     };
-    match tmpfs::create(dir, &lb[s..e], Kind::Symlink, 0o777, now()) {
-        Ok(ino) => tmpfs::write(ino, 0, &tb[..tn], now()).map_or_else(neg, |_| 0),
+    match disk().create(dir, &lb[s..e], Kind::Symlink, 0o777, now()) {
+        Ok(ino) => disk().write(ino, 0, &tb[..tn], now()).map_or_else(neg, |_| 0),
         Err(e) => neg(e),
     }
 }
@@ -682,18 +604,18 @@ pub fn readlinkat(p: &mut Process, dirfd: u64, path: u64, out: u64, size: u64) -
         Ok(i) => i,
         Err(e) => return neg(e),
     };
-    if tmpfs::kind(ino) != Kind::Symlink {
+    if disk().kind(ino) != Kind::Symlink {
         return neg(EINVAL);
     }
     let mut t = [0u8; 256];
-    let n = tmpfs::read(ino, 0, &mut t).min(size as usize);
+    let n = disk().read(ino, 0, &mut t).min(size as usize);
     if p.space.copy_out(gva(out), &t[..n]) { n as u64 } else { neg(EFAULT) }
 }
 
 pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
     match resolve(p, dirfd, path, true) {
         Ok(ino) => {
-            tmpfs::get(ino).mode = mode as u16 & 0o7777;
+            disk().get_mut(ino).mode = mode as u16 & 0o7777;
             0
         }
         Err(e) => neg(e),
@@ -703,7 +625,7 @@ pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
 pub fn fchmod(p: &mut Process, fd: u64, mode: u64) -> u64 {
     match p.fd(fd) {
         Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => {
-            tmpfs::get(ino).mode = mode as u16 & 0o7777;
+            disk().get_mut(ino).mode = mode as u16 & 0o7777;
             0
         }
         None => neg(EBADF),
@@ -714,7 +636,7 @@ pub fn fchmod(p: &mut Process, fd: u64, mode: u64) -> u64 {
 /// `fchownat` and `fchown`: the owner is recorded, nothing checks it. -1 leaves a field alone.
 #[must_use]
 pub fn chown_ino(ino: Ino, uid: u64, gid: u64) -> u64 {
-    let n = tmpfs::get(ino);
+    let n = disk().get_mut(ino);
     if uid as u32 != u32::MAX {
         n.uid = uid as u32;
     }
@@ -764,7 +686,7 @@ pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64)
             _ => sec,
         }
     };
-    tmpfs::get(ino).mtime = mtime;
+    disk().get_mut(ino).mtime = mtime;
     0
 }
 

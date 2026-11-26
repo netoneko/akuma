@@ -85,7 +85,7 @@ pub struct Process {
     pub cloexec: FlagSet,
     pub nonblock: FlagSet,
     /// The working directory (an inode this process holds a reference to).
-    pub cwd: crate::tmpfs::Ino,
+    pub cwd: akuma_rootfs::Ino,
     pub umask: u16,
     pub rng: u64,
     /// The host-clock time a sleeping call ends at, or 0 when none is under way: the saved phase that lets a
@@ -137,7 +137,7 @@ impl Process {
         names: Names::new(),
         cloexec: FlagSet::new(),
         nonblock: FlagSet::new(),
-        cwd: crate::tmpfs::ROOT,
+        cwd: akuma_rootfs::ROOT,
         umask: 0o022,
         rng: 0x9e37_79b9_7f4a_7c15,
         sleep_until: 0,
@@ -298,7 +298,7 @@ impl Process {
     }
 
     /// A private file mapping by eager copy: `len` bytes of `ino` from `off`, the rest of the last page zero.
-    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: crate::tmpfs::Ino, off: u64) -> Result<u64, u64> {
+    pub fn mmap_file(&mut self, cpu: &mut Cpu, hint: u64, len: u64, prot: u64, fixed: bool, ino: akuma_rootfs::Ino, off: u64) -> Result<u64, u64> {
         if off & (PAGE - 1) != 0 {
             return Err(syscall::EINVAL);
         }
@@ -308,7 +308,7 @@ impl Process {
         let mut chunk = [0u8; PAGE as usize];
         while done < len {
             let want = (len - done).min(PAGE) as usize;
-            let got = crate::tmpfs::read(ino, off + done, &mut chunk[..want]);
+            let got = crate::rootfs::disk().read(ino, off + done, &mut chunk[..want]);
             if got == 0 {
                 break;
             }
