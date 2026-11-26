@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, feature = "smoltcp"))]
 mod dns_tests {
     use crate::dns::DnsError;
 
@@ -68,7 +68,7 @@ mod socket_addr_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "smoltcp"))]
 mod net_holder_tests {
     use crate::smoltcp_net::{network_holder_snapshot, NetSite, NETWORK_HOLDER_NONE};
 

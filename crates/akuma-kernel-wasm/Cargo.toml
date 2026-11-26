@@ -19,6 +19,7 @@ workspace = true
 akuma-affinity = { path = "../akuma-affinity" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }
 akuma-fdtable = { path = "../akuma-fdtable" }
+akuma-net = { path = "../akuma-net", default-features = false }
 akuma-pipes = { path = "../akuma-pipes" }
 akuma-rootfs = { path = "../akuma-rootfs" }
 akuma-syscalls-eventfd = { path = "../akuma-syscalls-eventfd" }

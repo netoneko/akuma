@@ -105,20 +105,47 @@ pub fn fill<'a, I>(entries: I, ino: u64, buf: &mut [u8]) -> (usize, usize)
 where
     I: IntoIterator<Item = (&'a str, u8)>,
 {
-    let mut written = 0;
-    let mut count = 0;
-    for (name, d_type) in entries {
-        let rl = reclen(name.len());
-        if written + rl > buf.len() {
+    let entries = entries.into_iter().map(|(name, kind)| Record { name: name.as_bytes(), kind, ino, next: 1 });
+    let result = fill_records(entries, buf);
+    (result.bytes, result.records)
+}
+
+/// A directory entry whose name may be arbitrary bytes and whose cursor is supplied by the caller.
+pub struct Record<'a> {
+    pub name: &'a [u8],
+    pub kind: u8,
+    pub ino: u64,
+    pub next: i64,
+}
+
+/// Progress through a sequence of directory records.
+#[derive(Default)]
+pub struct FillResult {
+    pub bytes: usize,
+    pub records: usize,
+    /// The cursor after the last encoded record, or zero for an empty result.
+    pub next: i64,
+    /// An entry was available and could not fit in the remaining buffer.
+    pub full: bool,
+}
+
+/// Writes whole records in order, stopping at the first one that cannot fit.
+pub fn fill_records<'a>(entries: impl IntoIterator<Item = Record<'a>>, buf: &mut [u8]) -> FillResult {
+    let mut result = FillResult::default();
+    for entry in entries {
+        let end = result.bytes + reclen(entry.name.len());
+        let Some(out) = buf.get_mut(result.bytes..end) else {
+            result.full = true;
+            break;
+        };
+        if !encode(out, entry.ino, entry.next, entry.kind, entry.name) {
             break;
         }
-        if !encode(&mut buf[written..written + rl], ino, 1, d_type, name.as_bytes()) {
-            break;
-        }
-        written += rl;
-        count += 1;
+        result.bytes = end;
+        result.records += 1;
+        result.next = entry.next;
     }
-    (written, count)
+    result
 }
 
 /// Walk a buffer of records as `getdents64` returned it, yielding
@@ -209,6 +236,20 @@ mod tests {
             "pad still holds poison: {:?}",
             &rec[D_NAME + name.len()..]
         );
+    }
+
+    #[test]
+    fn fill_records_preserves_byte_names_and_the_last_complete_cursor() {
+        let entries = [
+            Record { name: b"\xff", kind: DT_REG, ino: 9, next: 11 },
+            Record { name: b"child", kind: DT_DIR, ino: 27, next: 29 },
+        ];
+        let mut buf = [0u8; 31];
+        let result = fill_records(entries, &mut buf);
+        assert_eq!((result.bytes, result.records, result.next, result.full), (24, 1, 11, true));
+        assert_eq!(records(&buf[..result.bytes]).next(), Some((DT_REG, &b"\xff"[..])));
+        assert_eq!(u64::from_ne_bytes(buf[D_INO..D_OFF].try_into().unwrap()), 9);
+        assert_eq!(i64::from_ne_bytes(buf[D_OFF..D_RECLEN].try_into().unwrap()), 11);
     }
 
     #[test]

@@ -691,6 +691,7 @@ dependencies = [
  "akuma-affinity",
  "akuma-elf-exec",
  "akuma-fdtable",
+ "akuma-net",
  "akuma-pipes",
  "akuma-pod",
  "akuma-primitives",

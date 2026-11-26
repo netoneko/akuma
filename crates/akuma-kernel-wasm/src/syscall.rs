@@ -62,7 +62,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::FSTAT => fs::fstat(k.me(), a[0], a[1]),
         nr::NEWFSTATAT => fs::fstatat(k.me(), a[0], a[1], a[2], a[3]),
         nr::FACCESSAT | nr::FACCESSAT2 => fs::faccessat(k.me(), a[0], a[1]),
-        nr::GETDENTS64 => fs::getdents64(k.me(), a[0], a[1], a[2]),
+        nr::GETDENTS64 => fs::getdents64(k.me(), a[0], gva(a[1]), a[2]),
         nr::GETCWD => fs::getcwd(k.me(), a[0], a[1]),
         nr::READLINKAT => fs::readlinkat(k.me(), a[0], a[1], a[2], a[3]),
         nr::PWRITE64 => fs::pwrite(k.me(), a[0], a[1], a[2], a[3]),

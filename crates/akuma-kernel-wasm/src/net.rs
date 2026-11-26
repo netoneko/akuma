@@ -16,6 +16,9 @@ use akuma_primitives::errno::{
     EAFNOSUPPORT, EAGAIN, EALREADY, EBADF, EDESTADDRREQ, EFAULT, EINPROGRESS, EINVAL, EISCONN, EMFILE,
     ENOTCONN, ENOTSOCK, EPIPE, EPROTONOSUPPORT, neg_errno,
 };
+use akuma_net::socket::{EPHEMERAL_PORT_START, SocketAddrV4, socket_const::{AF_INET, SOCK_DGRAM, SOCK_STREAM}};
+use akuma_net::socket_table::SocketTable;
+use akuma_syscalls_linux::flags::open::{O_CLOEXEC, O_NONBLOCK};
 use akuma_primitives::addr::VirtAddr;
 
 use crate::fs::Fd;
@@ -33,12 +36,6 @@ pub const RX_SIZE: usize = 16 << 10;
 const DGRAM_SLOTS: usize = 4;
 const DGRAM_MAX: usize = 1500;
 
-const AF_INET: u64 = 2;
-const SOCK_STREAM: u64 = 1;
-const SOCK_DGRAM: u64 = 2;
-const SOCK_NONBLOCK: u64 = 0o4000;
-const SOCK_CLOEXEC: u64 = 0o2000000;
-
 /// `host event` kinds for `akuma_net_event`.
 pub const EV_CONNECTED: u32 = 1;
 pub const EV_ERROR: u32 = 2;
@@ -54,14 +51,12 @@ enum Conn {
 #[derive(Clone, Copy)]
 struct Dgram {
     len: u16,
-    ip: [u8; 4],
-    port: u16,
+    peer: SocketAddrV4,
     data: [u8; DGRAM_MAX],
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent flags of one socket, each read on its own
 pub struct Socket {
-    used: bool,
     dgram: bool,
     state: Conn,
     nonblock: bool,
@@ -72,8 +67,7 @@ pub struct Socket {
     /// A pending error (`SO_ERROR`), an errno or 0.
     error: u64,
     refs: u16,
-    peer_ip: [u8; 4],
-    peer_port: u16,
+    peer: SocketAddrV4,
     local_port: u16,
     rx: [u8; RX_SIZE],
     head: usize,
@@ -83,11 +77,10 @@ pub struct Socket {
     dg_count: usize,
 }
 
-const DG_FREE: Dgram = Dgram { len: 0, ip: [0; 4], port: 0, data: [0; DGRAM_MAX] };
+const DG_FREE: Dgram = Dgram { len: 0, peer: SocketAddrV4::new([0; 4], 0), data: [0; DGRAM_MAX] };
 
 impl Socket {
-    const FREE: Self = Self {
-        used: false,
+    const EMPTY: Self = Self {
         dgram: false,
         state: Conn::Unconnected,
         nonblock: false,
@@ -95,8 +88,7 @@ impl Socket {
         eof: false,
         error: 0,
         refs: 0,
-        peer_ip: [0; 4],
-        peer_port: 0,
+        peer: SocketAddrV4::new([0; 4], 0),
         local_port: 0,
         rx: [0; RX_SIZE],
         head: 0,
@@ -109,13 +101,25 @@ impl Socket {
     fn readable(&self) -> bool {
         if self.dgram { self.dg_count > 0 || self.error != 0 } else { self.len > 0 || self.eof || self.error != 0 }
     }
+
+    fn rx_space(&self) -> usize {
+        if self.dgram {
+            if self.dg_count < DGRAM_SLOTS { DGRAM_MAX } else { 0 }
+        } else if self.len == RX_SIZE {
+            0
+        } else {
+            let tail = (self.head + self.len) % RX_SIZE;
+            // Contiguous up to the end of the ring or up to the head.
+            if tail >= self.head { RX_SIZE - tail } else { self.head - tail }
+        }
+    }
 }
 
-static SOCKETS: Global<[Socket; NSOCK]> = Global::new([Socket::FREE; NSOCK]);
-static NEXT_PORT: Global<u16> = Global::new(49152);
+static SOCKETS: Global<SocketTable<Socket, NSOCK>> = Global::new(SocketTable::EMPTY);
+static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL_PORT_START);
 
 fn sock(id: u8) -> &'static mut Socket {
-    &mut SOCKETS.get()[usize::from(id)]
+    SOCKETS.get().get_mut(usize::from(id)).expect("open socket descriptor")
 }
 
 // ---- the host's side ----
@@ -123,9 +127,6 @@ fn sock(id: u8) -> &'static mut Socket {
 /// The host reports a connection's progress: `EV_CONNECTED`, `EV_ERROR` (with an errno), `EV_EOF`.
 pub fn event(id: u32, kind: u32, arg: u32) {
     let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
-    if !s.used {
-        return;
-    }
     match kind {
         EV_CONNECTED => {
             if s.state == Conn::Connecting {
@@ -147,9 +148,6 @@ pub fn event(id: u32, kind: u32, arg: u32) {
 #[must_use]
 pub fn rx_buf(id: u32) -> usize {
     let Some(s) = SOCKETS.get().get_mut(id as usize) else { return 0 };
-    if !s.used {
-        return 0;
-    }
     if s.dgram {
         s.dgs[(s.dg_head + s.dg_count) % DGRAM_SLOTS].data.as_ptr() as usize
     } else {
@@ -162,26 +160,12 @@ pub fn rx_buf(id: u32) -> usize {
 #[must_use]
 pub fn rx_space(id: u32) -> usize {
     let Some(s) = SOCKETS.get().get(id as usize) else { return 0 };
-    if !s.used {
-        return 0;
-    }
-    if s.dgram {
-        if s.dg_count < DGRAM_SLOTS { DGRAM_MAX } else { 0 }
-    } else if s.len == RX_SIZE {
-        0
-    } else {
-        let tail = (s.head + s.len) % RX_SIZE;
-        // Contiguous up to the end of the ring or up to the head.
-        if tail >= s.head { RX_SIZE - tail } else { s.head - tail }
-    }
+    s.rx_space()
 }
 
 /// The host has written `n` bytes at `rx_buf` (a datagram, with `ip:port` its source: set by `akuma_net_peer`).
 pub fn rx_commit(id: u32, n: usize) {
     let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
-    if !s.used {
-        return;
-    }
     if s.dgram {
         if s.dg_count < DGRAM_SLOTS && n <= DGRAM_MAX {
             let slot = (s.dg_head + s.dg_count) % DGRAM_SLOTS;
@@ -189,7 +173,7 @@ pub fn rx_commit(id: u32, n: usize) {
             s.dg_count += 1;
         }
     } else {
-        s.len = (s.len + n.min(rx_space(id))).min(RX_SIZE);
+        s.len = (s.len + n.min(s.rx_space())).min(RX_SIZE);
     }
     kernel::bump();
 }
@@ -197,17 +181,16 @@ pub fn rx_commit(id: u32, n: usize) {
 /// Sets the source of the datagram the host is about to commit.
 pub fn rx_peer(id: u32, ip: u32, port: u32) {
     let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
-    if s.used && s.dgram && s.dg_count < DGRAM_SLOTS {
+    if s.dgram && s.dg_count < DGRAM_SLOTS {
         let slot = (s.dg_head + s.dg_count) % DGRAM_SLOTS;
-        s.dgs[slot].ip = ip.to_be_bytes();
-        s.dgs[slot].port = port as u16;
+        s.dgs[slot].peer = SocketAddrV4::new(ip.to_be_bytes(), port as u16);
     }
 }
 
 /// Sockets in use: while there are any, an idle machine may be waiting for the host.
 #[must_use]
 pub fn open_sockets() -> usize {
-    SOCKETS.get().iter().filter(|s| s.used).count()
+    SOCKETS.get().count()
 }
 
 // ---- descriptors ----
@@ -218,11 +201,12 @@ pub fn retain(id: u8) {
 }
 
 pub fn release(id: u8) {
-    let s = sock(id);
+    let table = SOCKETS.get();
+    let Some(s) = table.get_mut(usize::from(id)) else { return };
     s.refs = s.refs.saturating_sub(1);
-    if s.refs == 0 && s.used {
+    if s.refs == 0 {
         host::net_close(u32::from(id));
-        *s = Socket::FREE;
+        table.remove(usize::from(id));
         kernel::bump();
     }
 }
@@ -254,26 +238,26 @@ fn block(k: &mut Kernel, deadline: u64) {
 // ---- syscalls ----
 
 pub fn socket(k: &mut Kernel, domain: u64, ty: u64, proto: u64) -> u64 {
-    if domain != AF_INET {
+    if domain != AF_INET as u64 {
         return neg_errno(EAFNOSUPPORT);
     }
-    let kind = ty & 0xf;
+    let kind = (ty & 0xf) as i32;
     if (kind != SOCK_STREAM && kind != SOCK_DGRAM) || proto > 17 {
         return neg_errno(EPROTONOSUPPORT);
     }
-    let Some(id) = SOCKETS.get().iter().position(|s| !s.used) else { return neg_errno(EMFILE) };
-    *sock(id as u8) = Socket { used: true, dgram: kind == SOCK_DGRAM, nonblock: ty & SOCK_NONBLOCK != 0, ..Socket::FREE };
+    let socket = Socket { dgram: kind == SOCK_DGRAM, nonblock: ty & u64::from(O_NONBLOCK) != 0, ..Socket::EMPTY };
+    let Some(id) = SOCKETS.get().insert(socket) else { return neg_errno(EMFILE) };
     let cur = k.cur;
-    if let Some(n) = k.install(cur, Fd::Socket { id: id as u8 }, 0, ty & SOCK_CLOEXEC != 0) {
+    if let Some(n) = k.install(cur, Fd::Socket { id: id as u8 }, 0, ty & u64::from(O_CLOEXEC) != 0) {
         n as u64
     } else {
-        *sock(id as u8) = Socket::FREE;
+        SOCKETS.get().remove(id);
         neg_errno(EMFILE)
     }
 }
 
 /// Reads a `sockaddr_in` at `at`: `(ip, port)`. The wire format is `akuma_syscalls_net::sockaddr`'s.
-fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<([u8; 4], u16), i32> {
+fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<SocketAddrV4, i32> {
     let mut raw = [0u8; sockaddr::SOCKADDR_IN_LEN];
     if len < raw.len() as u64 {
         return Err(EINVAL);
@@ -281,7 +265,7 @@ fn read_addr(k: &mut Kernel, at: VirtAddr, len: u64) -> Result<([u8; 4], u16), i
     if !k.me().space.copy_in(at, &mut raw) {
         return Err(EFAULT);
     }
-    sockaddr::decode_sockaddr_in(len, &raw).map_err(|e| match e {
+    sockaddr::decode_sockaddr_in(len, &raw).map(|(ip, port)| SocketAddrV4::new(ip, port)).map_err(|e| match e {
         SockaddrError::TooShort => EINVAL,
         SockaddrError::NotInet => EAFNOSUPPORT,
     })
@@ -292,9 +276,9 @@ fn addr_out(at: VirtAddr, len_at: VirtAddr) -> Option<(VirtAddr, VirtAddr)> {
     (at.get() != 0 && len_at.get() != 0).then_some((at, len_at))
 }
 
-fn write_addr(k: &mut Kernel, out: Option<(VirtAddr, VirtAddr)>, ip: [u8; 4], port: u16) -> u64 {
+fn write_addr(k: &mut Kernel, out: Option<(VirtAddr, VirtAddr)>, addr: SocketAddrV4) -> u64 {
     let Some((at, len_ptr)) = out else { return 0 };
-    let raw = sockaddr::encode_sockaddr_in(ip, port);
+    let raw = sockaddr::encode_sockaddr_in(addr.ip, addr.port);
     let p = k.me();
     let Some(cap) = p.space.get_u64(len_ptr).map(|w| w & 0xffff_ffff) else { return neg_errno(EFAULT) };
     let n = usize::try_from(cap).unwrap_or(usize::MAX).min(raw.len());
@@ -323,13 +307,12 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         block(k, 0);
         return 0;
     }
-    let (ip, port) = match read_addr(k, addr, len) {
+    let peer = match read_addr(k, addr, len) {
         Ok(v) => v,
         Err(e) => return neg_errno(e),
     };
     if s.dgram {
-        s.peer_ip = ip;
-        s.peer_port = port;
+        s.peer = peer;
         s.state = Conn::Connected;
         return 0;
     }
@@ -338,12 +321,11 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         Conn::Connecting => return neg_errno(EALREADY),
         Conn::Unconnected => {}
     }
-    s.peer_ip = ip;
-    s.peer_port = port;
+    s.peer = peer;
     s.state = Conn::Connecting;
     s.error = 0;
     s.eof = false;
-    host::net_connect(u32::from(id), u32::from_be_bytes(ip), port);
+    host::net_connect(u32::from(id), u32::from_be_bytes(peer.ip), peer.port);
     if s.nonblock {
         return neg_errno(EINPROGRESS);
     }
@@ -358,8 +340,8 @@ pub fn bind(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         Err(e) => return neg_errno(e),
     };
     match read_addr(k, addr, len) {
-        Ok((_, port)) => {
-            sock(id).local_port = port;
+        Ok(addr) => {
+            sock(id).local_port = addr.port;
             0
         }
         Err(e) => neg_errno(e),
@@ -371,14 +353,14 @@ fn ephemeral(id: u8) -> u16 {
     if s.local_port == 0 {
         let p = NEXT_PORT.get();
         s.local_port = *p;
-        *p = if *p >= 65000 { 49152 } else { *p + 1 };
+        *p = if *p >= 65000 { EPHEMERAL_PORT_START } else { *p + 1 };
     }
     s.local_port
 }
 
 pub fn getsockname(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u64 {
     match this_fd(k, fd) {
-        Ok(id) => write_addr(k, addr_out(addr, len), [10, 0, 2, 15], ephemeral(id)),
+        Ok(id) => write_addr(k, addr_out(addr, len), SocketAddrV4::new([10, 0, 2, 15], ephemeral(id))),
         Err(e) => neg_errno(e),
     }
 }
@@ -390,7 +372,7 @@ pub fn getpeername(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u6
             if s.state != Conn::Connected {
                 return neg_errno(ENOTCONN);
             }
-            write_addr(k, addr_out(addr, len), s.peer_ip, s.peer_port)
+            write_addr(k, addr_out(addr, len), s.peer)
         }
         Err(e) => neg_errno(e),
     }
@@ -405,13 +387,13 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
     let s = sock(id);
     let mut chunk = [0u8; DGRAM_MAX];
     if s.dgram {
-        let (ip, port) = if dest != 0 {
+        let peer = if dest != 0 {
             match read_addr(k, gva(dest), dlen) {
                 Ok(v) => v,
                 Err(e) => return neg_errno(e),
             }
         } else if s.state == Conn::Connected {
-            (s.peer_ip, s.peer_port)
+            s.peer
         } else {
             return neg_errno(EDESTADDRREQ);
         };
@@ -420,7 +402,7 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
             return neg_errno(EFAULT);
         }
         ephemeral(id);
-        host::net_udp(u32::from(id), u32::from_be_bytes(ip), port, &chunk[..n]);
+        host::net_udp(u32::from(id), u32::from_be_bytes(peer.ip), peer.port, &chunk[..n]);
         return n as u64;
     }
     if s.state != Conn::Connected {
@@ -458,7 +440,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
             s.dg_head = (s.dg_head + 1) % DGRAM_SLOTS;
             s.dg_count -= 1;
             kernel::bump();
-            let _ = write_addr(k, addr_out(gva(from), gva(fromlen)), d.ip, d.port);
+            let _ = write_addr(k, addr_out(gva(from), gva(fromlen)), d.peer);
             return n as u64;
         }
         if s.error != 0 {

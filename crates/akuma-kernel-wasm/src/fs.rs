@@ -395,49 +395,33 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
 
 // ---- directories ----
 
-pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
+pub fn getdents64(p: &mut Process, fd: u64, buf: VirtAddr, len: u64) -> u64 {
     let Some(Fd::Dir { ino, cursor }) = p.fd(fd) else {
         return neg_errno(if matches!(p.fd(fd), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
     };
+    let fs = disk();
+    let dots = dirent::DOT_ENTRIES.into_iter()
+        .zip([ino, fs.get(ino).parent]).zip(1..).skip(cursor as usize)
+        .map(|(((name, kind), node), next)| dirent::Record { name: name.as_bytes(), kind, ino: u64::from(node) + 1, next });
+    let children = fs.children(ino, cursor.saturating_sub(1) as usize).map(|(child, node)| {
+        let kind = match node.kind {
+            Kind::Dir => dirent::DT_DIR,
+            Kind::Symlink => dirent::DT_LNK,
+            _ => dirent::DT_REG,
+        };
+        dirent::Record { name: node.name(), kind, ino: u64::from(child) + 1, next: i64::from(child) + 2 }
+    });
     let mut rec = [0u8; 2048];
     let cap = (len as usize).min(rec.len());
-    let (mut written, mut cur) = (0usize, cursor);
-    let mut more = false;
-    let fs = disk();
-    loop {
-        // The entry at `cur`: `.`, `..`, then each child in table order.
-        let (name, d_type, child_ino, next): (&[u8], u8, u64, u32) = match cur {
-            0 => (b".", dirent::DT_DIR, u64::from(ino) + 1, 1),
-            1 => (b"..", dirent::DT_DIR, u64::from(fs.get(ino).parent) + 1, 2),
-            index => {
-                let Some((child, node)) = fs.children(ino, (index - 2) as usize + 1).next() else { break };
-                let kind = match node.kind {
-                    Kind::Dir => dirent::DT_DIR,
-                    Kind::Symlink => dirent::DT_LNK,
-                    _ => dirent::DT_REG,
-                };
-                (node.name(), kind, u64::from(child) + 1, u32::from(child) + 2)
-            }
-        };
-        let rl = dirent::reclen(name.len());
-        if written + rl > cap {
-            more = true;
-            break;
-        }
-        if !dirent::encode(&mut rec[written..written + rl], child_ino, i64::from(next), d_type, name) {
-            break;
-        }
-        written += rl;
-        cur = next;
+    let result = dirent::fill_records(dots.chain(children), &mut rec[..cap]);
+    if result.bytes == 0 {
+        return if result.full { neg_errno(EINVAL) } else { 0 };
     }
-    if written == 0 {
-        return if more { neg_errno(EINVAL) } else { 0 };
-    }
-    if !p.space.copy_out(gva(buf), &rec[..written]) {
+    if !p.space.copy_out(buf, &rec[..result.bytes]) {
         return neg_errno(EFAULT);
     }
-    p.put_fd(fd, Fd::Dir { ino, cursor: cur });
-    written as u64
+    p.put_fd(fd, Fd::Dir { ino, cursor: result.next as u32 });
+    result.bytes as u64
 }
 
 pub fn getcwd(p: &mut Process, buf: u64, size: u64) -> u64 {

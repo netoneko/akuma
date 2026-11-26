@@ -24,11 +24,13 @@ static WIRE_TX_PKTS: AtomicU64 = AtomicU64::new(0);
 static LO_BYTES: AtomicU64 = AtomicU64::new(0);
 static LO_PKTS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "smoltcp")]
 pub(crate) fn record_wire_rx(len: usize) {
     WIRE_RX_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     WIRE_RX_PKTS.fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(feature = "smoltcp")]
 pub(crate) fn record_wire_tx(len: usize) {
     WIRE_TX_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     WIRE_TX_PKTS.fetch_add(1, Ordering::Relaxed);
@@ -36,6 +38,7 @@ pub(crate) fn record_wire_tx(len: usize) {
 
 /// A frame pushed onto the loopback ring (it is received later, so counting at
 /// the push keeps `lo`'s RX and TX equal, as on Linux).
+#[cfg(feature = "smoltcp")]
 pub(crate) fn record_loopback(len: usize) {
     LO_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     LO_PKTS.fetch_add(1, Ordering::Relaxed);
@@ -61,13 +64,19 @@ pub fn snapshot() -> (Counts, Counts) {
         rx_packets: LO_PKTS.load(Ordering::Relaxed),
         tx_bytes: LO_BYTES.load(Ordering::Relaxed),
         tx_packets: LO_PKTS.load(Ordering::Relaxed),
+        #[cfg(feature = "smoltcp")]
         rx_drop: crate::loopback::loopback_drop_count() as u64,
+        #[cfg(not(feature = "smoltcp"))]
+        rx_drop: 0,
         tx_drop: 0,
     };
     let wire = Counts {
         rx_bytes: WIRE_RX_BYTES.load(Ordering::Relaxed),
         rx_packets: WIRE_RX_PKTS.load(Ordering::Relaxed),
+        #[cfg(feature = "smoltcp")]
         rx_drop: crate::loopback::martian_drop_count() as u64,
+        #[cfg(not(feature = "smoltcp"))]
+        rx_drop: 0,
         tx_bytes: WIRE_TX_BYTES.load(Ordering::Relaxed),
         tx_packets: WIRE_TX_PKTS.load(Ordering::Relaxed),
         tx_drop: crate::counters::tx_drop_count() as u64,
