@@ -699,6 +699,7 @@ dependencies = [
  "akuma-pod",
  "akuma-primitives",
  "akuma-rootfs",
+ "akuma-sigframe-aarch64",
  "akuma-syscalls-eventfd",
  "akuma-syscalls-linux",
  "akuma-syscalls-mem",
@@ -1083,6 +1084,13 @@ name = "akuma-selftest"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-sigframe-aarch64"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
+]
+
+[[package]]
 name = "akuma-slot-table"
 version = "0.1.0"
 dependencies = [
@@ -1304,6 +1312,7 @@ dependencies = [
  "akuma-pmm",
  "akuma-pod",
  "akuma-primitives",
+ "akuma-sigframe-aarch64",
  "akuma-stack",
  "akuma-switch",
  "akuma-trap-aarch64",

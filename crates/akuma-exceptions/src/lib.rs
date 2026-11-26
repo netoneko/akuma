@@ -159,7 +159,7 @@ use akuma_exec::threading::sigframe;
 // struct owns those offsets now, and the only remaining users are the
 // `kernel_tests` re-exports below, which spell them out. Importing them made the
 // three `no-tests` profiles fail on an unused import.
-use sigframe::{FPSIMD_MAGIC, SIGFRAME_SIGINFO, SIGFRAME_SIZE, SIGFRAME_UCONTEXT};
+use sigframe::{FPSIMD_MAGIC, SIGFRAME_SIGINFO, SIGFRAME_SIZE, SIGFRAME_UCONTEXT, SigFrameRegs};
 
 // Exposed for kernel layout tests.
 #[cfg(kernel_tests)]
