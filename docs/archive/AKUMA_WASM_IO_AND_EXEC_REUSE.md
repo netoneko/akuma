@@ -60,3 +60,13 @@ ratchet went from 298 to 267 in wasm and from 12 to 21 in user-walk.
 | sv48.rs | 369 | 357 |
 | syscall.rs | 364 | 349 |
 | Total | 4,042 | 3,887 |
+
+## Verification (2026-11-26)
+
+- Wasm64 Clippy (`-D warnings`): clean.
+- Host tests: 69 passed; all four budget checks passed.
+- `poc/akuma/build.sh test`: 15 of 15 guests `ok`
+  (`/tmp/akuma-wasm-guests-chunk-reuse`).
+- Node v26 curl run over `rootfs-curl.tar`: `HTTP/2 200`,
+  `HTTP/1.1 200 OK`, and `redirect-ok` with the `/dev/null` redirect
+  hiding its output; exit 0 (`/tmp/akuma-wasm-network-chunk-reuse`).
