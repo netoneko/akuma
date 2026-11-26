@@ -100,7 +100,19 @@ pub fn dispatch(k: &mut Kernel) {
             k.yield_now = true;
             0
         }
-        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
+        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::MADVISE => 0,
+        nr::RT_SIGRETURN => {
+            // The frame restores every register, `x0` included: nothing is stored over it.
+            let p = k.me();
+            if !crate::signal::sigreturn(p) {
+                let sp = p.regs.sp;
+                p.die(11, format_args!("bad signal frame at 0x{sp:x}"));
+            }
+            return;
+        }
+        nr::RT_SIGPROCMASK => crate::signal::sigprocmask(k.me(), a[0], a[1], a[2], a[3]),
+        nr::RT_SIGPENDING => crate::signal::sigpending(k.me(), a[0]),
+        nr::RT_SIGSUSPEND => crate::signal::sigsuspend(k.me(), a[0], a[1]),
         nr::RT_SIGACTION => sigaction(k.me(), a[0], a[1], a[2], a[3]),
         // One session, one process group (`crate::tty`).
         nr::GETPGID | nr::GETSID => 1,

@@ -303,3 +303,38 @@ fn only_the_signals_own_mask_bit_matters() {
         );
     }
 }
+
+#[test]
+fn action_words_and_disposition() {
+    let a = Action::of(&[0x4000, SA_SIGINFO | SA_RESTORER, 0x5000, bit(10)]);
+    assert_eq!((a.handler, a.restorer, a.mask), (0x4000, 0x5000, bit(10)));
+    assert_eq!(a.disposition(), Disposition::Handler);
+    assert_eq!(Action::of(&[SIG_DFL, 0, 0, 0]).disposition(), Disposition::Default);
+    assert_eq!(Action::of(&[SIG_IGN, 0, 0, 0]).disposition(), Disposition::Ignore);
+}
+
+#[test]
+fn mask_during_adds_the_signal_unless_nodefer_and_never_kill() {
+    let a = Action::of(&[0x4000, 0, 0, bit(10) | bit(SIGKILL)]);
+    assert_eq!(a.mask_during(2, bit(15)), bit(15) | bit(10) | bit(2));
+    let nodefer = Action::of(&[0x4000, SA_NODEFER, 0, 0]);
+    assert_eq!(nodefer.mask_during(2, 0), 0);
+}
+
+#[test]
+fn restarts_needs_sa_restart_and_a_restartable_call() {
+    let r = Action::of(&[0x4000, SA_RESTART, 0, 0]);
+    assert!(r.restarts(63, &[101]));
+    assert!(!r.restarts(101, &[101]));
+    assert!(!Action::of(&[0x4000, 0, 0, 0]).restarts(63, &[]));
+}
+
+#[test]
+fn next_deliverable_is_the_lowest_unblocked() {
+    assert_eq!(next_deliverable(0, 0), None);
+    assert_eq!(next_deliverable(bit(2) | bit(15), 0), Some(2));
+    assert_eq!(next_deliverable(bit(2) | bit(15), bit(2)), Some(15));
+    assert_eq!(next_deliverable(bit(2), bit(2)), None);
+    // SIGKILL ignores the mask.
+    assert_eq!(next_deliverable(bit(SIGKILL), u64::MAX), Some(SIGKILL));
+}

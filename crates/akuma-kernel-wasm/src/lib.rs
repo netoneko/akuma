@@ -34,6 +34,7 @@ pub mod pipe;
 pub mod poll;
 pub mod process;
 pub mod rootfs;
+pub mod signal;
 pub mod syscall;
 pub mod tty;
 

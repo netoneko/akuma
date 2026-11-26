@@ -76,7 +76,8 @@ pub fn write(k: &mut Kernel, id: PipeId, buf: u64, len: u64) -> u64 {
                 Ok(n)
             }
             WriteOutcome::BrokenPipe | WriteOutcome::NoSuchPipe => {
-                k.me().die(SIGPIPE, format_args!("write to a pipe with no reader"));
+                let cur = k.cur;
+                crate::signal::post(k, cur, SIGPIPE as u64, true);
                 Err(EPIPE)
             }
         }

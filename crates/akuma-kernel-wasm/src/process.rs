@@ -56,6 +56,8 @@ pub enum Wait {
     Event { seen: u64, deadline: u64 },
     /// `wait4`: a child with this pid, or -1 for any.
     Child(i32),
+    /// `rt_sigsuspend`: only a deliverable signal ends it.
+    Signal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,6 +96,14 @@ pub struct Process {
     /// `rt_sigaction`'s table (`akuma_syscalls_signal`): handlers are recorded, never run, so a signal a process
     /// catches or ignores is dropped and only a default fatal one ends it ([`crate::kernel::Kernel::signal`]).
     pub sigs: SigTable,
+    /// Signals blocked, pending, and (of the pending) raised by the kernel rather than `kill` (`crate::signal`).
+    pub sig_mask: u64,
+    pub sig_pending: u64,
+    pub sig_kernel: u64,
+    /// `rt_sigsuspend` under way: the mask to restore once a handler has run.
+    pub suspend_mask: Option<u64>,
+    /// Woken from a blocked call by a signal: delivery decides between restarting the call and `-EINTR`.
+    pub interrupted: bool,
 }
 
 impl Process {
@@ -144,6 +154,11 @@ impl Process {
         last_fault: (u64::MAX, 0),
         repeats: 0,
         sigs: SigTable::new(),
+        sig_mask: 0,
+        sig_pending: 0,
+        sig_kernel: 0,
+        suspend_mask: None,
+        interrupted: false,
     };
 }
 

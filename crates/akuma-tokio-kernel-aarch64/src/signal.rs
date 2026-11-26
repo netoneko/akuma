@@ -19,16 +19,7 @@ use crate::mm::Aarch64;
 
 /// Calls Linux never restarts after a handler, `SA_RESTART` or not: the sleeps
 /// and the waits with a timeout (asm-generic numbers).
-pub const NO_RESTART: [u64; 8] = [
-    nr::NANOSLEEP,
-    nr::CLOCK_NANOSLEEP,
-    nr::RT_SIGSUSPEND,
-    nr::RT_SIGTIMEDWAIT,
-    nr::PSELECT6,
-    nr::PPOLL,
-    nr::EPOLL_PWAIT,
-    441, // epoll_pwait2
-];
+pub const NO_RESTART: [u64; 8] = nr::NEVER_RESTARTED;
 
 const FRAME_BYTES: usize = core::mem::size_of::<Frame>();
 /// The saved block: the frame, then the mask `rt_sigreturn` restores, padded to 16.

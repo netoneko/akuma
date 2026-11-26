@@ -54,6 +54,7 @@ Verified 2026-11-25 with `cargo check -Zbuild-std=core,alloc --target wasm64-unk
 | `net` | AF_INET sockets: 32 static slots in `akuma-net::socket_table::SocketTable`, with a 16 KiB receive ring (stream) or 4 datagram slots (UDP); `socket`/`connect`/`bind`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`getsockopt`/`setsockopt`/`getsockname`/`getpeername`/`shutdown`, `FIONBIO`/`FIONREAD`, `O_NONBLOCK`. The `sockaddr_in` wire format is `akuma_syscalls_net::sockaddr`'s and `sendmsg`/`recvmsg` read `akuma_syscalls_linux::net::MsgHdr`/`io::IoVec`. There is no stack: the host is the NIC (`host_net_*` imports out, `akuma_net_*` exports in). No `listen`/`accept`. This machine is 10.0.2.15, the gateway 10.0.2.2, the resolver 10.0.2.3. |
 | `poll` | `ppoll`, `pselect6`, `nanosleep`, `clock_nanosleep`: timed waits with the deadline kept in `Process::sleep_until` across restarts. Readiness is `akuma_syscalls_poll`'s map (`readiness`, `pollfd`, `fdset`), the one the other kernels use, so a hung-up pipe or dead socket reads the same here; the kernel only says what kind of thing each descriptor is (`FdState`). |
 | `tty` | The console as a terminal, for an interactive host: one `akuma_tty::pty::PtyPair` (the pty engine the other kernels run) with the **host as the master side**. Typed bytes (`akuma_tty_input`) are master writes, so the N_TTY discipline does editing, echo, `ICRNL` and `ISIG`; console writes are slave writes (`ONLCR`) drained to `host_write(1)`. `TCGETS`/`TCSETS*`/`TIOCGWINSZ`/`TIOCSWINSZ`/`FIONREAD`/`TCFLSH` are the pair's; `VMIN`/`VTIME` are its read decisions, with the deadline in `Process::sleep_until`. Readiness is `FdState::Pty`. `/dev/tty` and `/dev/console` open as the console while it is a terminal. Off unless the host calls `akuma_tty_open`. |
+| `signal` | Pending and blocked words per process, delivery at each return to user mode, `rt_sigreturn`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend` (below). |
 | `syscall` | The dispatcher: numbers from `akuma-syscalls-linux::nr`. No call sleeps; one that cannot finish blocks by restart (below). |
 | `host` | The imports: `host_write`, `host_now_ns` (monotonic), `host_wall_ns` (`CLOCK_REALTIME`), `host_net_{connect,send,close,udp}`. |
 
@@ -67,7 +68,7 @@ blocks the JS event loop, which is what lets timers and the network make progres
 (`host.mjs`: `wsNet` for a WebSocket-to-TCP proxy plus DNS over HTTPS, `loopbackNet` for tests).
 
 Reused from the tree: `akuma-elf-exec` (placement facts, the auxv vocabulary, the stack builder),
-`akuma-syscalls-linux` (numbers, `MsgHdr`/`IoVec`), `akuma-pipes` (pipe table), `akuma-tty` (the console's line discipline, termios and winsize wire images), `akuma-syscalls-signal` (the `rt_sigaction` table, its exec reset, and `tkill_action`, which decides whether a signal ends a process), `akuma-syscalls-poll` (readiness, pollfd, fdset), `akuma-syscalls-net` (sockaddr), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
+`akuma-syscalls-linux` (numbers, `MsgHdr`/`IoVec`), `akuma-pipes` (pipe table), `akuma-tty` (the console's line discipline, termios and winsize wire images), `akuma-syscalls-signal` (the `rt_sigaction` table and its exec reset, `rt_sigprocmask`'s algebra, `tkill_action`, `next_deliverable`, `Action`'s handler mask and restart rule), `akuma-sigframe-aarch64` (the handler's frame), `akuma-syscalls-poll` (readiness, pollfd, fdset), `akuma-syscalls-net` (sockaddr), `akuma-primitives` (`PhysAddr`, `VirtAddr`). New here: everything that touches a
 page table or `kw_run`.
 
 ## Build and run
@@ -76,10 +77,11 @@ The unkernel side builds kwemu and the host page; the script drives both (checko
 `akuma-poc`; needs Zig 0.16 and Chrome with memory64, 133 or later):
 
 ```bash
-(cd ../unkernel && poc/akuma/build.sh test)       # 13 guests in headless Chrome
+(cd ../unkernel && poc/akuma/build.sh test)       # every guest in its case list (16), in headless Chrome
 (cd ../unkernel && poc/akuma/build.sh apk-demo)   # Alpine's static apk installs a package (fetches 2 files once), ~4 min cold
 (cd ../unkernel && poc/akuma/build.sh run akuma-echo2)
 (cd ../unkernel && poc/akuma/run-node.mjs --shell)   # an interactive busybox sh on this terminal (exit or ^D ends it)
+(cd ../unkernel && poc/akuma/serve.py vendor/build/akuma-poc/site)  # and open http://127.0.0.1:8765/shell.html (xterm.js)
 # The kernel alone (KWEMU_LIB_DIR = a directory with libkwemu.a):
 KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-unknown-unknown \
     -p akuma-kernel-wasm --crate-type cdylib
@@ -87,14 +89,15 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-u
 
 ## Verify
 
-`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `dyntest` (a dynamic program: Alpine's `ld-musl` as interpreter, `DT_NEEDED` `libfoo.so`, GOT relocations, `dlopen`/`dlsym` of `libbar.so`), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
+`poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `dyntest` (a dynamic program: Alpine's `ld-musl` as interpreter, `DT_NEEDED` `libfoo.so`, GOT relocations, `dlopen`/`dlsym` of `libbar.so`), `sigtest` (handlers and `rt_sigreturn` with FP state kept, `SA_SIGINFO`, blocked-then-pending, `SIG_IGN`, a pipe `read` interrupted with `EINTR` and restarted under `SA_RESTART`, `nanosleep` never restarted, `sigsuspend`, `SIGCHLD`, `SA_RESETHAND`, default `SIGTERM`/`SIGKILL`), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
 envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
 
-The console terminal has no automated gate yet. To check it by hand: `run-node.mjs --shell` under a terminal (or a Python `pty`
-with a window size set); `busybox stty size` prints the host's size, `[ -t 0 ]` holds, backspace edits the line, `busybox cat`
-echoes and returns lines and ^D ends it, and ^C during `busybox sleep 30` ends the sleep (`$?` = 130) while the shell lives on.
+The console terminal is gated by `build.sh test`'s last case: `shell.html` in headless Chrome, typed by `--keys`
+(`isatty`, ^C during `sleep` reaching the shell's handler as `$?` = 130, the exit status). By hand: `run-node.mjs --shell`
+under a terminal; `stty size` prints the host's size, backspace edits, `cat` echoes lines and ^D ends it, ^C on a half-typed
+line gives a fresh prompt.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
 warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
@@ -115,14 +118,21 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
 - `mmap` of a file (`MAP_PRIVATE`, or `MAP_SHARED` read-only) is an **eager copy**: the range is reserved and the file bytes are written in at call time (`Process::mmap_file`); a later write to the file is not seen, and a writable `MAP_SHARED` is `EINVAL`.
 - Frames are `akuma-pmm`'s, with its ledgers and quarantine off, so a freed frame is reused at once. A process's memory is freed on `exit`, `execve` (both by `UserAddressSpace`'s `Drop`) and `munmap`; file data is freed on the last `unlink`+`close`.
 - `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
-  instead of sharing it; permissions are not enforced (everyone is root). **Signal handlers are recorded, never run**: `rt_sigaction` fills
-  `akuma_syscalls_signal::SigTable` and `tkill_action` decides, so a signal ends its target only when it is fatal by default
-  and the target left it `SIG_DFL`; a caught signal is dropped like an ignored one. That is what lets a shell survive ^C. It
-  also differs from Linux: busybox ash's SIGINT handler re-raises the signal when the shell is not interactive, so
-  `sh -c 'kill -INT $$'` ends the shell on Linux and does not end it here.
+  instead of sharing it; permissions are not enforced (everyone is root).
+- **Signals are delivered on every return to user mode** (`signal::deliver`, before each `kw_run`). Generation
+  (`kill`, the console's `ISIG`, a child's exit as `SIGCHLD`, a broken pipe) only pends a bit; `akuma_syscalls_signal`
+  decides drop / pend / fatal (`tkill_action`), the next signal (`next_deliverable`), the handler's mask and whether the
+  interrupted call restarts (`Action`). A handler gets an `akuma_sigframe_aarch64::RtSigFrame` (the AArch64 kernel's
+  layout: siginfo, ucontext, FPSIMD record) at a 16-aligned `sp`, `x30` = the action's restorer; `rt_sigreturn`
+  restores the registers, `NZCV`, the FP/SIMD state and the mask, and writes `x0` itself (the dispatcher stores nothing
+  over it). A blocked call woken by a signal still has its `pc` on the `SVC`: `SA_RESTART` (unless the call is in
+  `nr::NEVER_RESTARTED`) leaves it there, otherwise `x0 = -EINTR` and `pc` moves past it. `rt_sigsuspend` waits in
+  `Wait::Signal` with the caller's mask kept in `Process::suspend_mask` for the frame. Not modelled: `sigaltstack`
+  (accepted, unused), queued real-time signals (a pending signal is one bit), `siginfo` beyond `si_signo`/`si_code`,
+  stops.
 - **One session, one process group.** `getpgid`, `getsid` and `TIOCGPGRP` answer 1, while `setpgid` and `TIOCSPGRP` are accepted and change
   nothing, so a job-control shell's `tcgetpgrp() == getpgrp()` handshake completes. A terminal signal (`ISIG`) goes to every
-  process (`Kernel::signal_all`) and is decided per process, as above.
+  process (`Kernel::signal_all`) and is decided per process, as above: a shell that catches it runs its handler.
 - **A timed wait keeps its deadline in `Process::sleep_until`** (0 = no call under way, `u64::MAX` = no timeout) so the restart
   after a wake does not start the clock again; any pipe, socket or child change calls `kernel::bump`, which ends every
   `Wait::Event`, and the call re-reads its descriptors from the top.
@@ -156,7 +166,7 @@ The heap made the alloc-based crates usable, and pipes and the poll/select/socka
 4. **Lazy file `mmap`, `ext2`.** File mappings use eager copies. The root filesystem uses a volatile inode table and reads untouched files from the ustar image in place. See the [crate reuse notes](../../archive/AKUMA_WASM_CRATE_REUSE.md) for the ext2 evaluation. **M.**
 5. **The JIT.** kwemu built with `-Dkwemu-jit=true` imports `unkernel.kw_host_jit_*` and owns 1024 slots of the
    module's function table; the PoC host does not provide them (the interpreter tier only). **M.**
-6. **Threads, signal handlers, `vfork`/`CLONE_VM`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
+6. **Threads, `sigaltstack`, `vfork`/`CLONE_VM`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
 7. **A browser matrix.** Chrome only; others need unkernel's `memory64` lowering. **S.**
 
 Risks, ranked: (1) the `usize` guest-address assumption, fine on wasm64 but a hazard for any future wasm32 build;

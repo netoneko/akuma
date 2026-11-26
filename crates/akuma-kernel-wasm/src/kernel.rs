@@ -179,6 +179,11 @@ impl Kernel {
 
     /// True if slot `i` can run now; a blocked process whose condition holds becomes ready.
     fn wake(&mut self, i: usize) -> bool {
+        if matches!(self.tasks[i].state, State::Blocked(_)) && crate::signal::deliverable(&self.tasks[i]) {
+            self.tasks[i].interrupted = true;
+            self.tasks[i].state = State::Ready;
+            return true;
+        }
         let ok = match self.tasks[i].state {
             State::Ready => true,
             State::Blocked(Wait::Child(sel)) => {
@@ -187,7 +192,7 @@ impl Kernel {
             }
             State::Blocked(Wait::Until(at)) => host::now_ns() >= at,
             State::Blocked(Wait::Event { seen, deadline }) => generation() != seen || (deadline != 0 && host::now_ns() >= deadline),
-            State::Free | State::Zombie => false,
+            State::Blocked(Wait::Signal) | State::Free | State::Zombie => false,
         };
         if ok {
             self.tasks[i].state = State::Ready;
@@ -236,6 +241,7 @@ impl Kernel {
         for t in self.tasks.iter() {
             match t.state {
                 State::Blocked(Wait::Until(at)) => next = Some(next.map_or(at, |n| n.min(at))),
+                State::Blocked(Wait::Signal) => external |= crate::net::open_sockets() > 0 || crate::tty::attached(),
                 State::Blocked(Wait::Event { deadline, .. }) => {
                     if deadline != 0 {
                         next = Some(next.map_or(deadline, |n| n.min(deadline)));
@@ -284,6 +290,12 @@ impl Kernel {
         self.switch_to(i);
         let start = self.cpu.icount();
         loop {
+            // Every return to user mode: pending signals act first (`crate::signal`).
+            crate::signal::deliver(self, i);
+            if self.tasks[i].exit.is_some() {
+                self.exit_task(i);
+                return;
+            }
             let ev = self.cpu.run(&mut self.tasks[i].regs, SLICE);
             match ev {
                 Event::Budget | Event::Interrupt => self.stats.slices += 1,
@@ -429,6 +441,10 @@ impl Kernel {
         self.tasks[i].state = State::Zombie;
         bump();
         let pid = self.tasks[i].pid;
+        let ppid = self.tasks[i].ppid;
+        if let Some(parent) = (0..NTASK).find(|&j| j != i && self.tasks[j].pid == ppid) {
+            crate::signal::post(self, parent, u64::from(SIGCHLD), true);
+        }
         for (j, t) in self.tasks.iter_mut().enumerate() {
             if j != i && t.ppid == pid && t.state != State::Free {
                 if t.state == State::Zombie {
@@ -472,6 +488,7 @@ impl Kernel {
             umask: p.umask,
             rng: p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9),
             sigs: p.sigs,
+            sig_mask: p.sig_mask,
             ..Process::EMPTY
         };
         disk().hold(child.cwd);
@@ -484,44 +501,35 @@ impl Kernel {
         pid as u64
     }
 
-    /// Does `sig` end slot `j`? `akuma_syscalls_signal::tkill_action` on its disposition: there is no delivery of
-    /// handlers, so a caught signal is dropped like an ignored one and only a fatal default acts.
-    fn fatal_to(&self, j: usize, sig: u64) -> bool {
-        use akuma_syscalls_signal::{Disposition, SIG_DFL, SIG_IGN, TkillAction, tkill_action};
-        let d = match self.tasks[j].sigs.get(sig)[0] {
-            SIG_DFL => Disposition::Default,
-            SIG_IGN => Disposition::Ignore,
-            _ => Disposition::Handler,
-        };
-        matches!(tkill_action(sig, Some(d), 0), TkillAction::PendInterrupt)
-    }
-
-    /// `kill(pid, sig)`.
+    /// `kill(pid, sig)`: `pid > 0` one process; 0 and -1 (there is one process group) every live process, -1 without
+    /// pid 1 and the caller.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // `pid` is a C `int` in a 64-bit register
     pub fn kill(&mut self, pid: u64, sig: u64) -> u64 {
-        let Some(j) = (0..NTASK).find(|j| self.tasks[*j].pid == pid as i32 && matches!(self.tasks[*j].state, State::Ready | State::Blocked(_))) else {
-            return neg_errno(ESRCH);
-        };
         if sig > 64 {
             return neg_errno(EINVAL);
         }
-        if sig == 0 || !self.fatal_to(j, sig) {
-            return 0;
+        let pid = pid as i32;
+        let me = self.tasks[self.cur].pid;
+        let mut found = false;
+        for j in 0..NTASK {
+            let t = &self.tasks[j];
+            let hit = match pid {
+                1.. => t.pid == pid,
+                -1 => t.pid != 1 && t.pid != me,
+                _ => true,
+            };
+            if hit && matches!(t.state, State::Ready | State::Blocked(_)) {
+                found = true;
+                crate::signal::post(self, j, sig, false);
+            }
         }
-        self.tasks[j].die(sig as i32, format_args!("killed by signal {sig}"));
-        if j != self.cur {
-            self.exit_task(j);
-        }
-        0
+        if found { 0 } else { neg_errno(ESRCH) }
     }
 
-    /// A terminal signal (`^C`, `^\\`), raised by the console's line discipline between steps: every live process
-    /// it is fatal to ends, quietly (the shell reports it, as on a terminal).
+    /// A terminal signal (`^C`, `^\\`) from the console's line discipline: to every process (the one group).
     pub fn signal_all(&mut self, sig: u64) {
         for j in 0..NTASK {
-            if matches!(self.tasks[j].state, State::Ready | State::Blocked(_)) && self.fatal_to(j, sig) {
-                self.tasks[j].exit = Some(-(sig as i32));
-                self.exit_task(j);
-            }
+            crate::signal::post(self, j, sig, true);
         }
     }
 

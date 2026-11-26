@@ -40,6 +40,8 @@ akuma-syscalls-poll = { path = "../akuma-syscalls-poll" }
 akuma-syscalls-proc = { path = "../akuma-syscalls-proc" }
 # rt_sigaction's table and the fatal-or-dropped decision a terminal signal or kill() takes.
 akuma-syscalls-signal = { path = "../akuma-syscalls-signal" }
+# The rt_sigframe a handler finds at its sp: the AArch64 kernel's layout, asserted offsets and all.
+akuma-sigframe-aarch64 = { path = "../akuma-sigframe-aarch64" }
 akuma-vfs = { path = "../akuma-vfs" }
 # The kernel heap, so the alloc-based crates of the tree (pipes, vfs, ...) can be reused as they are.
 linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }

@@ -202,6 +202,65 @@ pub fn procmask(how: u64, cur: u64, new: Option<u64>, sigsetsize: u64) -> Result
     })
 }
 
+// ── delivering to a handler ──────────────────────────────────────────────────
+
+/// `sa_flags` bits (asm-generic, which aarch64 and x86_64 share).
+pub const SA_NOCLDSTOP: u64 = 1;
+pub const SA_SIGINFO: u64 = 4;
+pub const SA_RESTORER: u64 = 0x0400_0000;
+pub const SA_ONSTACK: u64 = 0x0800_0000;
+pub const SA_RESTART: u64 = 0x1000_0000;
+pub const SA_NODEFER: u64 = 0x4000_0000;
+pub const SA_RESETHAND: u64 = 0x8000_0000;
+
+/// The words of a [`SigAction`], by name: handler, flags, restorer, mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Action {
+    pub handler: u64,
+    pub flags: u64,
+    pub restorer: u64,
+    pub mask: u64,
+}
+
+impl Action {
+    #[must_use]
+    pub const fn of(a: &SigAction) -> Self {
+        Self { handler: a[0], flags: a[1], restorer: a[2], mask: a[3] }
+    }
+
+    #[must_use]
+    pub const fn disposition(&self) -> Disposition {
+        match self.handler {
+            SIG_DFL => Disposition::Default,
+            SIG_IGN => Disposition::Ignore,
+            _ => Disposition::Handler,
+        }
+    }
+
+    /// The mask the handler for `sig` runs under: the task's, the action's, and `sig` itself unless
+    /// `SA_NODEFER`. `SIGKILL`/`SIGSTOP` never enter it.
+    #[must_use]
+    pub const fn mask_during(&self, sig: u64, cur: u64) -> u64 {
+        let own = if self.flags & SA_NODEFER == 0 { bit(sig) } else { 0 };
+        (cur | self.mask | own) & !UNBLOCKABLE
+    }
+
+    /// After the call it interrupted, does the handler's return run that call again? `SA_RESTART`, unless the
+    /// call is one Linux never restarts (`never`: the caller's list for its architecture's numbers).
+    #[must_use]
+    pub fn restarts(&self, nr: u64, never: &[u64]) -> bool {
+        self.flags & SA_RESTART != 0 && !never.contains(&nr)
+    }
+}
+
+/// The signal to deliver next from `pending` under `mask`: the lowest-numbered unblocked one, as Linux picks among
+/// non-synchronous signals. `SIGKILL`/`SIGSTOP` cannot be masked.
+#[must_use]
+pub const fn next_deliverable(pending: u64, mask: u64) -> Option<u64> {
+    let ready = pending & !(mask & !UNBLOCKABLE);
+    if ready == 0 { None } else { Some(ready.trailing_zeros() as u64 + 1) }
+}
+
 // ── tkill's decision ─────────────────────────────────────────────────────────
 
 /// Does `sig` (1..=64) terminate the process when no handler is installed?

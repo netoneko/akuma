@@ -246,6 +246,7 @@ pub const CLOCK_NANOSLEEP: u64 = 115;
 pub const EPOLL_CREATE1: u64 = 20;
 pub const EPOLL_CTL: u64 = 21;
 pub const EPOLL_PWAIT: u64 = 22;
+pub const EPOLL_PWAIT2: u64 = 441;
 pub const TIMERFD_CREATE: u64 = 85;
 pub const TIMERFD_SETTIME: u64 = 86;
 pub const TIMERFD_GETTIME: u64 = 87;
@@ -317,3 +318,8 @@ pub const SCHED_YIELD: u64 = 124;
 pub const RESTART_SYSCALL: u64 = 128;
 pub const SETPRIORITY: u64 = 140;
 pub const GETPRIORITY: u64 = 141;
+
+/// The calls Linux never restarts after a signal handler, `SA_RESTART` or not: the sleeps and the waits with a
+/// timeout. Interrupted, they return `-EINTR`.
+pub const NEVER_RESTARTED: [u64; 8] =
+    [NANOSLEEP, CLOCK_NANOSLEEP, RT_SIGSUSPEND, RT_SIGTIMEDWAIT, PSELECT6, PPOLL, EPOLL_PWAIT, EPOLL_PWAIT2];
