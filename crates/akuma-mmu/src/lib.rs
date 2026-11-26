@@ -702,6 +702,33 @@ fn table_phys(pa: usize) -> &'static akuma_pagetable::Table {
     table(phys_to_virt(pa) as usize)
 }
 
+/// Physmap view for `akuma-pagetable`'s walks: the kernel-virtual alias of a frame.
+struct KernelPhysMap;
+
+impl akuma_pagetable::PhysMap for KernelPhysMap {
+    fn table_addr(pa: u64) -> usize {
+        // `phys_to_virt` is a bare `pa + PHYSMAP_OFFSET`. A frame field read out
+        // of a table that something else is freeing is arbitrary data, and
+        // following it faulted ring 0 at an unmapped physmap address with
+        // nothing naming the table (`docs/archive/PROC_MAPS_WALK_FREED_TABLES.md`).
+        // Fail here instead, with the frame in the message.
+        assert!(
+            akuma_primitives::addr::physmap_contains(pa as usize),
+            "page-table walk followed frame {pa:#x}, outside the physmap"
+        );
+        phys_to_virt(pa as usize) as usize
+    }
+}
+
+/// The AArch64 descriptor format, for `akuma_pagetable::walk`.
+use akuma_pagetable::aarch64::Layout as Desc;
+use akuma_pagetable::walk;
+
+/// The physical root of the table `l0` names, for the shared walk.
+fn root_of(l0: &akuma_pagetable::Table) -> u64 {
+    virt_to_phys(l0.addr()) as u64
+}
+
 /// Make freshly-written instruction bytes in `[kva, kva + len)` visible to the
 /// instruction-fetch path. `kva` is a *kernel* (identity) virtual address that
 /// aliases the physical bytes.
@@ -1969,41 +1996,29 @@ impl UserAddressSpace {
 
     pub fn map_page(&mut self, va: usize, pa: usize, user_flags: u64) -> Result<(), &'static str> {
         if va & (PAGE_SIZE - 1) != 0 || pa & (PAGE_SIZE - 1) != 0 { return Err("Addresses must be page-aligned"); }
-        let l0_idx = (va >> 39) & 0x1FF;
-        let l1_idx = (va >> 30) & 0x1FF;
-        let l2_idx = (va >> 21) & 0x1FF;
-        let l3_idx = (va >> 12) & 0x1FF;
-
-        let l1_frame = self.get_or_create_table(table_phys(self.l0_frame.addr), l0_idx)?;
-        let l2_frame = self.get_or_create_table(table_phys(l1_frame.addr), l1_idx)?;
-        let l3_frame = self.get_or_create_table(table_phys(l2_frame.addr), l2_idx)?;
-        let l3 = table_phys(l3_frame.addr);
-
         let entry = (pa as u64) | flags::VALID | flags::TABLE | flags::AF | flags::NG | attr_index(MAIR_NORMAL_WB) | flags::SH_INNER | user_flags;
-        l3.set(l3_idx, entry);
+        self.l3_slot_creating(va)?.set(entry);
         Ok(())
     }
 
-    fn get_or_create_table(&self, table: &akuma_pagetable::Table, idx: usize) -> Result<PhysFrame, &'static str> {
-        let entry = table.get(idx);
-        if entry & flags::VALID != 0 {
-            if entry & flags::TABLE == 0 {
-                let frame = akuma_pmm::alloc_page_zeroed().map(PhysFrame::new).ok_or("Out of memory for page table")?;
-                track_frame(frame, FrameSource::UserPageTable);
-                self.ledger.track_page_table_frame(frame);
-                shatter_into(table_phys(frame.addr), entry);
-                table.set(idx, (frame.addr as u64) | flags::VALID | flags::TABLE);
-                Ok(frame)
-            } else {
-                Ok(PhysFrame::new((entry & 0x0000_FFFF_FFFF_F000) as usize))
+    /// The L3 slot for `va`, building each missing table on the way and splitting a block it meets into pages
+    /// (the identity-mapped kernel RAM is 2 MiB blocks); every new table is recorded in the ledger for `Drop`.
+    fn l3_slot_creating(&self, va: usize) -> Result<akuma_pagetable::Slot<'static>, &'static str> {
+        walk::descend::<KernelPhysMap>(self.l0_frame.addr as u64, va, |slot, level| {
+            let entry = slot.get();
+            if let Some(next) = <Desc as walk::Format>::next_table(entry, level) {
+                return Some(next);
             }
-        } else {
-            let frame = akuma_pmm::alloc_page_zeroed().map(PhysFrame::new).ok_or("Out of memory for page table")?;
+            let frame = akuma_pmm::alloc_page_zeroed().map(PhysFrame::new)?;
             track_frame(frame, FrameSource::UserPageTable);
             self.ledger.track_page_table_frame(frame);
-            table.set(idx, (frame.addr as u64) | flags::VALID | flags::TABLE);
-            Ok(frame)
-        }
+            if entry & flags::VALID != 0 {
+                shatter_into(table_phys(frame.addr), entry);
+            }
+            slot.set((frame.addr as u64) | flags::VALID | flags::TABLE);
+            Some(frame.addr as u64)
+        })
+        .map_err(|_| "Out of memory for page table")
     }
 
     /// Map a single 4 KiB **device** page `va -> pa` (Device-nGnRnE, EL1-RW, no EL0, no
@@ -2014,20 +2029,10 @@ impl UserAddressSpace {
     /// Intermediate L1/L2/L3 frames are tracked for Drop; the target is device MMIO, not a frame.
     pub fn map_device_page(&mut self, va: usize, pa: usize) -> Result<(), &'static str> {
         if va & (PAGE_SIZE - 1) != 0 || pa & (PAGE_SIZE - 1) != 0 { return Err("Addresses must be page-aligned"); }
-        let l0_idx = (va >> 39) & 0x1FF;
-        let l1_idx = (va >> 30) & 0x1FF;
-        let l2_idx = (va >> 21) & 0x1FF;
-        let l3_idx = (va >> 12) & 0x1FF;
-
-        let l1_frame = self.get_or_create_table(table_phys(self.l0_frame.addr), l0_idx)?;
-        let l2_frame = self.get_or_create_table(table_phys(l1_frame.addr), l1_idx)?;
-        let l3_frame = self.get_or_create_table(table_phys(l2_frame.addr), l2_idx)?;
-        let l3 = table_phys(l3_frame.addr);
-
         // No AP bits => AP[2:1]=0b00 = EL1 RW, EL0 none. Device-nGnRnE + Outer-shareable, PXN|UXN.
         let entry = (pa as u64) | flags::VALID | flags::TABLE | flags::AF | flags::NG
             | attr_index(MAIR_DEVICE_NGNRNE) | flags::SH_OUTER | flags::PXN | flags::UXN;
-        l3.set(l3_idx, entry);
+        self.l3_slot_creating(va)?.set(entry);
         Ok(())
     }
 
@@ -2948,25 +2953,6 @@ use akuma_pte_amd64::{
     US as X86_US, decode_attr as x86_decode_attr,
 };
 
-/// Physmap view for `akuma-pagetable`: the kernel-virtual alias of a frame.
-#[cfg(target_arch = "x86_64")]
-struct KernelPhysMap;
-
-#[cfg(target_arch = "x86_64")]
-impl akuma_pagetable::PhysMap for KernelPhysMap {
-    fn table_addr(pa: u64) -> usize {
-        // `phys_to_virt` is a bare `pa + PHYSMAP_OFFSET`. A frame field read out
-        // of a table that something else is freeing is arbitrary data, and
-        // following it faulted ring 0 at an unmapped physmap address with
-        // nothing naming the table (`docs/archive/PROC_MAPS_WALK_FREED_TABLES.md`).
-        // Fail here instead, with the frame in the message.
-        assert!(
-            akuma_primitives::addr::physmap_contains(pa as usize),
-            "page-table walk followed frame {pa:#x}, outside the physmap"
-        );
-        phys_to_virt(pa as usize) as usize
-    }
-}
 
 #[cfg(target_arch = "x86_64")]
 use akuma_pagetable::amd64 as x86_walk;
@@ -4303,18 +4289,15 @@ fn map_user_page_inner(
     let _irq_guard = IrqGuard::new();
     let mut allocated_tables = TableFrames::default();
     let ttbr0: u64 = akuma_cpu::sysreg::ttbr0_el1();
-    let l0_addr = (ttbr0 & 0x0000_FFFF_FFFF_F000) as usize;
-    let l0_idx = (va >> 39) & 0x1FF;
-    let l1_idx = (va >> 30) & 0x1FF;
-    let l2_idx = (va >> 21) & 0x1FF;
-    let l3_idx = (va >> 12) & 0x1FF;
-    let (l1_addr, l1_frame) = get_or_create_table_atomic(table_phys(l0_addr), l0_idx);
-    if let Some(frame) = l1_frame { allocated_tables.push(frame); }
-    let (l2_addr, l2_frame) = get_or_create_table_atomic(table_phys(l1_addr), l1_idx);
-    if let Some(frame) = l2_frame { allocated_tables.push(frame); }
-    let (l3_addr, l3_frame) = get_or_create_table_atomic(table_phys(l2_addr), l2_idx);
-    if let Some(frame) = l3_frame { allocated_tables.push(frame); }
-    let pte = table_phys(l3_addr).slot(l3_idx);
+    let l0_addr = ttbr0 & 0x0000_FFFF_FFFF_F000;
+    let walked = walk::descend::<KernelPhysMap>(l0_addr, va, |slot, _| {
+        let (next, frame) = get_or_create_table_atomic(slot);
+        if let Some(frame) = frame { allocated_tables.push(frame); }
+        (next != 0).then_some(next as u64)
+    });
+    // Out of frames for a table: nothing is mapped, so the caller frees `pa`. The open-coded descent took
+    // the 0 this returns for a table address and walked on into physical frame 0.
+    let Ok(pte) = walked else { return (allocated_tables, false) };
     let existing = pte.get_acquire();
     if existing & flags::VALID != 0 {
         let existing_pa = (existing & 0x0000_FFFF_FFFF_F000) as usize;
@@ -4404,26 +4387,15 @@ fn current_user_l3_pte(va: usize) -> Option<akuma_pagetable::Slot<'static>> {
 /// bug the 2026-08-14 read-side merge found in [`update_current_user_page_flags`] and
 /// closed by way of [`resolve_user_leaf`]; [`current_user_l3_pte`] has tested it since.
 ///
-/// Neither `VALID` nor `TABLE` is tested at L0: with a 4 KiB granule and a 48-bit VA,
-/// AArch64 has no L0 block descriptor, so a valid L0 entry is necessarily a table.
-/// [`resolve_user_leaf`] and the pre-merge copies all made the same assumption.
+/// Since the walk became `akuma_pagetable::walk`'s, L0 is held to the same `0b11` test: with a
+/// 4 KiB granule AArch64 has no L0 block, so a valid L0 entry without bit 1 is a reserved
+/// encoding the hardware faults on, and the walk now agrees instead of descending into it.
 ///
 /// `l0` must be a live L0 table whose reachable tables are not freed for the
 /// duration of the walk, and of any use made of the returned slot.
 #[inline]
 fn l3_slot_in(l0: &akuma_pagetable::Table, va: usize) -> Option<akuma_pagetable::Slot<'static>> {
-    const TABLE_PA: u64 = 0x0000_FFFF_FFFF_F000;
-    let l0_idx = (va >> 39) & 0x1FF;
-    let l1_idx = (va >> 30) & 0x1FF;
-    let l2_idx = (va >> 21) & 0x1FF;
-    let l3_idx = (va >> 12) & 0x1FF;
-    let l0_entry = l0.get(l0_idx);
-    if l0_entry & flags::VALID == 0 { return None; }
-    let l1_entry = table_phys((l0_entry & TABLE_PA) as usize).get(l1_idx);
-    if l1_entry & flags::VALID == 0 || l1_entry & flags::TABLE == 0 { return None; }
-    let l2_entry = table_phys((l1_entry & TABLE_PA) as usize).get(l2_idx);
-    if l2_entry & flags::VALID == 0 || l2_entry & flags::TABLE == 0 { return None; }
-    Some(table_phys((l2_entry & TABLE_PA) as usize).slot(l3_idx))
+    walk::follow::<Desc, KernelPhysMap>(root_of(l0), va).ok()
 }
 
 /// Overwrite the current address space's PTE for an ALREADY-MAPPED `va` with a new
@@ -4557,9 +4529,7 @@ pub fn flush_tlb_range_all_asid(start_va: usize, pages: usize, target: TlbTarget
 /// (e.g. mmap syscall preempted by a demand-paging fault handler) both
 /// see the entry as invalid, both allocate a new table, and the second
 /// write overwrites the first — orphaning all PTEs in the lost table.
-fn get_or_create_table_atomic(table: &akuma_pagetable::Table, idx: usize) -> (usize, Option<PhysFrame>) {
-    let slot = table.slot(idx);
-
+fn get_or_create_table_atomic(slot: akuma_pagetable::Slot<'_>) -> (usize, Option<PhysFrame>) {
     loop {
         let entry = slot.get_acquire();
 
@@ -4803,28 +4773,13 @@ impl UserLeaf {
 /// Walk `l0_ptr` for `va` and return whatever leaf it lands on — an L1 block, an L2
 /// block, or an L3 page — or `None` if any level is invalid.
 fn resolve_user_leaf(l0: &akuma_pagetable::Table, va: usize) -> Option<UserLeaf> {
-    const TABLE_PA: u64 = 0x0000_FFFF_FFFF_F000;
-    let l0_idx = (va >> 39) & 0x1FF;
-    let l1_idx = (va >> 30) & 0x1FF;
-    let l2_idx = (va >> 21) & 0x1FF;
-    let l3_idx = (va >> 12) & 0x1FF;
-    let l0_entry = l0.get(l0_idx);
-    if l0_entry & flags::VALID == 0 { return None; }
-    let l1_entry = table_phys((l0_entry & TABLE_PA) as usize).get(l1_idx);
-    if l1_entry & flags::VALID == 0 { return None; }
-    if l1_entry & flags::TABLE == 0 {
-        // 1 GB block.
-        return Some(UserLeaf { entry: l1_entry, pa_mask: 0x0000_FFFF_C000_0000, offset_mask: 0x3FFF_FFFF });
-    }
-    let l2_entry = table_phys((l1_entry & TABLE_PA) as usize).get(l2_idx);
-    if l2_entry & flags::VALID == 0 { return None; }
-    if l2_entry & flags::TABLE == 0 {
-        // 2 MB block.
-        return Some(UserLeaf { entry: l2_entry, pa_mask: 0x0000_FFFF_FFE0_0000, offset_mask: 0x1F_FFFF });
-    }
-    let l3_entry = table_phys((l2_entry & TABLE_PA) as usize).get(l3_idx);
-    if l3_entry & flags::VALID == 0 { return None; }
-    Some(UserLeaf { entry: l3_entry, pa_mask: TABLE_PA, offset_mask: 0xFFF })
+    use akuma_pagetable::aarch64::{ADDR_MASK, Lookup, entry_span, lookup};
+    let (entry, span) = match lookup::<KernelPhysMap>(root_of(l0), va) {
+        Lookup::Missing { .. } => return None,
+        Lookup::Block { level, entry } => (entry, entry_span(level)),
+        Lookup::Leaf { entry, .. } => (entry, PAGE_SIZE as u64),
+    };
+    Some(UserLeaf { entry, pa_mask: ADDR_MASK & !(span - 1), offset_mask: span as usize - 1 })
 }
 
 pub fn translate_user_va(l0_ptr: *const u64, va: usize) -> Option<usize> {
@@ -4881,54 +4836,14 @@ fn for_each_mapped_user_pte(
     pages: usize,
     mut f: impl FnMut(usize, u64, akuma_pagetable::Slot<'static>),
 ) {
-    const TABLE_PA: u64 = 0x0000_FFFF_FFFF_F000;
     if pages == 0 { return; }
     let Some(va_end) = va_start.checked_add(pages.saturating_mul(PAGE_SIZE)) else { return };
-
-    // Walk at L2 granularity (2MB = 512 pages).
-    let mut va = va_start;
-    while va < va_end {
-        let l0_idx = (va >> 39) & 0x1FF;
-        let l1_idx = (va >> 30) & 0x1FF;
-        let l2_idx = (va >> 21) & 0x1FF;
-
-        let l0_entry = l0.get(l0_idx);
-        if l0_entry & flags::VALID == 0 {
-            // Skip entire L0 region (512GB) — clamp to va_end
-            va = ((va | 0x7F_FFFF_FFFF) + 1).min(va_end);
-            continue;
+    // An unmapped entry or a block (never a user page) above L3 skips its whole span.
+    walk::for_each_leaf::<Desc, KernelPhysMap>(root_of(l0), va_start, va_end, |va, slot, entry| {
+        if entry & flags::VALID != 0 {
+            f(va, entry, slot);
         }
-        let l1_entry = table_phys((l0_entry & TABLE_PA) as usize).get(l1_idx);
-        // Skip the entire L1 region (1GB) when it is unmapped, or when it is a 1GB
-        // block mapping — a block is never a user page.
-        if l1_entry & flags::VALID == 0 || l1_entry & flags::TABLE == 0 {
-            va = ((va | 0x3FFF_FFFF) + 1).min(va_end);
-            continue;
-        }
-        let l2_entry = table_phys((l1_entry & TABLE_PA) as usize).get(l2_idx);
-        // Same, one level down: unmapped or a 2MB block, skip the whole 2MB.
-        if l2_entry & flags::VALID == 0 || l2_entry & flags::TABLE == 0 {
-            va = ((va | 0x1F_FFFF) + 1).min(va_end);
-            continue;
-        }
-        // Valid L3 table — scan pages within this 2MB range
-        let l3 = table_phys((l2_entry & TABLE_PA) as usize);
-        let l3_start = (va >> 12) & 0x1FF;
-        let l2_range_end = ((va | 0x1F_FFFF) + 1).min(va_end);
-        let l3_end_idx = if l2_range_end == va_end {
-            ((va_end.wrapping_sub(1) >> 12) & 0x1FF) + 1
-        } else {
-            512
-        };
-        for l3_idx in l3_start..l3_end_idx {
-            let pte = l3.slot(l3_idx);
-            let entry = pte.get();
-            if entry & flags::VALID != 0 {
-                f((va & !0x1F_FFFF) | (l3_idx << 12), entry, pte);
-            }
-        }
-        va = l2_range_end;
-    }
+    });
 }
 
 /// Collect (va, pa) pairs for mapped pages in [va_start, va_start + pages*PAGE_SIZE),
@@ -5161,6 +5076,8 @@ mod table_walk_characterization_tests {
     }
 
     const RW_PAGE: u64 = flags::AF | flags::UXN | flags::AP_RW_ALL;
+    /// An L3 page descriptor is `0b11`; `0b01` there is reserved and the hardware faults on it.
+    const PAGE: u64 = flags::VALID | flags::TABLE;
 
     fn chain_to_l3(l3: &Table) -> (&'static Table, &'static Table) {
         let l0 = table();
@@ -5179,7 +5096,7 @@ mod table_walk_characterization_tests {
         let l3 = table();
         let (l0, _) = chain_to_l3(l3);
         let page_pa: u64 = 0x1234_5000;
-        l3.set(7, page_pa | flags::VALID | RW_PAGE);
+        l3.set(7, page_pa | PAGE | RW_PAGE);
         let va = va_of(0, 0, 0, 7) + 0xabc;
         let leaf = resolve_user_leaf(l0, va).expect("mapped va must resolve");
         assert_eq!(leaf.phys(va), 0x1234_5abc);
@@ -5193,6 +5110,14 @@ mod table_walk_characterization_tests {
         let l0 = table();
         link(l0, 0, l1);
         assert!(resolve_user_leaf(l0, va_of(0, 0, 0, 7)).is_none());
+    }
+
+    #[test]
+    fn a_reserved_l3_encoding_is_not_a_page() {
+        let l3 = table();
+        let (l0, _) = chain_to_l3(l3);
+        l3.set(7, 0x1234_5000 | flags::VALID | RW_PAGE);
+        assert!(resolve_user_leaf(l0, va_of(0, 0, 0, 7)).is_none(), "the hardware faults on L3 0b01");
     }
 
     #[test]
@@ -5222,13 +5147,13 @@ mod table_walk_characterization_tests {
         let l3 = table();
         let (l0, _) = chain_to_l3(l3);
         let ro: u64 = flags::AF | flags::AP_RO_ALL;
-        l3.set(1, 0x2000 | flags::VALID | ro);
+        l3.set(1, 0x2000 | PAGE | ro);
         let leaf = resolve_user_leaf(l0, va_of(0, 0, 0, 1)).expect("RO page resolves");
         assert!(leaf.user_accessible());
         assert!(!leaf.user_writable());
 
         let el1_only: u64 = flags::AF | flags::AP_RW_EL1;
-        l3.set(2, 0x3000 | flags::VALID | el1_only);
+        l3.set(2, 0x3000 | PAGE | el1_only);
         let leaf = resolve_user_leaf(l0, va_of(0, 0, 0, 2)).expect("EL1-only page resolves");
         assert!(!leaf.user_accessible());
         assert!(!leaf.user_writable());
