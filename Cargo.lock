@@ -688,6 +688,7 @@ dependencies = [
 name = "akuma-kernel-wasm"
 version = "0.1.0"
 dependencies = [
+ "akuma-affinity",
  "akuma-elf-exec",
  "akuma-fdtable",
  "akuma-pipes",

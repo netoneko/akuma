@@ -173,9 +173,9 @@ pub fn dispatch(k: &mut Kernel) {
             if p.space.put_u64(gva(a[1]), ns / 1_000_000_000) && p.space.put_u64(gva(a[1] + 8), ns % 1_000_000_000) { 0 } else { neg(EFAULT) }
         }
         nr::GETRANDOM => getrandom(k.me(), a[0], a[1]),
-        // One CPU: the mask is bit 0, eight bytes long.
         nr::SCHED_GETAFFINITY => {
-            if a[1] < 8 || !k.me().space.copy_out(gva(a[2]), &1u64.to_ne_bytes()) { neg(EINVAL) } else { 8 }
+            let mask = akuma_affinity::report(0, 1); // Default affinity, one CPU.
+            if a[1] < 8 || !k.me().space.put_u64(gva(a[2]), mask) { neg(EINVAL) } else { 8 }
         }
         nr::UNAME => uname(k.me(), a[0]),
         nr::KILL | nr::TKILL => k.kill(a[0], a[1]),

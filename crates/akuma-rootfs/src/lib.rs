@@ -118,7 +118,7 @@ pub trait Frames: Sized {
 
 /// The inode table and frame backend. Keep the table in static storage on small stacks.
 pub struct RootFs<'a, F> {
-    archive: &'a [u8],
+    archive: Option<&'a [u8]>,
     inodes: [Inode; NINODE],
     used: usize,
     frames: F,
@@ -127,7 +127,7 @@ pub struct RootFs<'a, F> {
 impl<'a, F: Frames> RootFs<'a, F> {
     #[allow(clippy::large_stack_arrays)] // Used to initialize static inode storage.
     pub const EMPTY: Self = Self {
-        archive: &[],
+        archive: None,
         inodes: [const { Inode::FREE }; NINODE],
         used: 0,
         frames: F::INITIAL,
@@ -135,7 +135,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
 
     /// Mounts the archive into an empty filesystem. Returns the number of imported entries.
     pub fn mount(&mut self, archive: &'a [u8], now: u64) -> usize {
-        self.archive = archive;
+        self.archive = Some(archive);
         let root = self.get_mut(ROOT);
         root.kind = Kind::Dir;
         root.mode = 0o755;
@@ -371,7 +371,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     #[must_use]
     pub fn contiguous(&self, ino: Ino) -> Option<&'a [u8]> {
         let (start, len) = self.archive_range(ino)?;
-        self.archive.get(start..start + len)
+        self.archive?.get(start..start + len)
     }
 
     /// The frame holding page `idx` of the file, allocating it (and any table frame) when `alloc`.
@@ -423,7 +423,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
     fn materialize(&mut self, ino: Ino) -> Result<(), u64> {
         let Backing::Archive { start, len } = self.get(ino).backing else { return Ok(()) };
         self.get_mut(ino).backing = Backing::Pages;
-        let src = &self.archive[start..start + len];
+        let src = &self.archive.expect("archive-backed inode")[start..start + len];
         for (i, chunk) in src.chunks(PAGE as usize).enumerate() {
             let Some(frame) = self.page(ino, i as u64, true) else {
                 self.free_data(ino, 0);
@@ -446,7 +446,7 @@ impl<'a, F: Frames> RootFs<'a, F> {
         let want = (out.len() as u64).min(size - off) as usize;
         if let Backing::Archive { start, .. } = self.get(ino).backing {
             let s = start + off as usize;
-            out[..want].copy_from_slice(&self.archive[s..s + want]);
+            out[..want].copy_from_slice(&self.archive.expect("archive-backed inode")[s..s + want]);
             return want;
         }
         let mut done = 0;
