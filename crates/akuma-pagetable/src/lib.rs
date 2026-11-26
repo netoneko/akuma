@@ -43,6 +43,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub mod aarch64;
 pub mod amd64;
+pub mod sv48;
+pub mod walk;
 
 /// Entries in a 4 KiB table: 4096 / 8.
 pub const ENTRIES: usize = 512;

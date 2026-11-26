@@ -14,19 +14,16 @@
 
 use akuma_pte_amd64::{self as pte, Step};
 
-use crate::{PhysMap, Slot, Table, index};
+use crate::walk::{self, Format, Stop, frame_table};
+use crate::{PhysMap, Slot};
 
-/// The table in the frame at `pa`.
-///
-/// **The one place this module claims "this frame is a page table".** Every
-/// walker reaches memory through here, so the crate contract's three clauses are
-/// stated once, on [`Table::at`], and discharged once, below: the caller's root
-/// is a PML4 (a promise), every other frame is reached through a present,
-/// non-large entry of a live table, and a fresh frame is one the caller's
-/// allocator just handed over.
-fn frame_table<'a, M: PhysMap>(pa: u64) -> &'a Table {
-    // SAFETY: as above.
-    unsafe { Table::at(M::table_addr(pa)) }
+/// The amd64 [`Format`]: a present entry without `PS` is a table.
+pub struct Layout;
+
+impl Format for Layout {
+    fn next_table(entry: u64, _level: u32) -> Option<u64> {
+        (pte::is_present(entry) && !pte::is_large(entry)).then_some(pte::frame(entry))
+    }
 }
 
 /// Where a [`lookup`] ended.
@@ -52,31 +49,29 @@ pub enum Lookup<'a> {
 /// `root` is a promise; see the crate docs.
 #[must_use]
 pub fn lookup<'a, M: PhysMap>(root: u64, va: usize) -> Lookup<'a> {
-    let mut table_pa = root;
-    let mut us_all = true;
-    let mut rw_all = true;
-    for level in (2..=4).rev() {
-        let table = frame_table::<M>(table_pa);
-        let entry = table.get(index(va, level));
-        if !pte::is_present(entry) {
-            return Lookup::Missing { level };
-        }
+    let (mut us_all, mut rw_all) = (true, true);
+    let mut and = |entry: u64| {
         us_all &= entry & pte::US != 0;
         rw_all &= entry & pte::RW != 0;
-        if pte::is_large(entry) {
-            return Lookup::Large { level, entry, us_all, rw_all };
+    };
+    let walked = walk::descend::<M>(root, va, |slot, level| {
+        let entry = slot.get();
+        if pte::is_present(entry) {
+            and(entry);
         }
-        table_pa = pte::frame(entry);
+        Layout::next_table(entry, level)
+    });
+    match walked {
+        Err(Stop { level, entry }) if pte::is_present(entry) => Lookup::Large { level, entry, us_all, rw_all },
+        Err(Stop { level, .. }) => Lookup::Missing { level },
+        Ok(slot) => match slot.get() {
+            entry if pte::is_present(entry) => {
+                and(entry);
+                Lookup::Leaf { slot, entry, us_all, rw_all }
+            }
+            _ => Lookup::Missing { level: 1 },
+        },
     }
-    let table = frame_table::<M>(table_pa);
-    let slot = table.slot(index(va, 1));
-    let entry = slot.get();
-    if !pte::is_present(entry) {
-        return Lookup::Missing { level: 1 };
-    }
-    us_all &= entry & pte::US != 0;
-    rw_all &= entry & pte::RW != 0;
-    Lookup::Leaf { slot, entry, us_all, rw_all }
 }
 
 /// The physical address `va` resolves to, large pages included.
@@ -116,15 +111,7 @@ pub fn leaf_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
 /// leaf (`leaf_slot` reports only a present one).
 #[must_use]
 pub fn leaf_table_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
-    let mut table_pa = root;
-    for level in (2..=4).rev() {
-        let entry = frame_table::<M>(table_pa).get(index(va, level));
-        if !pte::is_present(entry) || pte::is_large(entry) {
-            return None;
-        }
-        table_pa = pte::frame(entry);
-    }
-    Some(frame_table::<M>(table_pa).slot(index(va, 1)))
+    walk::follow::<Layout, M>(root, va).ok()
 }
 
 /// Copy the bytes of the page `va` is mapped to (under `root`) at `va`'s offset into `out`. The range must
@@ -196,29 +183,23 @@ pub fn map_leaf<M: PhysMap>(
     user: bool,
     mut alloc_table: impl FnMut() -> Option<u64>,
 ) -> bool {
-    let mut table_pa = root;
-    for level in (2..=4).rev() {
-        let table = frame_table::<M>(table_pa);
-        let slot = table.slot(index(va, level));
-        match pte::step_down(slot.get(), user) {
-            Step::Large => return false,
-            Step::Table { frame, widened } => {
-                if let Some(wide) = widened {
-                    slot.set(wide);
-                }
-                table_pa = frame;
+    let walked = walk::descend::<M>(root, va, |slot, _| match pte::step_down(slot.get(), user) {
+        Step::Large => None,
+        Step::Table { frame, widened } => {
+            if let Some(wide) = widened {
+                slot.set(wide);
             }
-            Step::Absent => {
-                let Some(frame) = alloc_table() else { return false };
-                // Zeroing the fresh frame is what makes it a valid empty table.
-                frame_table::<M>(frame).clear();
-                slot.set(pte::table_entry(frame, user));
-                table_pa = frame;
-            }
+            Some(frame)
         }
-    }
-    frame_table::<M>(table_pa).slot(index(va, 1)).set(entry);
-    true
+        Step::Absent => {
+            let frame = alloc_table()?;
+            // Zeroing the fresh frame is what makes it a valid empty table.
+            frame_table::<M>(frame).clear();
+            slot.set(pte::table_entry(frame, user));
+            Some(frame)
+        }
+    });
+    walked.map(|slot| slot.set(entry)).is_ok()
 }
 
 /// Install `root` as the active PML4.
@@ -313,6 +294,7 @@ mod tests {
     use akuma_pte_amd64::{self as pte, MemAttr, PteProt};
 
     use super::*;
+    use crate::{Table, index};
 
     /// A fake physmap: "physical" addresses are offsets into one leaked arena,
     /// so a whole PML4 -> PT tree can be built and walked on the host.

@@ -12,7 +12,8 @@
 //! back whole by [`lookup`]. Table descriptors are written with no `APTable`/
 //! `XNTable` restriction, so the leaf alone decides access.
 
-use crate::{PhysMap, Slot, Table, index};
+use crate::walk::{self, Format, Stop};
+use crate::{PhysMap, Slot};
 
 /// Bit 0: the descriptor is valid.
 pub const VALID: u64 = 1 << 0;
@@ -22,13 +23,13 @@ pub const TABLE_OR_PAGE: u64 = 1 << 1;
 /// The output address, bits 47:12.
 pub const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 
-/// The table in the frame at `pa`: **the one place this module claims "this
-/// frame is a page table"**, discharged as in the amd64 walker - the root is a
-/// promise, every other frame is reached through a valid table descriptor of a
-/// live table, and a fresh frame is one the caller's allocator just handed over.
-fn frame_table<'a, M: PhysMap>(pa: u64) -> &'a Table {
-    // SAFETY: as above.
-    unsafe { Table::at(M::table_addr(pa)) }
+/// The AArch64 [`Format`]: `0b11` above L3 is a table, anything else valid a block (reserved at L0).
+pub struct Layout;
+
+impl Format for Layout {
+    fn next_table(entry: u64, _level: u32) -> Option<u64> {
+        (entry & (VALID | TABLE_OR_PAGE) == VALID | TABLE_OR_PAGE).then_some(entry & ADDR_MASK)
+    }
 }
 
 /// Where a [`lookup`] ended.
@@ -45,31 +46,22 @@ pub enum Lookup<'a> {
 /// Bytes a descriptor at `level` covers.
 #[must_use]
 pub const fn entry_span(level: u32) -> u64 {
-    1 << (12 + 9 * (level - 1))
+    walk::span(level) as u64
 }
 
 /// Walk `root` down to whatever maps `va`. `root` is a promise; see the crate docs.
 #[must_use]
 pub fn lookup<'a, M: PhysMap>(root: u64, va: usize) -> Lookup<'a> {
-    let mut table_pa = root;
-    for level in (2..=4).rev() {
-        let entry = frame_table::<M>(table_pa).get(index(va, level));
-        if entry & VALID == 0 {
-            return Lookup::Missing { level };
-        }
-        if entry & TABLE_OR_PAGE == 0 {
-            // A block; at L0 the encoding is reserved, which reads as unmapped.
-            return if level == 4 { Lookup::Missing { level } } else { Lookup::Block { level, entry } };
-        }
-        table_pa = entry & ADDR_MASK;
+    match walk::follow::<Layout, M>(root, va) {
+        // A block at L0 is a reserved encoding, which reads as unmapped.
+        Err(Stop { level, entry }) if entry & VALID != 0 && level < 4 => Lookup::Block { level, entry },
+        Err(Stop { level, .. }) => Lookup::Missing { level },
+        // At L3, `0b01` is reserved: only `0b11` is a page.
+        Ok(slot) => match slot.get() {
+            entry if entry & (VALID | TABLE_OR_PAGE) == VALID | TABLE_OR_PAGE => Lookup::Leaf { slot, entry },
+            _ => Lookup::Missing { level: 1 },
+        },
     }
-    let slot = frame_table::<M>(table_pa).slot(index(va, 1));
-    let entry = slot.get();
-    // At L3, `0b01` is reserved: only `0b11` is a page.
-    if entry & (VALID | TABLE_OR_PAGE) != VALID | TABLE_OR_PAGE {
-        return Lookup::Missing { level: 1 };
-    }
-    Lookup::Leaf { slot, entry }
 }
 
 /// The physical address `va` resolves to, blocks included.
@@ -91,15 +83,7 @@ pub fn translate<M: PhysMap>(root: u64, va: usize) -> Option<u64> {
 /// leaf still has a slot - a demand-paging record lives in one.)
 #[must_use]
 pub fn leaf_slot<'a, M: PhysMap>(root: u64, va: usize) -> Option<Slot<'a>> {
-    let mut table_pa = root;
-    for level in (2..=4).rev() {
-        let entry = frame_table::<M>(table_pa).get(index(va, level));
-        if entry & (VALID | TABLE_OR_PAGE) != VALID | TABLE_OR_PAGE {
-            return None;
-        }
-        table_pa = entry & ADDR_MASK;
-    }
-    Some(frame_table::<M>(table_pa).slot(index(va, 1)))
+    walk::follow::<Layout, M>(root, va).ok()
 }
 
 /// Clear the valid page descriptor for `va`, returning the frame it mapped. The
@@ -120,29 +104,15 @@ pub fn unmap<M: PhysMap>(root: u64, va: usize) -> Option<u64> {
 /// meets a block (splitting one is not implemented). The caller owns the TLB
 /// maintenance - and, on a real core, the barrier that makes a new table
 /// visible to the walker before a translation can use it.
-pub fn map_leaf<M: PhysMap>(root: u64, va: usize, entry: u64, mut alloc_table: impl FnMut() -> Option<u64>) -> bool {
-    let mut table_pa = root;
-    for level in (2..=4).rev() {
-        let slot = frame_table::<M>(table_pa).slot(index(va, level));
-        let cur = slot.get();
-        if cur & VALID == 0 {
-            let Some(frame) = alloc_table() else { return false };
-            frame_table::<M>(frame).clear();
-            slot.set((frame & ADDR_MASK) | VALID | TABLE_OR_PAGE);
-            table_pa = frame;
-        } else if cur & TABLE_OR_PAGE == 0 {
-            return false;
-        } else {
-            table_pa = cur & ADDR_MASK;
-        }
-    }
-    frame_table::<M>(table_pa).slot(index(va, 1)).set(entry);
-    true
+pub fn map_leaf<M: PhysMap>(root: u64, va: usize, entry: u64, alloc_table: impl FnMut() -> Option<u64>) -> bool {
+    let link = |frame: u64| (frame & ADDR_MASK) | VALID | TABLE_OR_PAGE;
+    walk::create::<Layout, M>(root, va, alloc_table, link).map(|slot| slot.set(entry)).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{PhysMap, Table, index};
 
     const FRAMES: usize = 32;
 
