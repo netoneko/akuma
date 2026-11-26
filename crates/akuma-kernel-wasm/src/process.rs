@@ -17,6 +17,7 @@ use akuma_mmu::{PROT_R, PROT_W, PROT_X, UserAddressSpace};
 use akuma_elf_exec::stack::{self, AT_CLKTCK, AT_ENTRY, AT_EXECFN, AT_HWCAP, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE};
 use akuma_elf_exec::{LoadSeg, PF_W, PF_X};
 use akuma_user_layout::{Brk, Layout, page_span};
+use akuma_syscalls_signal::SigTable;
 
 /// Top of the user stack.
 const STACK_TOP: u64 = 0x3f_ffff_0000;
@@ -90,6 +91,9 @@ pub struct Process {
     /// The last fault `(pc, page)` and how many times in a row it repeated.
     pub last_fault: (u64, u64),
     pub repeats: u32,
+    /// `rt_sigaction`'s table (`akuma_syscalls_signal`): handlers are recorded, never run, so a signal a process
+    /// catches or ignores is dropped and only a default fatal one ends it ([`crate::kernel::Kernel::signal`]).
+    pub sigs: SigTable,
 }
 
 impl Process {
@@ -139,6 +143,7 @@ impl Process {
         sleep_until: 0,
         last_fault: (u64::MAX, 0),
         repeats: 0,
+        sigs: SigTable::new(),
     };
 }
 

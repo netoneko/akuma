@@ -180,7 +180,12 @@ pub fn openat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64, mode: u64
             alloc_fd(p, &Fd::Dir { ino, cursor: 0 }, cloexec)
         }
         Kind::Symlink => Err(ELOOP), // only reached with O_NOFOLLOW
-        Kind::Char => alloc_fd(p, &Fd::Dev(u8::try_from(disk().get(ino).size).unwrap_or(0)), cloexec),
+        Kind::Char => {
+            let dev = u8::try_from(disk().get(ino).size).unwrap_or(0);
+            // `/dev/tty` and `/dev/console` are the console itself once it is a terminal.
+            let f = if u64::from(dev) == crate::rootfs::DEV_TTY && crate::tty::attached() { Fd::Console(1) } else { Fd::Dev(dev) };
+            alloc_fd(p, &f, cloexec)
+        }
         _ => {
             if flags & O_DIRECTORY != 0 {
                 return Err(ENOTDIR);

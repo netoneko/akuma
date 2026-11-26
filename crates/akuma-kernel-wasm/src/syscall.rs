@@ -100,7 +100,12 @@ pub fn dispatch(k: &mut Kernel) {
             k.yield_now = true;
             0
         }
-        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::RT_SIGACTION | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
+        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::RT_SIGPROCMASK | nr::MADVISE => 0,
+        nr::RT_SIGACTION => sigaction(k.me(), a[0], a[1], a[2], a[3]),
+        // One session, one process group (`crate::tty`).
+        nr::GETPGID | nr::GETSID => 1,
+        nr::SETPGID => 0,
+        nr::SETSID => neg_errno(EPERM),
         nr::NANOSLEEP => poll::nanosleep(k, a[0]),
         nr::CLOCK_NANOSLEEP => poll::clock_nanosleep(k, a[0], a[1], a[2]),
         nr::PPOLL => poll::ppoll(k, a[0], a[1], a[2]),
@@ -185,6 +190,7 @@ fn read(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
         Some(Fd::Socket { .. }) => net::recv(k, fd, buf, len, 0, 0),
         Some(Fd::Dev(dev)) => read_dev(k.me(), u64::from(dev), buf, len),
         Some(Fd::Event { id }) => eventfd::read(k, id, buf, len),
+        Some(Fd::Console(_)) if crate::tty::attached() => crate::tty::read(k, fd, buf, len),
         Some(Fd::Console(_)) => 0,
         _ => fs::file_io(k.me(), fd, gva(buf), len, None, false),
     }
@@ -219,6 +225,7 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
         }
         F_GETFL => match f {
             Fd::Pipe { write: true, .. } => 1,
+            Fd::Console(_) => u64::from(getfl_status(open::O_RDWR, p.table().is_nonblock(n))),
             Fd::Socket { id } => u64::from(getfl_status(open::O_RDWR, net::is_nonblock(id))),
             Fd::Event { id } => u64::from(getfl_status(open::O_RDWR, eventfd::is_nonblock(id))),
             _ => 0,
@@ -227,6 +234,8 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
             match f {
                 Fd::Socket { id } => net::set_nonblock(id, arg & u64::from(open::O_NONBLOCK) != 0),
                 Fd::Event { id } => eventfd::set_nonblock(id, arg & u64::from(open::O_NONBLOCK) != 0),
+                Fd::Console(_) if arg & u64::from(open::O_NONBLOCK) != 0 => p.table().set_nonblock(n),
+                Fd::Console(_) => p.table().clear_nonblock(n),
                 _ => {}
             }
             0
@@ -237,6 +246,7 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
 
 fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
     match k.me().fd(fd) {
+        Some(Fd::Console(_)) if crate::tty::attached() => crate::tty::write(k, buf, len),
         Some(Fd::Console(n)) => {
             // The bytes go from the user page to the host in place; a bad page ends the write where it is.
             let host_fd = if n == 2 { 2 } else { 1 };
@@ -316,14 +326,37 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     }
 }
 
-/// `ioctl`: a socket answers `FIONBIO` and `FIONREAD`; everything else is not a terminal.
+/// `ioctl`: a socket answers `FIONBIO` and `FIONREAD`, the console the terminal requests (`crate::tty`); everything
+/// else is not a terminal.
 fn ioctl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
-    if let Some(Fd::Socket { id }) = k.me().fd(fd)
-        && let Some(r) = net::ioctl(k, id, cmd, arg)
-    {
-        return r;
+    match k.me().fd(fd) {
+        Some(Fd::Socket { id }) => net::ioctl(k, id, cmd, arg).unwrap_or(neg_errno(ENOTTY)),
+        Some(Fd::Console(_)) => crate::tty::ioctl(k, cmd, arg),
+        None => neg_errno(EBADF),
+        _ => neg_errno(ENOTTY),
     }
-    neg_errno(ENOTTY)
+}
+
+/// `rt_sigaction(sig, act, oact, sigsetsize)`: recorded in `akuma_syscalls_signal`'s table (which decides whether a
+/// signal ends the process); handlers are never run.
+fn sigaction(p: &mut Process, sig: u64, act: u64, oact: u64, size: u64) -> u64 {
+    use akuma_syscalls_signal::{SIGACTION_WIRE, SigTable, from_wire, to_wire};
+    if SigTable::check(sig, act != 0, size).is_err() {
+        return neg_errno(EINVAL);
+    }
+    let old = if act == 0 {
+        p.sigs.get(sig)
+    } else {
+        let mut w = [0u8; SIGACTION_WIRE];
+        if !p.space.copy_in(gva(act), &mut w) {
+            return neg_errno(EFAULT);
+        }
+        p.sigs.replace(sig, from_wire(&w))
+    };
+    if oact != 0 && !p.space.copy_out(gva(oact), &to_wire(&old)) {
+        return neg_errno(EFAULT);
+    }
+    0
 }
 
 /// The time on `clock` in nanoseconds: wall time for the realtime clocks, the host's monotonic clock otherwise.

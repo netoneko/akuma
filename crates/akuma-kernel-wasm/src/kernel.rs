@@ -146,6 +146,11 @@ pub fn start(image: &[u8], args: &[u8], argc: usize) -> i32 {
     0
 }
 
+/// The machine, once [`start`] has booted it (for the host's input exports).
+pub fn get() -> Option<&'static mut Kernel> {
+    KERNEL.get().as_mut()
+}
+
 /// One scheduling pass over the process table: each runnable process gets a slice.
 pub fn step() -> Step {
     match KERNEL.get() {
@@ -210,17 +215,18 @@ impl Kernel {
     fn step(&mut self) -> Step {
         let mut ran = false;
         for i in 0..NTASK {
+            // Checked before each slice too: a terminal signal ends pid 1 between steps.
+            if let Some(done) = self.init_done() {
+                return done;
+            }
             if !self.wake(i) {
                 continue;
             }
             ran = true;
             self.run_task(i);
-            if self.tasks[0].state == State::Zombie {
-                let code = self.tasks[0].exit.unwrap_or(0);
-                let status = if code < 0 { 128 - code } else { code };
-                self.report(status);
-                return Step::Done(status);
-            }
+        }
+        if let Some(done) = self.init_done() {
+            return done;
         }
         if ran {
             return Step::Busy;
@@ -234,7 +240,7 @@ impl Kernel {
                     if deadline != 0 {
                         next = Some(next.map_or(deadline, |n| n.min(deadline)));
                     }
-                    external |= crate::net::open_sockets() > 0;
+                    external |= crate::net::open_sockets() > 0 || crate::tty::attached();
                 }
                 _ => {}
             }
@@ -245,6 +251,17 @@ impl Kernel {
         host::print(format_args!("[akuma] deadlock: every process is blocked\n"));
         self.report(-4);
         Step::Done(-4)
+    }
+
+    /// `Done` once pid 1 has exited.
+    fn init_done(&self) -> Option<Step> {
+        if self.tasks[0].state != State::Zombie {
+            return None;
+        }
+        let code = self.tasks[0].exit.unwrap_or(0);
+        let status = if code < 0 { 128 - code } else { code };
+        self.report(status);
+        Some(Step::Done(status))
     }
 
     fn report(&self, status: i32) {
@@ -454,6 +471,7 @@ impl Kernel {
             cwd: p.cwd,
             umask: p.umask,
             rng: p.rng ^ (pid as u64).wrapping_mul(0x9e37_79b9),
+            sigs: p.sigs,
             ..Process::EMPTY
         };
         disk().hold(child.cwd);
@@ -466,8 +484,19 @@ impl Kernel {
         pid as u64
     }
 
-    /// `kill(pid, sig)`. There are no handlers or masks: a signal either has a default action that ignores it, or
-    /// ends the target.
+    /// Does `sig` end slot `j`? `akuma_syscalls_signal::tkill_action` on its disposition: there is no delivery of
+    /// handlers, so a caught signal is dropped like an ignored one and only a fatal default acts.
+    fn fatal_to(&self, j: usize, sig: u64) -> bool {
+        use akuma_syscalls_signal::{Disposition, SIG_DFL, SIG_IGN, TkillAction, tkill_action};
+        let d = match self.tasks[j].sigs.get(sig)[0] {
+            SIG_DFL => Disposition::Default,
+            SIG_IGN => Disposition::Ignore,
+            _ => Disposition::Handler,
+        };
+        matches!(tkill_action(sig, Some(d), 0), TkillAction::PendInterrupt)
+    }
+
+    /// `kill(pid, sig)`.
     pub fn kill(&mut self, pid: u64, sig: u64) -> u64 {
         let Some(j) = (0..NTASK).find(|j| self.tasks[*j].pid == pid as i32 && matches!(self.tasks[*j].state, State::Ready | State::Blocked(_))) else {
             return neg_errno(ESRCH);
@@ -475,8 +504,7 @@ impl Kernel {
         if sig > 64 {
             return neg_errno(EINVAL);
         }
-        // 0 probes; SIGCHLD, SIGCONT, SIGURG and SIGWINCH are ignored unless caught.
-        if matches!(sig, 0 | 17 | 18 | 23 | 28) {
+        if sig == 0 || !self.fatal_to(j, sig) {
             return 0;
         }
         self.tasks[j].die(sig as i32, format_args!("killed by signal {sig}"));
@@ -484,6 +512,17 @@ impl Kernel {
             self.exit_task(j);
         }
         0
+    }
+
+    /// A terminal signal (`^C`, `^\\`), raised by the console's line discipline between steps: every live process
+    /// it is fatal to ends, quietly (the shell reports it, as on a terminal).
+    pub fn signal_all(&mut self, sig: u64) {
+        for j in 0..NTASK {
+            if matches!(self.tasks[j].state, State::Ready | State::Blocked(_)) && self.fatal_to(j, sig) {
+                self.tasks[j].exit = Some(-(sig as i32));
+                self.exit_task(j);
+            }
+        }
     }
 
     /// `wait4(pid, status, options)`: reaps a zombie child, or blocks until there is one.
@@ -583,6 +622,7 @@ impl Kernel {
             return neg_errno(ENOEXEC);
         }
         drop(old);
+        self.tasks[i].sigs.reset_for_exec();
         self.active = None;
         self.switch_to(i);
         for (_, f) in self.tasks[i].table().sweep_cloexec() {

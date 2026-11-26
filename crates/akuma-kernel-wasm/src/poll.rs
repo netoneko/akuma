@@ -29,8 +29,9 @@ fn state_of(k: &Kernel, fd: usize) -> FdState {
         Some(Fd::Pipe { id, write }) => crate::pipe::fd_state(&k.pipes, id, write),
         Some(Fd::Socket { id }) => net::fd_state(id),
         Some(Fd::Event { id }) => crate::eventfd::fd_state(id),
-        // Files, directories and the console never make a caller wait.
-        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Console(_) | Fd::Dev(_)) => FdState::Unmodelled,
+        Some(Fd::Console(_)) => crate::tty::fd_state(),
+        // Files, directories and devices never make a caller wait.
+        Some(Fd::File { .. } | Fd::Dir { .. } | Fd::Dev(_)) => FdState::Unmodelled,
     }
 }
 

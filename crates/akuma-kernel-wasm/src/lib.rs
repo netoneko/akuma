@@ -35,6 +35,7 @@ pub mod poll;
 pub mod process;
 pub mod rootfs;
 pub mod syscall;
+pub mod tty;
 
 use mem::Global;
 
@@ -168,6 +169,33 @@ pub extern "C" fn akuma_net_rx_commit(id: u32, n: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_net_rx_peer(id: u32, ip: u32, port: u32) {
     net::rx_peer(id, ip, port);
+}
+
+/// Makes the console a terminal of `rows` x `cols`, for an interactive host (call before [`akuma_start`]).
+///
+/// Stdin then reads what the host types through [`akuma_tty_input`], with line editing and echo, and `isatty` holds. 0, or -1 if its
+/// buffers cannot be allocated. Without it stdin is end of file and output is passed through unchanged.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_tty_open(rows: u32, cols: u32) -> i32 {
+    if tty::open(rows as u16, cols as u16) { 0 } else { -1 }
+}
+
+/// Where the host writes typed bytes (at most 4096) before [`akuma_tty_input`].
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_tty_in_buf() -> usize {
+    tty::in_buf()
+}
+
+/// The host typed `n` bytes at [`akuma_tty_in_buf`]: how many the terminal took (offer the rest after a step).
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_tty_input(n: usize) -> usize {
+    tty::input(n)
+}
+
+/// The host's terminal is now `rows` x `cols`.
+#[unsafe(no_mangle)]
+pub extern "C" fn akuma_tty_resize(rows: u32, cols: u32) {
+    tty::resize(rows as u16, cols as u16);
 }
 
 #[panic_handler]
