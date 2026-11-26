@@ -65,6 +65,7 @@
     "crates/akuma-pte-aarch64",
     "crates/akuma-pte-amd64",
     "crates/akuma-reclock",
+    "crates/akuma-rootfs",
     "crates/akuma-rtw89",
     "crates/akuma-rump",
     "crates/akuma-runtime-tokio",
