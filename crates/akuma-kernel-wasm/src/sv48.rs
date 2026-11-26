@@ -342,8 +342,13 @@ impl AddressSpace {
 
     #[must_use]
     pub fn get_u64(&self, va: VirtAddr) -> Option<u64> {
-        let mut b = [0u8; 8];
-        self.copy_in(va, &mut b).then(|| u64::from_le_bytes(b))
+        self.read_val(va)
+    }
+
+    #[must_use]
+    pub fn read_val<T: akuma_pod::Pod + Default>(&self, va: VirtAddr) -> Option<T> {
+        let mut value = T::default();
+        self.copy_in(va, akuma_pod::bytes_of_mut(&mut value)).then_some(value)
     }
 }
 

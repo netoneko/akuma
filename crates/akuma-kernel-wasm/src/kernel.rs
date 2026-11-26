@@ -37,10 +37,9 @@ const SLICE: u64 = 2_000_000;
 /// populate, accessed, dirty.
 const FAULT_LOOP: u32 = 8;
 const MAX_STRINGS: usize = 256;
-const EXEC_STRINGS: usize = 64 << 10;
 
 static TASKS: Global<[Process; NTASK]> = Global::new([Process::EMPTY; NTASK]);
-static EXEC_BUF: Global<[u8; EXEC_STRINGS]> = Global::new([0; EXEC_STRINGS]);
+static EXEC_BUF: Global<[u8; crate::ARGS_MAX]> = Global::new([0; crate::ARGS_MAX]);
 
 #[derive(Default)]
 pub struct Stats {
@@ -390,7 +389,7 @@ impl Kernel {
         if new as usize >= fs::NFD {
             return neg_errno(EINVAL);
         }
-        match self.tasks[i].table().dup_to(o, n, flags & fs::O_CLOEXEC != 0) {
+        match self.tasks[i].table().dup_to(o, n, flags & u64::from(akuma_syscalls_linux::flags::open::O_CLOEXEC) != 0) {
             Ok(d) => {
                 self.retain_refs(&d.payload); // before the release: the same object may be on both sides
                 if let Some(old) = d.displaced {
@@ -553,7 +552,7 @@ impl Kernel {
         // The strings are copied out of the old image before it goes.
         let mut scratch = EXEC_BUF.get().as_mut_slice();
         // The scratch limit counts payload only. Reserve stack overhead for every slot.
-        let mut budget = Budget::new(MAX_STRINGS, EXEC_STRINGS, EXEC_STRINGS + MAX_STRINGS * string_cost(0));
+        let mut budget = Budget::new(MAX_STRINGS, scratch.len(), scratch.len() + MAX_STRINGS * string_cost(0));
         let mut strings = [""; MAX_STRINGS];
         let (mut argc, mut invalid_utf8) = (0, false);
         for (vec, is_argv) in [(argv, true), (envp, false)] {

@@ -16,28 +16,17 @@ use crate::rootfs::disk;
 use akuma_rootfs::{Ino, Kind};
 use akuma_primitives::addr::VirtAddr;
 use akuma_syscalls_linux::dirent;
+use akuma_syscalls_linux::flags::{at::*, open::*};
+use akuma_syscalls_linux::flags::utimensat::{UTIME_NOW, UTIME_OMIT};
 use akuma_syscalls_linux::stat::{Stat, Statfs};
 
 const PATH_MAX: usize = 1024;
 const CHUNK: usize = 4096;
 pub const NFD: usize = 64;
 
-const O_ACCMODE: u64 = 3;
-const O_CREAT: u64 = 0o100;
-const O_EXCL: u64 = 0o200;
-const O_TRUNC: u64 = 0o1000;
-const O_APPEND: u64 = 0o2000;
-const O_DIRECTORY: u64 = 0o40000;
-const O_NOFOLLOW: u64 = 0o100000;
-pub const O_CLOEXEC: u64 = 0o2000000;
-const AT_FDCWD: u64 = 0xffff_ff9c; // -100 as the 32-bit `int` it is
-const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
-const AT_REMOVEDIR: u64 = 0x200;
-const AT_EMPTY_PATH: u64 = 0x1000;
 const SEEK_SET: u64 = 0;
 const SEEK_CUR: u64 = 1;
 const SEEK_END: u64 = 2;
-const S_IFMT: u32 = 0o170_000;
 const S_IFCHR: u32 = 0o020_000;
 const S_IFDIR: u32 = 0o040_000;
 const S_IFREG: u32 = 0o100_000;
@@ -90,7 +79,7 @@ fn now() -> u64 {
 
 /// The directory a relative path starts from: the working directory, or the directory descriptor `dirfd`.
 fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, i32> {
-    if dirfd & 0xffff_ffff == AT_FDCWD {
+    if dirfd as i32 == AT_FDCWD {
         return Ok(p.cwd);
     }
     match p.fd(dirfd) {
@@ -101,30 +90,28 @@ fn start_dir(p: &Process, dirfd: u64) -> Result<Ino, i32> {
 }
 
 /// Copies the user path at `at` into `buf`; its length.
-fn read_path(p: &Process, at: VirtAddr, buf: &mut [u8; PATH_MAX]) -> Result<usize, i32> {
+fn read_path<'a>(p: &Process, at: VirtAddr, buf: &'a mut [u8; PATH_MAX]) -> Result<&'a [u8], i32> {
     match p.space.copy_in_cstr(at, buf) {
         Some(0) => Err(ENOENT),
-        Some(n) => Ok(n),
+        Some(n) => Ok(&buf[..n]),
         None => Err(if p.space.get_u64(at).is_none() { EFAULT } else { ENAMETOOLONG }),
     }
 }
 
 /// Resolves the user path, returning the inode.
-fn resolve(p: &Process, dirfd: u64, path: u64, follow: bool) -> Result<Ino, i32> {
+fn resolve(p: &Process, dirfd: u64, path: VirtAddr, follow: bool) -> Result<Ino, i32> {
     let mut buf = [0u8; PATH_MAX];
-    let n = read_path(p, gva(path), &mut buf)?;
-    disk().resolve(start_dir(p, dirfd)?, &buf[..n], follow)
+    let path = read_path(p, path, &mut buf)?;
+    disk().resolve(start_dir(p, dirfd)?, path, follow)
 }
 
 /// The inode of the user path `path`, followed through symlinks, for the loader.
 pub fn resolve_user(p: &Process, path: VirtAddr) -> Result<Ino, i32> {
-    let mut buf = [0u8; PATH_MAX];
-    let n = read_path(p, path, &mut buf)?;
-    disk().resolve(p.cwd, &buf[..n], true)
+    resolve(p, u64::from(AT_FDCWD.cast_unsigned()), path, true)
 }
 
-/// The directory that holds the last component of `path`, and that component's range in `path`.
-fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, usize), i32> {
+/// The parent directory and the last component.
+fn parent_and_name<'a>(p: &Process, dirfd: u64, buf: &'a [u8]) -> Result<(Ino, &'a [u8]), i32> {
     let mut end = buf.len();
     while end > 1 && buf[end - 1] == b'/' {
         end -= 1;
@@ -134,62 +121,40 @@ fn parent_and_name(p: &Process, dirfd: u64, buf: &[u8]) -> Result<(Ino, usize, u
     if name.is_empty() || name == b"." || name == b".." {
         return Err(EEXIST);
     }
-    let dir = if start == 0 { start_dir(p, dirfd)? } else { disk().resolve(start_dir(p, dirfd)?, &buf[..start], true)? };
+    let base = start_dir(p, dirfd)?;
+    let dir = if start == 0 { base } else { disk().resolve(base, &buf[..start], true)? };
     if disk().kind(dir) != Kind::Dir {
         return Err(ENOTDIR);
     }
-    Ok((dir, start, end))
+    Ok((dir, name))
 }
 
 // ---- descriptors ----
 
-fn alloc_fd(p: &mut Process, fd: &Fd, cloexec: bool) -> u64 {
-    match p.install(*fd, 0, cloexec) {
-        Some(i) => {
-            retain(fd);
-            i as u64
-        }
-        None => neg_errno(EMFILE),
-    }
+fn alloc_fd(p: &mut Process, fd: &Fd, cloexec: bool) -> Result<u64, i32> {
+    let index = p.install(*fd, 0, cloexec).ok_or(EMFILE)?;
+    retain(fd);
+    Ok(index as u64)
 }
 
-#[allow(clippy::many_single_char_names)] // `p`, `n`, `e`, `s`, `i`: a path, its length, an errno, a span, an inode
-pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> u64 {
+pub fn openat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64, mode: u64) -> Result<u64, i32> {
+    let flags = flags as u32;
     let mut buf = [0u8; PATH_MAX];
-    let n = match read_path(p, gva(path), &mut buf) {
-        Ok(n) => n,
-        Err(e) => return neg_errno(e),
-    };
-    let path = &buf[..n];
-    let start = match start_dir(p, dirfd) {
-        Ok(s) => s,
-        Err(e) => return neg_errno(e),
-    };
+    let path = read_path(p, path, &mut buf)?;
+    let start = start_dir(p, dirfd)?;
     let follow = flags & O_NOFOLLOW == 0;
     let ino = if flags & O_CREAT != 0 {
-        let (dir, s, e) = match parent_and_name(p, dirfd, path) {
-            Ok(v) => v,
-            Err(e) => return neg_errno(if e == EEXIST { EISDIR } else { e }),
-        };
-        match disk().lookup(dir, &path[s..e]) {
-            Some(_) if flags & O_EXCL != 0 => return neg_errno(EEXIST),
-            Some(_) => match disk().resolve(start, path, follow) {
-                Ok(i) => i,
-                Err(e) => return neg_errno(e),
-            },
-            None => match disk().create(dir, &path[s..e], Kind::File, (mode as u16 & 0o7777) & !p.umask, now()) {
-                Ok(i) => i,
-                Err(e) => return neg_errno(e),
-            },
+        let (dir, name) = parent_and_name(p, dirfd, path).map_err(|e| if e == EEXIST { EISDIR } else { e })?;
+        match disk().lookup(dir, name) {
+            Some(_) if flags & O_EXCL != 0 => return Err(EEXIST),
+            Some(_) => disk().resolve(start, path, follow)?,
+            None => disk().create(dir, name, Kind::File, (mode as u16 & 0o7777) & !p.umask, now())?,
         }
     } else {
-        match disk().resolve(start, path, follow) {
-            Ok(i) => i,
-            Err(e) => return neg_errno(e),
-        }
+        disk().resolve(start, path, follow)?
     };
     let acc = flags & O_ACCMODE;
-    let mut fl = if acc == 1 { FLAG_W } else if acc == 2 { FLAG_R | FLAG_W } else { FLAG_R };
+    let mut fl = if acc == O_WRONLY { FLAG_W } else if acc == O_RDWR { FLAG_R | FLAG_W } else { FLAG_R };
     if flags & O_APPEND != 0 {
         fl |= FLAG_APPEND;
     }
@@ -197,21 +162,18 @@ pub fn openat(p: &mut Process, dirfd: u64, path: u64, flags: u64, mode: u64) -> 
     match disk().kind(ino) {
         Kind::Dir => {
             if fl & FLAG_W != 0 {
-                return neg_errno(EISDIR);
+                return Err(EISDIR);
             }
             alloc_fd(p, &Fd::Dir { ino, cursor: 0 }, cloexec)
         }
-        Kind::Symlink => neg_errno(ELOOP), // only reached with O_NOFOLLOW
+        Kind::Symlink => Err(ELOOP), // only reached with O_NOFOLLOW
         Kind::Char => alloc_fd(p, &Fd::Dev(u8::try_from(disk().get(ino).size).unwrap_or(0)), cloexec),
         _ => {
             if flags & O_DIRECTORY != 0 {
-                return neg_errno(ENOTDIR);
+                return Err(ENOTDIR);
             }
-            if flags & O_TRUNC != 0
-                && fl & FLAG_W != 0
-                && let Err(e) = disk().truncate(ino, 0, now())
-            {
-                return neg_errno(e);
+            if flags & O_TRUNC != 0 && fl & FLAG_W != 0 {
+                disk().truncate(ino, 0, now())?;
             }
             alloc_fd(p, &Fd::File { ino, pos: 0, flags: fl }, cloexec)
         }
@@ -347,7 +309,7 @@ pub fn ftruncate(p: &mut Process, fd: u64, len: u64) -> u64 {
 }
 
 pub fn truncate(p: &mut Process, path: u64, len: u64) -> u64 {
-    match resolve(p, AT_FDCWD, path, true) {
+    match resolve(p, u64::from(AT_FDCWD.cast_unsigned()), gva(path), true) {
         Ok(ino) if disk().kind(ino) == Kind::File => disk().truncate(ino, len, now()).map_or_else(neg_errno, |()| 0),
         Ok(_) => neg_errno(EISDIR),
         Err(e) => neg_errno(e),
@@ -400,17 +362,17 @@ pub fn fstat(p: &mut Process, fd: u64, out: u64) -> u64 {
 }
 
 pub fn fstatat(p: &mut Process, dirfd: u64, path: u64, out: u64, flags: u64) -> u64 {
-    if flags & AT_EMPTY_PATH != 0 && p.space.get_u64(gva(path)).is_some_and(|w| w.trailing_zeros() >= 8) {
+    if flags & u64::from(AT_EMPTY_PATH) != 0 && p.space.get_u64(gva(path)).is_some_and(|w| w.trailing_zeros() >= 8) {
         return fstat(p, dirfd, out);
     }
-    match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
+    match resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0) {
         Ok(ino) => put_stat(p, &stat_of(ino), out),
         Err(e) => neg_errno(e),
     }
 }
 
 pub fn faccessat(p: &mut Process, dirfd: u64, path: u64) -> u64 {
-    resolve(p, dirfd, path, true).map_or_else(neg_errno, |_| 0)
+    resolve(p, dirfd, gva(path), true).map_or_else(neg_errno, |_| 0)
 }
 
 pub fn statfs(p: &mut Process, out: u64) -> u64 {
@@ -433,7 +395,6 @@ pub fn statfs(p: &mut Process, out: u64) -> u64 {
 
 // ---- directories ----
 
-#[allow(clippy::many_single_char_names)] // as `openat`
 pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(Fd::Dir { ino, cursor }) = p.fd(fd) else {
         return neg_errno(if matches!(p.fd(fd), Some(Fd::File { .. } | Fd::Console(_) | Fd::Pipe { .. } | Fd::Socket { .. } | Fd::Event { .. })) { ENOTDIR } else { EBADF });
@@ -442,19 +403,20 @@ pub fn getdents64(p: &mut Process, fd: u64, buf: u64, len: u64) -> u64 {
     let cap = (len as usize).min(rec.len());
     let (mut written, mut cur) = (0usize, cursor);
     let mut more = false;
+    let fs = disk();
     loop {
         // The entry at `cur`: `.`, `..`, then each child in table order.
         let (name, d_type, child_ino, next): (&[u8], u8, u64, u32) = match cur {
             0 => (b".", dirent::DT_DIR, u64::from(ino) + 1, 1),
-            1 => (b"..", dirent::DT_DIR, u64::from(disk().get(ino).parent) + 1, 2),
-            c => {
-                let Some((i, n)) = disk().children(ino, (c - 2) as usize + 1).next() else { break };
-                let t = match n.kind {
+            1 => (b"..", dirent::DT_DIR, u64::from(fs.get(ino).parent) + 1, 2),
+            index => {
+                let Some((child, node)) = fs.children(ino, (index - 2) as usize + 1).next() else { break };
+                let kind = match node.kind {
                     Kind::Dir => dirent::DT_DIR,
                     Kind::Symlink => dirent::DT_LNK,
                     _ => dirent::DT_REG,
                 };
-                (n.name(), t, u64::from(i) + 1, u32::from(i) + 2)
+                (node.name(), kind, u64::from(child) + 1, u32::from(child) + 2)
             }
         };
         let rl = dirent::reclen(name.len());
@@ -491,7 +453,7 @@ pub fn getcwd(p: &mut Process, buf: u64, size: u64) -> u64 {
 }
 
 pub fn chdir(p: &mut Process, path: u64) -> u64 {
-    match resolve(p, AT_FDCWD, path, true) {
+    match resolve(p, u64::from(AT_FDCWD.cast_unsigned()), gva(path), true) {
         Ok(ino) if disk().kind(ino) == Kind::Dir => set_cwd(p, ino),
         Ok(_) => neg_errno(ENOTDIR),
         Err(e) => neg_errno(e),
@@ -517,79 +479,52 @@ fn set_cwd(p: &mut Process, ino: Ino) -> u64 {
 
 // ---- changing the tree ----
 
-pub fn mkdirat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
+pub fn mkdirat(p: &mut Process, dirfd: u64, path: VirtAddr, mode: u64) -> Result<u64, i32> {
     let mut buf = [0u8; PATH_MAX];
-    let n = match read_path(p, gva(path), &mut buf) {
-        Ok(n) => n,
-        Err(e) => return neg_errno(e),
-    };
-    let (dir, s, e) = match parent_and_name(p, dirfd, &buf[..n]) {
-        Ok(v) => v,
-        Err(e) => return neg_errno(e),
-    };
-    disk().create(dir, &buf[s..e], Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map_or_else(neg_errno, |_| 0)
+    let path = read_path(p, path, &mut buf)?;
+    let (dir, name) = parent_and_name(p, dirfd, path)?;
+    disk().create(dir, name, Kind::Dir, (mode as u16 & 0o7777) & !p.umask, now()).map(|_| 0)
 }
 
-pub fn unlinkat(p: &mut Process, dirfd: u64, path: u64, flags: u64) -> u64 {
+pub fn unlinkat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64) -> Result<u64, i32> {
     let mut buf = [0u8; PATH_MAX];
-    let n = match read_path(p, gva(path), &mut buf) {
-        Ok(n) => n,
-        Err(e) => return neg_errno(e),
-    };
-    let (dir, s, e) = match parent_and_name(p, dirfd, &buf[..n]) {
-        Ok(v) => v,
-        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
-    };
-    let Some(ino) = disk().lookup(dir, &buf[s..e]) else { return neg_errno(ENOENT) };
+    let path = read_path(p, path, &mut buf)?;
+    let (dir, name) = parent_and_name(p, dirfd, path).map_err(|e| if e == EEXIST { EBUSY } else { e })?;
+    let ino = disk().lookup(dir, name).ok_or(ENOENT)?;
     let is_dir = disk().kind(ino) == Kind::Dir;
-    if is_dir && flags & AT_REMOVEDIR == 0 {
-        return neg_errno(EISDIR);
+    let remove_dir = flags & u64::from(AT_REMOVEDIR) != 0;
+    if is_dir != remove_dir {
+        return Err(if is_dir { EISDIR } else { ENOTDIR });
     }
-    if !is_dir && flags & AT_REMOVEDIR != 0 {
-        return neg_errno(ENOTDIR);
-    }
-    disk().unlink(ino, now()).map_or_else(neg_errno, |()| 0)
+    disk().unlink(ino, now()).map(|()| 0)
 }
 
-pub fn renameat(p: &mut Process, olddir: u64, old: u64, newdir: u64, new: u64) -> u64 {
-    let (mut ob, mut nb) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
-    let (on, nn) = match (read_path(p, gva(old), &mut ob), read_path(p, gva(new), &mut nb)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return neg_errno(e),
-    };
-    let (odir, os, oe) = match parent_and_name(p, olddir, &ob[..on]) {
-        Ok(v) => v,
-        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
-    };
-    let (ndir, ns, ne) = match parent_and_name(p, newdir, &nb[..nn]) {
-        Ok(v) => v,
-        Err(e) => return neg_errno(if e == EEXIST { EBUSY } else { e }),
-    };
-    let Some(ino) = disk().lookup(odir, &ob[os..oe]) else { return neg_errno(ENOENT) };
-    disk().rename(ino, ndir, &nb[ns..ne], now()).map_or_else(neg_errno, |()| 0)
+pub fn renameat(p: &mut Process, olddir: u64, old: VirtAddr, newdir: u64, new: VirtAddr) -> Result<u64, i32> {
+    let (mut old_buf, mut new_buf) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
+    let old = read_path(p, old, &mut old_buf)?;
+    let new = read_path(p, new, &mut new_buf)?;
+    let busy = |e| if e == EEXIST { EBUSY } else { e };
+    let (old_dir, old_name) = parent_and_name(p, olddir, old).map_err(busy)?;
+    let (dest, name) = parent_and_name(p, newdir, new).map_err(busy)?;
+    let ino = disk().lookup(old_dir, old_name).ok_or(ENOENT)?;
+    disk().rename(ino, dest, name, now()).map(|()| 0)
 }
 
-pub fn symlinkat(p: &mut Process, target: u64, dirfd: u64, link: u64) -> u64 {
-    let (mut tb, mut lb) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
-    let (tn, ln) = match (read_path(p, gva(target), &mut tb), read_path(p, gva(link), &mut lb)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return neg_errno(e),
-    };
-    if tn > 255 {
-        return neg_errno(ENAMETOOLONG);
+pub fn symlinkat(p: &mut Process, target: VirtAddr, dirfd: u64, link: VirtAddr) -> Result<u64, i32> {
+    let (mut target_buf, mut link_buf) = ([0u8; PATH_MAX], [0u8; PATH_MAX]);
+    let target = read_path(p, target, &mut target_buf)?;
+    let link = read_path(p, link, &mut link_buf)?;
+    if target.len() > 255 {
+        return Err(ENAMETOOLONG);
     }
-    let (dir, s, e) = match parent_and_name(p, dirfd, &lb[..ln]) {
-        Ok(v) => v,
-        Err(e) => return neg_errno(e),
-    };
-    match disk().create(dir, &lb[s..e], Kind::Symlink, 0o777, now()) {
-        Ok(ino) => disk().write(ino, 0, &tb[..tn], now()).map_or_else(neg_errno, |_| 0),
-        Err(e) => neg_errno(e),
-    }
+    let (dir, name) = parent_and_name(p, dirfd, link)?;
+    let fs = disk();
+    let ino = fs.create(dir, name, Kind::Symlink, 0o777, now())?;
+    fs.write(ino, 0, target, now()).map(|_| 0)
 }
 
 pub fn readlinkat(p: &mut Process, dirfd: u64, path: u64, out: u64, size: u64) -> u64 {
-    let ino = match resolve(p, dirfd, path, false) {
+    let ino = match resolve(p, dirfd, gva(path), false) {
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
@@ -602,7 +537,7 @@ pub fn readlinkat(p: &mut Process, dirfd: u64, path: u64, out: u64, size: u64) -
 }
 
 pub fn fchmodat(p: &mut Process, dirfd: u64, path: u64, mode: u64) -> u64 {
-    match resolve(p, dirfd, path, true) {
+    match resolve(p, dirfd, gva(path), true) {
         Ok(ino) => {
             disk().get_mut(ino).mode = mode as u16 & 0o7777;
             0
@@ -636,7 +571,7 @@ pub fn chown_ino(ino: Ino, uid: u64, gid: u64) -> u64 {
 }
 
 pub fn fchownat(p: &mut Process, dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> u64 {
-    match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
+    match resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0) {
         Ok(ino) => chown_ino(ino, uid, gid),
         Err(e) => neg_errno(e),
     }
@@ -652,15 +587,13 @@ pub fn fchown(p: &mut Process, fd: u64, uid: u64, gid: u64) -> u64 {
 
 /// `utimensat(dirfd, path, times, flags)`: only the modification time is kept.
 pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
-    const UTIME_NOW: u64 = 0x3fff_ffff;
-    const UTIME_OMIT: u64 = 0x3fff_fffe;
     let ino = if path == 0 {
         match p.fd(dirfd) {
             Some(Fd::File { ino, .. } | Fd::Dir { ino, .. }) => ino,
             _ => return neg_errno(EBADF),
         }
     } else {
-        match resolve(p, dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0) {
+        match resolve(p, dirfd, gva(path), flags & u64::from(AT_SYMLINK_NOFOLLOW) == 0) {
             Ok(i) => i,
             Err(e) => return neg_errno(e),
         }
@@ -669,7 +602,7 @@ pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64)
         now()
     } else {
         let (Some(sec), Some(nsec)) = (p.space.get_u64(gva(times + 16)), p.space.get_u64(gva(times + 24))) else { return neg_errno(EFAULT) };
-        match nsec {
+        match nsec.cast_signed() {
             UTIME_OMIT => return 0,
             UTIME_NOW => now(),
             _ => sec,
@@ -678,6 +611,3 @@ pub fn utimensat(p: &mut Process, dirfd: u64, path: u64, times: u64, flags: u64)
     disk().get_mut(ino).mtime = mtime;
     0
 }
-
-#[allow(dead_code)]
-const _UNUSED: u32 = S_IFMT;

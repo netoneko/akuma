@@ -14,6 +14,8 @@ use crate::host;
 use crate::kernel::{self, Kernel};
 use crate::net;
 use crate::process::{State, Wait, gva};
+use akuma_pod::{as_bytes, as_bytes_mut};
+use akuma_syscalls_linux::PollFd;
 use akuma_syscalls_poll::fdset;
 use akuma_syscalls_poll::pollfd;
 use akuma_syscalls_poll::readiness::{FdState, readiness};
@@ -83,47 +85,15 @@ pub fn ppoll(k: &mut Kernel, fds: u64, nfds: u64, tmo: u64) -> u64 {
     }
     let mut nready = 0u64;
     for i in 0..nfds {
-        let at = fds + i * 8;
-        let mut b = [0u8; 8];
-        if !k.me().space.copy_in(gva(at), &mut b) {
-            return neg_errno(EFAULT);
-        }
-        let fd = i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
-        let events = i16::from_ne_bytes([b[4], b[5]]);
+        let at = gva(fds) + i as usize * size_of::<PollFd>();
+        let Some(PollFd { fd, events, .. }) = k.me().space.read_val(at) else { return neg_errno(EFAULT) };
         let revents = if fd < 0 { 0 } else { pollfd::report(events, ready(k, fd as usize, pollfd::requested(events))) };
-        if !k.me().space.copy_out(gva(at + 6), &revents.to_ne_bytes()) {
+        if !k.me().space.copy_out(at + core::mem::offset_of!(PollFd, revents), &revents.to_le_bytes()) {
             return neg_errno(EFAULT);
         }
         nready += u64::from(revents != 0);
     }
     settle(k, nready, tmo).unwrap_or_else(|v| v)
-}
-
-/// Reads `bytes(n)` bytes of a descriptor set at `at` (0: an empty set) as 64-bit words.
-fn read_set(k: &mut Kernel, at: u64, n: usize, out: &mut [u64; fdset::MAX_WORDS]) -> bool {
-    if at == 0 {
-        return true;
-    }
-    let mut raw = [0u8; fdset::MAX_WORDS * 8];
-    let len = fdset::bytes(n);
-    if !k.me().space.copy_in(gva(at), &mut raw[..len]) {
-        return false;
-    }
-    for (w, c) in out.iter_mut().zip(raw.as_chunks::<8>().0) {
-        *w = u64::from_le_bytes(*c);
-    }
-    true
-}
-
-fn write_set(k: &mut Kernel, at: u64, n: usize, words: &[u64; fdset::MAX_WORDS]) -> bool {
-    if at == 0 {
-        return true;
-    }
-    let mut raw = [0u8; fdset::MAX_WORDS * 8];
-    for (c, w) in raw.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-        *c = w.to_le_bytes();
-    }
-    k.me().space.copy_out(gva(at), &raw[..fdset::bytes(n)])
 }
 
 /// `pselect6(n, readfds, writefds, exceptfds, timeout, sigmask)`.
@@ -132,9 +102,10 @@ pub fn pselect6(k: &mut Kernel, n: u64, sets: [u64; 3], tmo: u64) -> u64 {
     if !fdset::nfds_ok(n) {
         return neg_errno(EINVAL);
     }
+    let bytes = fdset::bytes(n);
     let mut input = [[0u64; fdset::MAX_WORDS]; 3];
     for (i, at) in sets.iter().enumerate() {
-        if !read_set(k, *at, n, &mut input[i]) {
+        if *at != 0 && !k.me().space.copy_in(gva(*at), &mut as_bytes_mut(&mut input[i])[..bytes]) {
             return neg_errno(EFAULT);
         }
     }
@@ -152,7 +123,7 @@ pub fn pselect6(k: &mut Kernel, n: u64, sets: [u64; 3], tmo: u64) -> u64 {
         Ok(v) => {
             // Done (ready or timed out): the sets say which descriptors are ready.
             for (i, at) in sets.iter().enumerate() {
-                if !write_set(k, *at, n, &output[i]) {
+                if *at != 0 && !k.me().space.copy_out(gva(*at), &as_bytes(&output[i])[..bytes]) {
                     return neg_errno(EFAULT);
                 }
             }

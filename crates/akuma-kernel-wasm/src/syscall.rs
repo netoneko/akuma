@@ -19,15 +19,12 @@ use crate::net;
 use crate::pipe;
 use crate::poll;
 use crate::process::{Process, State, gva, page_up};
-use akuma_syscalls_linux::nr;
+use akuma_primitives::addr::VirtAddr;
+use akuma_syscalls_linux::{IoVec, nr};
+use akuma_syscalls_linux::flags::{fcntl::*, map::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED}, open, prot::PROT_WRITE};
 
-const MAP_FIXED: u64 = 0x10;
 /// The most an `mmap` may ask for: the slab's size.
 const VA_LIMIT: usize = 0x2e_0000_0000;
-const MAP_ANONYMOUS: u64 = 0x20;
-const MAP_SHARED_TYPE: u64 = 0x3;
-const MAP_SHARED: u64 = 0x1;
-const PROT_WRITE_BIT: u64 = 0x2;
 
 fn is_err(ret: u64) -> bool {
     Errno::from_negated(ret).is_some()
@@ -49,9 +46,9 @@ pub fn dispatch(k: &mut Kernel) {
             return;
         }
         nr::WRITE => write(k, a[0], a[1], a[2]),
-        nr::WRITEV => writev(k, a[0], a[1], a[2]),
+        nr::WRITEV => vectored_io(k, a[0], gva(a[1]), a[2], write),
         nr::IOCTL => ioctl(k, a[0], a[1], a[2]),
-        nr::OPENAT => fs::openat(k.me(), a[0], a[1], a[2], a[3]),
+        nr::OPENAT => fs::openat(k.me(), a[0], gva(a[1]), a[2], a[3]).unwrap_or_else(neg_errno),
         nr::CLOSE => {
             if k.close_fd(cur, a[0] as usize) {
                 0
@@ -69,13 +66,13 @@ pub fn dispatch(k: &mut Kernel) {
         nr::GETCWD => fs::getcwd(k.me(), a[0], a[1]),
         nr::READLINKAT => fs::readlinkat(k.me(), a[0], a[1], a[2], a[3]),
         nr::PWRITE64 => fs::pwrite(k.me(), a[0], a[1], a[2], a[3]),
-        nr::READV => readv(k, a[0], a[1], a[2]),
+        nr::READV => vectored_io(k, a[0], gva(a[1]), a[2], read),
         nr::FTRUNCATE => fs::ftruncate(k.me(), a[0], a[1]),
         nr::TRUNCATE => fs::truncate(k.me(), a[0], a[1]),
-        nr::MKDIRAT => fs::mkdirat(k.me(), a[0], a[1], a[2]),
-        nr::UNLINKAT => fs::unlinkat(k.me(), a[0], a[1], a[2]),
-        nr::RENAMEAT | nr::RENAMEAT2 => fs::renameat(k.me(), a[0], a[1], a[2], a[3]),
-        nr::SYMLINKAT => fs::symlinkat(k.me(), a[0], a[1], a[2]),
+        nr::MKDIRAT => fs::mkdirat(k.me(), a[0], gva(a[1]), a[2]).unwrap_or_else(neg_errno),
+        nr::UNLINKAT => fs::unlinkat(k.me(), a[0], gva(a[1]), a[2]).unwrap_or_else(neg_errno),
+        nr::RENAMEAT | nr::RENAMEAT2 => fs::renameat(k.me(), a[0], gva(a[1]), a[2], gva(a[3])).unwrap_or_else(neg_errno),
+        nr::SYMLINKAT => fs::symlinkat(k.me(), gva(a[0]), a[1], gva(a[2])).unwrap_or_else(neg_errno),
         nr::LINKAT => neg_errno(EPERM), // the tmpfs has no hard links
         nr::CHDIR => fs::chdir(k.me(), a[0]),
         nr::FCHDIR => fs::fchdir(k.me(), a[0]),
@@ -213,47 +210,16 @@ fn read_dev(p: &mut Process, dev: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
-fn readv(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
-    let mut total = 0u64;
-    for i in 0..cnt {
-        let p = k.me();
-        let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
-            return if total > 0 { total } else { neg_errno(EFAULT) };
-        };
-        let r = read(k, fd, base, len);
-        if matches!(k.me().state, State::Blocked(_)) {
-            if total > 0 {
-                k.me().state = State::Ready;
-                return total;
-            }
-            return 0;
-        }
-        if is_err(r) {
-            return if total > 0 { total } else { r };
-        }
-        total += r;
-        if r < len {
-            break;
-        }
-    }
-    total
-}
-
 fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
-    const F_DUPFD: u64 = 0;
-    const F_GETFD: u64 = 1;
-    const F_SETFD: u64 = 2;
-    const F_GETFL: u64 = 3;
-    const F_SETFL: u64 = 4;
-    const F_DUPFD_CLOEXEC: u64 = 1030;
     let p = k.me();
     let Some(f) = p.fd(fd) else { return neg_errno(EBADF) };
     let n = fd as u32; // `p.fd` succeeded, so `fd` fits
+    let Ok(cmd) = u32::try_from(cmd) else { return 0 };
     match cmd {
         F_DUPFD | F_DUPFD_CLOEXEC => k.dup(fd, arg, cmd == F_DUPFD_CLOEXEC),
         F_GETFD => u64::from(p.table().is_cloexec(n)),
         F_SETFD => {
-            if arg & 1 != 0 {
+            if arg & u64::from(FD_CLOEXEC) != 0 {
                 p.table().set_cloexec(n);
             } else {
                 p.table().clear_cloexec(n);
@@ -262,14 +228,14 @@ fn fcntl(k: &mut Kernel, fd: u64, cmd: u64, arg: u64) -> u64 {
         }
         F_GETFL => match f {
             Fd::Pipe { write: true, .. } => 1,
-            Fd::Socket { id } => 2 | if net::is_nonblock(id) { 0o4000 } else { 0 },
-            Fd::Event { id } => 2 | if eventfd::is_nonblock(id) { 0o4000 } else { 0 },
+            Fd::Socket { id } => u64::from(getfl_status(open::O_RDWR, net::is_nonblock(id))),
+            Fd::Event { id } => u64::from(getfl_status(open::O_RDWR, eventfd::is_nonblock(id))),
             _ => 0,
         },
         F_SETFL => {
             match f {
-                Fd::Socket { id } => net::set_nonblock(id, arg & 0o4000 != 0),
-                Fd::Event { id } => eventfd::set_nonblock(id, arg & 0o4000 != 0),
+                Fd::Socket { id } => net::set_nonblock(id, arg & u64::from(open::O_NONBLOCK) != 0),
+                Fd::Event { id } => eventfd::set_nonblock(id, arg & u64::from(open::O_NONBLOCK) != 0),
                 _ => {}
             }
             0
@@ -299,17 +265,17 @@ fn write(k: &mut Kernel, fd: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
-fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
+fn vectored_io(k: &mut Kernel, fd: u64, iov: VirtAddr, cnt: u64, op: fn(&mut Kernel, u64, u64, u64) -> u64) -> u64 {
     let mut total = 0u64;
     for i in 0..cnt {
-        let p = k.me();
-        let (Some(base), Some(len)) = (p.space.get_u64(gva(iov + i * 16)), p.space.get_u64(gva(iov + i * 16 + 8))) else {
+        let Some(v) = k.me().space.read_val::<IoVec>(iov + i as usize * size_of::<IoVec>()) else {
             return if total > 0 { total } else { neg_errno(EFAULT) };
         };
-        let r = write(k, fd, base, len);
+        let len = v.iov_len as u64;
+        let r = op(k, fd, v.iov_base, len);
         if matches!(k.me().state, State::Blocked(_)) {
             if total > 0 {
-                k.me().state = State::Ready; // what was written stands; the caller retries the rest
+                k.me().state = State::Ready; // what was transferred stands; the caller retries the rest
                 return total;
             }
             return 0; // blocked before any effect: the whole call restarts
@@ -327,8 +293,9 @@ fn writev(k: &mut Kernel, fd: u64, iov: u64, cnt: u64) -> u64 {
 
 fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
     let [addr, len, prot, flags, fd, off] = a;
+    let flags = flags as u32;
     let fixed = flags & MAP_FIXED != 0;
-    if akuma_syscalls_mem::mmap::fixed_addr_unaligned_einval(addr as usize, flags as u32) {
+    if akuma_syscalls_mem::mmap::fixed_addr_unaligned_einval(addr as usize, flags) {
         return neg_errno(EINVAL);
     }
     if akuma_syscalls_mem::mmap::len_too_large(len as usize, VA_LIMIT) {
@@ -348,7 +315,7 @@ fn mmap(k: &mut Kernel, a: [u64; 6]) -> u64 {
         None => return neg_errno(EBADF),
         Some(_) => return neg_errno(ENODEV),
     };
-    if flags & MAP_SHARED_TYPE == MAP_SHARED && prot & PROT_WRITE_BIT != 0 {
+    if flags & (MAP_SHARED | MAP_PRIVATE) == MAP_SHARED && prot & u64::from(PROT_WRITE) != 0 {
         return neg_errno(EINVAL);
     }
     let (cpu, p) = k.cpu_and_me();

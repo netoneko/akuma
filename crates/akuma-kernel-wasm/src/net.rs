@@ -565,16 +565,9 @@ pub fn is_nonblock(id: u8) -> bool {
     sock(id).nonblock
 }
 
-/// Reads the `msghdr` at `msg`.
-fn read_msghdr(k: &mut Kernel, msg: u64) -> Option<MsgHdr> {
-    let mut h = MsgHdr::default();
-    k.me().space.copy_in(gva(msg), akuma_pod::bytes_of_mut(&mut h)).then_some(h)
-}
-
 /// The `i`th `iovec` of a message.
 fn read_iov(k: &mut Kernel, h: &MsgHdr, i: u64) -> Option<IoVec> {
-    let mut v = IoVec::default();
-    k.me().space.copy_in(gva(h.msg_iov + 16 * i), akuma_pod::bytes_of_mut(&mut v)).then_some(v)
+    k.me().space.read_val(gva(h.msg_iov) + i as usize * size_of::<IoVec>())
 }
 
 /// The first non-empty `iovec` of a message (`(0, 0)` if there is none).
@@ -594,7 +587,7 @@ pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
-    let Some(h) = read_msghdr(k, msg) else { return neg_errno(EFAULT) };
+    let Some(h) = k.me().space.read_val::<MsgHdr>(gva(msg)) else { return neg_errno(EFAULT) };
     if sock(id).dgram {
         return match first_iov(k, &h) {
             Some((base, len)) => send(k, fd, base, len, h.msg_name, u64::from(h.msg_namelen)),
@@ -619,7 +612,7 @@ pub fn sendmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
 /// `recvmsg`: reads into the first non-empty iovec (a short read is legal on a stream); `msg_name` gets a datagram's
 /// source, `msg_controllen` and `msg_flags` read 0.
 pub fn recvmsg(k: &mut Kernel, fd: u64, msg: u64) -> u64 {
-    let Some(mut h) = read_msghdr(k, msg) else { return neg_errno(EFAULT) };
+    let Some(mut h) = k.me().space.read_val::<MsgHdr>(gva(msg)) else { return neg_errno(EFAULT) };
     let Some((base, len)) = first_iov(k, &h) else { return neg_errno(EFAULT) };
     // `msg_namelen` is a value-result `u32` at offset 8, which is what `write_addr` updates.
     let r = recv(k, fd, base, len, h.msg_name, if h.msg_name == 0 { 0 } else { msg + 8 });

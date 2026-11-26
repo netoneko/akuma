@@ -24,7 +24,7 @@ pub type Pipes = PipeTable<()>;
 
 /// `pipe2(fds, flags)`: two descriptors, read end first, written to `fds` as two `i32`.
 pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
-    let cloexec = flags & crate::fs::O_CLOEXEC != 0;
+    let cloexec = flags & u64::from(akuma_syscalls_linux::flags::open::O_CLOEXEC) != 0;
     let id = k.pipes.create(); // one reader and one writer already, which the two `install`s below would double
     let cur = k.cur;
     let installed = k.install(cur, Fd::Pipe { id, write: false }, 0, cloexec).and_then(|r| {
@@ -38,10 +38,8 @@ pub fn pipe2(k: &mut Kernel, fds: u64, flags: u64) -> u64 {
     let _ = k.pipes.close_read(id);
     let _ = k.pipes.close_write(id);
     let Some((r, w)) = installed else { return neg_errno(EMFILE) };
-    let mut out = [0u8; 8];
-    out[..4].copy_from_slice(&i32::try_from(r).unwrap_or(-1).to_le_bytes());
-    out[4..].copy_from_slice(&i32::try_from(w).unwrap_or(-1).to_le_bytes());
-    if k.tasks[cur].space.copy_out(gva(fds), &out) {
+    let out = [i32::try_from(r).unwrap_or(-1), i32::try_from(w).unwrap_or(-1)];
+    if k.tasks[cur].space.copy_out(gva(fds), akuma_pod::bytes_of(&out)) {
         0
     } else {
         k.close_fd(cur, r);
