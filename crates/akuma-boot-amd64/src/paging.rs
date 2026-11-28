@@ -90,6 +90,65 @@ pub fn map_device_window(pa: u64, len: u64) -> Option<akuma_primitives::mmio::Mm
     Some(unsafe { akuma_primitives::mmio::MmioWindow::new((DEVMAP_BASE + pa) as usize, len as usize) })
 }
 
+/// The two tables that map a framebuffer lying above the physmap
+/// ([`map_high_framebuffer`]): the device window's PDPT and one page directory.
+/// Statics, because the console comes up before the PMM does; written once, on the
+/// boot CPU, before any other core or address space exists.
+static FB_PDPT: akuma_pagetable::Table = akuma_pagetable::Table::zeroed();
+static FB_PD: akuma_pagetable::Table = akuma_pagetable::Table::zeroed();
+
+/// How far up [`map_high_framebuffer`] reaches: one PML4 slot, the device window.
+pub const HIGH_FB_LIMIT: u64 = 512 << 30;
+
+/// Map a firmware framebuffer `[pa, pa + len)` that lies **above the physmap** into the
+/// device window (`DEVMAP_BASE + pa`), and return that virtual address.
+///
+/// GOP leaves the framebuffer in the GPU's prefetchable BAR, which on a machine with
+/// a resizable BAR is far above RAM: yoga7's is at 288 GiB (`0x48_0000_0000`), past
+/// the 64 GiB `boot.s` maps, and the console wants it before `mem`'s bring-up, so
+/// neither the physmap nor [`map_device_window`] (which allocates its tables) can
+/// reach it. Two static tables can: 2 MiB pages over the framebuffer's own 2 MiB
+/// regions in one directory, that directory in the device window's PDPT, the PDPT
+/// in root slot 257, which every later root aliases (`akuma_mmu`'s
+/// `SHARED_PML4_SLOTS`); [`map_device_window`] walks through them afterwards like
+/// any other table.
+///
+/// The pages select PAT entry 4 (the PDE's PAT bit), the entry the framebuffer
+/// console programs write-combining before its first pixel store; until then it is
+/// the firmware's WB, which under the BAR's UC MTRR is UC — slow, never wrong.
+///
+/// `None` unless the range is non-empty, starts at or above the physmap, ends at or
+/// below [`HIGH_FB_LIMIT`], lies within one GiB (one directory), and slot 257 is still
+/// empty — so it maps at most once, and only before anything else used the window.
+#[must_use]
+pub fn map_high_framebuffer(pa: akuma_primitives::addr::PhysAddr, len: u64) -> Option<u64> {
+    use crate::phys::{DEVMAP_BASE, KERNEL_VMA, PHYSMAP_LIMIT};
+    const DEV_SLOT: usize = 257;
+    const PDE_LARGE: u64 = 0x83; // present, writable, PS
+    const PDE_PAT: u64 = 1 << 12;
+    const TABLE: u64 = 0x03; // present, writable
+    let pa = pa.get();
+    let end = pa.checked_add(len)?;
+    if len == 0 || pa < PHYSMAP_LIMIT || end > HIGH_FB_LIMIT || pa >> 30 != (end - 1) >> 30 {
+        return None;
+    }
+    let root = read_cr3();
+    if akuma_pagetable::entry::<Physmap>(root, DEV_SLOT) != 0 {
+        return None;
+    }
+    let two_mib = 1u64 << 21;
+    for r in (pa / two_mib)..=((end - 1) / two_mib) {
+        FB_PD.set((r % 512) as usize, (r * two_mib) | PDE_LARGE | PDE_PAT);
+    }
+    FB_PDPT.set(((pa >> 30) % 512) as usize, (FB_PD.addr() as u64 - KERNEL_VMA) | TABLE);
+    // Both tables are complete before the root points at them (x86 stores retire in
+    // order; the fence stops the compiler reordering the relaxed stores). The slot was
+    // empty, so no stale translation can exist and nothing needs invalidating.
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    akuma_pagetable::set_entry::<Physmap>(root, DEV_SLOT, (FB_PDPT.addr() as u64 - KERNEL_VMA) | TABLE);
+    Some(DEVMAP_BASE + pa)
+}
+
 /// Invalidate one page's TLB entry.
 ///
 /// Core-local (`invlpg`); on amd64 a multi-core kernel must send an IPI to

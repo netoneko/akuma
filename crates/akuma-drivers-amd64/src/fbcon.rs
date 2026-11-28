@@ -119,13 +119,9 @@ impl Framebuffer {
     }
 
     fn new(fb: &akuma_multiboot2::Framebuffer) -> Option<Self> {
-        let size = fb.size_bytes();
-        // Refuse rather than fault: a framebuffer above what boot.s maps cannot
-        // be written, and the fault would arrive before there was a console to
-        // report it on.
-        if fb.addr.checked_add(size)? > MAPPED_LIMIT {
-            return None;
-        }
+        // Where the framebuffer may lie is the machine half's call: `framebuffer_window`
+        // below hands out a window only for one it could map (in the physmap, or above
+        // it through `map_high_framebuffer`), and `None` boots headless.
         let format = PixelFormat {
             bpp: fb.bpp,
             red_pos: fb.format.red_pos,
@@ -138,7 +134,7 @@ impl Framebuffer {
         // The machine half maps the framebuffer of this boot, once; the driver cannot
         // name an address of its own.
         let win = boot::framebuffer_window()?;
-        if win.len() < size as usize {
+        if win.len() < fb.size_bytes() as usize {
             return None;
         }
         Some(Self {
@@ -337,7 +333,7 @@ pub fn pat_init_ap() {
 ///
 /// # Contract
 /// Boot CPU, before any AP is started (the TLB shootdown is local `invlpg`), with
-/// `phys + len` at most `MAPPED_LIMIT` (checked by `Framebuffer::new`).
+/// `phys + len` at most `MAPPED_LIMIT` (checked by its caller, `init_console`).
 fn map_wc(phys: u64, len: u64) -> bool {
     if len == 0 || !pat_supported() {
         return false;
@@ -394,6 +390,18 @@ fn map_wc(phys: u64, len: u64) -> bool {
     }
     WC_ON.store(true, core::sync::atomic::Ordering::Release);
     true
+}
+
+/// The write-combining half of [`map_wc`] for a framebuffer above the physmap: its
+/// pages already select PAT entry 4 (`akuma_boot_amd64::paging::map_high_framebuffer`
+/// set the PDE PAT bit), so only the entry itself is programmed. Before the first
+/// pixel store, so no access was ever made through the WB/UC entry and no line of the
+/// framebuffer can be cached.
+fn wc_above_physmap() {
+    if pat_supported() {
+        pat_set_wc_this_cpu();
+        WC_ON.store(true, core::sync::atomic::Ordering::Release);
+    }
 }
 
 /// A program owns the screen through `/dev/fb0` (`crate::fbdev`): every pixel
@@ -802,7 +810,7 @@ pub fn init_console(info: &BootInfo<'_>) -> Result<ConsoleUp, &'static str> {
         return Err("framebuffer is not direct-colour (EGA text mode?)");
     }
     let Some(mut surface) = Framebuffer::new(&fb) else {
-        return Err("framebuffer lies above the boot physmap");
+        return Err("framebuffer lies where the kernel cannot map it");
     };
     // The same framebuffer, offered to userspace as `/dev/fb0` (`fbdev`).
     fbdev::register(akuma_fbdev::Geometry {
@@ -821,7 +829,11 @@ pub fn init_console(info: &BootInfo<'_>) -> Result<ConsoleUp, &'static str> {
     let (w, h) = (surface.width(), surface.height());
     // Write-combining first: every pixel store after this is cheap, including the
     // first fill. The result is on the `[fb]` line (`wc on|off`).
-    map_wc(fb.addr, fb.size_bytes());
+    if fb.addr.saturating_add(fb.size_bytes()) <= MAPPED_LIMIT {
+        map_wc(fb.addr, fb.size_bytes());
+    } else {
+        wc_above_physmap();
+    }
     surface.fill(0, 0, w, h, Rgb::new(0x30, 0x00, 0x50));
     surface.flush();
 

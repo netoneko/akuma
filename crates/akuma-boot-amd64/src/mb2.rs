@@ -121,8 +121,13 @@ fn record_framebuffer(info: &BootInfo<'_>) {
         return;
     }
     let len = fb.size_bytes();
-    // A framebuffer above what boot.s maps cannot be written; refuse it rather than fault.
-    if len == 0 || fb.addr.checked_add(len).is_none_or(|end| end > PHYSMAP_LIMIT) {
+    // Below the physmap, or in the one GiB above it `paging::map_high_framebuffer` can
+    // map (yoga7's GOP framebuffer is at 288 GiB); anything else cannot be written, so
+    // refuse it here rather than fault.
+    let Some(end) = fb.addr.checked_add(len) else { return };
+    let low = end <= PHYSMAP_LIMIT;
+    let high = fb.addr >= PHYSMAP_LIMIT && end <= crate::paging::HIGH_FB_LIMIT && fb.addr >> 30 == (end - 1) >> 30;
+    if len == 0 || !(low || high) {
         return;
     }
     FB_ADDR.store(fb.addr, Ordering::Relaxed);
@@ -133,7 +138,9 @@ fn record_framebuffer(info: &BootInfo<'_>) {
 /// on a second call.
 ///
 /// It cannot name an address: the window is the one the loader's block described,
-/// checked to lie below `PHYSMAP_LIMIT`.
+/// checked to lie below `PHYSMAP_LIMIT` (reached through the physmap) or in one GiB
+/// above it (mapped by `paging::map_high_framebuffer`, which must run before `mem`'s
+/// bring-up touches the device window).
 #[must_use]
 pub fn framebuffer_window() -> Option<MmioWindow> {
     let len = FB_LEN.load(Ordering::Acquire);
@@ -141,12 +148,14 @@ pub fn framebuffer_window() -> Option<MmioWindow> {
         return None;
     }
     let addr = FB_ADDR.load(Ordering::Relaxed);
+    let va = if addr < PHYSMAP_LIMIT { phys_to_virt(addr) } else { crate::paging::map_high_framebuffer(PhysAddr::new(addr), len)? };
     // SAFETY: the firmware's framebuffer, as the loader reported it for this boot
     // (`AKUMA_MB2_INFO_PHYS` has one writer, `boot.s`), checked by `record_framebuffer`
-    // to lie entirely below `PHYSMAP_LIMIT`, which boot.s maps through the physmap. It is
-    // device memory no allocator owns, never freed or moved, and handed out once
+    // to lie entirely below `PHYSMAP_LIMIT`, which boot.s maps through the physmap, or
+    // entirely in one GiB above it, which `map_high_framebuffer` just mapped at `va`. It
+    // is device memory no allocator owns, never freed or moved, and handed out once
     // (`FB_TAKEN`), so this is the only window over it.
-    Some(unsafe { MmioWindow::new(phys_to_virt(addr) as usize, len as usize) })
+    Some(unsafe { MmioWindow::new(va as usize, len as usize) })
 }
 
 /// The root image the loader left in RAM, as a `RamSpan`, **once** per boot.
