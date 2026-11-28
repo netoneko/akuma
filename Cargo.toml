@@ -455,6 +455,8 @@ nvme = ["akuma-drivers-amd64/nvme"]
 vfat = ["akuma-kernel-amd64/vfat"]
 touchpad = ["akuma-drivers-amd64/touchpad"]
 wifi = ["akuma-drivers-amd64/wifi"]
+rtw89 = ["akuma-drivers-amd64/rtw89"]
+mt7925 = ["akuma-drivers-amd64/mt7925"]
 xhci = ["akuma-drivers-amd64/xhci"]
 # The lean image for a bare-metal test box, used as `--no-default-features --features headless`:
 # the machine half's defaults, the boot suite, and only the storage and keyboard drivers a test

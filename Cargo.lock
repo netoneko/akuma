@@ -196,6 +196,7 @@ dependencies = [
  "akuma-irq-lock",
  "akuma-kernel-amd64",
  "akuma-kvm-amd64",
+ "akuma-mt7925",
  "akuma-multiboot2",
  "akuma-net",
  "akuma-nvme",

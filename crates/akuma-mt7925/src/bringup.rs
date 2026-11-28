@@ -39,6 +39,27 @@ pub enum Stage {
     NicCap,
 }
 
+impl Stage {
+    /// For the console, which prints without formatting.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FwOwn => "fw_own",
+            Self::DrvOwn => "drv_own",
+            Self::WfsysReset => "wfsys_reset",
+            Self::DmaDisable => "dma_disable",
+            Self::PatchSem => "patch semaphore",
+            Self::Patch => "patch download",
+            Self::PatchFinish => "patch finish",
+            Self::PatchRelease => "patch semaphore release",
+            Self::Ram => "RAM code download",
+            Self::FwStart => "FW_START",
+            Self::N9Ready => "FW_N9_RDY",
+            Self::NicCap => "NIC capability",
+        }
+    }
+}
+
 /// Why it stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -295,16 +316,11 @@ impl<B: Bus, M: Mem> Card<B, M> {
 
     /// Queue one buffer on `ring`, reaping completed entries and waiting
     /// while it is full.
-    fn push(&mut self, stage: Stage, fwdl: bool, data_len: usize, fill: impl Fn(&mut [u8])) -> Result<(), Error> {
+    fn push(&mut self, stage: Stage, fwdl: bool, parts: &[&[u8]]) -> Result<(), Error> {
         let mut waited = 0;
         loop {
             let ring = if fwdl { &mut self.fwdl } else { &mut self.wm };
-            if data_len > ring.spec.slot_bytes as usize {
-                return Err(Error::TooLong(stage));
-            }
-            let mut tmp = [0u8; 4096];
-            fill(&mut tmp[..data_len]);
-            match ring.push(&mut self.hw.bus, &mut self.mem, &tmp[..data_len]) {
+            match ring.push(&mut self.hw.bus, &mut self.mem, parts) {
                 Ok(_) => return Ok(()),
                 Err(dma::RingError::TooLong) => return Err(Error::TooLong(stage)),
                 Err(dma::RingError::Full) => {
@@ -356,10 +372,9 @@ impl<B: Bus, M: Mem> Card<B, M> {
     pub fn command(&mut self, stage: Stage, cmd: Cmd, body: &[u8], wait_resp: bool) -> Result<(), Error> {
         let seq = self.seq.take();
         let hlen = mcu::header_len(cmd);
-        self.push(stage, false, hlen + body.len(), |buf| {
-            mcu::write_header(&mut buf[..hlen], cmd, seq, body.len());
-            buf[hlen..].copy_from_slice(body);
-        })?;
+        let mut hdr = [0u8; mcu::LEGACY_HDR];
+        mcu::write_header(&mut hdr[..hlen], cmd, seq, body.len());
+        self.push(stage, false, &[&hdr[..hlen], body])?;
         if wait_resp { self.wait(stage, cmd, seq) } else { Ok(()) }
     }
 
@@ -374,7 +389,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
             if !src.read_at(off + done, &mut chunk[..n]) {
                 return Err(Error::Read(stage));
             }
-            self.push(stage, true, n, |buf| buf.copy_from_slice(&chunk[..n]))?;
+            self.push(stage, true, &[&chunk[..n]])?;
             self.fwdl.reap(&mut self.hw.bus);
             done += n;
         }

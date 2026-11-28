@@ -13,7 +13,13 @@
 //! |---|---|---|
 //! | none | default | no `/dev/wifi0` node at all |
 //! | simulated | `wifisim` on the command line | `akuma_wifi::sim`: fixed networks, deterministic connect rules — tests the tool, device and protocol anywhere, QEMU included. `wifisim=lossy` adds its seeded fault model (scans that miss networks, slow and failed joins, a link that drops and comes back) for `wifi auto` |
-//! | rtw89 | `rtw89wifi` on the command line | ryzen's RTL8852CE, kept up after its bring-up; the station in `rtw89_sta.rs` (stages W3/W4) |
+//! | rtw89 | `rtw89wifi` on the command line (feature `rtw89`) | ryzen's RTL8852CE, kept up after its bring-up; the station in `rtw89_sta.rs` (stages W3/W4) |
+//!
+//! The radios are features of their own (`rtw89`, `mt7925`; both in `all`). The
+//! machine half has one wireless slot, so [`WIRELESS`] dispatches: every compiled
+//! radio's `card_init` runs (each looks for its own PCI id and boot token), and
+//! the station hooks go to whichever radio adopted the card. yoga7's MT7925
+//! (`mt7925.rs`) is at stage W1 — brought up and shut down, never a station yet.
 //!
 //! # Reads: a snapshot per descriptor
 //!
@@ -58,7 +64,7 @@ const MAX_WRITE: usize = 512;
 enum Backend {
     Sim(SimRadio),
     /// The station daemon owns its status; commands go to its queue.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(feature = "rtw89")]
     Rtw89,
 }
 
@@ -66,7 +72,7 @@ impl Backend {
     fn write_status(&mut self, out: &mut [u8]) -> Option<usize> {
         match self {
             Self::Sim(r) => r.observe().write(out),
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(feature = "rtw89")]
             Self::Rtw89 => crate::rtw89_sta::write_status(out),
         }
     }
@@ -74,13 +80,19 @@ impl Backend {
     fn apply(&mut self, c: &cmd::Command) {
         match self {
             Self::Sim(r) => r.apply(c),
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(feature = "rtw89")]
             Self::Rtw89 => crate::rtw89_sta::request(c),
         }
     }
 }
 
 static BACKEND: Spinlock<Option<Backend>> = Spinlock::new(None);
+
+/// The link to the network stack (`ExternalDevice::Queued`), for whichever
+/// radio is the station: received data frames go in as Ethernet, the stack's
+/// frames come out to be sent. Frames pass only while joined; otherwise
+/// transmits are dropped.
+pub static LINK: akuma_net::queued::FrameQueues = akuma_net::queued::FrameQueues::new();
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -132,7 +144,7 @@ pub fn init(cmdline: &str) {
 
 /// The RTL8852CE station took the card (`rtw89wifi`): it is the radio behind
 /// `/dev/wifi0`, unless `wifisim` already claimed the device.
-#[cfg(target_arch = "x86_64")]
+#[cfg(feature = "rtw89")]
 pub fn register_rtw89() {
     let mut b = BACKEND.lock();
     if b.is_some() {
@@ -250,14 +262,46 @@ pub fn release(tgid: u32, fd: u32) {
     }
 }
 
+/// Every compiled radio looks for its card (each checks its own PCI id and
+/// boot token, so at most one finds anything on a given machine).
+fn card_init(cmdline: &str) {
+    #[cfg(feature = "rtw89")]
+    crate::rtw89::init(cmdline);
+    #[cfg(feature = "mt7925")]
+    crate::mt7925::init(cmdline);
+    let _ = cmdline;
+}
+
+/// The station daemon of the radio that adopted its card.
+fn spawn() {
+    #[cfg(feature = "rtw89")]
+    crate::rtw89_sta::spawn();
+}
+
+/// A radio was kept up as a station and is the network link.
+fn is_link() -> bool {
+    #[cfg(feature = "rtw89")]
+    let rtw89 = crate::rtw89_sta::is_link();
+    #[cfg(not(feature = "rtw89"))]
+    let rtw89 = false;
+    rtw89
+}
+
+/// Stop a kept card's DMA before a warm reset. (The MT7925 at W1 is never
+/// kept: its `init` shuts it down before returning.)
+fn shutdown_for_reset() {
+    #[cfg(feature = "rtw89")]
+    crate::rtw89::shutdown_for_reset();
+}
+
 /// The Wi-Fi driver, as the machine half's wireless class.
 pub static WIRELESS: akuma_kernel_amd64::drivers::Wireless = akuma_kernel_amd64::drivers::Wireless {
     init,
-    card_init: crate::rtw89::init,
-    spawn: crate::rtw89_sta::spawn,
-    is_link: crate::rtw89_sta::is_link,
-    link: &crate::rtw89_sta::LINK,
-    shutdown_for_reset: crate::rtw89::shutdown_for_reset,
+    card_init,
+    spawn,
+    is_link,
+    link: &LINK,
+    shutdown_for_reset,
     present,
     dev_read: read,
     dev_write: write,

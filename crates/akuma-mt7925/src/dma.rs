@@ -181,7 +181,9 @@ impl TxRing {
         self.in_flight()
     }
 
-    /// Copy `data` into the next buffer and hand it to the chip:
+    /// Copy `parts`, back to back, into the next buffer and hand it to the
+    /// chip (the parts let a header and its body go straight into DMA memory
+    /// without being assembled on the stack first):
     /// `mt76_dma_tx_queue_skb_raw` (one buffer, `info` 0) and
     /// `mt76_dma_kick_queue`.
     ///
@@ -189,8 +191,9 @@ impl TxRing {
     ///
     /// [`RingError::TooLong`] past a buffer, [`RingError::Full`] while
     /// every buffer is in flight (call [`TxRing::reap`]).
-    pub fn push(&mut self, bus: &mut impl Bus, mem: &mut impl Mem, data: &[u8]) -> Result<u16, RingError> {
-        if data.len() > self.spec.slot_bytes as usize {
+    pub fn push(&mut self, bus: &mut impl Bus, mem: &mut impl Mem, parts: &[&[u8]]) -> Result<u16, RingError> {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        if total > self.spec.slot_bytes as usize {
             return Err(RingError::TooLong);
         }
         if self.in_flight() >= self.spec.slots.min(self.spec.ndesc - 1) {
@@ -198,9 +201,13 @@ impl TxRing {
         }
         let idx = self.head;
         let slot = (idx % self.spec.slots) as usize * self.spec.slot_bytes as usize;
-        mem.write(self.spec.buf, slot, data);
+        let mut at = slot;
+        for p in parts {
+            mem.write(self.spec.buf, at, p);
+            at += p.len();
+        }
         let d = idx as usize * DESC;
-        let len = data.len() as u32;
+        let len = total as u32;
         mem.write32(self.spec.desc, d, mem.addr(self.spec.buf, slot));
         mem.write32(self.spec.desc, d + 8, 0);
         mem.write32(self.spec.desc, d + 12, 0);
@@ -345,7 +352,7 @@ mod tests {
     fn tx_descriptor_is_one_buffer_last_segment() {
         let (mut b, mut m) = (Regs::default(), M::default());
         let mut r = TxRing::new(layout::WM, 0);
-        assert_eq!(r.push(&mut b, &mut m, &[7; 68]), Ok(0));
+        assert_eq!(r.push(&mut b, &mut m, &[&[7; 64], &[7; 4]]), Ok(0));
         assert_eq!(m.read32(Region::WmDesc, 4), (68 << 16) | CTL_LAST_SEC0);
         assert_eq!(m.read32(Region::WmDesc, 0), m.addr(Region::WmBuf, 0));
         assert_eq!(b.0[&(0xd_43f0 + Q_CPU_IDX)], 1);
@@ -356,13 +363,13 @@ mod tests {
         let (mut b, mut m) = (Regs::default(), M::default());
         let mut r = TxRing::new(layout::FWDL, 0);
         for _ in 0..16 {
-            r.push(&mut b, &mut m, &[0; 4096]).unwrap();
+            r.push(&mut b, &mut m, &[&[0; 4096]]).unwrap();
         }
-        assert_eq!(r.push(&mut b, &mut m, &[0; 1]), Err(RingError::Full));
+        assert_eq!(r.push(&mut b, &mut m, &[&[0; 1]]), Err(RingError::Full));
         b.0.insert(layout::FWDL.regs + Q_DMA_IDX, 10);
         assert_eq!(r.reap(&mut b), 6);
-        assert!(r.push(&mut b, &mut m, &[0; 1]).is_ok());
-        assert_eq!(r.push(&mut b, &mut m, &[0; 4097]), Err(RingError::TooLong));
+        assert!(r.push(&mut b, &mut m, &[&[0; 1]]).is_ok());
+        assert_eq!(r.push(&mut b, &mut m, &[&[0; 4096], &[0; 1]]), Err(RingError::TooLong));
     }
 
     #[test]

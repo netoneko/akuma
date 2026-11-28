@@ -39,9 +39,11 @@ mod xhci;
 mod i2c;
 #[cfg(feature = "touchpad")]
 mod touchpad;
-#[cfg(feature = "wifi")]
+#[cfg(feature = "mt7925")]
+mod mt7925;
+#[cfg(feature = "rtw89")]
 mod rtw89;
-#[cfg(feature = "wifi")]
+#[cfg(feature = "rtw89")]
 mod rtw89_sta;
 #[cfg(feature = "wifi")]
 mod wifi;

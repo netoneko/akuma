@@ -11,7 +11,7 @@ workspace = true
 # not install it, so the machine half's probe for that class does nothing. `all` is what the
 # bin's default (bare-metal) image enables; the root `Cargo.toml` names the smaller sets.
 [features]
-all = ["fbcon", "hda", "i8042", "kvm", "nvme", "touchpad", "wifi", "xhci"]
+all = ["fbcon", "hda", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
 # The bin's `no-tests`: drivers register no boot-suite checks.
 no-tests = []
 # The storage and keyboard drivers a test box keeps (the bin's `headless`).
@@ -30,14 +30,16 @@ touchpad = [
     "dep:akuma-dwi2c", "dep:akuma-hid", "dep:akuma-i2c-hid", "dep:akuma-touchpad",
     "dep:akuma-primitives", "dep:akuma-ryzen-amd64", "dep:spinning_top",
 ]
-# Wi-Fi: `/dev/wifi0` (with its `wifisim` backend) and the RTL8852CE (rtw89) card as a
-# WPA2 station that can be the network link. Off, there is no `/dev/wifi0` and the link is
-# the RTL8169 or loopback; it also takes the card's 4 MiB of receive buffers out of `.bss`
-# and its ~600 KiB of register sequences out of `.rodata`.
-wifi = [
-    "dep:akuma-wifi", "dep:akuma-rtw89", "dep:akuma-ieee80211", "dep:akuma-wpa", "dep:akuma-net",
-    "dep:akuma-pci", "dep:akuma-dma", "dep:akuma-primitives", "dep:spinning_top",
-]
+# Wi-Fi: `/dev/wifi0` with its `wifisim` backend, and the frame queues that make a station
+# the network link, shared by the radios below. Off, there is no `/dev/wifi0` and the link is
+# the RTL8169 or loopback. On with no radio, `/dev/wifi0` exists only under `wifisim`.
+wifi = ["dep:akuma-wifi", "dep:akuma-net", "dep:akuma-primitives", "dep:spinning_top"]
+# ryzen's RTL8852CE (rtw89) as a WPA2 station (`rtw89`, `rtw89rx`, `rtw89wifi` boot tokens).
+# Off, its 4 MiB of receive buffers leave `.bss` and its ~600 KiB of register sequences `.rodata`.
+rtw89 = ["wifi", "dep:akuma-rtw89", "dep:akuma-ieee80211", "dep:akuma-wpa", "dep:akuma-pci", "dep:akuma-dma"]
+# yoga7's MediaTek MT7925 (`mt7925` boot token; `docs/archive/AKUMA_WIFI_MT7925.md`). Off,
+# its ~500 KiB of DMA rings and buffers leave `.bss`.
+mt7925 = ["wifi", "dep:akuma-mt7925", "dep:akuma-pci", "dep:akuma-dma"]
 # The AMD SVM hypervisor: `/dev/kvm0`, the `/dev/kvm` ioctl surface and the `/dev/net/tun`
 # tap behind its gateway (`docs/reference/subsystems/kvm.md`). AMD only; off, none of the
 # three nodes opens, as on a CPU without SVM.
@@ -84,6 +86,7 @@ akuma-net = { path = "../akuma-net", features = ["rtl8169"], optional = true }
 akuma-pagetable = { path = "../akuma-pagetable", optional = true }
 akuma-pci = { path = "../akuma-pci", optional = true }
 akuma-rtw89 = { path = "../akuma-rtw89", optional = true }
+akuma-mt7925 = { path = "../akuma-mt7925", optional = true }
 akuma-ryzen-amd64 = { path = "../akuma-ryzen-amd64", optional = true }
 akuma-touchpad = { path = "../akuma-touchpad", optional = true }
 akuma-virtio = { path = "../akuma-virtio", optional = true }

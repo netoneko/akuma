@@ -48,7 +48,7 @@ use akuma_rtw89::{rx, script, tx};
 use akuma_wifi::cmd::Command;
 use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
-use akuma_net::queued::{FRAME_MAX, FrameQueues};
+use akuma_net::queued::FRAME_MAX;
 use akuma_wpa::eapol::{self, Action, Supplicant};
 use spinning_top::Spinlock;
 
@@ -109,10 +109,8 @@ const BEACON_GRACE_MS: u64 = 5000;
 const POLL_MS: u64 = 2;
 
 static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
-/// The link to the network stack (`ExternalDevice::Queued`): received data
-/// frames go in as Ethernet, the stack's frames come out to be sent. Frames
-/// pass only while joined; otherwise transmits are dropped.
-pub static LINK: FrameQueues = FrameQueues::new();
+/// The link to the network stack, shared by every radio (`crate::wifi::LINK`).
+use crate::wifi::LINK;
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 /// Frames from the stack each lap of a joined daemon may send: the whole
 /// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
