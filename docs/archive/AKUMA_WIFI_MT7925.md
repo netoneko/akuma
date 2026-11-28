@@ -276,17 +276,6 @@ the GOP framebuffer is the Radeon's resizable BAR at `0x48_0000_0000`, past the 
 console (`wc on`, clear 1.1 ms). `/dev/wifi0` does not exist yet, as intended: W1 registers no
 backend, so the `wifi` tool reports none. That is W2's first job.
 
-## Background
-
-- [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md): the machine and its bring-up
-- [`AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](AKUMA_AMD64_ON_RYZEN_LAPTOP.md) §5: the
-  rtw89 port this one follows, W0–W5
-- `crates/akuma-rtw89/README.md`: the crate shape, the test pattern, the
-  licence section
-- `docs/reference/subsystems/wifi.md`: `/dev/wifi0`, the in-kernel station, no supplicant
-- Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
-  FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
-
 ## 12. W2 on the metal (2026-11-28)
 
 Boot 5 on yoga7 (unattended entry 3, commit `1281a551`): after `fw ready`,
@@ -310,3 +299,14 @@ Facts established:
 Next, W3: an active probe or authentication needs the CLC/power-limit
 commands (Linux's 0x2c answers show which are refused), then ROC, auth/assoc
 and STA_REC.
+
+## Background
+
+- [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md): the machine and its bring-up
+- [`AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](AKUMA_AMD64_ON_RYZEN_LAPTOP.md) §5: the
+  rtw89 port this one follows, W0–W5
+- `crates/akuma-rtw89/README.md`: the crate shape, the test pattern, the
+  licence section
+- `docs/reference/subsystems/wifi.md`: `/dev/wifi0`, the in-kernel station, no supplicant
+- Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
+  FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
