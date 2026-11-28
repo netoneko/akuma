@@ -1,6 +1,6 @@
 # Wifi on the MediaTek MT7925 (yoga7): where the driver comes from, and why
 
-**Status, 2026-11-28: W0 done** (§8), **W1 written and host-verified, not yet run on the metal** (§10). This records the decisions made
+**Status, 2026-11-28: W0 done** (§8), **W1 done on the metal** (§10, §11). This records the decisions made
 before W0 and the reasons for them, so the port does not reopen them. The
 machine is [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md).
 
@@ -139,7 +139,7 @@ compared.
 | stage | work | done when |
 |---|---|---|
 | **W0** | On yoga7 under Linux: mmiotrace of `mt7925e` loading, scanning and joining (`w0-trace.sh` adapted; it runs detached because unloading the driver drops ssh, and writes to disk). Dump firmware headers. Pin the mt76 source tag | trace + summary in the run directory; this doc gets the numbers |
-| **W1** | `akuma-mt7925`: reset, WFDMA, patch + RAM download, NIC capability; `tests/sim_chip.rs` replays W0's trace (every write matches in register and value; ring addresses excepted) and models the rings, with the real files when `AKUMA_MT7925_FW` is set (§10) | `[mt7925] fw ready` and the card's MAC on the framebuffer (RAM root, `overlays/yoga7` entry 0) |
+| **W1** | `akuma-mt7925`: reset, WFDMA, patch + RAM download, NIC capability; `tests/sim_chip.rs` replays W0's trace (every write matches in register and value; ring addresses excepted) and models the rings, with the real files when `AKUMA_MT7925_FW` is set (§10) | `[mt7925] fw ready` and the card's MAC on the framebuffer (`overlays/yoga7` entry 0). **Passed 2026-11-28**, boots 1 and 2 (§11) |
 | **W2** | post-boot config, add interface, hw scan, RX data ring | SSIDs/BSSIDs from beacons in dmesg |
 | **W3** | ROC, auth/assoc TX + RX, BSS/STA records | associated |
 | **W4** | EAPOL through `akuma-wpa`, key install, CCMP data both ways | DHCP lease over wifi |
@@ -254,6 +254,27 @@ is `overlays/yoga7` entry 0, which needs the install on yoga7 (`install.sh`,
 the user's step). What it can show that the host could not: whether the chip
 answers the polled waits as the model does, the IOMMU and bus-master state at
 handoff (§9), and the time the download takes.
+
+
+## 11. W1 on the metal (2026-11-28)
+
+Two boots of `overlays/yoga7` entry 0 (root on p5, `klog` to `/var/log/ryzen/klog-N.all`), read
+back from Pop. Both identical for the card:
+
+```
+[mt7925] root port command was 0x0000000000000007
+[mt7925] arrived: CONN_ON_LPCTL 0x0000000000000000
+[mt7925] arrived: CONN_ON_MISC 0x0000000000000000
+[mt7925] fw ready: rev 0x0000000079250000, patch 20260605184651a, ram 20260605184805, 284349 us
+[mt7925] mac <redacted>, 24/24 capability elements, 0 unsolicited events
+[mt7925] card handed back to its firmware, bus mastering off
+```
+
+The MAC is the one Linux reports for `wlp192s0`. Boot 2 took 283521 us. Boot 1 was headless:
+the GOP framebuffer is the Radeon's resizable BAR at `0x48_0000_0000`, past the 64 GiB physmap;
+`akuma_boot_amd64::paging::map_high_framebuffer` (`432badf8`) maps it, and boot 2 had the
+console (`wc on`, clear 1.1 ms). `/dev/wifi0` does not exist yet, as intended: W1 registers no
+backend, so the `wifi` tool reports none. That is W2's first job.
 
 ## Background
 

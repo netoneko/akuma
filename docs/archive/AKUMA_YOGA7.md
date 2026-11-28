@@ -83,7 +83,7 @@ Kernel build: the ryzen set (every driver; `fbcon` is needed because the panel
 is the only console until wifi works). The wifi driver arrives as its own
 feature (one feature per driver, as in `akuma-drivers-amd64`).
 
-## 4. The disk (owner: the user, in progress)
+## 4. The disk (done by the user 2026-11-28)
 
 The user prepares it from Linux. What Akuma needs from it:
 
@@ -121,7 +121,10 @@ with mmiotrace (`CONFIG_MMIOTRACE=y` on this kernel), a pure
 3. First attended boot: framebuffer, keyboard, `nosmp`.
 4. NVMe root and log sink; FCH watchdog check. Then the loop is unattended.
 5. Wifi W0 (can start before 1–4: it only needs Linux).
-6. Wifi W1 onward on the loop. W1 (2026-11-28) is written and host-verified and needs only the ESP install
+6. Wifi W1 onward on the loop. **W1 passed on the metal 2026-11-28** (`AKUMA_WIFI_MT7925.md` § 11).
+   Done the same day: p5 (88 GiB ext2, label `akuma`, made by the user) is Akuma's root and log sink
+   (`overlays/yoga7/install-p5.sh`), and the first attended boots found the framebuffer at 288 GiB,
+   above the physmap (fixed, `432badf8`); keyboard and NVMe worked first time. Before that, W1 was written and host-verified and needed only the ESP install
    (`overlays/yoga7` entry 0, attended, result on the framebuffer); W2 onward wants the loop.
 
 ## Background
