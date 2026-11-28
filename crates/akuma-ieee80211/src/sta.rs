@@ -36,6 +36,31 @@ pub const ASSOC_TAIL_2G: [u8; 122] = [
     0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00,
 ];
 
+/// The elements after the SSID for a **legacy** 5 GHz station.
+///
+/// No HT, VHT or HE: the eight OFDM rates, power capability, [`RSN_IE`], WMM
+/// information. What the MT7925 station sends (it joins as an 802.11a
+/// station; `akuma_mt7925::join`). The rates and power capability are the
+/// ones Linux's mt7925 sent from that card.
+#[rustfmt::skip]
+pub const ASSOC_TAIL_5G_LEGACY: [u8; 45] = [
+    0x01, 0x08, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
+    0x21, 0x02, 0x00, 0x14,
+    0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x00,
+    0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00,
+];
+
+/// [`ASSOC_TAIL_5G_LEGACY`]'s 2.4 GHz counterpart (802.11b/g): the rates and
+/// extended rates of [`ASSOC_TAIL_2G`], power capability, RSN, WMM.
+#[rustfmt::skip]
+pub const ASSOC_TAIL_2G_LEGACY: [u8; 51] = [
+    0x01, 0x08, 0x02, 0x04, 0x0b, 0x16, 0x0c, 0x12, 0x18, 0x24,
+    0x32, 0x04, 0x30, 0x48, 0x60, 0x6c,
+    0x21, 0x02, 0x00, 0x14,
+    0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x00,
+    0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00,
+];
+
 /// The capability field Linux sent with [`ASSOC_TAIL_2G`]: ESS, privacy,
 /// short preamble, short slot time, radio measurement.
 pub const ASSOC_CAPABILITY: u16 = 0x1431;
@@ -400,6 +425,24 @@ mod tests {
         assert_eq!(&b[24..30], &[0, 0, 1, 0, 0, 0]);
         let a = Auth::parse(&b[..n]).unwrap();
         assert_eq!((a.from, a.to, a.transaction), (ME, AP, 1));
+    }
+
+    #[test]
+    fn legacy_tails_are_whole_elements_with_our_rsn() {
+        for tail in [&ASSOC_TAIL_5G_LEGACY[..], &ASSOC_TAIL_2G_LEGACY[..]] {
+            let (mut at, mut rsn) = (0, false);
+            while at < tail.len() {
+                let len = usize::from(tail[at + 1]);
+                if tail[at] == 48 {
+                    assert_eq!(&tail[at..at + 2 + len], &RSN_IE[..]);
+                    rsn = true;
+                }
+                assert!(![45, 191, 255].contains(&tail[at]), "no HT/VHT/HE element");
+                at += 2 + len;
+            }
+            assert_eq!(at, tail.len());
+            assert!(rsn);
+        }
     }
 
     #[test]

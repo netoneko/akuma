@@ -62,15 +62,16 @@ pub mod layout {
     use super::RingSpec;
     use crate::{Region, regs};
 
-    /// TX ring 0, data (`MT7925_TXQ_BAND0`, 2048). Frames go here from W3;
-    /// until then it only has to exist, with its descriptors marked done.
+    /// TX ring 0, frames (`MT7925_TXQ_BAND0`, 2048). A slot holds a
+    /// frame's TX word block and, after it, the frame (`tx`); slot `i` is
+    /// token `i`, busy until the card's TX-free notification returns it.
     pub const TX0: RingSpec = RingSpec {
         desc: Region::Tx0Desc,
-        buf: Region::Tx0Desc,
+        buf: Region::Tx0Buf,
         regs: regs::TX_RING_BASE,
         ndesc: 2048,
-        slots: 0,
-        slot_bytes: 0,
+        slots: 64,
+        slot_bytes: 2048,
     };
     /// TX ring 15, commands (`MT7925_TXQ_MCU_WM`, 256). Commands are at most
     /// 1450 bytes in the W0 runs; a slot holds a 4 KiB `max_len` one.
@@ -220,6 +221,51 @@ impl TxRing {
 }
 
 /// The host half of an RX ring.
+impl TxRing {
+    /// Bus address of the frame in TX slot `slot`: after its word block.
+    #[must_use]
+    pub fn frame_addr(&self, mem: &impl Mem, slot: u16) -> u32 {
+        mem.addr(self.spec.buf, slot as usize * self.spec.slot_bytes as usize + crate::tx::TXWI_LEN)
+    }
+
+    /// Queue a cut-through frame: `txwi` and `frame` into slot `slot` (the
+    /// caller's token, which it keeps busy until the card frees it), the
+    /// descriptor covering the word block only.
+    ///
+    /// # Errors
+    ///
+    /// [`RingError::TooLong`] if the frame does not fit its slot;
+    /// [`RingError::Full`] if the descriptors are all in flight.
+    pub fn push_frame(
+        &mut self,
+        bus: &mut impl Bus,
+        mem: &mut impl Mem,
+        slot: u16,
+        txwi: &[u8; crate::tx::TXWI_LEN],
+        frame: &[u8],
+    ) -> Result<u16, RingError> {
+        if slot >= self.spec.slots || crate::tx::TXWI_LEN + frame.len() > self.spec.slot_bytes as usize {
+            return Err(RingError::TooLong);
+        }
+        if self.in_flight() >= self.spec.ndesc - 1 {
+            return Err(RingError::Full);
+        }
+        let at = slot as usize * self.spec.slot_bytes as usize;
+        mem.write(self.spec.buf, at, txwi);
+        mem.write(self.spec.buf, at + crate::tx::TXWI_LEN, frame);
+        let idx = self.head;
+        let d = idx as usize * DESC;
+        mem.write32(self.spec.desc, d, mem.addr(self.spec.buf, at));
+        mem.write32(self.spec.desc, d + 8, 0);
+        mem.write32(self.spec.desc, d + 12, 0);
+        mem.write32(self.spec.desc, d + 4, field_prep(CTL_SD_LEN0, crate::tx::TXWI_LEN as u32) | CTL_LAST_SEC0);
+        self.head = (idx + 1) % self.spec.ndesc;
+        mem.fence();
+        bus.wr(self.spec.regs + Q_CPU_IDX, u32::from(self.head));
+        Ok(idx)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RxRing {
     pub spec: RingSpec,

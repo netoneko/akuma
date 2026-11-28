@@ -60,6 +60,7 @@ const fn words(spec: akuma_mt7925::dma::RingSpec) -> usize {
     spec.ndesc as usize * DESC / 4
 }
 static TX0_DESC: DmaArray<u32, { words(layout::TX0) }, A4K> = DmaArray::new();
+static TX0_BUF: DmaArray<u8, { layout::TX0.buf_bytes() }, A4K> = DmaArray::new();
 static WM_DESC: DmaArray<u32, { words(layout::WM) }, A4K> = DmaArray::new();
 static FWDL_DESC: DmaArray<u32, { words(layout::FWDL) }, A4K> = DmaArray::new();
 static EVT_DESC: DmaArray<u32, { words(layout::EVT) }, A4K> = DmaArray::new();
@@ -72,7 +73,7 @@ static RX_BUF: DmaArray<u8, { layout::RX.buf_bytes() }, A4K> = DmaArray::new();
 
 /// BAR0, mapped. Every offset the crate hands in is below 2 MiB: chip
 /// addresses above it are translated by `akuma_mt7925::hw` first.
-struct Regs(MmioWindow);
+pub(crate) struct Regs(MmioWindow);
 
 impl Bus for Regs {
     fn rr(&mut self, off: u32) -> u32 {
@@ -87,7 +88,7 @@ impl Bus for Regs {
 }
 
 /// The statics as the crate's [`Mem`].
-struct Statics;
+pub(crate) struct Statics;
 
 fn desc(r: Region) -> Option<&'static dyn DescRing> {
     Some(match r {
@@ -102,6 +103,7 @@ fn desc(r: Region) -> Option<&'static dyn DescRing> {
 
 fn pool(r: Region) -> Option<&'static dyn BufPool> {
     Some(match r {
+        Region::Tx0Buf => &TX0_BUF,
         Region::WmBuf => &WM_BUF,
         Region::FwdlBuf => &FWDL_BUF,
         Region::EvtBuf => &EVT_BUF,
@@ -188,8 +190,9 @@ impl Mem for Statics {
     }
 }
 
-const ALL: [Region; 9] = [
+const ALL: [Region; 10] = [
     Region::Tx0Desc,
+    Region::Tx0Buf,
     Region::WmDesc,
     Region::FwdlDesc,
     Region::EvtDesc,
@@ -302,12 +305,7 @@ const SCAN_WAIT_MS: u64 = 10_000;
 
 /// Stage W2: the station interface up, one passive scan of every channel,
 /// and what it heard — BSSIDs by OUI only, SSIDs as FNV-1a hashes.
-fn scan_and_report(card: &mut Card<Regs, Statics>, mac: &[u8; 6]) {
-    if let Err(e) = card.start_station(mac) {
-        report_error(e);
-        return;
-    }
-    say("station interface up");
+fn scan_and_report(card: &mut Card<Regs, Statics>) {
     let seq = 1;
     if let Err(e) = card.scan(seq, &akuma_mt7925::scan::CHANNELS) {
         report_error(e);
@@ -384,10 +382,17 @@ fn scan_and_report(card: &mut Card<Regs, Statics>, mac: &[u8; 6]) {
     }
 }
 
+/// The card kept for the station (`mt7925wifi`): its BAR window and PCI
+/// address, for [`shutdown_for_reset`].
+static KEPT: spinning_top::Spinlock<Option<(MmioWindow, akuma_pci::Address)>> = spinning_top::Spinlock::new(None);
+
 /// `mt7925` on the command line: bring the card up to running firmware,
-/// report, and shut it down again.
+/// scan once, report, and shut it down again (stages W1/W2). `mt7925wifi`:
+/// bring it up and keep it as `/dev/wifi0`'s radio (`mt7925_sta`).
 pub fn init(cmdline: &str) {
-    if !cmdline.split_ascii_whitespace().any(|t| t == "mt7925") {
+    let has = |w: &str| cmdline.split_ascii_whitespace().any(|t| t == w);
+    let keep = has("mt7925wifi");
+    if !keep && !has("mt7925") {
         return;
     }
     let mut found = None;
@@ -455,6 +460,7 @@ pub fn init(cmdline: &str) {
     pci::enable_full(dev.addr, true, true);
 
     let mut card = Card::new(Regs(win), Statics);
+    let kept_win = win;
     say_hex("arrived: CONN_ON_LPCTL", u64::from(card.hw.rr(akuma_mt7925::regs::CONN_ON_LPCTL)));
     say_hex("arrived: CONN_ON_MISC", u64::from(card.hw.rr(akuma_mt7925::regs::CONN_ON_MISC)));
 
@@ -490,7 +496,19 @@ pub fn init(cmdline: &str) {
             serial::puts(" capability elements, ");
             serial::put_dec(u64::from(r.unsolicited));
             serial::puts(" unsolicited events\n");
-            scan_and_report(&mut card, &r.cap.mac);
+            match card.start_station(&r.cap.mac) {
+                Err(e) => report_error(e),
+                Ok(()) if keep => {
+                    say("station interface up; card kept for the station (mt7925wifi)");
+                    *KEPT.lock() = Some((kept_win, dev.addr));
+                    crate::mt7925_sta::adopt(card, r.cap.mac);
+                    return;
+                }
+                Ok(()) => {
+                    say("station interface up");
+                    scan_and_report(&mut card);
+                }
+            }
         }
         Err(e) => {
             report_error(e);
@@ -502,4 +520,15 @@ pub fn init(cmdline: &str) {
     card.shutdown();
     pci::quiesce(dev.addr);
     say("card handed back to its firmware, bus mastering off");
+}
+
+/// Stop a kept card's DMA before a warm reset: the station daemon told to
+/// stop touching it, then the same quiescing as [`init`]'s way out, through
+/// a register-only `Card` over the same window.
+pub fn shutdown_for_reset() {
+    let Some((win, addr)) = KEPT.lock().take() else { return };
+    crate::mt7925_sta::stop();
+    Card::new(Regs(win), Statics).shutdown();
+    pci::quiesce(addr);
+    say("card shut down for reset");
 }

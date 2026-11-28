@@ -45,6 +45,10 @@ pub enum Stage {
     DevInfo,
     BssInfo,
     Scan,
+    StaRec,
+    Roc,
+    Key,
+    Tx,
 }
 
 impl Stage {
@@ -71,6 +75,10 @@ impl Stage {
             Self::DevInfo => "DEV_INFO",
             Self::BssInfo => "BSS_INFO",
             Self::Scan => "SCAN_REQ",
+            Self::StaRec => "STA_REC",
+            Self::Roc => "ROC",
+            Self::Key => "STA_REC key",
+            Self::Tx => "frame TX",
         }
     }
 }
@@ -137,11 +145,23 @@ pub struct Card<B, M> {
     pub mem: M,
     pub wm: TxRing,
     pub fwdl: TxRing,
+    pub tx0: TxRing,
     pub evt: RxRing,
     pub rx: RxRing,
     seq: Seq,
     evt_buf: [u8; EVT_MAX],
     evt_len: usize,
+    rx_buf: [u8; EVT_MAX],
+    rx_len: usize,
+    /// TX0 slots (= tokens) the card still holds, one bit each.
+    tx_busy: u64,
+    /// Tokens returned by TX-free notifications, and TX statuses seen.
+    pub tx_freed: u32,
+    /// The last TX status with a PID, as [`crate::tx::Status`].
+    pub last_txs: Option<crate::tx::Status>,
+    /// An `EID_ROC` event arrived (while a command waited, or through
+    /// [`Card::next_event`]); the caller clears it before asking.
+    pub roc_granted: bool,
     pub unsolicited: u32,
 }
 
@@ -152,11 +172,18 @@ impl<B: Bus, M: Mem> Card<B, M> {
             mem,
             wm: TxRing::new(layout::WM, 0),
             fwdl: TxRing::new(layout::FWDL, 0),
+            tx0: TxRing::new(layout::TX0, 0),
             evt: RxRing::new(layout::EVT, 0),
             rx: RxRing::new(layout::RX, 0),
             seq: Seq::new(),
             evt_buf: [0; EVT_MAX],
             evt_len: 0,
+            rx_buf: [0; EVT_MAX],
+            rx_len: 0,
+            tx_busy: 0,
+            tx_freed: 0,
+            last_txs: None,
+            roc_granted: false,
             unsolicited: 0,
         }
     }
@@ -278,7 +305,9 @@ impl<B: Bus, M: Mem> Card<B, M> {
     fn dma_init(&mut self) -> Result<(), Error> {
         self.dma_disable()?;
         let bus = &mut self.hw.bus;
-        dma::alloc(bus, &mut self.mem, &layout::TX0);
+        let tx0 = dma::alloc(bus, &mut self.mem, &layout::TX0);
+        self.tx0 = TxRing::new(layout::TX0, tx0);
+        self.tx_busy = 0;
         bus.wr(regs::tx_ring_ext_ctrl(0), 0x4);
         let wm = dma::alloc(bus, &mut self.mem, &layout::WM);
         let fwdl = dma::alloc(bus, &mut self.mem, &layout::FWDL);
@@ -364,7 +393,10 @@ impl<B: Bus, M: Mem> Card<B, M> {
                 self.evt.release(&mut self.hw.bus, &mut self.mem);
                 match mcu::parse_event(self.event()) {
                     Some(e) if e.seq == seq => return Ok(()),
-                    _ => self.unsolicited += 1,
+                    _ => {
+                        self.note_unsolicited();
+                        self.unsolicited += 1;
+                    }
                 }
                 continue;
             }
@@ -617,6 +649,8 @@ impl<B: Bus, M: Mem> Card<B, M> {
 
     /// The next buffer on the event ring, if one is there: copied into
     /// [`Card::event`] and its slot given back to the card. Never waits.
+    /// TX-free notifications and TX statuses are consumed here (and still
+    /// returned); an `EID_ROC` event sets [`Card::roc_granted`].
     pub fn next_event(&mut self) -> Option<&[u8]> {
         self.service();
         let rx = self.evt.peek(&self.mem)?;
@@ -624,7 +658,103 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
         self.evt_len = len;
         self.evt.release(&mut self.hw.bus, &mut self.mem);
+        self.note_unsolicited();
         Some(self.event())
+    }
+
+    /// What an event that nobody waited for means to the card's own state.
+    fn note_unsolicited(&mut self) {
+        self.note_tx(true);
+        let buf = &self.evt_buf[..self.evt_len];
+        if crate::tx::pkt_type(buf) == Some(7) && mcu::parse_event(buf).is_some_and(|e| e.eid == crate::join::EID_ROC) {
+            self.roc_granted = true;
+        }
+    }
+
+    /// Free the tokens of a TX-free notification, or record a TX status,
+    /// in the event buffer (`evt`) or the frame buffer.
+    fn note_tx(&mut self, evt: bool) {
+        let buf = if evt { &self.evt_buf[..self.evt_len] } else { &self.rx_buf[..self.rx_len] };
+        let mut busy = self.tx_busy;
+        let n = crate::tx::tx_free(buf, |t| {
+            if t < 64 {
+                busy &= !(1u64 << t);
+            }
+        });
+        let mut last = self.last_txs;
+        crate::tx::tx_status(buf, |s| last = Some(s));
+        self.tx_busy = busy;
+        self.last_txs = last;
+        self.tx_freed += n as u32;
+    }
+
+    /// The next buffer on the **frame** ring (RX ring 2), copied out and its
+    /// slot given back; TX-free notifications and TX statuses are consumed
+    /// on the way and still returned. Never waits.
+    pub fn next_rx(&mut self) -> Option<&[u8]> {
+        self.service();
+        let rx = self.rx.peek(&self.mem)?;
+        let len = rx.len.min(EVT_MAX);
+        self.mem.read(self.rx.spec.buf, rx.buf_off, &mut self.rx_buf[..len]);
+        self.rx_len = len;
+        self.rx.release(&mut self.hw.bus, &mut self.mem);
+        self.note_tx(false);
+        Some(&self.rx_buf[..self.rx_len])
+    }
+
+    /// The card has returned `token` (or never had it).
+    #[must_use]
+    pub const fn tx_done(&self, token: u16) -> bool {
+        token >= 64 || self.tx_busy & (1 << token) == 0
+    }
+
+    /// TX0 tokens still held by the card.
+    #[must_use]
+    pub const fn tx_in_flight(&self) -> u32 {
+        self.tx_busy.count_ones()
+    }
+
+    /// Give every TX0 token back, for a card that stopped returning them
+    /// (after its DMA index shows the ring drained); returns how many.
+    pub fn tx_forget(&mut self) -> u32 {
+        let n = self.tx_busy.count_ones();
+        self.tx_busy = 0;
+        n
+    }
+
+    /// Send an 802.11 frame on TX ring 0 as `d` says; returns its token.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RingFull`] with every token held, [`Error::TooLong`] for a
+    /// frame that does not fit a slot.
+    pub fn send_frame(&mut self, frame: &[u8], d: &crate::tx::Txd) -> Result<u16, Error> {
+        self.tx0.reap(&mut self.hw.bus);
+        let free = !self.tx_busy;
+        if free == 0 {
+            return Err(Error::RingFull(Stage::Tx));
+        }
+        let token = free.trailing_zeros() as u16;
+        let addr = self.tx0.frame_addr(&self.mem, token);
+        let w = crate::tx::txwi(frame, d, token, addr).ok_or(Error::TooLong(Stage::Tx))?;
+        match self.tx0.push_frame(&mut self.hw.bus, &mut self.mem, token, &w, frame) {
+            Ok(_) => {
+                self.tx_busy |= 1 << token;
+                Ok(token)
+            }
+            Err(dma::RingError::Full) => Err(Error::RingFull(Stage::Tx)),
+            Err(dma::RingError::TooLong) => Err(Error::TooLong(Stage::Tx)),
+        }
+    }
+
+    /// A UNI set command that must succeed (`STA_REC`, `BSS_INFO`, `ROC`, a
+    /// key), for the station: its status-0 answer is [`Card::event`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`]; [`Error::Refused`] with the firmware's status.
+    pub fn uni(&mut self, stage: Stage, id: u16, body: &[u8]) -> Result<(), Error> {
+        self.uni_ok(stage, id, body)
     }
 
     /// Quiesce the card for the next owner: DMA off and the chip handed

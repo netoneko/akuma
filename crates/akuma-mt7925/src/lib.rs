@@ -77,7 +77,9 @@ pub mod fw;
 pub mod hw;
 pub mod mcu;
 pub mod regs;
+pub mod join;
 pub mod scan;
+pub mod tx;
 
 /// The card's register file as the driver sees it: 32-bit accesses at
 /// offsets into BAR0 (2 MiB), plus a way to wait.
@@ -102,6 +104,8 @@ pub trait Bus {
 pub enum Region {
     /// TX ring 0 (data, `MT7925_TXQ_BAND0`): descriptors.
     Tx0Desc,
+    /// TX ring 0's frame slots (word block + frame).
+    Tx0Buf,
     /// TX ring 15 (`MT7925_TXQ_MCU_WM`, commands): descriptors.
     WmDesc,
     /// TX ring 16 (`MT7925_TXQ_FWDL`, firmware chunks): descriptors.

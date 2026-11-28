@@ -14,12 +14,12 @@
 //! | none | default | no `/dev/wifi0` node at all |
 //! | simulated | `wifisim` on the command line | `akuma_wifi::sim`: fixed networks, deterministic connect rules — tests the tool, device and protocol anywhere, QEMU included. `wifisim=lossy` adds its seeded fault model (scans that miss networks, slow and failed joins, a link that drops and comes back) for `wifi auto` |
 //! | rtw89 | `rtw89wifi` on the command line (feature `rtw89`) | ryzen's RTL8852CE, kept up after its bring-up; the station in `rtw89_sta.rs` (stages W3/W4) |
+//! | mt7925 | `mt7925wifi` on the command line (feature `mt7925`) | yoga7's MT7925, kept up as a station interface; the station in `mt7925_sta.rs` |
 //!
 //! The radios are features of their own (`rtw89`, `mt7925`; both in `all`). The
 //! machine half has one wireless slot, so [`WIRELESS`] dispatches: every compiled
 //! radio's `card_init` runs (each looks for its own PCI id and boot token), and
-//! the station hooks go to whichever radio adopted the card. yoga7's MT7925
-//! (`mt7925.rs`) is at stage W1 — brought up and shut down, never a station yet.
+//! the station hooks go to whichever radio adopted the card.
 //!
 //! # Reads: a snapshot per descriptor
 //!
@@ -66,6 +66,8 @@ enum Backend {
     /// The station daemon owns its status; commands go to its queue.
     #[cfg(feature = "rtw89")]
     Rtw89,
+    #[cfg(feature = "mt7925")]
+    Mt7925,
 }
 
 impl Backend {
@@ -74,6 +76,8 @@ impl Backend {
             Self::Sim(r) => r.observe().write(out),
             #[cfg(feature = "rtw89")]
             Self::Rtw89 => crate::rtw89_sta::write_status(out),
+            #[cfg(feature = "mt7925")]
+            Self::Mt7925 => crate::mt7925_sta::write_status(out),
         }
     }
 
@@ -82,6 +86,8 @@ impl Backend {
             Self::Sim(r) => r.apply(c),
             #[cfg(feature = "rtw89")]
             Self::Rtw89 => crate::rtw89_sta::request(c),
+            #[cfg(feature = "mt7925")]
+            Self::Mt7925 => crate::mt7925_sta::request(c),
         }
     }
 }
@@ -152,6 +158,20 @@ pub fn register_rtw89() {
         return;
     }
     *b = Some(Backend::Rtw89);
+    PRESENT.store(true, Ordering::Release);
+    akuma_kernel_amd64::drivers::services::vfs::set_wifi_present(true);
+}
+
+/// The MT7925 station took the card (`mt7925wifi`): it is the radio behind
+/// `/dev/wifi0`, unless `wifisim` already claimed the device.
+#[cfg(feature = "mt7925")]
+pub fn register_mt7925() {
+    let mut b = BACKEND.lock();
+    if b.is_some() {
+        serial::puts("  wifi: `wifisim` holds /dev/wifi0; the mt7925 radio stays unreachable\n");
+        return;
+    }
+    *b = Some(Backend::Mt7925);
     PRESENT.store(true, Ordering::Release);
     akuma_kernel_amd64::drivers::services::vfs::set_wifi_present(true);
 }
@@ -276,6 +296,8 @@ fn card_init(cmdline: &str) {
 fn spawn() {
     #[cfg(feature = "rtw89")]
     crate::rtw89_sta::spawn();
+    #[cfg(feature = "mt7925")]
+    crate::mt7925_sta::spawn();
 }
 
 /// A radio was kept up as a station and is the network link.
@@ -284,14 +306,19 @@ fn is_link() -> bool {
     let rtw89 = crate::rtw89_sta::is_link();
     #[cfg(not(feature = "rtw89"))]
     let rtw89 = false;
-    rtw89
+    #[cfg(feature = "mt7925")]
+    let mt7925 = crate::mt7925_sta::is_link();
+    #[cfg(not(feature = "mt7925"))]
+    let mt7925 = false;
+    rtw89 || mt7925
 }
 
-/// Stop a kept card's DMA before a warm reset. (The MT7925 at W1 is never
-/// kept: its `init` shuts it down before returning.)
+/// Stop a kept card's DMA before a warm reset.
 fn shutdown_for_reset() {
     #[cfg(feature = "rtw89")]
     crate::rtw89::shutdown_for_reset();
+    #[cfg(feature = "mt7925")]
+    crate::mt7925::shutdown_for_reset();
 }
 
 /// The Wi-Fi driver, as the machine half's wireless class.

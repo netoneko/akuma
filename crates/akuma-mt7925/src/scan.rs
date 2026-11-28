@@ -1,7 +1,8 @@
-//! Stage W2: from running firmware to a scan — the UNI command bodies mt76
-//! sends between `mt7925_run_firmware` and the first `SCAN_REQ`, the scan
-//! request itself, and the two things a scan sends back: 802.11 frames on the
-//! event queue and `SCAN_DONE`.
+//! Stage W2: from running firmware to a scan.
+//!
+//! The UNI command bodies mt76 sends between `mt7925_run_firmware` and the
+//! first `SCAN_REQ`, the scan request itself, and the two things a scan sends
+//! back: 802.11 frames on the event queue and `SCAN_DONE`.
 //!
 //! Each builder writes one command body (what follows the 48-byte UNI header)
 //! into `out` and returns its length, `None` if `out` is too short. They are
@@ -145,6 +146,7 @@ pub fn rts_thresh(out: &mut [u8], thresh: u32) -> Option<usize> {
 
 /// `MT792x_WTBL_RESERVED - idx`: the WTBL entry of interface `idx`, its own
 /// broadcast/multicast station.
+#[must_use]
 pub const fn vif_wcid(idx: u8) -> u16 {
     19 - idx as u16
 }
@@ -251,6 +253,12 @@ const RXD1_GROUP_4: u32 = 1 << 19;
 const RXD1_GROUP_5: u32 = 1 << 20;
 const RXD1_FCS_ERR: u32 = 1 << 27;
 const RXD2_HDR_TRANS: u32 = 1 << 7;
+/// `MT_RXD1_NORMAL_KEY_ID`, `_CM`, `_CLM`, `_ICV_ERR`, `MT_RXD2_NORMAL_SEC_MODE`.
+const RXD1_KEY_ID_SHIFT: u32 = 21;
+const RXD1_CM: u32 = 1 << 23;
+const RXD1_CLM: u32 = 1 << 24;
+const RXD1_ICV_ERR: u32 = 1 << 25;
+const RXD2_SEC_MODE_SHIFT: u32 = 16;
 
 /// A received 802.11 frame, located.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,16 +270,30 @@ pub struct Frame<'a> {
     pub channel: u8,
     /// Chain 0's RCPI from the P-RXV group, 0 if absent: dBm = (rcpi - 220) / 2.
     pub rcpi: u8,
+    /// The card decrypted it with a key it holds: the CCMP header and MIC are
+    /// **gone** from `body` (the Protected bit is still set), and this is
+    /// what the header said. `None` for a frame the card did not decrypt.
+    pub decrypted: Option<Decrypted>,
+}
+
+/// What the stripped CCMP header of a decrypted frame said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decrypted {
+    pub keyid: u8,
+    /// The 48-bit packet number, from descriptor group 1 (`status->iv`).
+    pub pn: u64,
 }
 
 fn dw(b: &[u8], i: usize) -> Option<u32> {
     b.get(4 * i..4 * i + 4).map(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
 }
 
-/// The 802.11 frame in an event-ring (or data-ring) buffer, as
-/// `mt7925_mac_fill_rx` finds it: `None` for anything but a normal frame (an
-/// MCU event, a TX status), a frame with a bad FCS, or one the hardware
-/// translated to an Ethernet header.
+/// The 802.11 frame in an event-ring (or data-ring) buffer.
+///
+/// As `mt7925_mac_fill_rx` finds it: `None` for anything but a normal frame (an
+/// MCU event, a TX status), a frame with a bad FCS, one the hardware
+/// translated to an Ethernet header, or one it failed to decrypt (a MIC or
+/// ICV error, or a cipher mismatch).
 #[must_use]
 pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     let (d0, d1, d2, d3) = (dw(buf, 0)?, dw(buf, 1)?, dw(buf, 2)?, dw(buf, 3)?);
@@ -281,13 +303,25 @@ pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     if !normal || d1 & RXD1_FCS_ERR != 0 || d2 & RXD2_HDR_TRANS != 0 {
         return None;
     }
+    let sec_mode = (d2 >> RXD2_SEC_MODE_SHIFT) & 0x1f;
+    if sec_mode != 0 && d1 & (RXD1_CM | RXD1_CLM | RXD1_ICV_ERR) != 0 {
+        return None;
+    }
     let len = ((d0 & 0xffff) as usize).min(buf.len());
     let mut at = 32;
     if d1 & RXD1_GROUP_4 != 0 {
         at += 16;
     }
+    let mut decrypted = None;
     if d1 & RXD1_GROUP_1 != 0 {
+        if sec_mode != 0 {
+            let iv = buf.get(at..at + 6)?;
+            let pn = iv.iter().rev().fold(0u64, |a, b| a << 8 | u64::from(*b));
+            decrypted = Some(Decrypted { keyid: ((d1 >> RXD1_KEY_ID_SHIFT) & 3) as u8, pn });
+        }
         at += 16;
+    } else if sec_mode != 0 {
+        return None; // decrypted, but no packet number to check replay with
     }
     if d1 & RXD1_GROUP_2 != 0 {
         at += 16;
@@ -303,7 +337,7 @@ pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     let remove_pad = ((d2 >> 13) & 7) as usize;
     at += 2 * remove_pad;
     let body = buf.get(at..len)?;
-    (body.len() >= 24).then_some(Frame { body, channel: ((d3 >> 8) & 0xff) as u8, rcpi })
+    (body.len() >= 24).then_some(Frame { body, channel: ((d3 >> 8) & 0xff) as u8, rcpi, decrypted })
 }
 
 #[cfg(test)]

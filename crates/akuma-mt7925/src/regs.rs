@@ -139,6 +139,7 @@ const fn band(b: u32, base0: u32) -> u32 {
     base0 + b * 0x10_000
 }
 /// `MT_TMAC_CTCR0(band)`: `_INS_DDLMT_REFTIME` (5:0), `_EN` (17), `_VHT_SMPDU_EN` (18).
+#[must_use]
 pub const fn tmac_ctcr0(b: u32) -> u32 {
     band(b, 0x820e_4000) + 0x0f4
 }
@@ -146,26 +147,31 @@ pub const TMAC_CTCR0_INS_DDLMT_REFTIME: u32 = 0x3f;
 pub const TMAC_CTCR0_INS_DDLMT_EN: u32 = 1 << 17;
 pub const TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN: u32 = 1 << 18;
 /// `MT_WF_RMAC_MIB_TIME0(band)`, `MT_WF_RMAC_MIB_AIRTIME0(band)`, `_RXTIME_EN`.
+#[must_use]
 pub const fn rmac_mib_time0(b: u32) -> u32 {
     band(b, 0x820e_5000) + 0x3c4
 }
+#[must_use]
 pub const fn rmac_mib_airtime0(b: u32) -> u32 {
     band(b, 0x820e_5000) + 0x380
 }
 pub const RMAC_MIB_RXTIME_EN: u32 = 1 << 30;
 /// `MT_MIB_SCR1(band)`: `MT_MIB_TXDUR_EN`, `MT_MIB_RXDUR_EN`.
+#[must_use]
 pub const fn mib_scr1(b: u32) -> u32 {
     band(b, 0x820e_d000) + 0x004
 }
 pub const MIB_TXDUR_EN: u32 = 1 << 8;
 pub const MIB_RXDUR_EN: u32 = 1 << 9;
 /// `MT_DMA_DCR0(band)`: `_MAX_RX_LEN` (15:3), `_RXD_G5_EN` (23).
+#[must_use]
 pub const fn dma_dcr0(b: u32) -> u32 {
     band(b, 0x820e_7000)
 }
 pub const DMA_DCR0_MAX_RX_LEN: u32 = 0xfff8;
 pub const DMA_DCR0_RXD_G5_EN: u32 = 1 << 23;
 /// `MT_WTBLOFF_TOP_RSCR(band)`: `_RCPI_MODE` (31:30), `_RCPI_PARAM` (25:24).
+#[must_use]
 pub const fn wtbloff_rscr(b: u32) -> u32 {
     band(b, 0x820e_9000) + 0x008
 }

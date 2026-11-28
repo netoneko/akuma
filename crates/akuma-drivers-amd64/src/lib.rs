@@ -41,6 +41,8 @@ mod i2c;
 mod touchpad;
 #[cfg(feature = "mt7925")]
 mod mt7925;
+#[cfg(feature = "mt7925")]
+mod mt7925_sta;
 #[cfg(feature = "rtw89")]
 mod rtw89;
 #[cfg(feature = "rtw89")]

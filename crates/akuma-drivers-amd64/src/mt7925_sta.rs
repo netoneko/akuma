@@ -1,0 +1,1063 @@
+//! The station: yoga7's MT7925 as `/dev/wifi0`'s backend (`mt7925wifi`),
+//! wifi stages W3–W5 of `docs/archive/AKUMA_WIFI_MT7925.md`.
+//!
+//! `mt7925.rs` brings the card up to a station interface that can scan and
+//! hands it over as a [`Card`]; from then on one daemon owns it. Where the
+//! rtw89 station replays recorded register scripts, this card is driven by
+//! firmware commands, so a join is a handful of UNI records
+//! (`akuma_mt7925::join`) around frames this module sends and answers:
+//!
+//! | step | what |
+//! |---|---|
+//! | scan | `SCAN_REQ` over every channel, beacons from the event ring until `SCAN_DONE` |
+//! | prepare | `BSS_INFO` (the access point, not yet connected), `STA_REC` for it |
+//! | channel | `ROC` acquire, until the firmware grants the channel |
+//! | authenticate | open system, transaction 1 → 2 |
+//! | associate | the legacy request (`ASSOC_TAIL_5G_LEGACY`) → response, AID |
+//! | joined | `BSS_INFO` connected (20 MHz RLM), `STA_REC` associated, the beacon filter and slot time, `ROC` abort |
+//! | 4-way handshake | message 1 → 2, message 3 → 4 ([`Supplicant`]; EAPOL as data frames) |
+//! | keys | `BSS_INFO` with the cipher, pairwise then group key (`STA_REC_KEY_V3`), after message 4 left |
+//!
+//! The station is a **legacy** one (802.11a/g rates, 20 MHz, WMM): slower
+//! than the card can be, and nothing about HT/VHT/HE can go wrong. The card
+//! encrypts and decrypts (CCMP); the replay check is here (`ccmp::Replay`,
+//! packet numbers from the receive descriptor).
+//!
+//! Joins WPA2-PSK (CCMP, PSK AKM, no PMF) only; anything else answers
+//! `unsupported`. Once joined the daemon is the link's poll loop: received
+//! data goes to the stack as Ethernet over [`LINK`], the stack's frames go out
+//! as protected QoS data.
+//!
+//! # Privacy
+//!
+//! The log carries SSIDs only as FNV-1a hashes and BSSIDs only as their OUI,
+//! never a key. `/dev/wifi0` reports the real SSID and BSSID: that is its job,
+//! and it is `0600`.
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
+use akuma_ieee80211::{beacon, ccmp, fnv1a};
+use akuma_mt7925::bringup::{Error as CardError, Stage};
+use akuma_mt7925::join::{self, Ap, Band, Key, Phase, StaState};
+use akuma_mt7925::mcu::uni;
+use akuma_mt7925::scan;
+use akuma_mt7925::tx::Txd;
+use akuma_net::queued::FRAME_MAX;
+use akuma_wifi::cmd::Command;
+use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
+use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
+use akuma_wpa::eapol::{self, Action, Supplicant};
+use spinning_top::Spinlock;
+
+use crate::wifi::LINK;
+use akuma_kernel_amd64::drivers::services::serial;
+
+pub(crate) type Card = akuma_mt7925::bringup::Card<crate::mt7925::Regs, crate::mt7925::Statics>;
+
+/// How long a scan may take before this gives up on `SCAN_DONE`.
+const SCAN_MS: u64 = 8000;
+/// How long the firmware may take to grant the channel (Linux's took 350 ms).
+const ROC_GRANT_MS: u64 = 1500;
+/// The channel time asked for, per join step (Linux's `maxinterval`).
+const ROC_MS: u32 = 1000;
+/// One management frame's wait for its answer, and how many sends.
+const MGMT_REPLY_MS: u64 = 300;
+const MGMT_TRIES: u32 = 4;
+/// The 4-way handshake, from association on.
+const HANDSHAKE_MS: u64 = 10_000;
+const JOIN_ATTEMPTS: u32 = 3;
+const REJOIN_FIRST_MS: u64 = 1000;
+const REJOIN_MAX_MS: u64 = 30_000;
+const IDLE_MS: u64 = 50;
+const POLL_MS: u64 = 2;
+/// Buffers drained from a ring per look.
+const DRAIN: usize = 64;
+/// TX status ids: authentication, association, EAPOL.
+const PID_AUTH: u8 = 4;
+const PID_ASSOC: u8 = 5;
+const PID_EAPOL: u8 = 6;
+/// The link report's period.
+const LINK_REPORT_US: u64 = 60_000_000;
+
+static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
+static MAC: Spinlock<[u8; 6]> = Spinlock::new([0; 6]);
+static ADOPTED: AtomicBool = AtomicBool::new(false);
+static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
+static REQUEST: Spinlock<Option<Command>> = Spinlock::new(None);
+static STOP: AtomicBool = AtomicBool::new(false);
+static SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+fn say(what: &str) {
+    serial::puts("[mt7925] ");
+    serial::puts(what);
+    serial::puts("\n");
+}
+
+fn say_dec(what: &str, v: u64) {
+    serial::puts("[mt7925] ");
+    serial::puts(what);
+    serial::puts(" ");
+    serial::put_dec(v);
+    serial::puts("\n");
+}
+
+fn put_oui(b: &Bssid) {
+    for (i, x) in b[..3].iter().enumerate() {
+        if i > 0 {
+            serial::puts(":");
+        }
+        serial::put_hexn(u64::from(*x), 2);
+    }
+    serial::puts(":xx:xx:xx");
+}
+
+fn card_error(what: &str, e: CardError) {
+    serial::puts("[mt7925] ");
+    serial::puts(what);
+    serial::puts(": ");
+    let (stage, detail) = match e {
+        CardError::Poll(s, v) => (s, u64::from(v)),
+        CardError::Refused(s, st) => (s, u64::from(st)),
+        CardError::Timeout(s, _)
+        | CardError::RingFull(s)
+        | CardError::TooLong(s)
+        | CardError::File(s, _)
+        | CardError::Read(s)
+        | CardError::BadEvent(s) => (s, 0),
+    };
+    serial::puts(stage.name());
+    serial::puts(match e {
+        CardError::Timeout(..) => " timed out",
+        CardError::Refused(..) => " refused, status 0x",
+        CardError::RingFull(_) => " ring full",
+        CardError::TooLong(_) => " too long",
+        CardError::BadEvent(_) => " bad answer",
+        _ => " failed 0x",
+    });
+    if matches!(e, CardError::Refused(..) | CardError::Poll(..)) {
+        serial::put_hex(detail);
+    }
+    serial::puts("\n");
+}
+
+/// Take the card `mt7925::init` kept up as a station interface with address
+/// `mac`, and become `/dev/wifi0`'s backend. The daemon ([`spawn`]) starts
+/// once the scheduler runs.
+pub fn adopt(card: Card, mac: [u8; 6]) {
+    *MAC.lock() = mac;
+    LINK.set_mac(mac);
+    LINK.on_transmit(wake_daemon);
+    ADOPTED.store(true, Ordering::Release);
+    *CARD.lock() = Some(card);
+    if let Some(iface) = IfName::new(b"wlan0") {
+        let mut s = Status::no_radio(iface);
+        s.radio = "mt7925";
+        *STATUS.lock() = Some(s);
+    }
+    crate::wifi::register_mt7925();
+}
+
+/// Is the wifi station this boot's network link?
+#[must_use]
+pub fn is_link() -> bool {
+    ADOPTED.load(Ordering::Acquire)
+}
+
+/// Start the daemon, if a card was adopted. Called once the scheduler runs.
+pub fn spawn() {
+    if CARD.lock().is_none() {
+        return;
+    }
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon(daemon) {
+        Some(slot) => SLOT.store(slot, Ordering::Release),
+        None => say("no task slot for the station daemon"),
+    }
+}
+
+/// Render the status for a `/dev/wifi0` read.
+pub fn write_status(out: &mut [u8]) -> Option<usize> {
+    STATUS.lock().as_ref()?.write(out)
+}
+
+/// A command from `/dev/wifi0`; the newest pending one wins.
+pub fn request(c: &Command) {
+    if let Some(s) = STATUS.lock().as_mut()
+        && let Command::Connect { ssid, .. } = c
+    {
+        s.link = Link::Associating;
+        s.ssid = *ssid;
+        s.bssid = [0; 6];
+        s.error = JoinError::None;
+    }
+    *REQUEST.lock() = Some(*c);
+    wake_daemon();
+}
+
+fn wake_daemon() {
+    let slot = SLOT.load(Ordering::Acquire);
+    if slot != usize::MAX {
+        akuma_kernel_amd64::drivers::services::sched::wake(slot);
+    }
+}
+
+/// The reset path is about to power the card off under the daemon.
+pub fn stop() {
+    STOP.store(true, Ordering::Release);
+}
+
+fn with_status(f: impl FnOnce(&mut Status)) {
+    if let Some(s) = STATUS.lock().as_mut() {
+        f(s);
+    }
+}
+
+fn now_us() -> u64 {
+    akuma_kernel_amd64::drivers::services::net::uptime_us()
+}
+
+fn nap(ms: u64) {
+    akuma_kernel_amd64::drivers::services::sched::block_until_deadline(now_us() + ms * 1000);
+}
+
+fn park_forever() -> ! {
+    loop {
+        nap(60_000);
+    }
+}
+
+fn stopped() -> bool {
+    STOP.load(Ordering::Acquire)
+}
+
+/// What a beacon's RSN element and privacy bit make of a network.
+fn security_of(b: &beacon::Bss<'_>) -> Security {
+    match b.rsn {
+        None if !b.privacy() => Security::Open,
+        Some(r)
+            if r.akm_psk && r.pairwise_ccmp && r.group == beacon::SUITE_CCMP && r.caps & (1 << 6) == 0 =>
+        {
+            Security::Wpa2Psk
+        }
+        _ => Security::Other,
+    }
+}
+
+/// The join's view of an access point, beyond `Bss`: from its beacon.
+#[derive(Clone, Copy)]
+struct Extra {
+    bssid: Bssid,
+    interval: u16,
+    basic_rates: u16,
+    dtim: u8,
+}
+
+const NO_EXTRA: Extra = Extra { bssid: [0; 6], interval: 100, basic_rates: 0, dtim: 1 };
+
+/// The rates (Supported and Extended Supported Rates elements) and the DTIM
+/// period (TIM element) of a beacon's elements.
+fn rates_and_dtim(ies: &[u8], band: Band) -> (u16, u8) {
+    let mut rates = [0u8; 16];
+    let (mut n, mut dtim, mut at) = (0, 1, 0);
+    while at + 2 <= ies.len() {
+        let (id, len) = (ies[at], usize::from(ies[at + 1]));
+        let Some(v) = ies.get(at + 2..at + 2 + len) else { break };
+        match id {
+            1 | 50 => {
+                for r in v {
+                    if n < rates.len() {
+                        rates[n] = *r;
+                        n += 1;
+                    }
+                }
+            }
+            5 if len >= 2 => dtim = v[1].max(1),
+            _ => {}
+        }
+        at += 2 + len;
+    }
+    (join::basic_rates(band, &rates[..n]), dtim)
+}
+
+/// The association the station holds.
+struct Peer {
+    ap: Ap,
+    supplicant: Supplicant,
+    /// The pairwise key is in the card: EAPOL goes out protected from here on.
+    keyed: bool,
+    replay: ccmp::Replay,
+}
+
+/// What `connect` asked for.
+#[derive(Clone, Copy)]
+struct Wanted {
+    ssid: Ssid,
+    psk: Option<[u8; PSK_LEN]>,
+    bssid: Option<Bssid>,
+}
+
+#[derive(Default)]
+struct LinkStats {
+    rx_data: u32,
+    rx_replay: u32,
+    rx_clear: u32,
+    rx_undecrypted: u32,
+    delivered: u32,
+    tx: u32,
+    tx_failed: u32,
+}
+
+struct Station {
+    mac: [u8; 6],
+    extra: [Extra; MAX_BSS],
+    peer: Option<Peer>,
+    wanted: Option<Wanted>,
+    retry_at: u64,
+    backoff_ms: u64,
+    roc_token: u8,
+    scan_seq: u8,
+    stats: LinkStats,
+    next_report: u64,
+}
+
+type Joined = Result<(), JoinError>;
+
+/// Every 802.11 frame waiting on either ring, located; the rings' TX-free
+/// notifications and TX statuses are consumed by the card on the way.
+fn drain(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>)) {
+    for _ in 0..DRAIN {
+        let Some(b) = card.next_rx() else { break };
+        if let Some(fr) = scan::frame(b) {
+            f(&fr);
+        }
+    }
+    for _ in 0..DRAIN {
+        let Some(b) = card.next_event() else { break };
+        if let Some(fr) = scan::frame(b) {
+            f(&fr);
+        }
+    }
+}
+
+/// A decrypted frame as an unprotected one: the card stripped the CCMP header
+/// and MIC but left the Protected bit, which the parsers would read as "the
+/// header is still here".
+fn plain<'a>(fr: &scan::Frame<'_>, buf: &'a mut [u8; 2048]) -> &'a [u8] {
+    let n = fr.body.len().min(buf.len());
+    buf[..n].copy_from_slice(&fr.body[..n]);
+    if fr.decrypted.is_some() && n > 1 {
+        buf[1] &= !0x40;
+    }
+    &buf[..n]
+}
+
+/// The replay check of a decrypted frame `f` (already [`plain`]).
+fn fresh(replay: &mut ccmp::Replay, f: &[u8], d: &scan::Decrypted, stats: &mut LinkStats) -> bool {
+    let qos = f.len() > 25 && f[0] & 0x8c == 0x88;
+    let rx = ccmp::Rx { group: f[4] & 1 != 0, tid: if qos { f[24] & 0x0f } else { 0 }, keyid: d.keyid, pn: d.pn };
+    let ok = replay.accept(&rx);
+    if !ok {
+        stats.rx_replay += 1;
+    }
+    ok
+}
+
+/// One received frame to the stack as Ethernet.
+fn deliver(da: &Bssid, sa: &Bssid, ethertype: u16, payload: &[u8], stats: &mut LinkStats) -> bool {
+    let mut eth = [0u8; FRAME_MAX];
+    let n = 14 + payload.len();
+    if n > FRAME_MAX {
+        return false;
+    }
+    eth[..6].copy_from_slice(da);
+    eth[6..12].copy_from_slice(sa);
+    eth[12..14].copy_from_slice(&ethertype.to_be_bytes());
+    eth[14..n].copy_from_slice(payload);
+    let ok = LINK.deliver(&eth[..n]);
+    if ok {
+        stats.delivered += 1;
+    }
+    ok
+}
+
+extern "C" fn daemon() -> ! {
+    let Some(mut card) = CARD.lock().take() else { park_forever() };
+    let mut st = Station {
+        mac: *MAC.lock(),
+        extra: [NO_EXTRA; MAX_BSS],
+        peer: None,
+        wanted: None,
+        retry_at: 0,
+        backoff_ms: REJOIN_FIRST_MS,
+        roc_token: 0,
+        scan_seq: 1,
+        stats: LinkStats::default(),
+        next_report: 0,
+    };
+    with_status(|s| s.link = Link::Down);
+    say("station daemon running");
+    loop {
+        if stopped() {
+            park_forever();
+        }
+        let req = REQUEST.lock().take();
+        match req {
+            Some(Command::Scan { .. }) => st.scan(&mut card),
+            Some(Command::Connect { ssid, psk, bssid, .. }) => {
+                st.wanted = Some(Wanted { ssid, psk, bssid });
+                st.backoff_ms = REJOIN_FIRST_MS;
+                st.join_wanted(&mut card);
+            }
+            Some(Command::Disconnect { .. }) => st.disconnect(),
+            None => {
+                st.idle(&mut card);
+                if st.peer.is_none() && st.wanted.is_some() && now_us() >= st.retry_at {
+                    st.join_wanted(&mut card);
+                }
+            }
+        }
+        nap(if st.peer.is_some() { POLL_MS } else { IDLE_MS });
+    }
+}
+
+impl Station {
+    /// A passive scan of every channel. Associated, the radio stays on the
+    /// access point's channel: the last results stand.
+    fn scan(&mut self, card: &mut Card) {
+        if self.peer.is_some() {
+            with_status(|s| s.scans += 1);
+            return;
+        }
+        with_status(|s| s.link = Link::Scanning);
+        self.scan_seq = self.scan_seq.wrapping_add(1).max(1);
+        let mut found = [Bss::EMPTY; MAX_BSS];
+        let mut extra = [NO_EXTRA; MAX_BSS];
+        let mut n = 0;
+        let mut beacons = 0u32;
+        let mut done = false;
+        if let Err(e) = card.scan(self.scan_seq, &scan::CHANNELS) {
+            card_error("scan", e);
+        } else {
+            let deadline = now_us() + SCAN_MS * 1000;
+            while now_us() < deadline && !done && !stopped() {
+                let mut any = false;
+                for _ in 0..DRAIN {
+                    let Some(ev) = card.next_event() else { break };
+                    any = true;
+                    if scan::scan_done(ev).is_some() {
+                        done = true;
+                        break;
+                    }
+                    let Some(f) = scan::frame(ev) else { continue };
+                    let Some(b) = beacon::parse(f.body, false) else { continue };
+                    beacons += 1;
+                    let signal = ((i16::from(f.rcpi) - 220) / 2) as i8;
+                    if let Some(i) = found[..n].iter().position(|e| e.bssid == b.bssid) {
+                        found[i].signal = found[i].signal.max(signal);
+                        continue;
+                    }
+                    if b.ssid.is_empty() || n >= MAX_BSS {
+                        continue;
+                    }
+                    let Some(ssid) = Ssid::new(b.ssid) else { continue };
+                    let chan = b.channel.unwrap_or(f.channel);
+                    let (basic_rates, dtim) = rates_and_dtim(b.ies, Band::of(chan));
+                    found[n] = Bss { ssid, bssid: b.bssid, chan: u16::from(chan), signal, security: security_of(&b) };
+                    extra[n] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
+                    n += 1;
+                }
+                while card.next_rx().is_some() {}
+                if !any {
+                    nap(POLL_MS * 5);
+                }
+            }
+        }
+        serial::puts("[mt7925] scan: ");
+        serial::put_dec(u64::from(beacons));
+        serial::puts(" beacons, ");
+        serial::put_dec(n as u64);
+        serial::puts(if done { " networks\n" } else { " networks (no SCAN_DONE)\n" });
+        self.extra = extra;
+        with_status(|s| {
+            s.bss = found;
+            s.nbss = n;
+            s.scans += 1;
+            if s.link == Link::Scanning {
+                s.link = Link::Down;
+            }
+        });
+    }
+
+    /// The access point to join for `ssid`: the named BSSID, else the
+    /// strongest one on 5 GHz, else the strongest. Scans if none is known.
+    fn find(&mut self, card: &mut Card, ssid: &Ssid, bssid: Option<Bssid>) -> Option<(Bss, Extra)> {
+        let look = |extra: &[Extra; MAX_BSS]| {
+            let s = STATUS.lock();
+            let s = s.as_ref()?;
+            let mut best: Option<Bss> = None;
+            for b in s.results().iter().filter(|b| b.ssid == *ssid && bssid.is_none_or(|w| w == b.bssid)) {
+                let key = |x: &Bss| (x.chan > 14, x.signal);
+                if best.is_none_or(|c| key(b) > key(&c)) {
+                    best = Some(*b);
+                }
+            }
+            let b = best?;
+            let e = extra.iter().find(|e| e.bssid == b.bssid).copied().unwrap_or(NO_EXTRA);
+            Some((b, e))
+        };
+        if let Some(r) = look(&self.extra) {
+            return Some(r);
+        }
+        self.scan(card);
+        look(&self.extra)
+    }
+
+    fn join_wanted(&mut self, card: &mut Card) {
+        let Some(w) = self.wanted else { return };
+        match self.join(card, &w.ssid, w.psk.as_ref(), w.bssid) {
+            Ok(()) => self.backoff_ms = REJOIN_FIRST_MS,
+            Err(e) => {
+                serial::puts("[mt7925] join failed: ");
+                serial::puts(e.name());
+                with_status(|s| {
+                    s.link = Link::Failed;
+                    s.error = e;
+                    s.bssid = [0; 6];
+                    s.chan = 0;
+                });
+                if matches!(e, JoinError::Timeout | JoinError::NotFound) {
+                    serial::puts("; retrying in ");
+                    serial::put_dec(self.backoff_ms / 1000);
+                    serial::puts(" s\n");
+                    self.retry_at = now_us() + self.backoff_ms * 1000;
+                    self.backoff_ms = (self.backoff_ms * 2).min(REJOIN_MAX_MS);
+                    // The access point may have moved: rescan before the retry.
+                    with_status(|s| s.nbss = 0);
+                } else {
+                    serial::puts("; not retrying\n");
+                    self.wanted = None;
+                }
+            }
+        }
+    }
+
+    fn join(&mut self, card: &mut Card, ssid: &Ssid, psk: Option<&[u8; PSK_LEN]>, bssid: Option<Bssid>) -> Joined {
+        let (bss, extra) = self.find(card, ssid, bssid).ok_or(JoinError::NotFound)?;
+        let psk = match (bss.security, psk) {
+            (Security::Wpa2Psk, Some(k)) => k,
+            (Security::Wpa2Psk, None) => return Err(JoinError::AuthFailed),
+            _ => return Err(JoinError::Unsupported),
+        };
+        let chan = u8::try_from(bss.chan).map_err(|_| JoinError::Unsupported)?;
+        let ap = Ap {
+            bssid: bss.bssid,
+            channel: chan,
+            beacon_interval: extra.interval,
+            basic_rates: if extra.basic_rates != 0 { extra.basic_rates } else { 0x15 },
+        };
+        serial::puts("[mt7925] join: bss ");
+        put_oui(&bss.bssid);
+        serial::puts(" ch ");
+        serial::put_dec(u64::from(chan));
+        serial::puts(" ssid#");
+        serial::put_hexn(u64::from(fnv1a(ssid.as_bytes())), 8);
+        serial::puts(" basic 0x");
+        serial::put_hex(u64::from(ap.basic_rates));
+        serial::puts(" dtim ");
+        serial::put_dec(u64::from(extra.dtim));
+        serial::puts("\n");
+        with_status(|s| {
+            s.link = Link::Associating;
+            s.ssid = *ssid;
+            s.bssid = bss.bssid;
+            s.chan = bss.chan;
+            s.signal = bss.signal;
+            s.security = bss.security;
+        });
+        let mut last = JoinError::Timeout;
+        for attempt in 1..=JOIN_ATTEMPTS {
+            if stopped() {
+                break;
+            }
+            say_dec("join attempt", u64::from(attempt));
+            match self.attempt(card, ssid, psk, &ap, extra.dtim) {
+                Ok(()) => return Ok(()),
+                Err(JoinError::Timeout) => last = JoinError::Timeout,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    fn uni(card: &mut Card, stage: Stage, id: u16, body: &[u8]) -> Result<(), JoinError> {
+        card.uni(stage, id, body).map_err(|e| {
+            card_error("join", e);
+            JoinError::Timeout
+        })
+    }
+
+    /// The channel for the next join step: `ROC` acquire, then the grant.
+    fn roc(&mut self, card: &mut Card, chan: u8) -> Result<(), JoinError> {
+        self.roc_token = self.roc_token.wrapping_add(1).max(1);
+        card.roc_granted = false;
+        let mut b = [0u8; 32];
+        let n = join::roc_acquire(&mut b, chan, self.roc_token, ROC_MS).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::Roc, uni::ROC, &b[..n])?;
+        let t0 = now_us();
+        while !card.roc_granted && now_us() < t0 + ROC_GRANT_MS * 1000 {
+            drain(card, |_| {});
+            nap(POLL_MS);
+        }
+        if card.roc_granted {
+            say_dec("roc: granted after ms", (now_us() - t0) / 1000);
+        } else {
+            say("roc: no grant; going ahead");
+        }
+        Ok(())
+    }
+
+    fn roc_abort(&self, card: &mut Card) {
+        let mut b = [0u8; 16];
+        if let Some(n) = join::roc_abort(&mut b, self.roc_token) {
+            let _ = Self::uni(card, Stage::Roc, uni::ROC, &b[..n]);
+        }
+    }
+
+    /// Send a management frame and wait for the answer `want` picks out, up
+    /// to [`MGMT_TRIES`] sends.
+    fn exchange<T>(
+        card: &mut Card,
+        what: &str,
+        frame: &[u8],
+        d: &Txd,
+        mut want: impl FnMut(&[u8]) -> Option<T>,
+    ) -> Result<Option<T>, JoinError> {
+        for _ in 0..MGMT_TRIES {
+            card.last_txs = None;
+            if let Err(e) = card.send_frame(frame, d) {
+                card_error(what, e);
+                return Err(JoinError::Timeout);
+            }
+            let deadline = now_us() + MGMT_REPLY_MS * 1000;
+            let mut got = None;
+            while now_us() < deadline && got.is_none() {
+                let mut buf = [0u8; 2048];
+                drain(card, |fr| {
+                    if got.is_none() {
+                        got = want(plain(fr, &mut buf));
+                    }
+                });
+                if got.is_none() {
+                    nap(POLL_MS);
+                }
+            }
+            if let Some(s) = card.last_txs {
+                serial::puts("[mt7925] ");
+                serial::puts(what);
+                serial::puts(if s.acked { ": tx acked" } else { ": tx NOT acked" });
+                serial::puts(if got.is_some() { ", answered\n" } else { ", no answer\n" });
+            }
+            if got.is_some() {
+                return Ok(got);
+            }
+        }
+        serial::puts("[mt7925] ");
+        serial::puts(what);
+        serial::puts(": no answer; tx tokens in flight ");
+        serial::put_dec(u64::from(card.tx_in_flight()));
+        serial::puts(", freed ");
+        serial::put_dec(u64::from(card.tx_freed));
+        serial::puts("\n");
+        Ok(None)
+    }
+
+    /// One join: records, authentication, association, records, handshake,
+    /// keys.
+    fn attempt(&mut self, card: &mut Card, ssid: &Ssid, psk: &[u8; PSK_LEN], ap: &Ap, dtim: u8) -> Joined {
+        let mac = self.mac;
+        let mut b = [0u8; 192];
+        let n = join::bss_info(&mut b, ap, &mac, Phase::Prepare).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::BssInfo, uni::BSS_INFO_UPDATE, &b[..n])?;
+        let n = join::sta_rec(&mut b, ap, StaState::None).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::StaRec, uni::STA_REC_UPDATE, &b[..n])?;
+        self.roc(card, ap.channel)?;
+        let r = self.associate(card, ssid, ap, dtim);
+        self.roc_abort(card);
+        let aid = r?;
+        self.handshake(card, psk, ap, dtim, aid)
+    }
+
+    /// Authentication and association on the granted channel; the AID. The
+    /// records for an associated station follow before the channel is given
+    /// back.
+    fn associate(&mut self, card: &mut Card, ssid: &Ssid, ap: &Ap, dtim: u8) -> Result<u16, JoinError> {
+        let mac = self.mac;
+        let band = ap.band();
+        let rate = Some(band.basic_rates_idx());
+        let mut buf = [0u8; 512];
+        let len = sta::auth_request(&mut buf, &ap.bssid, &mac).ok_or(JoinError::Timeout)?;
+        let d = Txd { wcid: join::AP_WCID, fixed_rate: rate, protect: false, pid: Some(PID_AUTH) };
+        let auth = Self::exchange(card, "auth", &buf[..len], &d, |f| {
+            Auth::parse(f).filter(|a| a.from == ap.bssid && a.to == mac && a.transaction == 2).map(|a| a.status)
+        })?;
+        match auth {
+            None => return Err(JoinError::Timeout),
+            Some(0) => say("auth: accepted"),
+            Some(st) => {
+                say_dec("auth: refused, status", u64::from(st));
+                return Err(JoinError::Timeout);
+            }
+        }
+        let tail: &[u8] = if band == Band::G5 { &sta::ASSOC_TAIL_5G_LEGACY } else { &sta::ASSOC_TAIL_2G_LEGACY };
+        let len = sta::assoc_request(&mut buf, &ap.bssid, &mac, ssid.as_bytes(), tail).ok_or(JoinError::Timeout)?;
+        // ESS and privacy (and short preamble/slot on 2.4 GHz); no radio
+        // measurement, which the legacy request carries no element for.
+        let cap: u16 = if band == Band::G5 { 0x0011 } else { 0x0431 };
+        buf[24..26].copy_from_slice(&cap.to_le_bytes());
+        let d = Txd { wcid: join::AP_WCID, fixed_rate: rate, protect: false, pid: Some(PID_ASSOC) };
+        let resp = Self::exchange(card, "assoc", &buf[..len], &d, |f| {
+            AssocResp::parse(f).filter(|r| r.from == ap.bssid && r.to == mac)
+        })?
+        .ok_or(JoinError::Timeout)?;
+        if resp.status != 0 {
+            say_dec("assoc: refused, status", u64::from(resp.status));
+            return Err(JoinError::Timeout);
+        }
+        say_dec("assoc: accepted, aid", u64::from(resp.aid));
+        let mut b = [0u8; 192];
+        let n = join::bss_info(&mut b, ap, &mac, Phase::Connected { dtim }).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::BssInfo, uni::BSS_INFO_UPDATE, &b[..n])?;
+        let n = join::sta_rec(&mut b, ap, StaState::Assoc { aid: resp.aid }).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::StaRec, uni::STA_REC_UPDATE, &b[..n])?;
+        let n = join::bmc_hdr_trans(&mut b).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::StaRec, uni::STA_REC_UPDATE, &b[..n])?;
+        let n = join::bcnft(&mut b, ap, dtim).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::BssInfo, uni::BSS_INFO_UPDATE, &b[..n])?;
+        let n = join::ifs(&mut b, band).ok_or(JoinError::Timeout)?;
+        Self::uni(card, Stage::BssInfo, uni::BSS_INFO_UPDATE, &b[..n])?;
+        Ok(resp.aid)
+    }
+
+    fn handshake(&mut self, card: &mut Card, psk: &[u8; PSK_LEN], ap: &Ap, dtim: u8, _aid: u16) -> Joined {
+        let mac = self.mac;
+        let mut snonce = [0u8; 32];
+        if !akuma_kernel_amd64::drivers::services::net::rng_fill_checked(&mut snonce) {
+            say("no randomness for the SNonce");
+            return Err(JoinError::Timeout);
+        }
+        let mut peer = Peer {
+            ap: *ap,
+            supplicant: Supplicant::new(psk, ap.bssid, mac, snonce, &sta::RSN_IE),
+            keyed: false,
+            replay: ccmp::Replay::new(),
+        };
+        let deadline = now_us() + HANDSHAKE_MS * 1000;
+        let mut mic_failures = 0u32;
+        while now_us() < deadline {
+            if stopped() {
+                return Err(JoinError::Timeout);
+            }
+            let mut out = [0u8; eapol::HDR_LEN + eapol::MAX_KEY_DATA];
+            let mut step: Option<Result<Action, eapol::Drop>> = None;
+            let mut gone: Option<u16> = None;
+            let mut buf = [0u8; 2048];
+            drain(card, |fr| {
+                if step.is_some() {
+                    return;
+                }
+                let f = plain(fr, &mut buf);
+                if let Some(g) = Goodbye::parse(f).filter(|g| g.from == ap.bssid && g.to == mac) {
+                    gone = Some(g.reason);
+                } else if let Some(d) =
+                    Data::parse(f, false).filter(|d| d.bssid == ap.bssid && d.ethertype == sta::ETHERTYPE_EAPOL)
+                {
+                    step = Some(peer.supplicant.handle(d.payload, &mut out));
+                }
+            });
+            if let Some(reason) = gone {
+                say_dec("sent away during the handshake, reason", u64::from(reason));
+                return Err(if mic_failures > 0 { JoinError::AuthFailed } else { JoinError::Timeout });
+            }
+            let Some(step) = step else {
+                nap(POLL_MS);
+                continue;
+            };
+            match step {
+                Ok(Action::Send(len)) => {
+                    send_eapol(card, &peer, &mac, &out[..len]).map_err(|()| JoinError::Timeout)?;
+                    say("eapol: message 1 answered");
+                }
+                Ok(Action::Complete { len, tk, gtk, .. }) => {
+                    let token = send_eapol(card, &peer, &mac, &out[..len]).map_err(|()| JoinError::Timeout)?;
+                    // Message 4 goes out in the clear: it has to have left
+                    // before the pairwise key is in the card.
+                    let t0 = now_us();
+                    while !card.tx_done(token) && now_us() < t0 + 200_000 {
+                        drain(card, |_| {});
+                        nap(POLL_MS);
+                    }
+                    if !card.tx_done(token) {
+                        say("eapol: message 4 not freed within 200 ms; installing keys anyway");
+                    }
+                    let mut b = [0u8; 192];
+                    let n = join::bss_info(&mut b, ap, &mac, Phase::Keyed { dtim }).ok_or(JoinError::Timeout)?;
+                    Self::uni(card, Stage::BssInfo, uni::BSS_INFO_UPDATE, &b[..n])?;
+                    install_keys(card, &ap.bssid, &tk, gtk.idx, &gtk.key)?;
+                    say_dec("eapol: message 3 answered, keys installed, group key id", u64::from(gtk.idx));
+                    peer.keyed = true;
+                    self.peer = Some(peer);
+                    LINK.flush_transmit();
+                    LINK.link_changed();
+                    with_status(|s| {
+                        s.link = Link::Connected;
+                        s.error = JoinError::None;
+                    });
+                    return Ok(());
+                }
+                Ok(Action::Rekey { .. }) => say("eapol: group message before the pairwise keys; ignored"),
+                Err(eapol::Drop::Mic) => {
+                    mic_failures += 1;
+                    say("eapol: MIC did not verify (wrong key?)");
+                }
+                Err(e) => say_dec("eapol: dropped, reason", e as u64),
+            }
+        }
+        say("eapol: handshake timed out");
+        Err(if mic_failures > 0 { JoinError::AuthFailed } else { JoinError::Timeout })
+    }
+
+    fn link_lost(&mut self) {
+        self.peer = None;
+        LINK.flush_transmit();
+        LINK.link_changed();
+        self.retry_at = now_us();
+        self.backoff_ms = REJOIN_FIRST_MS;
+        with_status(|s| {
+            s.link = if self.wanted.is_some() { Link::Associating } else { Link::Down };
+            s.bssid = [0; 6];
+            s.nbss = 0;
+        });
+    }
+
+    /// Forget the association. No deauthentication goes out: the access
+    /// point times the station out.
+    fn disconnect(&mut self) {
+        self.wanted = None;
+        LINK.flush_transmit();
+        if self.peer.take().is_some() {
+            LINK.link_changed();
+            say("disconnected");
+        }
+        with_status(|s| {
+            s.link = Link::Down;
+            s.ssid = Ssid::EMPTY;
+            s.bssid = [0; 6];
+            s.chan = 0;
+            s.signal = 0;
+            s.security = Security::Open;
+            s.error = JoinError::None;
+        });
+    }
+
+    /// Between requests: drain both rings; joined, deliver data, answer
+    /// rekeys, notice being sent away, and send what the stack queued.
+    fn idle(&mut self, card: &mut Card) {
+        let mac = self.mac;
+        let Some(peer) = self.peer.as_mut() else {
+            drain(card, |_| {});
+            let mut sink = [0u8; FRAME_MAX];
+            while LINK.next_transmit(&mut sink).is_some() {}
+            return;
+        };
+        let bssid = peer.ap.bssid;
+        let mut out = [0u8; eapol::HDR_LEN + eapol::MAX_KEY_DATA];
+        let mut step: Option<Result<Action, eapol::Drop>> = None;
+        let mut gone: Option<u16> = None;
+        let mut delivered = 0u32;
+        let stats = &mut self.stats;
+        let mut buf = [0u8; 2048];
+        drain(card, |fr| {
+            let f = plain(fr, &mut buf);
+            if let Some(g) = Goodbye::parse(f).filter(|g| g.from == bssid && g.to == mac) {
+                gone = Some(g.reason);
+                return;
+            }
+            let protected = fr.body.len() > 1 && fr.body[1] & 0x40 != 0;
+            if let Some(d) = Data::parse(f, false).filter(|d| d.bssid == bssid) {
+                stats.rx_data += 1;
+                match (protected, fr.decrypted) {
+                    (true, None) => stats.rx_undecrypted += 1,
+                    (true, Some(dec)) if !fresh(&mut peer.replay, f, &dec, stats) => {}
+                    (false, _) if d.ethertype != sta::ETHERTYPE_EAPOL => stats.rx_clear += 1,
+                    _ if d.ethertype == sta::ETHERTYPE_EAPOL => {
+                        if step.is_none() {
+                            step = Some(peer.supplicant.handle(d.payload, &mut out));
+                        }
+                    }
+                    _ => {
+                        if deliver(&d.da, &d.sa, d.ethertype, d.payload, stats) {
+                            delivered += 1;
+                        }
+                    }
+                }
+            } else if let Some(a) = Amsdu::parse(f, false).filter(|a| a.bssid == bssid) {
+                let Some(dec) = fr.decrypted else {
+                    stats.rx_undecrypted += 1;
+                    return;
+                };
+                if !fresh(&mut peer.replay, f, &dec, stats) {
+                    return;
+                }
+                for m in a.subframes() {
+                    if m.ethertype != sta::ETHERTYPE_EAPOL && deliver(&m.da, &m.sa, m.ethertype, m.payload, stats) {
+                        delivered += 1;
+                    }
+                }
+            }
+        });
+        if delivered > 0 {
+            akuma_kernel_amd64::drivers::services::net::wake_netpoll();
+        }
+        let mut eth = [0u8; FRAME_MAX];
+        for _ in 0..akuma_net::queued::SLOTS {
+            let Some(n) = LINK.next_transmit(&mut eth) else { break };
+            if n < 14 {
+                continue;
+            }
+            let mut da = [0u8; 6];
+            da.copy_from_slice(&eth[..6]);
+            let ethertype = u16::from_be_bytes([eth[12], eth[13]]);
+            self.stats.tx += 1;
+            if send_data(card, peer, &mac, &da, ethertype, &eth[14..n], None).is_err() {
+                self.stats.tx_failed += 1;
+            }
+        }
+        if now_us() >= self.next_report {
+            self.next_report = now_us() + LINK_REPORT_US;
+            link_report(card, &self.stats);
+        }
+        if let Some(reason) = gone {
+            say_dec("sent away by the access point, reason", u64::from(reason));
+            link_report(card, &self.stats);
+            self.link_lost();
+            return;
+        }
+        match step {
+            Some(Ok(Action::Complete { len, fresh: false, .. })) => {
+                // Message 3 again: the access point missed message 4.
+                if send_eapol_as(card, peer, &mac, &out[..len], false).is_ok() {
+                    say("eapol: message 3 retransmitted; message 4 sent again, in the clear");
+                }
+            }
+            Some(Ok(Action::Send(len))) => {
+                if send_eapol(card, peer, &mac, &out[..len]).is_ok() {
+                    say("eapol: pairwise rekey: message 1 answered");
+                }
+            }
+            Some(Ok(Action::Complete { len, tk, gtk, fresh: true })) => {
+                if let Ok(token) = send_eapol(card, peer, &mac, &out[..len]) {
+                    let t0 = now_us();
+                    while !card.tx_done(token) && now_us() < t0 + 200_000 {
+                        drain(card, |_| {});
+                        nap(POLL_MS);
+                    }
+                    if install_keys(card, &peer.ap.bssid, &tk, gtk.idx, &gtk.key).is_ok() {
+                        peer.replay.pairwise_rekeyed();
+                        peer.replay.group_rekeyed();
+                        say_dec("eapol: pairwise rekey: keys installed, group key id", u64::from(gtk.idx));
+                    }
+                }
+            }
+            Some(Ok(Action::Rekey { len, gtk })) => {
+                if send_eapol(card, peer, &mac, &out[..len]).is_ok() {
+                    let mut b = [0u8; 96];
+                    if let Some(n) = join::key(&mut b, &peer.ap.bssid, Key::Group { keyid: gtk.idx }, &gtk.key)
+                        && Self::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n]).is_ok()
+                    {
+                        peer.replay.group_rekeyed();
+                        say_dec("eapol: group rekey, key id", u64::from(gtk.idx));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The pairwise key for the access point's entry, then the group key for the
+/// interface's own.
+fn install_keys(card: &mut Card, bssid: &Bssid, tk: &[u8; 16], gidx: u8, gtk: &[u8; 16]) -> Result<(), JoinError> {
+    let mut b = [0u8; 96];
+    let n = join::key(&mut b, bssid, Key::Pairwise, tk).ok_or(JoinError::Timeout)?;
+    Station::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n])?;
+    let n = join::key(&mut b, bssid, Key::Group { keyid: gidx }, gtk).ok_or(JoinError::Timeout)?;
+    Station::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n])
+}
+
+/// A QoS data frame to `da` through the access point, protected once the
+/// pairwise key is in the card: the card adds the CCMP header and MIC.
+fn send_data(
+    card: &mut Card,
+    peer: &Peer,
+    mac: &[u8; 6],
+    da: &Bssid,
+    ethertype: u16,
+    payload: &[u8],
+    pid: Option<u8>,
+) -> Result<u16, ()> {
+    send_data_as(card, peer, mac, da, ethertype, payload, pid, peer.keyed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_data_as(
+    card: &mut Card,
+    peer: &Peer,
+    mac: &[u8; 6],
+    da: &Bssid,
+    ethertype: u16,
+    payload: &[u8],
+    pid: Option<u8>,
+    protect: bool,
+) -> Result<u16, ()> {
+    let mut f = [0u8; FRAME_MAX + 64];
+    let n = sta::data_frame(&mut f, &peer.ap.bssid, mac, da, 0, 0, None, ethertype, payload).ok_or(())?;
+    if protect {
+        f[1] |= 0x40;
+    }
+    let eapol = ethertype == sta::ETHERTYPE_EAPOL;
+    let d = Txd {
+        wcid: join::AP_WCID,
+        fixed_rate: eapol.then(|| peer.ap.band().basic_rates_idx()),
+        protect,
+        pid,
+    };
+    card.send_frame(&f[..n], &d).map_err(|e| card_error("data tx", e))
+}
+
+fn send_eapol(card: &mut Card, peer: &Peer, mac: &[u8; 6], body: &[u8]) -> Result<u16, ()> {
+    let bssid = peer.ap.bssid;
+    send_data(card, peer, mac, &bssid, sta::ETHERTYPE_EAPOL, body, Some(PID_EAPOL))
+}
+
+fn send_eapol_as(card: &mut Card, peer: &Peer, mac: &[u8; 6], body: &[u8], protect: bool) -> Result<u16, ()> {
+    let bssid = peer.ap.bssid;
+    send_data_as(card, peer, mac, &bssid, sta::ETHERTYPE_EAPOL, body, Some(PID_EAPOL), protect)
+}
+
+fn link_report(card: &Card, s: &LinkStats) {
+    let n = |what: &str, v: u32| {
+        serial::puts(what);
+        serial::put_dec(u64::from(v));
+    };
+    serial::puts("[mt7925] link:");
+    n(" rx data ", s.rx_data);
+    n(" delivered ", s.delivered);
+    n(" replayed ", s.rx_replay);
+    n(" clear ", s.rx_clear);
+    n(" undecrypted ", s.rx_undecrypted);
+    n(" tx ", s.tx);
+    n(" tx failed ", s.tx_failed);
+    n(" tokens held ", card.tx_in_flight());
+    n(" freed ", card.tx_freed);
+    serial::puts("\n");
+}
