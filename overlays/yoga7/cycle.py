@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""One loop cycle on yoga7, driven from the workstation (overlays/yoga7/README.md).
+
+    python3 overlays/yoga7/cycle.py [entry] [--grep RE] [--kernel PATH] [--delay S] [--no-wait]
+
+1. ship the kernel (default: this tree's `no-tests` build) to the ESP, verified
+   by md5; this tree's grub.cfg too, re-embedding grubx64.efi when it changed;
+2. copy this overlay's rootfs/ onto p5 (unmounted again before the boot), with
+   `--delay` written to /etc/yoga7/autoreboot.delay;
+3. `arm.sh <entry>` (default 3, the unattended entry: Akuma resets itself
+   after the delay and the one-shot puts Pop back);
+4. wait for Pop to answer ssh again, mount p5 read-only, and print the newest
+   boot's klog lines matching RE (default `\\[mt7925`).
+
+ssh goes through Python with BatchMode, as the repository's rules ask. A boot
+that hangs instead of resetting needs a person at the power button: there is
+no watchdog on this machine yet.
+"""
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HOST = "root@192.168.1.183"
+OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8"]
+ESP = "/boot/efi/EFI/akuma"
+OVERLAY = os.path.join(ROOT, "overlays", "yoga7")
+
+
+def sh(cmd, timeout=300, check=True, data=None):
+    r = subprocess.run(["ssh", *OPTS, HOST, cmd], input=data, capture_output=True, timeout=timeout)
+    if check and r.returncode:
+        sys.exit(f"yoga7: {cmd!r} failed: {r.stderr.decode(errors='replace')}")
+    return r.returncode, r.stdout.decode(errors="replace")
+
+
+def ship(local, remote):
+    data = open(local, "rb").read()
+    want = hashlib.md5(data).hexdigest()
+    rc, o = sh(f"md5sum {remote} 2>/dev/null", check=False)
+    if rc == 0 and o.split()[:1] == [want]:
+        return False
+    sh(f"cat > {remote}.new", timeout=900, data=data)
+    sh(f"echo '{want}  {remote}.new' | md5sum -c - >/dev/null && mv {remote}.new {remote} && sync")
+    return True
+
+
+def push_rootfs(delay):
+    tar = subprocess.run(["tar", "-C", os.path.join(OVERLAY, "rootfs"), "-cf", "-", "."], capture_output=True, check=True).stdout
+    sh("grep -q '^/dev/nvme0n1p5 ' /proc/mounts && exit 1; mkdir -p /mnt/akuma-p5 && mount /dev/nvme0n1p5 /mnt/akuma-p5 "
+       "&& tar -C /mnt/akuma-p5 --no-same-owner -xf - "
+       + (f"&& echo {int(delay)} > /mnt/akuma-p5/etc/yoga7/autoreboot.delay " if delay else "")
+       + "; r=$?; sync; umount /mnt/akuma-p5; exit $r", data=tar)
+
+
+def wait_down_up(t0, limit=900):
+    down = False
+    while time.time() - t0 < limit:
+        try:
+            rc = subprocess.run(["ssh", *OPTS, HOST, "true"], capture_output=True, timeout=30).returncode
+        except subprocess.TimeoutExpired:
+            rc = 255
+        if rc and not down:
+            down = True
+            print(f"  {time.time() - t0:5.0f}s  Pop gone", flush=True)
+        elif rc == 0 and down:
+            print(f"  {time.time() - t0:5.0f}s  Pop back", flush=True)
+            return True
+        time.sleep(10)
+    return False
+
+
+def show(pattern):
+    _, o = sh("mount -o ro /dev/nvme0n1p5 /mnt/akuma-p5 2>/dev/null; D=/mnt/akuma-p5/var/log/ryzen; "
+              "N=$(cat $D/count); echo boot $N; cat $D/klog-$N.all; umount /mnt/akuma-p5", timeout=120)
+    lines = o.splitlines()
+    print(lines[0] if lines else "no log")
+    rx = re.compile(pattern)
+    for l in lines[1:]:
+        if rx.search(l):
+            print(l)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("entry", nargs="?", default="3")
+    ap.add_argument("--grep", default=r"\[mt7925|panic|PANIC|fault")
+    ap.add_argument("--kernel", default=os.path.join(ROOT, "target/x86_64-unknown-none/release/akuma"))
+    ap.add_argument("--delay", type=int, default=0)
+    ap.add_argument("--no-wait", action="store_true")
+    ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
+    ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
+    a = ap.parse_args()
+    if a.show:
+        show(a.grep)
+        return
+    if a.wait:
+        if not wait_down_up(time.time()):
+            sys.exit("Pop did not come back")
+        show(a.grep)
+        return
+    if ship(a.kernel, f"{ESP}/akuma-amd64"):
+        print("kernel shipped")
+    if ship(os.path.join(OVERLAY, "grub.cfg"), f"{ESP}/grub.cfg.embedded"):
+        sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
+        print("grub.cfg re-embedded")
+    push_rootfs(a.delay)
+    t0 = time.time()
+    sh(f"sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
+    print(f"armed entry {a.entry}")
+    if a.no_wait:
+        return
+    if not wait_down_up(t0):
+        sys.exit("Pop did not come back: the boot hung (power button), or is still up")
+    show(a.grep)
+
+
+if __name__ == "__main__":
+    main()
