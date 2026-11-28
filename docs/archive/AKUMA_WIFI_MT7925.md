@@ -1,0 +1,162 @@
+# Wifi on the MediaTek MT7925 (yoga7): where the driver comes from, and why
+
+**Status, 2026-11-28: planned.** No code yet. This records the decisions made
+before W0 and the reasons for them, so the port does not reopen them. The
+machine is [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md).
+
+## 1. The chip
+
+| | |
+|---|---|
+| Device | MediaTek **MT7925**, Wi-Fi 7 (802.11be), 2×2, PCIe `14c3:7925`, Lenovo sub `17aa:e0ff` |
+| Bus | PCIe Gen2 x1; BAR0 2 MiB @ `0xb0600000`, BAR2 32 KiB @ `0xb0800000` (on yoga7) |
+| Generation | MediaTek **connac3**: the same family as MT7921/MT7922 (connac2) on the host side, newer firmware interface ("unified" `UNI_CMD` MCU commands) |
+| Linux driver | `mt7925e`, on top of `mt7925_common` → `mt792x_lib` → `mt76_connac_lib` → `mt76` → `mac80211` |
+| Firmware | `mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin` (ROM patch, 198 KB) and `mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin` (WM RAM code, 1.25 MB), build 20250305 on yoga7. MediaTek's redistributable licence from linux-firmware; **not committed to this repository**, like rtw89's |
+| Bluetooth | the same card's USB function, `0489:e111`. Out of scope |
+
+## 2. Decision: there is no NetBSD driver, so we follow mt76
+
+The request was to port "the same driver from NetBSD". **No BSD has one**
+(checked 2026-11-28 against upstream source trees):
+
+| source | MT7925 driver? |
+|---|---|
+| NetBSD `sys/dev/pci`, `sys/dev/usb` | **no**. `pcidevs` names the ID (`MEDIATEK MT7925 0x7925`, with MT7921/7922/7927/7996), but no driver attaches to any of them. NetBSD's wifi drivers are `iwm`, `iwn`, `rtwn`, `athn`, `run`, `ral`, `wpi` |
+| OpenBSD `sys/dev/pci` | **no** (its only MediaTek wifi is `mtw`, the USB MT7601U) |
+| FreeBSD | **yes, but it is Linux's**: `sys/contrib/dev/mediatek/mt76/` is an unchanged vendor import of Linux mt76, `mt7925/` included, built through FreeBSD's LinuxKPI shim |
+| Linux | `drivers/net/wireless/mediatek/mt76/`, the upstream |
+
+So the only open driver is **mt76**, and we follow it. The akuma repo's
+`userspace/rumpkernel/src-netbsd` is rump's trimmed NetBSD for the TCP/IP
+stack and was never a source for drivers.
+
+Considered and rejected:
+
+- **Run a NetBSD driver through rump** (as the TCP/IP stack is). There is no
+  driver to run.
+- **Run mt76 through a LinuxKPI-style shim**, as FreeBSD does. It would bring
+  in `mac80211`'s model (rate control, aggregation sessions, power save, MLO)
+  behind a shim several times the driver's size, and it would make Akuma's
+  wifi the only subsystem written to another kernel's API. Akuma already
+  has the station side (`akuma-ieee80211`, `akuma-wpa`, `akuma-wifi`); it
+  needs only the radio. That is the same decision rtw89 made.
+- **A USB dongle with a small, well-understood chip** instead. Still possible
+  as a fallback (it was ryzen's §6 option too), but the point is the laptop's
+  own card.
+
+## 3. Licence
+
+Every mt76 file checked carries `SPDX-License-Identifier: BSD-3-Clause-Clear`:
+`mt7925/pci.c`, `mt7925/mcu.c`, `mt792x_dma.c`, `mt76_connac_mcu.c`,
+`dma.c`. That is BSD-3-Clause with an explicit statement that no patent
+licence is granted. It is permissive and compatible with this repository, and
+simpler than rtw89, which is GPL-2.0 OR BSD-3-Clause and taken under BSD-3.
+
+Rules, as for `akuma-rtw89`:
+
+- The new crate keeps the mt76 copyright notice and the licence text in its
+  `src/lib.rs` and its README § "Licence of the source it follows".
+- Register names, struct layouts and command ids are named as mt76 names them,
+  so a reader can go from our code to theirs line by line.
+- Pin the exact source followed: a Linux tag (yoga7 runs 6.16; take the
+  `mt76` directory of the same release) checked out in `~/.akuma/src/mt76`,
+  outside the repo, and record the tag here when W0 starts.
+- The **firmware blobs** are not ours to commit. A
+  `fetch-firmware.sh` (as in `overlays/ryzen/`) copies them from the box's
+  `/lib/firmware/mediatek/mt7925/` into the staged root.
+
+## 4. Why this chip is less work than rtw89
+
+On the RTL8852CE, after the firmware was ready, Linux's start ran ~17 000
+register accesses and 45 H2Cs, most of it MAC/BB/RF init and calibration.
+That could not reasonably be ported, so `akuma-rtw89` **replays a recording**
+of it (`seq/up.seq`, `JOIN1..4`) and patches run-time fields into it.
+
+The MT7925 is a **firmware-offload ("soft-MAC with a fat MCU") chip**. On the
+host side, mt76 does PCIe/DMA setup, downloads two firmware images, and then
+talks to the chip through MCU commands; calibration, channel switching and
+scanning happen in firmware. From the source (`mt7925/main.c`,
+`mt7925/mcu.c`, `mt792x_dma.c`), the host's job is:
+
+| step | mt76 functions | Akuma's piece |
+|---|---|---|
+| PCI: BARs, bus master, ASPM off | `mt7925_pci_probe`, `mt76_pci_disable_aspm` | `akuma-pci`, `MmioWindow` |
+| WFSYS reset | `mt792x_wfsys_reset` | pure crate, behind `Bus` |
+| WFDMA rings | `mt792x_dma_init`: TX data ring (`MT7925_TXQ_BAND0`, 2048 entries), MCU WM ring (TX ring 15, 256), FWDL ring (TX ring 16, 128); RX MCU-event ring (512) and RX data ring (1536) | descriptors and indices in the pure crate; storage in `akuma-dma` `DmaArray`s |
+| firmware download | `mt792x_load_firmware`: ROM patch (patch semaphore, header, sections over FWDL) then RAM code (`mt76_connac2_load_ram`), then start | pure crate: container/header parsers + the download plan, like `akuma-rtw89::fw` |
+| post-boot config | `mt7925_load_clc` (country/regulatory data), `mt7925_mcu_set_channel_domain`, `mt7925_mcu_set_rate_txpower`, `mt7925_mcu_fw_log_2_host` | a short, fixed MCU command sequence |
+| interface | `mt7925_add_interface` → dev info / BSS info `UNI_CMD`s | MCU TLV builders |
+| **scan** | `mt7925_mcu_hw_scan` / `cancel_hw_scan`: the firmware scans; beacons and probe responses come up the RX data ring | `akuma-ieee80211::beacon` parses them, as now |
+| before auth | `mt7925_mgd_prepare_tx` → `mt7925_mcu_set_roc` (remain on channel; the grant comes back as an event, `mt7925_mcu_roc_handle_grant`) | station state machine waits for the grant |
+| join | `mt7925_mcu_add_bss_info`, `mt7925_mcu_sta_update` (station record) on association | MCU TLV builders |
+| keys | `mt7925_set_key` → `mt7925_mcu_add_key`: CCMP in hardware | `akuma-wpa` derives PTK/GTK, the driver installs them |
+| data | TX descriptor (`mt76_connac3_mac.h` TXD) + ring; RX descriptor (RXD) | pure crate `tx`/`rx`, as in `akuma-rtw89` |
+
+**So the default is to port the code, not replay a recording.** The MCU
+commands are TLV structures documented by their C definitions in
+`mt76_connac_mcu.h` and `mt7925/mcu.h`. A builder per command, checked
+byte-for-byte against the recording, replaces rtw89's `script` module.
+A recording replay stays the fallback for any part that turns out to be opaque.
+
+What we deliberately leave out, as rtw89 did: 802.11n/ac/ax/be rate tables
+beyond what association requires, A-MPDU/BA sessions (`uni_tx_ba`/`uni_rx_ba`)
+until throughput matters, power save, MLO, sched scan, AP/monitor modes,
+testmode, debugfs, ACPI SAR, and Bluetooth coexistence beyond the firmware
+default.
+
+## 5. Where the code goes
+
+Mirrors rtw89 exactly:
+
+| | |
+|---|---|
+| `crates/akuma-mt7925` (new) | pure: register offsets (`regs`), the firmware container and headers (`fw`), the WFDMA descriptor/ring logic (`dma`), MCU command builders and event parsers (`mcu`), TXD/RXD (`tx`, `rx`), the bring-up sequence (`bringup`), all through a `Bus` trait (MMIO reads/writes, delay) and `fw::Source`. `no_std`, no allocation, **`forbid(unsafe_code)`**, budget 0 in `docs/reference/unsafe-budget.json`. Named for the chip it owns; if MT7921/7922 support follows, the shared connac part splits out then, not before |
+| `crates/akuma-drivers-amd64/src/mt7925.rs`, `mt7925_sta.rs` (new) | the MMIO/DMA half, beside `rtw89.rs`/`rtw89_sta.rs`: BAR mapping via `pci::map_bar_window`, rings in `DmaArray`, the IRQ/poll loop, the station glue. `forbid(unsafe_code)` like the rest of that crate |
+| `akuma-drivers-amd64` features | **a feature of its own**. Today `wifi` pulls `akuma-rtw89` in; split it so `wifi` is `/dev/wifi0` + station + `wifisim` and `rtw89` / `mt7925` are each a driver feature (the one-feature-per-driver rule). Both register in the existing **wireless** class slot; the machine half gets no `cfg` |
+| `akuma-wifi` | `radio=mt7925` in the status grammar (`none | sim | rtw89` today) |
+| unchanged | `akuma-ieee80211` (frames, join state machine), `akuma-wpa` (4-way + group key, in the kernel: no supplicant), `userspace/wifi`, `/dev/wifi0` |
+
+Allocation: none on the data path. Ring storage is static (`DmaArray`), the
+firmware is streamed from the file in FWDL-ring-sized chunks (as
+`akuma-rtw89::fw::Source` does), and MCU commands are built into a fixed
+buffer.
+
+## 6. Stages
+
+Same numbering as rtw89 (`AKUMA_AMD64_ON_RYZEN_LAPTOP.md` §5) so the two can be
+compared.
+
+| stage | work | done when |
+|---|---|---|
+| **W0** | On yoga7 under Linux: mmiotrace of `mt7925e` loading, scanning and joining (`w0-trace.sh` adapted; it runs detached because unloading the driver drops ssh, and writes to disk). Dump firmware headers. Pin the mt76 source tag | trace + summary in the run directory; this doc gets the numbers |
+| **W1** | `akuma-mt7925`: reset, WFDMA, patch + RAM download; `tests/golden_trace.rs` replays it against W0's trace (every write matches in register, width and value; ring addresses excepted), `tests/sim_chip.rs` for DMA payloads, `tests/real_firmware.rs` gated on `AKUMA_MT7925_FW` | firmware reports ready on the metal; dmesg on the NVMe log sink |
+| **W2** | post-boot config, add interface, hw scan, RX data ring | SSIDs/BSSIDs from beacons in dmesg |
+| **W3** | ROC, auth/assoc TX + RX, BSS/STA records | associated |
+| **W4** | EAPOL through `akuma-wpa`, key install, CCMP data both ways | DHCP lease over wifi |
+| **W5** | the network link on the loop | ssh into Akuma on yoga7 over its own wifi |
+
+W0 needs only Linux and can start before the disk (`AKUMA_YOGA7.md` §4)
+is ready. W1 and later need the boot loop.
+
+## 7. Open questions
+
+- What exactly the RAM firmware needs before it accepts a scan. The CLC
+  (country) blob is loaded from inside the RAM code file in `mt7925_load_clc`;
+  whether a scan works without it is to be measured.
+- Whether `UNI_CMD` responses are synchronous enough to poll (sequence
+  numbers on the MCU event ring) or need the IRQ. rtw89 polled.
+- IOMMU state at handoff, which matters for the first DMA (`AKUMA_YOGA7.md` §1).
+- Whether hardware CCMP covers group keys on this firmware the same way
+  (`mt7925_mcu_add_key` with a group key index).
+
+## Background
+
+- [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md): the machine and its bring-up
+- [`AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](AKUMA_AMD64_ON_RYZEN_LAPTOP.md) §5: the
+  rtw89 port this one follows, W0–W5
+- `crates/akuma-rtw89/README.md`: the crate shape, the test pattern, the
+  licence section
+- `docs/reference/subsystems/wifi.md`: `/dev/wifi0`, the in-kernel station, no supplicant
+- Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
+  FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
