@@ -359,11 +359,13 @@ pub enum Key {
 pub fn key(out: &mut [u8], bssid: &[u8; 6], which: Key, tk: &[u8; 16]) -> Option<usize> {
     let len = 8 + 72;
     let o = put(out, len)?;
-    let (wcid, keyid, sta) = match which {
-        Key::Pairwise => (AP_WCID, 0, true),
-        Key::Group { keyid } => (BMC_WCID, keyid, false),
+    // The interface's own entry has no peer behind it: MUAR 0x0e, as
+    // `__mt76_connac_mcu_alloc_sta_req` gives every such entry.
+    let (wcid, keyid, sta, muar) = match which {
+        Key::Pairwise => (AP_WCID, 0, true, 0),
+        Key::Group { keyid } => (BMC_WCID, keyid, false, 0x0e),
     };
-    sta_hdr(o, wcid, 1, 0);
+    sta_hdr(o, wcid, 1, muar);
     let at = 8;
     tlv(&mut o[at..], 0x27, 72);
     o[at + 4] = 1; // add
@@ -492,10 +494,11 @@ mod tests {
         let mut b = [0u8; 80];
         let tk = [0x5a; 16];
         key(&mut b, &BSS, Key::Group { keyid: 2 }, &tk).unwrap();
-        assert_eq!(&b[..8], &hex("00130100 01000000")[..]);
+        assert_eq!(&b[..8], &hex("00130100 010e0000")[..]);
         assert_eq!(&b[8..28], &hex("27004800 01000000 02aabbccddee 00 04 02 10 13 01")[..]);
         assert_eq!(&b[28..44], &tk);
         key(&mut b, &BSS, Key::Pairwise, &tk).unwrap();
+        assert_eq!(&b[..8], &hex("00010100 01000000")[..]);
         assert_eq!(&b[12..16], &hex("01010100")[..]);
     }
 

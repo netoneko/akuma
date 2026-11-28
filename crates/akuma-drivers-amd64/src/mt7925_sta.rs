@@ -34,7 +34,7 @@
 //! never a key. `/dev/wifi0` reports the real SSID and BSSID: that is its job,
 //! and it is `0600`.
 
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_ieee80211::{beacon, ccmp, fnv1a};
@@ -87,6 +87,9 @@ static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
 static REQUEST: Spinlock<Option<Command>> = Spinlock::new(None);
 static STOP: AtomicBool = AtomicBool::new(false);
 static SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Received normal frames the decoder refused (bad FCS, a decrypt failure,
+/// a translated header), for the link report.
+static RX_REFUSED: AtomicU32 = AtomicU32::new(0);
 
 fn say(what: &str) {
     serial::puts("[mt7925] ");
@@ -166,7 +169,7 @@ pub fn is_link() -> bool {
 
 /// Start the daemon, if a card was adopted. Called once the scheduler runs.
 pub fn spawn() {
-    if CARD.lock().is_none() {
+    if !ADOPTED.load(Ordering::Acquire) {
         return;
     }
     match akuma_kernel_amd64::drivers::services::sched::spawn_daemon(daemon) {
@@ -299,6 +302,7 @@ struct Wanted {
 #[derive(Default)]
 struct LinkStats {
     rx_data: u32,
+    rx_group: u32,
     rx_replay: u32,
     rx_clear: u32,
     rx_undecrypted: u32,
@@ -327,8 +331,12 @@ type Joined = Result<(), JoinError>;
 fn drain(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>)) {
     for _ in 0..DRAIN {
         let Some(b) = card.next_rx() else { break };
-        if let Some(fr) = scan::frame(b) {
-            f(&fr);
+        match scan::frame(b) {
+            Some(fr) => f(&fr),
+            None if akuma_mt7925::tx::pkt_type(b) == Some(2) => {
+                RX_REFUSED.fetch_add(1, Ordering::Relaxed);
+            }
+            None => {}
         }
     }
     for _ in 0..DRAIN {
@@ -381,7 +389,15 @@ fn deliver(da: &Bssid, sa: &Bssid, ethertype: u16, payload: &[u8], stats: &mut L
 }
 
 extern "C" fn daemon() -> ! {
-    let Some(mut card) = CARD.lock().take() else { park_forever() };
+    // The card stays in its static, locked for good by its one user: moved
+    // onto this stack it would cost 4 KiB of a 32 KiB kernel stack that the
+    // join's frame buffers also live on (docs/archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md
+    // § 5.6, the 24 KiB value).
+    let mut held = CARD.lock();
+    let Some(card) = held.as_mut() else {
+        drop(held);
+        park_forever()
+    };
     let mut st = Station {
         mac: *MAC.lock(),
         extra: [NO_EXTRA; MAX_BSS],
@@ -402,17 +418,17 @@ extern "C" fn daemon() -> ! {
         }
         let req = REQUEST.lock().take();
         match req {
-            Some(Command::Scan { .. }) => st.scan(&mut card),
+            Some(Command::Scan { .. }) => st.scan(card),
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
                 st.wanted = Some(Wanted { ssid, psk, bssid });
                 st.backoff_ms = REJOIN_FIRST_MS;
-                st.join_wanted(&mut card);
+                st.join_wanted(card);
             }
             Some(Command::Disconnect { .. }) => st.disconnect(),
             None => {
-                st.idle(&mut card);
+                st.idle(card);
                 if st.peer.is_none() && st.wanted.is_some() && now_us() >= st.retry_at {
-                    st.join_wanted(&mut card);
+                    st.join_wanted(card);
                 }
             }
         }
@@ -885,6 +901,9 @@ impl Station {
             let protected = fr.body.len() > 1 && fr.body[1] & 0x40 != 0;
             if let Some(d) = Data::parse(f, false).filter(|d| d.bssid == bssid) {
                 stats.rx_data += 1;
+                if d.da[0] & 1 != 0 {
+                    stats.rx_group += 1;
+                }
                 match (protected, fr.decrypted) {
                     (true, None) => stats.rx_undecrypted += 1,
                     (true, Some(dec)) if !fresh(&mut peer.replay, f, &dec, stats) => {}
@@ -1051,6 +1070,8 @@ fn link_report(card: &Card, s: &LinkStats) {
     };
     serial::puts("[mt7925] link:");
     n(" rx data ", s.rx_data);
+    n(" group ", s.rx_group);
+    n(" refused ", RX_REFUSED.load(Ordering::Relaxed));
     n(" delivered ", s.delivered);
     n(" replayed ", s.rx_replay);
     n(" clear ", s.rx_clear);
