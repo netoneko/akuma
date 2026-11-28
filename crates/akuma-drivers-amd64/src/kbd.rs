@@ -7,7 +7,8 @@
 //! and reaches the console through `input::getb`. This module remains for
 //! machines where the emulation is live (QEMU `pc`/`q35` with `-device i8042`,
 //! firmware that keeps SMM legacy support on) and logs the first raw scancodes
-//! and a poll heartbeat to `dmesg` (`[kbd] ...`) so "is the emulation there?" is
+//! and a poll heartbeat to `dmesg` (`[kbd] ...`, only with `kbddebug` on the command line:
+//! the scancodes are keystrokes) so "is the emulation there?" is
 //! answerable over ssh. The original reasoning follows.
 //!
 //! The reference machine's keyboard is USB and this kernel had no USB stack —
@@ -399,6 +400,28 @@ impl Kbd {
     }
 }
 
+/// `kbddebug` on the command line: the `[kbd]` scancode and heartbeat lines below.
+/// Off by default, because the scancodes are the user's keystrokes (passwords
+/// included) and `dmesg` is saved to disk by `klogd`; the heartbeat goes with them,
+/// it only ever answered "is the emulation there?" on a new machine.
+/// 0 = not read yet, 1 = off, 2 = on. Read once, after the line was kept.
+static DEBUG: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn debug() -> bool {
+    match DEBUG.load(Ordering::Relaxed) {
+        0 => {
+            let line = akuma_kernel_amd64::drivers::services::boot::cmdline();
+            let on = line.split_ascii_whitespace().any(|t| t == "kbddebug");
+            // Before the line is kept it reads "", so decide only once it exists.
+            if !line.is_empty() {
+                DEBUG.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            }
+            on
+        }
+        v => v == 2,
+    }
+}
+
 /// How many raw scancodes [`log_scancode`] reports before going quiet.
 const SCANCODE_LOG_CAP: u32 = 48;
 
@@ -415,6 +438,9 @@ static SCANCODES_SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 /// key cannot flood the 64 KiB ring; and the framebuffer never shows it, because
 /// `set_fb_quiet` keeps diagnostics off the TV while the shell is up.
 fn log_scancode(sc: u8) {
+    if !debug() {
+        return;
+    }
     if SCANCODES_SEEN.fetch_add(1, Ordering::Relaxed) < SCANCODE_LOG_CAP {
         akuma_kernel_amd64::drivers::services::serial::puts("[kbd] sc=0x");
         akuma_kernel_amd64::drivers::services::serial::put_hexn(u64::from(sc), 2);
@@ -443,7 +469,7 @@ fn heartbeat() {
     let st = status();
     STATUS_OR.fetch_or(st, Ordering::Relaxed);
     let n = POLLS.fetch_add(1, Ordering::Relaxed) + 1;
-    if n.is_multiple_of(HEARTBEAT_EVERY) && n / HEARTBEAT_EVERY <= HEARTBEAT_LINES {
+    if debug() && n.is_multiple_of(HEARTBEAT_EVERY) && n / HEARTBEAT_EVERY <= HEARTBEAT_LINES {
         akuma_kernel_amd64::drivers::services::serial::puts("[kbd] polls=");
         akuma_kernel_amd64::drivers::services::serial::put_dec(u64::from(n));
         akuma_kernel_amd64::drivers::services::serial::puts(" st=0x");
