@@ -286,3 +286,27 @@ backend, so the `wifi` tool reports none. That is W2's first job.
 - `docs/reference/subsystems/wifi.md`: `/dev/wifi0`, the in-kernel station, no supplicant
 - Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
   FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
+
+## 12. W2 on the metal (2026-11-28)
+
+Boot 5 on yoga7 (unattended entry 3, commit `1281a551`): after `fw ready`,
+`Card::start_station` (`mt7925_mac_init`, EFUSE buffer mode, `SET_DOMAIN_INFO`
+with the 39 world-domain channels Linux used, RTS threshold, `DEV_INFO` +
+`BSS_INFO` for own-MAC 0) and one **passive** `SCAN_REQ` of all 39 channels.
+`SCAN_DONE` came back after 1060 ms, with 36 beacon frames and 34 networks on
+2.4 and 5 GHz. The target network was heard on channel 6 (-49 dBm) and channel 60
+(-52 dBm), WPA2-PSK/CCMP. It is identified in the log only by its FNV-1a hash.
+
+Facts established:
+
+- Scan results arrive on the **event** ring as RXD type 7 / flag 1 (normal
+  frames), with descriptor groups 1–3 and header padding 4. There is no FCS to strip.
+- Nothing more was needed: no CLC, no per-rate power limits, no firmware log,
+  no `EDCA_UPDATE` and no RX filter. All of those still matter for TX (W3),
+  where an active scan or an authentication frame has to leave the card.
+- `mac_init` writes the same 76 register values Linux wrote
+  (`tests/mac_init.rs`).
+
+Next, W3: an active probe or authentication needs the CLC/power-limit
+commands (Linux's 0x2c answers show which are refused), then ROC, auth/assoc
+and STA_REC.
