@@ -117,6 +117,19 @@ These names and the passphrase are the simulator's, fake and public. Real
 network names and passphrases never go in the repo. Real passphrases live on
 the laptop in `~/.akuma/wifi/<network>`.
 
+## The radio: MT7925 (`akuma-mt7925`), stage W1
+
+yoga7's card, `14c3:7925`, feature `mt7925`. It is a port of mt76's `mt7925e`, not a replay of a recording:
+[`../../archive/AKUMA_WIFI_MT7925.md`](../../archive/AKUMA_WIFI_MT7925.md).
+
+| piece | where | does |
+|---|---|---|
+| the sequence | `crates/akuma-mt7925` (`forbid(unsafe_code)`, host-tested) | the chip-address remap, WFDMA rings, ROM patch + RAM code download, MCU framing, the NIC capability query; `tests/sim_chip.rs` replays Linux's probe of this card |
+| the hardware | `crates/akuma-drivers-amd64/src/mt7925.rs` | finds `14c3:7925`, D0, maps the 2 MiB BAR0, bus mastering on the root port, `.bss` DMA memory below 4 GiB, streams `/lib/firmware/mediatek/mt7925/*.bin`, logs `[mt7925]` lines, always hands the card back to its firmware |
+| the boot token | `mt7925` (multiboot2 path, after the root mount) | `overlays/yoga7` entry 0 |
+
+Polled: the host interrupt stays off, and waits read the rings. Not a `/dev/wifi0` backend yet.
+
 ## The radio: RTL8852CE (`akuma-rtw89`)
 
 Stage W1 of the wifi plan: from a powered-off card to running firmware.

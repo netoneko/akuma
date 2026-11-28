@@ -74,7 +74,10 @@ watchdog, `reboot -f`) lands back in Linux, and ssh from Linux reads the log.
 The staging becomes an overlay, `overlays/yoga7/`, built by copying
 `overlays/ryzen/` and changing the machine-specific parts: the partition the
 installer may format and write (start, length, PARTUUID), the kernel feature
-set, and the wifi probe. **Not created yet.**
+set, and the wifi probe. **Created 2026-11-28 for the RAM root** (`build.sh`, `install.sh`,
+`arm.sh`, `grub.cfg`; `overlays/yoga7/README.md`): entry 0 is wifi W1. The firmware goes into
+`root.img`, so W1 needs only the ESP, not the partition in §4. yoga7 has no Rust toolchain;
+`build.sh` runs on the workstation.
 
 Kernel build: the ryzen set (every driver; `fbcon` is needed because the panel
 is the only console until wifi works). The wifi driver arrives as its own
@@ -118,7 +121,8 @@ with mmiotrace (`CONFIG_MMIOTRACE=y` on this kernel), a pure
 3. First attended boot: framebuffer, keyboard, `nosmp`.
 4. NVMe root and log sink; FCH watchdog check. Then the loop is unattended.
 5. Wifi W0 (can start before 1–4: it only needs Linux).
-6. Wifi W1 onward on the loop.
+6. Wifi W1 onward on the loop. W1 (2026-11-28) is written and host-verified and needs only the ESP install
+   (`overlays/yoga7` entry 0, attended, result on the framebuffer); W2 onward wants the loop.
 
 ## Background
 

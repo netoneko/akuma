@@ -1,6 +1,6 @@
 # Wifi on the MediaTek MT7925 (yoga7): where the driver comes from, and why
 
-**Status, 2026-11-28: W0 done** (§8): Linux recorded loading, scanning and joining. No Akuma code yet. This records the decisions made
+**Status, 2026-11-28: W0 done** (§8), **W1 written and host-verified, not yet run on the metal** (§10). This records the decisions made
 before W0 and the reasons for them, so the port does not reopen them. The
 machine is [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md).
 
@@ -139,7 +139,7 @@ compared.
 | stage | work | done when |
 |---|---|---|
 | **W0** | On yoga7 under Linux: mmiotrace of `mt7925e` loading, scanning and joining (`w0-trace.sh` adapted; it runs detached because unloading the driver drops ssh, and writes to disk). Dump firmware headers. Pin the mt76 source tag | trace + summary in the run directory; this doc gets the numbers |
-| **W1** | `akuma-mt7925`: reset, WFDMA, patch + RAM download; `tests/golden_trace.rs` replays it against W0's trace (every write matches in register, width and value; ring addresses excepted), `tests/sim_chip.rs` for DMA payloads, `tests/real_firmware.rs` gated on `AKUMA_MT7925_FW` | firmware reports ready on the metal; dmesg on the NVMe log sink |
+| **W1** | `akuma-mt7925`: reset, WFDMA, patch + RAM download, NIC capability; `tests/sim_chip.rs` replays W0's trace (every write matches in register and value; ring addresses excepted) and models the rings, with the real files when `AKUMA_MT7925_FW` is set (§10) | `[mt7925] fw ready` and the card's MAC on the framebuffer (RAM root, `overlays/yoga7` entry 0) |
 | **W2** | post-boot config, add interface, hw scan, RX data ring | SSIDs/BSSIDs from beacons in dmesg |
 | **W3** | ROC, auth/assoc TX + RX, BSS/STA records | associated |
 | **W4** | EAPOL through `akuma-wpa`, key install, CCMP data both ways | DHCP lease over wifi |
@@ -200,6 +200,60 @@ What the numbers already settle:
 - IOMMU state at handoff, which matters for the first DMA (`AKUMA_YOGA7.md` §1).
 - Whether hardware CCMP covers group keys on this firmware the same way
   (`mt7925_mcu_add_key` with a group key index).
+
+## 10. W1, as written (2026-11-28)
+
+Code: `crates/akuma-mt7925` (pure) and `crates/akuma-drivers-amd64/src/mt7925.rs`
+(glue, boot token `mt7925`, feature `mt7925`). What it does, in mt76's order:
+`fw_pmctrl`/`drv_pmctrl`, chip id, `EMI_CTL` sleep protection, `wfsys_reset`,
+`dma_init` (five rings), `mcu_init` (own handshake, L0s off), the ROM patch
+under the semaphore, the RAM code, `FW_START`, `FW_N9_RDY`, then
+`CHIP_CONFIG(NIC_CAPA)` for the MAC. Then it shuts the card down: DMA off, the
+chip handed back to its firmware, PCI bus mastering off. W1 has no use for running
+firmware yet.
+
+Choices made while writing it, and why:
+
+- **Polled, host interrupt off.** Linux's IRQ handler and tasklet only mask,
+  acknowledge and schedule. The driver does the two acknowledgements that matter
+  (`HOST_INT_STA`, `MCU_CMD`) itself, while it waits. That settles §9's second
+  question for the download, where the answer to each command is found by its
+  sequence number on the event ring. Whether the same works for scan results is W2's
+  question.
+- **Linux's ring sizes, smaller buffer pools.** The `ring_size` registers are
+  in the trace, so they stay (2048/256/128/512/1536). The buffers do not:
+  8 command, 16 download, 32 event and 128 frame buffers, with entry *i* using
+  buffer *i* mod *K*. An RX entry is given back to the chip only once the
+  entry *K* behind it has been consumed, so the chip never owns more than *K*
+  entries (`dma::tests::rx_window_never_exceeds_the_pool`). That is 500 KiB of
+  `.bss` where Linux uses 4 MiB of pages.
+- **32-bit DMA addresses.** The descriptors carry 32-bit buffer pointers, so the
+  glue refuses to start if any static ends above 4 GiB. In the default image
+  they sit at about 32 MiB physical.
+- **One test instead of three.** The planned `golden_trace.rs`, `sim_chip.rs`
+  and `real_firmware.rs` became one, `tests/sim_chip.rs`: register replay
+  and ring model share a single chip, because which ring traffic comes next
+  depends on where the replay has reached. The fixture
+  (`tests/golden/w0_load.txt`) is run A from `pci_probe` to the `FW_N9_RDY`
+  read: 88 accesses once the interrupt registers (`d4200 d4204 d41f0 10188`)
+  and the ring indices are left out, because Linux makes those from its
+  interrupt path. It holds no MAC address and no network data.
+- **Sequence numbers are checked.** `FW_SCATTER` takes a sequence number and
+  sends no header, so the recorded commands go 1, 2, 13, 8, 9, 10, 15, 5, 14, 8, 9.
+  The simulated run reproduces that list exactly. It pins `msg_seq`'s skip-zero rule
+  and the chunk count (313 chunks, 1 275 392 bytes with the real files).
+
+Verified on the host: 21 unit tests, and 5 sim-chip runs: the full
+bring-up, an already-loaded patch, a refused semaphore, a silent firmware, and
+the real files from yoga7. A single changed bit in a recorded write fails the
+replay. Built: the amd64 default image and `headless`. Checked: `headless` with
+`wifi` only, with `mt7925`, and with `rtw89`.
+
+**Not verified: the metal.** Nothing here has touched a real MT7925. The first run
+is `overlays/yoga7` entry 0, which needs the install on yoga7 (`install.sh`,
+the user's step). What it can show that the host could not: whether the chip
+answers the polled waits as the model does, the IOMMU and bus-master state at
+handoff (§9), and the time the download takes.
 
 ## Background
 
