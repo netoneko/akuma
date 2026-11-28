@@ -50,7 +50,9 @@ pub mod ingress;
 pub mod nic;
 pub mod nicstat;
 pub mod irq;
+#[cfg(feature = "smoltcp")]
 pub mod device;
+#[cfg(feature = "smoltcp")]
 pub mod loopback;
 /// A link that meets the stack at two frame queues (`ExternalDevice::Queued`).
 pub mod queued;
@@ -62,7 +64,9 @@ pub mod rump_tap;
 #[cfg(feature = "rtl8169")]
 pub mod rtl8169;
 
+#[cfg(feature = "smoltcp")]
 pub use device::{VirtioSmoltcpDevice, VirtioRxToken, VirtioTxToken, RX_BUFFER_LEN};
+#[cfg(feature = "smoltcp")]
 pub use loopback::{
     ExternalDevice, LoopbackAwareDevice, LoopbackAwareRxToken, LoopbackAwareTxToken,
     loopback_drop_count, martian_drop_count,

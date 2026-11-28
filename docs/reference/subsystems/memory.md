@@ -487,6 +487,20 @@ Prefer the `&mut UserAddressSpace` forms (`map_user_page_tracked`,
 (`publish_and_install_ttbr0`), `table`/`table_phys` and `x86_write_cr3` remain the only
 `unsafe` in the walk path, 20 sites crate-wide.
 
+### One page-table descent
+
+Every 4-level walk in the tree goes through `akuma_pagetable::walk`:
+
+- `descend`, `follow`, `create`, `for_each_leaf` and `free_tree`;
+- over a per-format `Format`: `aarch64::Layout`, `amd64::Layout`, or `sv48::Layout` for the wasm kernel;
+- with a closure for whatever a walker does besides following tables (ledgering, splitting a block, widening a
+  parent, a compare-and-swap install).
+
+**Never open-code `(va >> 39) & 0x1FF` and a per-level loop again.** Add a closure, or a `Format` for a new layout.
+On AArch64 a table descriptor and an L3 page are `0b11` at every level; `0b01` there is reserved and reads as
+unmapped ([`AKUMA_FOUR_PAGE_TABLE_WALKS.md`](../../archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md)). The boot identity
+and device tables still index L1 by hand.
+
 ## OOM decision map
 
 **Stability: B — every path here was read out of the source on 2026-08-13**

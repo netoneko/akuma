@@ -6,7 +6,6 @@
 use alloc::vec::Vec;
 #[cfg(feature = "smoltcp")]
 use alloc::collections::VecDeque;
-#[cfg(feature = "smoltcp")]
 use core::sync::atomic::{AtomicU16, Ordering};
 #[cfg(feature = "smoltcp")]
 use core::task::Waker;
@@ -15,6 +14,8 @@ use spinning_top::Spinlock;
 
 #[cfg(feature = "smoltcp")]
 use crate::smoltcp_net::{self, SocketHandle, with_network};
+#[cfg(feature = "smoltcp")]
+use crate::socket_table::SocketTable;
 
 /// The extracted readiness state machine. Every rule this loop enforces lives
 /// there and has host tests; this module supplies only the effects.
@@ -71,8 +72,8 @@ pub const EPHEMERAL_PORT_START: u16 = 49152;
 /// Ephemeral port range end
 pub const EPHEMERAL_PORT_END: u16 = 65535;
 
-/// Global atomic for ephemeral port allocation
-#[cfg(feature = "smoltcp")]
+/// The one ephemeral-port counter: every local port the kernel picks (smoltcp's `tcp_connect`, `bind(0)`,
+/// `connect`, a UDP send, the wasm kernel's sockets) comes from it, so no two allocators can hand out one port.
 static NEXT_EPHEMERAL_PORT: AtomicU16 = AtomicU16::new(EPHEMERAL_PORT_START);
 
 // ============================================================================
@@ -349,9 +350,14 @@ impl KernelSocket {
 // Helpers
 // ============================================================================
 
-/// Allocate an ephemeral port
-#[cfg(feature = "smoltcp")]
-fn alloc_ephemeral_port() -> u16 {
+/// Starts the counter at `EPHEMERAL_PORT_START + entropy % 16000`, so the first port after boot is not guessable.
+pub fn seed_ephemeral_port(entropy: u16) {
+    NEXT_EPHEMERAL_PORT.store(EPHEMERAL_PORT_START + entropy % 16000, Ordering::Relaxed);
+}
+
+/// The next ephemeral port, wrapping from `EPHEMERAL_PORT_END` to `EPHEMERAL_PORT_START`.
+#[must_use]
+pub fn alloc_ephemeral_port() -> u16 {
     let port = NEXT_EPHEMERAL_PORT.fetch_add(1, Ordering::Relaxed);
     if port == EPHEMERAL_PORT_END {
         NEXT_EPHEMERAL_PORT.store(EPHEMERAL_PORT_START, Ordering::Relaxed);
@@ -371,13 +377,10 @@ fn alloc_ephemeral_port() -> u16 {
 /// at a time up to that same cap — `smoltcp_net.rs`'s `SOCKET_STORAGE` already
 /// uses this pattern for the same problem (`docs/archive/VEC_AUDIT.md` #2).
 #[cfg(feature = "smoltcp")]
-static SOCKET_TABLE: Spinlock<[Option<KernelSocket>; MAX_SOCKETS]> =
-    Spinlock::new([const { None }; MAX_SOCKETS]);
+static SOCKET_TABLE: Spinlock<SocketTable<KernelSocket, MAX_SOCKETS>> = Spinlock::new(SocketTable::EMPTY);
 
 #[cfg(feature = "smoltcp")]
-pub(crate) fn with_table<F, R>(f: F) -> R
-where F: FnOnce(&mut [Option<KernelSocket>; MAX_SOCKETS]) -> R
-{
+pub(crate) fn with_table<R>(f: impl FnOnce(&mut SocketTable<KernelSocket, MAX_SOCKETS>) -> R) -> R {
     // Preemption disabled for the whole hold: the SOCKET_TABLE spinlock (and the
     // NETWORK lock nested under it via socket ops) must never be stranded across a
     // context switch under the BKL (see `PreemptGuard`). The closure `f` must not
@@ -397,15 +400,7 @@ pub fn alloc_socket(socket_type: i32) -> Option<usize> {
         _ => return None,
     };
 
-    with_table(|table| {
-        for (i, slot) in table.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(socket);
-                return Some(i);
-            }
-        }
-        None
-    })
+    with_table(|table| table.insert(socket))
 }
 
 #[cfg(feature = "smoltcp")]
@@ -413,7 +408,7 @@ pub fn with_socket<F, R>(idx: usize, f: F) -> Option<R>
 where F: FnOnce(&KernelSocket) -> R
 {
     with_table(|table| {
-        table.get(idx).and_then(|slot| slot.as_ref()).map(f)
+        table.get(idx).map(f)
     })
 }
 
@@ -421,7 +416,7 @@ where F: FnOnce(&KernelSocket) -> R
 #[cfg(feature = "smoltcp")]
 pub fn set_private_loopback(idx: usize, private: bool) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             sock.private_loopback = private;
         }
     });
@@ -451,7 +446,7 @@ pub fn wait_until_for_boot_test(condition: impl FnMut() -> bool, timeout_us: Opt
 #[cfg(feature = "smoltcp")]
 pub fn socket_add_waker(idx: usize, waker: Waker) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             sock.add_waker(waker);
         }
     });
@@ -482,7 +477,7 @@ pub(crate) fn clear_connect_timed_out(handle: SocketHandle) {
 #[cfg(feature = "smoltcp")]
 fn set_connect_timed_out(handle: SocketHandle, value: bool) {
     with_table(|table| {
-        for slot in table.iter_mut().flatten() {
+        for slot in table.iter_mut() {
             if let SocketType::Stream(h) = slot.inner
                 && h == handle
             {
@@ -501,7 +496,7 @@ fn set_connect_timed_out(handle: SocketHandle, value: bool) {
 #[must_use]
 pub fn take_connect_timed_out(idx: usize) -> bool {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             core::mem::take(&mut sock.connect_timed_out)
         } else {
             false
@@ -516,7 +511,7 @@ pub fn take_connect_timed_out(idx: usize) -> bool {
 #[cfg(feature = "smoltcp")]
 pub fn socket_clone_ref(idx: usize) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             sock.refs += 1;
         }
     });
@@ -536,10 +531,7 @@ pub fn socket_clone_ref(_idx: usize) {}
 #[cfg(feature = "smoltcp")]
 pub fn remove_socket(idx: usize) {
     with_table(|table| {
-        if idx >= table.len() {
-            return;
-        }
-        if let Some(sock) = table[idx].as_mut() {
+        if let Some(sock) = table.get_mut(idx) {
             if sock.refs > 1 {
                 sock.refs -= 1;
                 return;
@@ -547,7 +539,7 @@ pub fn remove_socket(idx: usize) {
         } else {
             return;
         }
-        if let Some(sock) = table[idx].take() {
+        if let Some(sock) = table.take(idx) {
             match sock.inner {
                 SocketType::Stream(h) => smoltcp_net::socket_close(h),
                 SocketType::Listener { handles, .. } => {
@@ -576,7 +568,7 @@ pub fn remove_socket(_idx: usize) {}
 #[cfg(feature = "smoltcp")]
 pub fn set_tcp_nodelay(idx: usize, enabled: bool) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             sock.tcp_nodelay = enabled;
         }
     });
@@ -607,7 +599,7 @@ pub const KEEPALIVE_IDLE_SECS: u64 = 7200;
 pub fn set_socket_keepalive(idx: usize, enabled: bool) {
     let interval = enabled.then(|| Duration::from_secs(KEEPALIVE_IDLE_SECS));
     with_table(|table| {
-        let Some(Some(sock)) = table.get_mut(idx) else {
+        let Some(sock) = table.get_mut(idx) else {
             return;
         };
         sock.keepalive = enabled;
@@ -635,9 +627,7 @@ pub fn set_socket_keepalive(idx: usize, enabled: bool) {
 #[must_use]
 pub fn socket_keepalive_interval(idx: usize) -> Option<Duration> {
     with_table(|table| {
-        let Some(Some(sock)) = table.get(idx) else {
-            return None;
-        };
+        let sock = table.get(idx)?;
         let SocketType::Stream(h) = sock.inner else {
             return None;
         };
@@ -655,7 +645,7 @@ pub fn socket_keepalive_interval(idx: usize) -> Option<Duration> {
 #[cfg(feature = "smoltcp")]
 pub fn set_socket_timeout(idx: usize, is_recv: bool, timeout_us: Option<u64>) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             if is_recv {
                 sock.rcvtimeo_us = timeout_us;
             } else {
@@ -676,7 +666,6 @@ pub fn socket_timeout(idx: usize, is_recv: bool) -> Option<u64> {
     with_table(|table| {
         table
             .get(idx)
-            .and_then(|slot| slot.as_ref())
             .and_then(|sock| if is_recv { sock.rcvtimeo_us } else { sock.sndtimeo_us })
     })
 }
@@ -820,7 +809,7 @@ fn wait_park(kind: ParkKind, deadline_us: u64) {
 /// than panicking.
 #[cfg(feature = "smoltcp")]
 fn smoltcp_handle_for(idx: usize) -> Option<(SocketHandle, bool)> {
-    with_table(|table| match table.get(idx)?.as_ref()?.inner {
+    with_table(|table| match table.get(idx)?.inner {
         SocketType::Stream(h) => Some((h, false)),
         SocketType::Datagram { handle, .. } => Some((handle, true)),
         SocketType::Listener { .. } => None,
@@ -1103,19 +1092,14 @@ pub fn socket_bind(idx: usize, addr: SocketAddrV4) -> Result<(), i32> {
         // Port 0 ("pick one for me") is exempt — `alloc_ephemeral_port`
         // below is what keeps those unique.
         if addr.port != 0 {
-            let wants_tcp = matches!(table.get(idx), Some(Some(s)) if matches!(s.inner, SocketType::Stream(_)));
-            for (other_idx, slot) in table.iter().enumerate() {
-                if other_idx == idx {
-                    continue;
-                }
-                if let Some(other) = slot
-                    && occupies_port(other, wants_tcp, addr.ip, addr.port)
-                {
+            let wants_tcp = matches!(table.get(idx), Some(s) if matches!(s.inner, SocketType::Stream(_)));
+            for (other_idx, other) in table.iter() {
+                if other_idx != idx && occupies_port(other, wants_tcp, addr.ip, addr.port) {
                     return Err(libc_errno::EADDRINUSE);
                 }
             }
         }
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             // Port 0 means "pick one for me", and it means that for TCP exactly as
             // it does for UDP. The TCP arm used to store the literal 0, so the next
             // `connect` handed smoltcp `local_port = 0` — rejected as
@@ -1139,15 +1123,11 @@ pub fn socket_bind(idx: usize, addr: SocketAddrV4) -> Result<(), i32> {
 #[cfg(feature = "smoltcp")]
 pub fn socket_listen(idx: usize, backlog: usize) -> Result<(), i32> {
     with_table(|table| {
-        if idx >= table.len() || table[idx].is_none() {
-            return Err(libc_errno::EBADF);
-        }
-        
-        let sock = table[idx].as_ref().unwrap();
+        let sock = table.get(idx).ok_or(libc_errno::EBADF)?;
         let port = sock.bind_port.ok_or(libc_errno::EINVAL)?;
         let ip = sock.bind_ip;
         
-        if let Some(sock) = table[idx].take() {
+        if let Some(sock) = table.take(idx) {
             match sock.inner {
                 SocketType::Stream(h) => smoltcp_net::socket_close(h),
                 // A second `listen()` on an already-listening socket must not
@@ -1175,7 +1155,7 @@ pub fn socket_listen(idx: usize, backlog: usize) -> Result<(), i32> {
                 new_sock.private_loopback = sock.private_loopback;
                 new_sock.box_id = sock.box_id;
                 new_sock.refs = sock.refs;
-                table[idx] = Some(new_sock);
+                table.put(idx, new_sock);
                 Ok(())
             })
         } else {
@@ -1234,11 +1214,11 @@ pub const fn backlog_handle_is_live(state: tcp::State) -> bool {
 fn listener_refresh(idx: usize) -> bool {
     let mut pending = false;
     with_table(|table| {
-        let Some(Some(KernelSocket {
+        let Some(KernelSocket {
             inner: SocketType::Listener { handles, local_port, backlog },
             bind_ip,
             ..
-        })) = table.get_mut(idx) else { return };
+        }) = table.get_mut(idx) else { return };
         let endpoint = listen_endpoint(*bind_ip, *local_port);
         let want = *backlog;
 
@@ -1325,7 +1305,7 @@ pub fn socket_accept(idx: usize, nonblock: bool) -> Result<(usize, SocketAddrV4)
     }
 
     let (handle, addr, private_loopback, box_id) = with_table(|table| {
-        if let Some(Some(KernelSocket { inner: SocketType::Listener { handles, local_port, .. }, bind_ip, private_loopback, box_id, .. })) = table.get_mut(idx) {
+        if let Some(KernelSocket { inner: SocketType::Listener { handles, local_port, .. }, bind_ip, private_loopback, box_id, .. }) = table.get_mut(idx) {
              let endpoint = listen_endpoint(*bind_ip, *local_port);
              for (i, &handle) in handles.iter().enumerate() {
                 let state =
@@ -1374,12 +1354,7 @@ pub fn socket_accept(idx: usize, nonblock: bool) -> Result<(usize, SocketAddrV4)
         was_connected: true,
         recv_shutdown: false,
     };
-    let new_idx = with_table(|table| {
-        for (i, slot) in table.iter_mut().enumerate() {
-            if slot.is_none() { *slot = Some(new_sock); return Some(i); }
-        }
-        None
-    }).ok_or(libc_errno::ENOMEM)?;
+    let new_idx = with_table(|table| table.insert(new_sock)).ok_or(libc_errno::ENOMEM)?;
 
     Ok((new_idx, addr))
 }
@@ -1387,7 +1362,7 @@ pub fn socket_accept(idx: usize, nonblock: bool) -> Result<(usize, SocketAddrV4)
 #[cfg(feature = "smoltcp")]
 pub fn socket_connect(idx: usize, addr: SocketAddrV4, nonblock: bool) -> Result<(), i32> {
     let is_dgram = with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             matches!(&sock.inner, SocketType::Datagram { .. })
         } else {
             false
@@ -1395,7 +1370,7 @@ pub fn socket_connect(idx: usize, addr: SocketAddrV4, nonblock: bool) -> Result<
     });
     if is_dgram {
         return with_table(|table| {
-            if let Some(Some(sock)) = table.get_mut(idx)
+            if let Some(sock) = table.get_mut(idx)
                 && let SocketType::Datagram { peer, handle } = &mut sock.inner {
                     *peer = Some(addr);
                     if sock.bind_port.is_none() {
@@ -1410,7 +1385,7 @@ pub fn socket_connect(idx: usize, addr: SocketAddrV4, nonblock: bool) -> Result<
     }
 
     let (h, bound_port, bound_ip): (SocketHandle, Option<u16>, [u8; 4]) = with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx)
+        if let Some(sock) = table.get(idx)
             && let SocketType::Stream(handle) = sock.inner {
                 return Some((handle, sock.bind_port, sock.bind_ip));
             }
@@ -1420,7 +1395,7 @@ pub fn socket_connect(idx: usize, addr: SocketAddrV4, nonblock: bool) -> Result<
     let local_port = bound_port.unwrap_or_else(|| {
         let p = alloc_ephemeral_port();
         with_table(|table| {
-            if let Some(Some(sock)) = table.get_mut(idx) {
+            if let Some(sock) = table.get_mut(idx) {
                 sock.bind_port = Some(p);
             }
         });
@@ -1516,7 +1491,7 @@ fn finish_connect_wait(idx: usize, h: SocketHandle) -> Result<(), i32> {
 #[cfg(feature = "smoltcp")]
 fn mark_was_connected(idx: usize) {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get_mut(idx) {
+        if let Some(sock) = table.get_mut(idx) {
             sock.was_connected = true;
         }
     });
@@ -1550,7 +1525,7 @@ pub fn socket_shutdown(idx: usize, how: i32) -> Result<(), i32> {
     }
 
     let handle = with_table(|table| {
-        let sock = table.get_mut(idx)?.as_mut()?;
+        let sock = table.get_mut(idx)?;
         if matches!(how, SHUT_RD | SHUT_RDWR) {
             sock.recv_shutdown = true;
         }
@@ -1574,7 +1549,7 @@ pub fn socket_shutdown(idx: usize, how: i32) -> Result<(), i32> {
     }
 
     with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             sock.wake_all();
         }
     });
@@ -1597,7 +1572,7 @@ fn timeout_is_eagain(r: Result<(), i32>) -> Result<(), i32> {
 #[cfg(feature = "smoltcp")]
 pub fn socket_send(idx: usize, buf: &[u8], nonblock: bool) -> Result<usize, i32> {
     let (handle, sndtimeo) = with_table(|table| {
-        if let Some(Some(sock @ KernelSocket { inner: SocketType::Stream(h), .. })) = table.get(idx) {
+        if let Some(sock @ KernelSocket { inner: SocketType::Stream(h), .. }) = table.get(idx) {
             Some((*h, sock.sndtimeo_us))
         } else {
             None
@@ -1626,7 +1601,7 @@ pub fn socket_send(idx: usize, buf: &[u8], nonblock: bool) -> Result<usize, i32>
     
     if matches!(res, Some(Ok(_))) {
         with_table(|table| {
-            if let Some(Some(sock)) = table.get(idx) {
+            if let Some(sock) = table.get(idx) {
                 sock.wake_all();
             }
         });
@@ -1640,7 +1615,7 @@ pub fn socket_send(idx: usize, buf: &[u8], nonblock: bool) -> Result<usize, i32>
 #[cfg(feature = "smoltcp")]
 pub fn socket_recv(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<usize, i32> {
     let (handle, rcvtimeo) = with_table(|table| {
-        if let Some(Some(sock @ KernelSocket { inner: SocketType::Stream(h), .. })) = table.get(idx) {
+        if let Some(sock @ KernelSocket { inner: SocketType::Stream(h), .. }) = table.get(idx) {
             Some((*h, sock.rcvtimeo_us))
         } else {
             None
@@ -1657,7 +1632,7 @@ pub fn socket_recv(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<usize, 
     }
 
     let was_connected = with_table(|table| {
-        let sock = table.get_mut(idx)?.as_mut()?;
+        let sock = table.get_mut(idx)?;
         if !sock.was_connected
             && with_network(|net| {
                 smoltcp_net::tcp_get(&net.sockets, handle, |s| tcp_reached_established(s.state()))
@@ -1725,7 +1700,7 @@ pub fn socket_recv(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<usize, 
 
     if matches!(res, Some(Ok(_))) {
         with_table(|table| {
-            if let Some(Some(sock)) = table.get(idx) {
+            if let Some(sock) = table.get(idx) {
                 sock.wake_all();
             }
         });
@@ -1743,7 +1718,7 @@ pub fn socket_recv(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<usize, 
 #[cfg(feature = "smoltcp")]
 pub fn socket_send_udp(idx: usize, buf: &[u8], dest: SocketAddrV4) -> Result<usize, i32> {
     let handle = with_table(|table| {
-        if let Some(Some(KernelSocket { inner: SocketType::Datagram { handle, .. }, bind_port, .. })) = table.get_mut(idx) {
+        if let Some(KernelSocket { inner: SocketType::Datagram { handle, .. }, bind_port, .. }) = table.get_mut(idx) {
             if bind_port.is_none() {
                 let port = alloc_ephemeral_port();
                 *bind_port = Some(port);
@@ -1763,7 +1738,7 @@ pub fn socket_send_udp(idx: usize, buf: &[u8], dest: SocketAddrV4) -> Result<usi
     smoltcp_net::udp_socket_send(handle, buf, endpoint).map_err(|()| libc_errno::EIO)?;
 
     with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             sock.wake_all();
         }
     });
@@ -1775,7 +1750,7 @@ pub fn socket_send_udp(idx: usize, buf: &[u8], dest: SocketAddrV4) -> Result<usi
 #[cfg(feature = "smoltcp")]
 pub fn socket_recv_udp(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<(usize, SocketAddrV4), i32> {
     let (handle, rcvtimeo) = with_table(|table| {
-        if let Some(Some(sock @ KernelSocket { inner: SocketType::Datagram { handle, .. }, .. })) = table.get(idx) {
+        if let Some(sock @ KernelSocket { inner: SocketType::Datagram { handle, .. }, .. }) = table.get(idx) {
             Some((*handle, sock.rcvtimeo_us))
         } else {
             None
@@ -1807,7 +1782,7 @@ pub fn socket_recv_udp(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<(us
 
     let (len, endpoint) = smoltcp_net::udp_socket_recv(handle, buf).map_err(|()| libc_errno::EIO)?;
     with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             sock.wake_all();
         }
     });
@@ -1822,7 +1797,7 @@ pub fn socket_recv_udp(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<(us
 #[cfg(feature = "smoltcp")]
 pub fn is_udp_socket(idx: usize) -> bool {
     with_table(|table| {
-        if let Some(Some(sock)) = table.get(idx) {
+        if let Some(sock) = table.get(idx) {
             matches!(&sock.inner, SocketType::Datagram { .. })
         } else {
             false
@@ -1849,7 +1824,7 @@ pub fn socket_tcp_ready(idx: usize) -> (bool, bool) {
         return (false, false);
     };
     let was_connected = with_table(|table| {
-        let sock = table.get_mut(idx)?.as_mut()?;
+        let sock = table.get_mut(idx)?;
         if !sock.was_connected
             && with_network(|net| {
                 smoltcp_net::tcp_get(&net.sockets, handle, |s| tcp_reached_established(s.state()))
@@ -1922,7 +1897,7 @@ const fn tcp_state_name(state: tcp::State) -> &'static str {
 #[cfg(feature = "smoltcp")]
 pub fn tcp_recv_snapshot(idx: usize) -> Option<TcpRecvSnapshot> {
     let (handle, local_port, was_connected, recv_shutdown) = with_table(|table| {
-        let sock = table.get(idx)?.as_ref()?;
+        let sock = table.get(idx)?;
         match sock.inner {
             SocketType::Stream(h) => {
                 Some((h, sock.bind_port.unwrap_or(0), sock.was_connected, sock.recv_shutdown))
@@ -1966,7 +1941,7 @@ pub fn tcp_recv_snapshot(idx: usize) -> Option<TcpRecvSnapshot> {
 #[must_use]
 #[cfg(feature = "smoltcp")]
 pub fn udp_default_peer(idx: usize) -> Option<SocketAddrV4> {    with_table(|table| {
-        if let Some(Some(KernelSocket { inner: SocketType::Datagram { peer, .. }, .. })) = table.get(idx) {
+        if let Some(KernelSocket { inner: SocketType::Datagram { peer, .. }, .. }) = table.get(idx) {
             *peer
         } else {
             None
@@ -2003,7 +1978,7 @@ pub fn list_sockets() -> Vec<SocketStat> {
     let current_box_id = (runtime().current_box_id)();
 
     with_table(|table| {
-        for slot in table.iter().flatten() {
+        for (_, slot) in table.iter() {
             // Isolation: only show sockets from current box (unless Box 0)
             if current_box_id != 0 && slot.box_id != current_box_id {
                 continue;

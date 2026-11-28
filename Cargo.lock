@@ -73,7 +73,7 @@ dependencies = [
  "embedded-io-async",
  "log",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
  "talc",
 ]
 
@@ -88,7 +88,7 @@ dependencies = [
  "akuma-not-even-once",
  "akuma-pmm",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
  "talc",
 ]
 
@@ -98,7 +98,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-primitives",
  "akuma-syscalls-linux",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -134,7 +134,7 @@ dependencies = [
  "akuma-pmm",
  "akuma-primitives",
  "akuma-pte-amd64",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -213,7 +213,7 @@ dependencies = [
  "akuma-wifi",
  "akuma-wpa",
  "akuma-xhci",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -332,7 +332,7 @@ dependencies = [
  "embedded-io-async",
  "lock_api",
  "log",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -352,7 +352,7 @@ dependencies = [
  "akuma-locks-rw-cell",
  "akuma-primitives",
  "akuma-vfs",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -400,7 +400,7 @@ dependencies = [
  "akuma-kacho",
  "akuma-pmm",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -459,7 +459,7 @@ name = "akuma-irq-lock"
 version = "0.1.0"
 dependencies = [
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -469,7 +469,7 @@ dependencies = [
  "akuma-irq-lock",
  "akuma-primitives",
  "akuma-vfs",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -568,7 +568,7 @@ dependencies = [
  "akuma-vfs",
  "akuma-vfs-glue",
  "akuma-virtio",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -596,7 +596,7 @@ dependencies = [
  "akuma-vfs-glue",
  "log",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -631,7 +631,7 @@ dependencies = [
  "akuma-vfs-glue",
  "akuma-virtio",
  "log",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -659,7 +659,7 @@ dependencies = [
  "akuma-virtio",
  "log",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -682,6 +682,47 @@ dependencies = [
  "akuma-threading",
  "akuma-user-access",
  "akuma-vfs-glue",
+]
+
+[[package]]
+name = "akuma-kernel-wasm"
+version = "0.1.0"
+dependencies = [
+ "akuma-kernel-wasm-core",
+ "akuma-mmu",
+ "akuma-pmm",
+ "akuma-primitives",
+ "linked_list_allocator",
+]
+
+[[package]]
+name = "akuma-kernel-wasm-core"
+version = "0.1.0"
+dependencies = [
+ "akuma-affinity",
+ "akuma-elf-exec",
+ "akuma-exec-core",
+ "akuma-fdtable",
+ "akuma-mmu",
+ "akuma-net",
+ "akuma-pipes",
+ "akuma-pmm",
+ "akuma-pod",
+ "akuma-primitives",
+ "akuma-procfs",
+ "akuma-rootfs",
+ "akuma-sigframe-aarch64",
+ "akuma-syscalls-eventfd",
+ "akuma-syscalls-linux",
+ "akuma-syscalls-mem",
+ "akuma-syscalls-net",
+ "akuma-syscalls-poll",
+ "akuma-syscalls-proc",
+ "akuma-syscalls-signal",
+ "akuma-tty",
+ "akuma-user-layout",
+ "akuma-user-walk",
+ "akuma-vfs",
 ]
 
 [[package]]
@@ -711,7 +752,7 @@ dependencies = [
  "akuma-vfs-glue",
  "akuma-virtio",
  "akuma-vm-spec",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -737,7 +778,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-locks-rw",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -777,8 +818,9 @@ dependencies = [
  "akuma-primitives",
  "akuma-pte-amd64",
  "akuma-user-space",
+ "akuma-user-walk",
  "log",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -829,7 +871,7 @@ dependencies = [
  "embedded-io-async",
  "log",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -847,7 +889,7 @@ dependencies = [
  "akuma-rump",
  "akuma-virtio",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -880,6 +922,7 @@ version = "0.1.0"
 name = "akuma-pagetable"
 version = "0.1.0"
 dependencies = [
+ "akuma-primitives",
  "akuma-pte-amd64",
 ]
 
@@ -929,7 +972,7 @@ dependencies = [
  "akuma-frame-raw",
  "akuma-irq-lock",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -989,6 +1032,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-rootfs"
+version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
+
+[[package]]
 name = "akuma-rtw89"
 version = "0.1.0"
 
@@ -1045,6 +1095,13 @@ name = "akuma-selftest"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-sigframe-aarch64"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
+]
+
+[[package]]
 name = "akuma-slot-table"
 version = "0.1.0"
 dependencies = [
@@ -1079,7 +1136,7 @@ dependencies = [
  "akuma-primitives",
  "akuma-svm-amd64",
  "akuma-vm-spec",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1155,7 +1212,7 @@ dependencies = [
  "akuma-virtio",
  "log",
  "smoltcp",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1179,7 +1236,7 @@ dependencies = [
  "akuma-exec",
  "akuma-irq-lock",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1196,7 +1253,7 @@ dependencies = [
  "akuma-config",
  "akuma-irq-lock",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1266,10 +1323,11 @@ dependencies = [
  "akuma-pmm",
  "akuma-pod",
  "akuma-primitives",
+ "akuma-sigframe-aarch64",
  "akuma-stack",
  "akuma-switch",
  "akuma-trap-aarch64",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1383,7 +1441,7 @@ dependencies = [
  "akuma-vfs",
  "akuma-vfs-glue",
  "akuma-virtio",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1411,7 +1469,7 @@ dependencies = [
  "akuma-user-tree",
  "akuma-vfs",
  "akuma-vfs-glue",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1478,7 +1536,7 @@ dependencies = [
  "akuma-mmap",
  "akuma-pmm",
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1488,6 +1546,9 @@ version = "0.1.0"
 [[package]]
 name = "akuma-user-walk"
 version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
 
 [[package]]
 name = "akuma-usermode-amd64"
@@ -1510,7 +1571,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-primitives",
  "akuma-vfs",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1518,7 +1579,7 @@ name = "akuma-vfs"
 version = "0.1.0"
 dependencies = [
  "akuma-primitives",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1543,7 +1604,7 @@ dependencies = [
  "akuma-syscalls-net",
  "akuma-vfs",
  "akuma-virtio",
- "spinning_top",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]
@@ -1553,7 +1614,7 @@ dependencies = [
  "akuma-dma",
  "akuma-primitives",
  "akuma-virtqueue",
- "spinning_top",
+ "spinning_top 0.3.0",
  "virtio-drivers",
  "zerocopy",
 ]
@@ -1833,6 +1894,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "linked_list_allocator"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
+dependencies = [
+ "spinning_top 0.2.5",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1977,6 +2047,15 @@ dependencies = [
  "defmt 0.3.100",
  "heapless",
  "managed",
+]
+
+[[package]]
+name = "spinning_top"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b9eb1a2f4c41445a3a0ff9abc5221c5fcd28e1f13cd7c0397706f9ac938ddb0"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]

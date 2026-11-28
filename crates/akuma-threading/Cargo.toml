@@ -13,6 +13,7 @@ workspace = true
 # registered from `akuma_exec::init`. No dependency reaches back to `akuma-exec`.
 [dependencies]
 akuma-pod = { path = "../akuma-pod" }
+akuma-sigframe-aarch64 = { path = "../akuma-sigframe-aarch64" }
 akuma-primitives = { path = "../akuma-primitives" }
 akuma-exec-core = { path = "../akuma-exec-core" }
 akuma-cpu = { path = "../akuma-cpu" }

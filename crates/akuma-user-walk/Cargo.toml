@@ -8,3 +8,4 @@ description = "User-memory access by page walk: the region check, the page-chunk
 workspace = true
 
 [dependencies]
+akuma-primitives = { path = "../akuma-primitives" }

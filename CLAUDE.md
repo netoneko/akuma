@@ -269,6 +269,11 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   over these, and never add a fourth no-lock call site without writing down why.** The only
   `unsafe` left in the walk path is the `table`/`table_phys` contract, the TTBR0/CR3 leaves
   and linker symbols.
+  `akuma-pagetable::walk` is **the one 4-level descent** (2026-11-26): `descend`/`follow`/`create`/`for_each_leaf`/
+  `free_tree` over a per-format `Format` (`aarch64::Layout`, `amd64::Layout`, `sv48::Layout`), with the walker's own
+  work (ledgering, block shatter, widening, CAS install) in a closure. `akuma-mmu`'s AArch64 half and its wasm64 half
+  (`src/sv48.rs`, the Sv48 space unkernel's kwemu walks) both use it. **Never open-code a per-level index loop**
+  (`docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md`).
   `akuma-cow` is the copy-on-write **write-fault decision** and nothing else:
   `(live PTE writable?, PTE CoW-marked?, share count)` -> `Retry` / `Fault` /
   `TakeInPlace` / `Copy`. Four situations that need different answers and are
@@ -691,6 +696,18 @@ instance you started, matched on its own forward, e.g.
 If the VM wedges (100% CPU, unresponsive), see `docs/runbooks/recover-wedged-vm.md`.
 
 ## Kernel conventions
+
+**Search `crates/` before writing anything.** Almost every piece of a kernel already exists here as a
+host-tested crate: fd tables (`akuma-fdtable`), user-memory copies (`akuma-user-walk`), mmap/brk layout
+(`akuma-user-layout`, `akuma-syscalls-mem`), process/clone/wait decisions (`akuma-syscalls-proc`), signals,
+eventfd, futex, poll, pipes, affinity, termios and line discipline (`akuma-tty`), the in-memory filesystem and
+`/dev` nodes (`akuma-vfs`), ELF/exec (`akuma-elf-exec`), the wire structs (`akuma-syscalls-linux`). Before a new
+function, module or constant table: read the crate list (`for d in crates/*/; do grep -m1 '^description' $d/Cargo.toml; done`),
+grep for the Linux name (`eventfd`, `affinity`, `sigaction`), and check the candidate builds for the target
+(`cargo check -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p <crate>` for the wasm kernel). Say in the
+commit message which crate you wired in, or why none fits. A kernel that re-implements a crate's decision is a
+review failure even if it works: it is the second copy that drifts (`akuma-kernel-wasm` carried hand-written
+copies of five of these until 2026-11-26).
 
 **Analyze every new or changed path for allocations.** The best code allocates
 nothing; every kernel allocation is a potential problem — it can fail, it can

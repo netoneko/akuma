@@ -13,17 +13,17 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1699
-- **Docs contributing at least one fix:** 502
+- **Total distinct fixes counted:** 1701
+- **Docs contributing at least one fix:** 504
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 262 | 15.4% | 44 |
-| Memory & Virtual Memory | 205 | 12.1% | 73 |
+| Memory & Virtual Memory | 206 | 12.1% | 74 |
 | Scheduler & Process Management | 161 | 9.5% | 55 |
-| SMP & Locking | 142 | 8.4% | 61 |
-| Networking | 105 | 6.2% | 39 |
+| SMP & Locking | 142 | 8.3% | 61 |
+| Networking | 106 | 6.2% | 40 |
 | Userspace Apps & Libraries | 59 | 3.5% | 25 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.7% | 15 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 98 | 5.8% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1699** | **100.0%** | **502** |
+| **Total** | **1701** | **100.0%** | **504** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -370,7 +370,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/CODEX_CODE_MODE_HOST_KEEPALIVE.md
 - `getrandom(buf, 0)` returned `EFAULT` for the dangling pointer (address 1) Rust passes for an empty slice, because `sys_getrandom` validated `buf` before looking at `len`; Linux answers 0, so a zero-length request now returns 0 first (codex-code-mode-host's runtime process hit it)
 
-## Memory & Virtual Memory (205 fixes, 73 docs)
+## Memory & Virtual Memory (206 fixes, 74 docs)
+
+### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
+- `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`
 
 ### docs/archive/BUN_MEMORY_STUDY.md
 - GIC/UART MMIO collision with the heap
@@ -1278,7 +1281,10 @@ aren't recorded anywhere else.)
 ### docs/archive/TYPE_SAFETY_DEFECTS_2026_11_17.md
 - xHCI `KEYS` deadlocked one core (unmasked reader preempted onto the pump spinning on the masked producer's lock); now an `IrqSpinlock`
 
-## Networking (105 fixes, 39 docs)
+## Networking (106 fixes, 40 docs)
+
+### docs/archive/AKUMA_WASM_RUNTIME_SEAM_AND_PORTS.md
+- Local ports came from two counters in `akuma-net` (plus a third in the wasm kernel), and `smoltcp_net::init` seeded only the one used by the in-kernel `tcp_connect`, so DNS, `bind(0)`, `connect` and UDP sends always started at 49152 despite the comment claiming otherwise, and the two counters could hand one port to two sockets. Fixed by one public `socket::alloc_ephemeral_port` that `init` seeds through `seed_ephemeral_port`
 
 ### docs/archive/KVM_RELAY_SYN_STALL.md
 - The KVM host relay wedged on the ryzen under overlapping sessions: a forward slot reused one source port for every connection and the gateway's TCP sent its SYN once (no retransmit), so a guest holding the previous connection on that tuple never answered, the slot stayed `connecting`, the listen backlog filled and the port refused. Fixed with a rotating source-port generation per slot and a SYN retry (4 s) that gives up by resetting the client (`Gateway::fwd_reopen`, `relay.rs`); the SYNs a first 1.5 s retry chased were slow, not lost

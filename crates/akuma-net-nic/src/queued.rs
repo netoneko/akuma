@@ -36,6 +36,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+#[cfg(feature = "smoltcp")]
 use smoltcp::phy::DeviceCapabilities;
 use spinning_top::Spinlock;
 
@@ -202,12 +203,14 @@ pub fn ring_deferred() {
 }
 
 /// The stack's side of a [`FrameQueues`].
+#[cfg(feature = "smoltcp")]
 pub struct QueuedDevice {
     q: &'static FrameQueues,
     rx_scratch: [u8; FRAME_MAX],
     tx_scratch: [u8; FRAME_MAX],
 }
 
+#[cfg(feature = "smoltcp")]
 impl QueuedDevice {
     #[must_use]
     pub const fn new(q: &'static FrameQueues) -> Self {

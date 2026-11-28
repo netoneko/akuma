@@ -266,7 +266,7 @@ pub fn poll() -> bool {
         // with SOCKET_TABLE held. Timed separately from the poll itself.
         let wake_t = nicstat::start();
         crate::socket::with_table(|table| {
-            for slot in table.iter().flatten() {
+            for (_, slot) in table.iter() {
                 slot.wake_all();
             }
         });

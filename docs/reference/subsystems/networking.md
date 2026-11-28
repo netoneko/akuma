@@ -154,6 +154,13 @@ Failure errnos are **distinct**, which they were not before 2026-08-16:
 literal 0 made the following `connect` unaddressable. Both rules are
 pure-function-tested (`connect_state_tests`, `crates/akuma-net/src/tests.rs`).
 
+Every local port the kernel picks comes from **one counter**,
+`akuma_net::socket::alloc_ephemeral_port`: smoltcp's `tcp_connect`, `bind(0)`,
+`connect`, a UDP send (and so DNS), and the wasm kernel's sockets. `init` seeds it
+from the RNG (`seed_ephemeral_port`), so the first port after boot is not 49152.
+Never add a second counter
+(`archive/AKUMA_WASM_RUNTIME_SEAM_AND_PORTS.md`).
+
 There is **no IPv6**: smoltcp is built `proto-ipv4` only, and `sys_socket`
 returns `EAFNOSUPPORT` for any domain but `AF_INET` (2) — which is the `errno:
 97` line servers print when they try to bind `::` first. See

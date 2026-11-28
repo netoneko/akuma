@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, feature = "smoltcp"))]
 mod dns_tests {
     use crate::dns::DnsError;
 
@@ -68,7 +68,7 @@ mod socket_addr_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "smoltcp"))]
 mod net_holder_tests {
     use crate::smoltcp_net::{network_holder_snapshot, NetSite, NETWORK_HOLDER_NONE};
 
@@ -159,6 +159,16 @@ mod socket_constants_tests {
         // EPHEMERAL_PORT_END is u16, so always <= 65535
         assert_eq!(EPHEMERAL_PORT_END, 65535);
         const { assert!(EPHEMERAL_PORT_START < EPHEMERAL_PORT_END) };
+    }
+
+    /// The boot seed moves the one counter every allocator draws from (it used to move a second, unused copy).
+    #[test]
+    fn the_seed_moves_the_shared_ephemeral_counter() {
+        use crate::socket::{alloc_ephemeral_port, seed_ephemeral_port};
+        seed_ephemeral_port(u16::MAX);
+        let first = alloc_ephemeral_port();
+        assert_eq!(first, EPHEMERAL_PORT_START + u16::MAX % 16000);
+        assert_eq!(alloc_ephemeral_port(), first + 1);
     }
 
     #[test]

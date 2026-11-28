@@ -8,7 +8,7 @@ use super::*;
 /// Suitable for use from async shell commands running in `block_on` contexts.
 pub async fn tcp_connect(addr: IpAddress, port: u16) -> Result<(TcpStream, SocketHandle), TcpError> {
     let handle = socket_create().ok_or(TcpError::WriteError)?;
-    let local_port = alloc_ephemeral_port();
+    let local_port = crate::socket::alloc_ephemeral_port();
 
     let connected = with_network(|net| {
         let socket = net.sockets.get_mut::<tcp::Socket>(handle);

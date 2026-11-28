@@ -14,7 +14,11 @@
 
 extern crate alloc;
 
+#[cfg(feature = "smoltcp")]
+use log as _; // Apply the native stack’s compile-time log filter.
+
 pub mod runtime;
+pub mod socket_table;
 pub mod wait_hooks;
 /// Re-exported so `crate::safe_print!(…)` resolves here as it does in
 /// `akuma-virtio`. This crate prints with `safe_print!` rather than `log::`:
@@ -33,6 +37,7 @@ pub use akuma_primitives::safe_print;
 // that crate's docs and docs/archive/AKUMA_NET_SPLIT.md §5.1c.
 //
 // Re-exported at the old paths so the kernel's call sites did not move.
+#[cfg(not(target_arch = "wasm64"))]
 pub use akuma_net_nic::{frames, ifstats, ingress, nic, nicstat, queued};
 
 // The native smoltcp stack + the smoltcp-coupled protocol modules. Optional so a

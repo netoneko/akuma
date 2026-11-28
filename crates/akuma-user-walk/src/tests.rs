@@ -68,9 +68,15 @@ fn cstr_ends_at_the_nul_even_before_an_unmapped_page() {
     // "abc\0" at the very end of the last mapped page.
     assert!(copy_to(&m, 0x1000 + 4096 - 4, b"abc\0"));
     assert_eq!(read_cstr(&m, 0x1000 + 4096 - 4, 64).as_deref(), Ok(&b"abc"[..]));
+    let mut out = [0; 64];
+    let start = VirtAddr::new(0x1ffc);
+    assert_eq!(read_cstr_into(&m, start, &mut out), Ok(3));
+    assert_eq!(&out[..3], b"abc");
+    assert_eq!(read_cstr_into(&m, start, &mut out[..3]), Err(Fault::TooLong));
     // No NUL before the hole: Bad, not TooLong.
     assert!(copy_to(&m, 0x1000 + 4096 - 3, b"xyz"));
     assert_eq!(read_cstr(&m, 0x1000 + 4096 - 3, 64), Err(Fault::Bad));
+    assert_eq!(read_cstr_into(&m, start + 1, &mut out), Err(Fault::Bad));
 }
 
 #[test]
@@ -97,4 +103,19 @@ fn ptr_array_terminates_caps_and_checks_each_pointer() {
     assert_eq!(read_ptr_array(&m, 0x1000, 2, ok), Err(Fault::TooLong), "terminator beyond the cap");
     assert_eq!(read_ptr_array(&m, 0x1000, 8, |p, _| p != 0x1900), Err(Fault::Bad), "a bad entry");
     assert_eq!(read_ptr_array(&m, 0x5000, 8, ok), Err(Fault::Bad), "the array itself is unmapped");
+}
+
+
+#[test]
+fn transfer_returns_the_completed_prefix() {
+    let mut scratch = [0; 4];
+    assert_eq!(transfer_chunks::<()>(8, &mut [], |_, _| unreachable!()), Ok(0));
+    assert_eq!(transfer_chunks(8, &mut scratch, |_, _| Err("fault")), Err("fault"));
+    assert_eq!(transfer_chunks(8, &mut scratch, |done, chunk| {
+        if done == 0 { Ok(chunk.len()) } else { Err("fault") }
+    }), Ok(4));
+    assert_eq!(transfer_chunks(7, &mut scratch, |done, chunk| {
+        assert_eq!(chunk.len(), if done == 0 { 4 } else { 3 });
+        Ok::<_, ()>(chunk.len() - usize::from(done != 0))
+    }), Ok(6));
 }

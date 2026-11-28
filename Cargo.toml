@@ -82,6 +82,7 @@ default-members = [
     "crates/akuma-syscalls-linux",
     "crates/akuma-syscalls-glue",
     "crates/akuma-threading",
+    "crates/akuma-sigframe-aarch64",
     "crates/akuma-user-access",
     "crates/akuma-vfs-glue",
     "crates/akuma-syscalls-ipc",

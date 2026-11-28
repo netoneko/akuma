@@ -26,7 +26,7 @@ bkl-smp = []
 # (devbox) can compile it out entirely. The rump path (rump_tap + the kernel
 # sysproxy client) is smoltcp-free and stays available without this. The DNS
 # client, the wait loop and the async stream trait are used only by those modules.
-smoltcp = ["dep:smoltcp", "dep:akuma-dns", "dep:akuma-net-yarn", "dep:embedded-io-async"]
+smoltcp = ["dep:smoltcp", "dep:log", "dep:akuma-virtio", "akuma-net-nic/smoltcp", "dep:akuma-dns", "dep:akuma-net-yarn", "dep:embedded-io-async"]
 # Raw L2 packet path (a second virtio-net NIC exposed as /dev/net/tap0) for the
 # kernel's `rump` feature. Adds crate::rump_tap (the hardware half); the
 # device-independent orchestration lives in the host-tested `akuma-rump` crate.
@@ -50,15 +50,10 @@ akuma-primitives = { path = "../akuma-primitives" }
 # The DNS A-record client: wire format and the resolver-walk loop, over effects
 # this crate wires to its UDP sockets (`dns::resolve_ipv4`).
 akuma-dns = { path = "../akuma-dns", optional = true }
-# The virtio-net device: DMA buffers, the NIC wrapper, and smoltcp's `Device`
-# impls. Every `unsafe` in networking lives there, which is why it is a crate.
-akuma-net-nic = { path = "../akuma-net-nic" }
 # The `wait_until` readiness state machine, extracted so its five
 # incident-driven rules have host tests instead of only a devbox boot.
 # See crates/akuma-net-yarn/src/lib.rs.
 akuma-net-yarn = { path = "../akuma-net-yarn", optional = true }
-# The virtio-net driver and the MMIO probe (`smoltcp_net::init` finds NIC0).
-akuma-virtio = { path = "../akuma-virtio" }
 smoltcp = { version = "0.12.0", default-features = false, features = ["proto-ipv4", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 embedded-io-async = { version = "0.6", default-features = false, optional = true }
 spinning_top = "0.3"
@@ -71,5 +66,13 @@ spinning_top = "0.3"
 # feature, which cargo unifies onto every crate's `log` (it is the only crate in
 # the tree that sets it). A build in which cargo reports it as an unused
 # dependency is right about the code and wrong about the purpose; keep it.
-log = { version = "0.4", default-features = false, features = ["release_max_level_info"] }
+log = { version = "0.4", optional = true, default-features = false, features = ["release_max_level_info"] }
 
+
+# Native NICs use hardware primitives. The wasm host already supplies the network.
+[target.'cfg(not(target_arch = "wasm64"))'.dependencies]
+# The virtio-net device: DMA buffers, the NIC wrapper, and smoltcp's `Device`
+# impls. Every `unsafe` in networking lives there, which is why it is a crate.
+akuma-net-nic = { path = "../akuma-net-nic", default-features = false }
+# The virtio-net driver and the MMIO probe (`smoltcp_net::init` finds NIC0).
+akuma-virtio = { path = "../akuma-virtio", optional = true }

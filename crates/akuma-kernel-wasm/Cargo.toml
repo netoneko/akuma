@@ -1,0 +1,26 @@
+[package]
+name = "akuma-kernel-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Akuma's wasm64 machine half (PoC): kwemu (unkernel's software EL0 CPU, include/kw_emu.h ABI 4) as akuma-kernel-wasm-core's CPU, the JavaScript imports as its host, guest RAM, the heap, and the module's exports."
+
+# Not in `default-members`, and it builds only for `--target wasm64-unknown-unknown -Zbuild-std=core`
+# (see README.md); on any other target the crate is empty, so a workspace `cargo check` is unaffected.
+# The wasm module is `cargo rustc --crate-type cdylib` (poc build.sh in unkernel); a cdylib here would warn on every other target.
+[lib]
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
+
+# Only the wasm64 build uses them (the crate is empty on every other target, where an unused dependency would warn).
+[target.'cfg(target_arch = "wasm64")'.dependencies]
+# The kernel: everything that is not kwemu's or JavaScript's.
+akuma-kernel-wasm-core = { path = "../akuma-kernel-wasm-core" }
+# `Mmu` (what kwemu's page-table root and TLB are to the address spaces) and the frame allocator guest RAM goes to.
+akuma-mmu = { path = "../akuma-mmu" }
+akuma-pmm = { path = "../akuma-pmm" }
+akuma-primitives = { path = "../akuma-primitives" }
+# The kernel heap, so the alloc-based crates of the tree (pipes, vfs, ...) can be reused as they are.
+linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }

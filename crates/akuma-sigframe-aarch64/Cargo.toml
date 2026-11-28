@@ -1,0 +1,11 @@
+[package]
+name = "akuma-sigframe-aarch64"
+version = "0.1.0"
+edition = "2024"
+description = "The AArch64 rt_sigframe as #[repr(C)] Pod types with every ABI offset asserted at compile time: siginfo, ucontext, sigcontext, the FPSIMD record. Built by akuma-threading's kernels and by the wasm64 kernel; no scheduler, no trap frame."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-pod = { path = "../akuma-pod" }
