@@ -25,14 +25,19 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod acpi;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_acpi;
 
 /// Where the HID descriptor lives when the ACPI `_DSM` does not say
 ///
 /// (GUID `3cdff6f7-4267-4555-ad05-b30a3d8938de`, rev 1, func 1 → u16).
-/// Every device in practice answers here; FreeBSD falls back to the same
-/// value (`IICHID_REG_ELAN`).
+/// Goodix and ELAN parts answer here, and FreeBSD falls back to the same
+/// value (`IICHID_REG_ELAN`); Synaptics parts commonly use `0x0020`, so the
+/// kernel probes [`acpi::DESC_REGISTERS`] rather than trusting this one.
 pub const HID_DESC_REGISTER: u16 = 0x0001;
 
 /// `wReportDescRegister` in every known descriptor — validated, not trusted.

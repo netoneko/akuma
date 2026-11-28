@@ -185,6 +185,17 @@ impl Dw {
         }
     }
 
+    /// Point the master at another slave address. `IC_TAR` is only writable
+    /// with the block disabled (databook §3.11), so this cycles the enable.
+    pub fn set_target(&self, addr7: u8) -> bool {
+        if !self.set_enabled(false) {
+            return false;
+        }
+        self.wr(ic::TAR, u32::from(addr7));
+        let _ = self.rd(ic::CLR_INTR);
+        self.set_enabled(true)
+    }
+
     /// Re-initialise after a timeout or bus error (Linux's no-GPIO
     /// recovery): drop the enable so the FIFOs flush, bring it back.
     pub fn recover(&self) {

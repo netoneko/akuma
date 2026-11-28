@@ -1,4 +1,4 @@
-//! The ryzen laptop's I²C-HID touchpad: bring-up, polling, and the
+//! The amd64 laptops' I²C-HID touchpad: bring-up, polling, and the
 //! `/dev/input/mouse0` byte stream (`docs/archive/AKUMA_AMD64_TOUCHPAD_I2C_HID.md`).
 //!
 //! Decisions live in host-tested crates — `akuma-dwi2c` (controller),
@@ -8,9 +8,13 @@
 //!
 //! # Gating
 //!
-//! The device is found by name, not assumed: init runs only when the DSDT
-//! contains `GXTP5100` (the 16AHP9's touchpad) or the command line says
-//! `touchpad=0x<mmio>:0x<addr>` (any other box, or a different lot).
+//! The device is found by name, not assumed: init runs only when the DSDT or
+//! an SSDT names a pad in `akuma_i2c_hid::acpi::KNOWN_PADS` (ryzen's Goodix
+//! `GXTP5100`, yoga7's Synaptics `SYNA2BA6`) or the command line says
+//! `touchpad=0x<mmio>:0x<addr>` (any other box, or a different lot). The
+//! slave address comes from the pad's own `I2cSerialBus` descriptor in the
+//! AML when there is one, and every candidate address and HID-descriptor
+//! register is probed for a valid descriptor before anything is written.
 //! Everything else — QEMU, the trashcan — skips this file at the cost of one
 //! table scan. Failure at any step logs one line and leaves the node absent;
 //! it never blocks the boot beyond the bring-up delays (~0.3 s).
@@ -27,12 +31,13 @@
 //!
 //! Buffers are stack arrays or fields; the event ring is `Clickpad`'s.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use akuma_dwi2c::{BusSpeed, XferError};
 use akuma_hid::{Filter, HidParser, ItemKind, locate, report_size};
+use akuma_i2c_hid::acpi::{self, Candidates, KNOWN_PADS, MAX_CANDIDATES};
 use akuma_i2c_hid::{
-    HID_DESC_REGISTER, HID_DESC_SIZE, HidDescriptor, PowerState, Quirks, ReportType, decode_input,
+    HID_DESC_SIZE, HidDescriptor, PowerState, Quirks, ReportType, decode_input,
     encode_command, encode_reset, encode_set_power, is_reset_ack, opcode,
 };
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
@@ -46,15 +51,21 @@ use akuma_kernel_amd64::drivers::services::machine::Physmap;
 use akuma_kernel_amd64::drivers::services::polltime::spin_us;
 use akuma_kernel_amd64::drivers::services::{display, errno, input, net, serial, uaccess};
 
-/// The 16AHP9's measured constants (M0, 2026-10-16).
+/// The FCH's first I²C controller (`I2CA`, Linux's `AMDI0010:00`), where both
+/// known pads sit: measured on ryzen (M0, 2026-10-16); yoga7's Linux puts its
+/// pad on `AMDI0010:00` too.
 const DEFAULT_MMIO: u64 = 0xFEDC_2000;
-const DEFAULT_ADDR: u8 = 0x5D;
 const AOAC_DEV: u32 = akuma_dwi2c::aoac::DEV_I2C0;
-/// The ACPI `_HID` the DSDT scan looks for.
-const HID_NAME: &[u8] = b"GXTP5100";
+/// Longest pad name in [`KNOWN_PADS`], for the chunk overlap.
+const NAME_LEN: usize = 8;
+/// AML read around a found name: the `Device ()` opcode is a few dozen bytes
+/// before `_HID`, the resource templates a few hundred after.
+const WINDOW_BEFORE: u64 = 512;
+const WINDOW_AFTER: u64 = 3584;
 
-/// Longest HID report descriptor accepted (the Goodix one is 665 bytes).
-const RDESC_MAX: usize = 1024;
+/// Longest HID report descriptor accepted (the Goodix one is 665 bytes;
+/// Synaptics PTP descriptors run larger).
+const RDESC_MAX: usize = 2048;
 /// Longest input read buffer (`wMaxInputLength` is 32 on the Goodix).
 const INBUF: usize = 128;
 /// Consecutive failed polls before the pad is given up on.
@@ -124,36 +135,55 @@ fn cmdline_override(cmdline: &str) -> Option<(u64, u8)> {
     (addr < 0x80).then_some((mmio, addr))
 }
 
-fn table_has_name(addr: u64, length: u32) -> bool {
+/// What [`dsdt_find_pad`] found: the pad's table entry and where it lives.
+struct Found {
+    pad: &'static acpi::KnownPad,
+    cands: Candidates,
+}
+
+/// Scan one table for a known pad name; on a hit, read the AML around it and
+/// collect the addresses its `Device ()` declares.
+fn table_find_pad(addr: u64, length: u32) -> Option<Found> {
     const CHUNK: usize = 512;
+    let body = addr + 36;
     let end = addr + u64::from(length);
-    let mut at = addr + 36;
+    let mut at = body;
     let mut buf = [0u8; CHUNK];
     while at < end {
         let n = ((end - at) as usize).min(CHUNK);
         if !Physmap.read(at, &mut buf[..n]) {
-            return false;
+            return None;
         }
-        if buf[..n].windows(HID_NAME.len()).any(|w| w == HID_NAME) {
-            return true;
+        if let Some((pad, off)) = acpi::find_known(&buf[..n]) {
+            let name_pa = at + off as u64;
+            let w_start = name_pa.saturating_sub(WINDOW_BEFORE).max(body);
+            let w_end = (name_pa + WINDOW_AFTER).min(end);
+            let mut win = [0u8; (WINDOW_BEFORE + WINDOW_AFTER) as usize];
+            let wlen = (w_end - w_start) as usize;
+            let cands = if Physmap.read(w_start, &mut win[..wlen]) {
+                acpi::candidates(&win[..wlen], (name_pa - w_start) as usize, pad)
+            } else {
+                acpi::candidates(&[], 0, pad)
+            };
+            return Some(Found { pad, cands });
         }
         if n < CHUNK {
             break;
         }
         // Overlap so a name straddling a chunk edge is still seen whole.
-        at += (CHUNK - HID_NAME.len()) as u64;
+        at += (CHUNK - NAME_LEN) as u64;
     }
-    false
+    None
 }
 
-fn dsdt_names_the_pad(machine: &MachineDescription) -> bool {
-    let Some(rsdp) = machine.rsdp.as_ref() else { return false };
+fn dsdt_find_pad(machine: &MachineDescription) -> Option<Found> {
+    let rsdp = machine.rsdp.as_ref()?;
     let mut found =
-        akuma_ryzen_amd64::acpi::dsdt(&Physmap, rsdp).is_some_and(|t| table_has_name(t.addr, t.length));
-    if !found {
+        akuma_ryzen_amd64::acpi::dsdt(&Physmap, rsdp).and_then(|t| table_find_pad(t.addr, t.length));
+    if found.is_none() {
         akuma_ryzen_amd64::acpi::for_each_table(&Physmap, rsdp, |t| {
-            if !found && &t.signature == b"SSDT" {
-                found = table_has_name(t.addr, t.length);
+            if found.is_none() && &t.signature == b"SSDT" {
+                found = table_find_pad(t.addr, t.length);
             }
         });
     }
@@ -285,7 +315,50 @@ fn find_feature(rdesc: &[u8], usage: u32) -> Option<(u8, akuma_hid::HidLocation)
     None
 }
 
-fn bring_up(mmio: u64, addr: u8) -> Option<Pad> {
+/// Find the address and HID-descriptor register that answer with a valid
+/// 30-byte descriptor. A wrong address NACKs; a wrong register returns bytes
+/// that fail `HidDescriptor::parse` (length 30, `bcdVersion` 1.00) — so
+/// nothing is written to a device until it has identified itself.
+fn probe_descriptor(dw: &Dw, addrs: &[u8], regs: [u16; 2]) -> Option<(u8, u16, HidDescriptor)> {
+    let mut raw = [0u8; HID_DESC_SIZE];
+    let (mut nack, mut bad, mut bus) = (0u32, 0u32, 0u32);
+    for _ in 0..akuma_i2c_hid::BRINGUP_ATTEMPTS {
+        for &addr in addrs {
+            if !dw.set_target(addr) {
+                fail("controller would not take the slave address");
+                return None;
+            }
+            for reg in regs {
+                match read_register(dw, reg, &mut raw) {
+                    Ok(()) => match HidDescriptor::parse(&raw) {
+                        Ok(d) => return Some((addr, reg, d)),
+                        Err(_) => bad += 1,
+                    },
+                    // Nobody at this address: the other register cannot help.
+                    Err(XferError::NoDevice) => {
+                        nack += 1;
+                        break;
+                    }
+                    Err(_) => {
+                        bus += 1;
+                        dw.recover();
+                    }
+                }
+            }
+        }
+        delay_ms(20);
+    }
+    serial::puts("  [touchpad] no HID descriptor: nack=");
+    serial::put_dec(u64::from(nack));
+    serial::puts(" bad=");
+    serial::put_dec(u64::from(bad));
+    serial::puts(" bus=");
+    serial::put_dec(u64::from(bus));
+    serial::puts(" (try touchpad=0xMMIO:0xADDR)\n");
+    None
+}
+
+fn bring_up(mmio: u64, addrs: &[u8], regs: [u16; 2]) -> Option<Pad> {
     if !i2c::wake(AOAC_DEV) {
         fail("controller would not power up (AOAC)");
         return None;
@@ -293,7 +366,7 @@ fn bring_up(mmio: u64, addr: u8) -> Option<Pad> {
     // A DesignWare block is checked by `init`'s COMP_TYPE test before anything
     // is written.
     let mut dw = Dw::new(i2c::map_mmio(mmio, 0x1000)?);
-    let Some(probe) = dw.init(addr, BusSpeed::Fast) else {
+    let Some(probe) = dw.init(*addrs.first()?, BusSpeed::Fast) else {
         fail("not a DesignWare controller (COMP_TYPE)");
         return None;
     };
@@ -310,30 +383,15 @@ fn bring_up(mmio: u64, addr: u8) -> Option<Pad> {
     serial::put_dec(u64::from(probe.rx_depth));
     serial::puts("\n");
 
-    let mut raw = [0u8; HID_DESC_SIZE];
-    let mut desc = None;
-    for _ in 0..akuma_i2c_hid::BRINGUP_ATTEMPTS {
-        match read_register(&dw, HID_DESC_REGISTER, &mut raw) {
-            Ok(()) => match HidDescriptor::parse(&raw) {
-                Ok(d) => {
-                    desc = Some(d);
-                    break;
-                }
-                Err(_) => fail("bad HID descriptor"),
-            },
-            Err(XferError::NoDevice) => fail("no ACK at the slave address"),
-            Err(_) => {
-                fail("descriptor read failed");
-                dw.recover();
-            }
-        }
-        delay_ms(20);
-    }
-    let desc = desc?;
+    let (addr, reg, desc) = probe_descriptor(&dw, addrs, regs)?;
     serial::puts("  [touchpad] hid ");
     serial::put_hexn(u64::from(desc.vendor_id), 4);
     serial::puts(":");
     serial::put_hexn(u64::from(desc.product_id), 4);
+    serial::puts(" @0x");
+    serial::put_hexn(u64::from(addr), 2);
+    serial::puts(" reg 0x");
+    serial::put_hexn(u64::from(reg), 4);
     serial::puts(" rdesc=");
     serial::put_dec(u64::from(desc.report_desc_len));
     serial::puts(" maxin=");
@@ -430,9 +488,15 @@ fn bring_up(mmio: u64, addr: u8) -> Option<Pad> {
 /// machine description exists early (beside `power::init`) and the bring-up
 /// delays need the calibrated TSC, which comes later (`boot_to_init`).
 static FOUND_MMIO: AtomicU64 = AtomicU64::new(0);
-static FOUND_ADDR: AtomicU8 = AtomicU8::new(0);
+/// Candidate slave addresses, in probe order, and how many.
+static FOUND_ADDRS: [AtomicU8; MAX_CANDIDATES] = [const { AtomicU8::new(0) }; MAX_CANDIDATES];
+static FOUND_N: AtomicU8 = AtomicU8::new(0);
+/// The two HID-descriptor registers to try, first in the low half.
+static FOUND_REGS: AtomicU32 = AtomicU32::new(0);
+/// Index into [`KNOWN_PADS`], or `u8::MAX` for `touchpad=`.
+static FOUND_PAD: AtomicU8 = AtomicU8::new(u8::MAX);
 
-/// Decide whether this machine has the touchpad: the DSDT names it, or
+/// Decide whether this machine has a touchpad: the DSDT names a known one, or
 /// `touchpad=` forces a window. Touches no hardware.
 pub fn discover(machine: &MachineDescription, cmdline: &str) {
     if let Some(v) = cmdline.split_ascii_whitespace().find_map(|t| t.strip_prefix("touchpad.natural=")) {
@@ -441,38 +505,71 @@ pub fn discover(machine: &MachineDescription, cmdline: &str) {
     if let Some(v) = cmdline.split_ascii_whitespace().find_map(|t| t.strip_prefix("touchpad.tap=")) {
         TAP.store(!matches!(v, "0" | "off" | "false" | "no"), Ordering::Relaxed);
     }
-    let found = if let Some(o) = cmdline_override(cmdline) {
-        Some(o)
-    } else if dsdt_names_the_pad(machine) {
-        Some((DEFAULT_MMIO, DEFAULT_ADDR))
-    } else {
-        None
-    };
-    if let Some((mmio, addr)) = found {
-        FOUND_ADDR.store(addr, Ordering::Relaxed);
-        FOUND_MMIO.store(mmio, Ordering::Release);
+    let (regs, addrs_n) = if let Some((mmio, addr)) = cmdline_override(cmdline) {
+        FOUND_ADDRS[0].store(addr, Ordering::Relaxed);
+        FOUND_MMIO.store(mmio, Ordering::Relaxed);
+        (acpi::DESC_REGISTERS, 1)
+    } else if let Some(f) = dsdt_find_pad(machine) {
+        for (slot, &a) in FOUND_ADDRS.iter().zip(f.cands.as_slice()) {
+            slot.store(a, Ordering::Relaxed);
+        }
+        let idx = KNOWN_PADS.iter().position(|p| p.hid == f.pad.hid).unwrap_or(0);
+        FOUND_PAD.store(idx as u8, Ordering::Relaxed);
+        if let Some(bus) = f.cands.first {
+            serial::puts("  [touchpad] ");
+            put_name(f.pad.hid);
+            serial::puts(" declares 0x");
+            serial::put_hexn(u64::from(bus.addr), 2);
+            serial::puts(" on ");
+            serial::puts(core::str::from_utf8(bus.source()).unwrap_or("?"));
+            serial::puts("\n");
+        }
+        FOUND_MMIO.store(DEFAULT_MMIO, Ordering::Relaxed);
+        (acpi::desc_registers(f.pad.desc_register), f.cands.as_slice().len())
     } else {
         // One line, so "nothing in dmesg" can no longer mean "never ran".
         serial::puts("  [touchpad] not found (");
-        serial::puts(if machine.rsdp.is_some() { "no GXTP5100 in DSDT/SSDT" } else { "no RSDP" });
+        serial::puts(if machine.rsdp.is_some() { "no known pad in DSDT/SSDT" } else { "no RSDP" });
         serial::puts("; touchpad=0xMMIO:0xADDR forces it)\n");
-    }
+        return;
+    };
+    FOUND_REGS.store(u32::from(regs[0]) | u32::from(regs[1]) << 16, Ordering::Relaxed);
+    FOUND_N.store(addrs_n as u8, Ordering::Release);
+}
+
+fn put_name(hid: &[u8]) {
+    serial::puts(core::str::from_utf8(hid).unwrap_or("?"));
 }
 
 /// Bring up what [`discover`] found; a no-op when it found nothing. Called
 /// once, from `boot_to_init`, after the framebuffer is registered.
 pub fn init() {
-    let mmio = FOUND_MMIO.load(Ordering::Acquire);
-    if mmio == 0 {
+    let n = usize::from(FOUND_N.load(Ordering::Acquire)).min(MAX_CANDIDATES);
+    let mmio = FOUND_MMIO.load(Ordering::Relaxed);
+    if n == 0 || mmio == 0 {
         return;
     }
-    let addr = FOUND_ADDR.load(Ordering::Relaxed);
-    serial::puts("  [touchpad] GXTP5100 @0x");
-    serial::put_hex(u64::from(addr));
-    serial::puts(" on dw_i2c 0x");
-    serial::put_hex(mmio);
+    let mut addrs = [0u8; MAX_CANDIDATES];
+    for (a, slot) in addrs.iter_mut().zip(&FOUND_ADDRS) {
+        *a = slot.load(Ordering::Relaxed);
+    }
+    let r = FOUND_REGS.load(Ordering::Relaxed);
+    let regs = [r as u16, (r >> 16) as u16];
+    serial::puts("  [touchpad] ");
+    match KNOWN_PADS.get(usize::from(FOUND_PAD.load(Ordering::Relaxed))) {
+        Some(p) => put_name(p.hid),
+        None => serial::puts("touchpad="),
+    }
+    serial::puts(" @");
+    for a in &addrs[..n] {
+        serial::puts("0x");
+        serial::put_hexn(u64::from(*a), 2);
+        serial::puts(" ");
+    }
+    serial::puts("on dw_i2c 0x");
+    serial::put_hexn(mmio, 8);
     serial::puts("\n");
-    let Some(pad) = bring_up(mmio, addr) else { return };
+    let Some(pad) = bring_up(mmio, &addrs[..n], regs) else { return };
     *PAD.lock() = Some(pad);
     UP.store(true, Ordering::Release);
     serial::puts("  [touchpad] up: /dev/input/mouse0\n");

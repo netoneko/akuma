@@ -4,7 +4,9 @@ Stability grade: **B** — metal-verified on the ryzen laptop (IdeaPad 16AHP9,
 Goodix `GXTP5100`) on 2026-10-16: bring-up, one- and two-finger contacts,
 click, right-click, two-finger scroll (natural direction by default), and the
 pointer in herdr on the framebuffer console (relative motion, click and
-scroll). Only that one machine has been seen; every other box skips all of it.
+scroll). yoga7 (Yoga Slim 7 14AGP11, Synaptics `SYNA2BA6`, `06cb:cfd8`) is
+known to the discovery table since 2026-11-29 but **not yet metal-verified**
+(`docs/archive/AKUMA_YOGA7_TOUCHPAD.md`). Every other box skips all of it.
 The run predates tap-to-click: the tap limits below are host-tested
 (`crates/akuma-touchpad` tests), not yet metal-verified.
 
@@ -16,7 +18,7 @@ no interrupt line in use: it is **polled**.
 | piece | where | job |
 |---|---|---|
 | `akuma-dwi2c` | `crates/` | controller register map, timings, abort decode, the AOAC wake (`aoac`) |
-| `akuma-i2c-hid` | `crates/` | HID-over-I²C framing: descriptor, commands, input-report length word |
+| `akuma-i2c-hid` | `crates/` | HID-over-I²C framing: descriptor, commands, input-report length word; `acpi`: the known-pad table and the AML scan for the pad's `I2cSerialBus` address |
 | `akuma-hid` | `crates/` | report-descriptor parser (OpenBSD `hid.c` port) |
 | `akuma-touchpad` | `crates/` | `ptp` (report layout + id-keyed finger slots + wire format + control lines), `Clickpad` policy (click, right-click, scroll, natural direction, tap-to-click, `Lift`), `tty` (pointer events → xterm mouse reports) |
 | `crates/akuma-kernel-amd64/src/i2c.rs` | kernel | AOAC wake, MMIO mapping, polled transactions — every wait is TSC-bounded |
@@ -28,16 +30,28 @@ tested; the kernel files are sequencing and state.
 
 ## Discovery and bring-up
 
-The pad is only brought up when the DSDT/SSDT names `GXTP5100`, or the kernel
-command line says `touchpad=0x<mmio>:0x<addr>` (any other machine). Otherwise
-`dmesg` shows one line, `[touchpad] not found (…)`.
+The pad is only brought up when the DSDT/SSDT names a pad in
+`akuma_i2c_hid::acpi::KNOWN_PADS` (`GXTP5100` ryzen, `SYNA2BA6` yoga7), or the
+kernel command line says `touchpad=0x<mmio>:0x<addr>` (any other machine).
+Otherwise `dmesg` shows one line, `[touchpad] not found (…)`. **A new laptop's
+pad is one row in `KNOWN_PADS`** (name from Linux's
+`dmesg | grep i2c-hid`/`input:` line), never a second gate in the driver.
+
+The slave address is read from the AML, not assumed: the `I2cSerialBus`
+descriptors inside the `Device ()` that holds the name (bounded by its
+`PkgLength`, so a neighbouring touchscreen's address is never taken), then the
+table's default. The HID-descriptor register is `0x0001` for Goodix/ELAN and
+`0x0020` for Synaptics; the driver does not evaluate `_DSM`, it **probes** each
+candidate address × both registers and takes the first that returns a valid
+30-byte descriptor. Nothing is written to the device before that.
 
 Bring-up log, in order (a good boot ends at `up:`):
 
 ```
+[touchpad] GXTP5100 declares 0x5d on \_SB.I2CA
 [touchpad] GXTP5100 @0x5d on dw_i2c 0xfedc2000
 [touchpad] dw_i2c v=… fs=99:214 (kept) fifo=256/256
-[touchpad] hid 27c6:01e0 rdesc=665 maxin=32
+[touchpad] hid 27c6:01e0 @0x5d reg 0x0001 rdesc=665 maxin=32
 [touchpad] ptp report 4 contacts=5 range=3751x2327 -> 1920x1200
 [touchpad] up: /dev/input/mouse0
 ```
@@ -133,6 +147,9 @@ program on the console has turned reporting on:
 | you see | read |
 |---|---|
 | no `[touchpad]` line | the DSDT scan did not find the pad; `touchpad=0xfedc2000:0x5d` |
+| `not found (no known pad …)` on a new laptop | add its `_HID` to `KNOWN_PADS` (`crates/akuma-i2c-hid/src/acpi.rs`) |
+| `no HID descriptor: nack=N bad=0` | no candidate address answered: wrong controller (`declares … on \_SB.I2Cx` other than `I2CA`) or address; `touchpad=` |
+| `no HID descriptor: … bad=N` | a device answered but neither register held a descriptor: its `_DSM` names a third one |
 | `… would not power up (AOAC)` | the `_PS0` wake failed; AOAC bytes `0xFED81E4A/4B`, awake = `0x7C/0x27` |
 | `up:` but no records, `reports=0` in `polls=` | pad never left its idle mode: check the one-write-per-report path in `enable_ptp_mode` |
 | records but no fingers, button only | the Surface/Button Switch overwrite again |
@@ -165,3 +182,4 @@ purpose for first-boot diagnosis on new hardware.
   measurements, the build-up and the first-metal-run findings.
 - [`proposals/AMD64_TOUCHPAD_I2C_HID.md`](../../../proposals/AMD64_TOUCHPAD_I2C_HID.md) — the original design.
 - `overlays/ryzen/README.md` — the ryzen test loop (entry 12, ssh over wifi).
+- [`archive/AKUMA_YOGA7_TOUCHPAD.md`](../../archive/AKUMA_YOGA7_TOUCHPAD.md) — why yoga7's pad was never brought up, and the table-driven discovery.
