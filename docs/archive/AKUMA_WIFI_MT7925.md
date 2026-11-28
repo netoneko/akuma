@@ -59,9 +59,18 @@ Rules, as for `akuma-rtw89`:
   `src/lib.rs` and its README § "Licence of the source it follows".
 - Register names, struct layouts and command ids are named as mt76 names them,
   so a reader can go from our code to theirs line by line.
-- Pin the exact source followed: a Linux tag (yoga7 runs 6.16; take the
-  `mt76` directory of the same release) checked out in `~/.akuma/src/mt76`,
-  outside the repo, and record the tag here when W0 starts.
+- **The source followed is FreeBSD main's copy** (user's decision,
+  2026-11-28): `sys/contrib/dev/mediatek/mt76/` at FreeBSD
+  `7a5d7dfa3f50` (main on 2026-11-28). Its last vendor import, `63a40b65c9be`
+  (2026-04-18), is Linux **v7.0** (`028ef9c96e96`); the three mt76 commits
+  since are FreeBSD build glue plus one mt7925 detach fix (`482fda981493`).
+  Check it out in `~/.akuma/src/mt76`, outside the repo. Citations in the
+  crate name the FreeBSD path and that commit.
+- **The trace comes from Linux 6.16**, the kernel on yoga7, which is older than
+  v7.0. Where W1's golden trace and the followed source disagree, diff the
+  `mt7925/`, `mt792x_*` and `mt76_connac*` files between v6.16 and v7.0
+  before deciding which one is right. The trace says what the chip accepted;
+  the source says what is current.
 - The **firmware blobs** are not ours to commit. A
   `fetch-firmware.sh` (as in `overlays/ryzen/`) copies them from the box's
   `/lib/firmware/mediatek/mt7925/` into the staged root.
@@ -139,7 +148,16 @@ compared.
 W0 needs only Linux and can start before the disk (`AKUMA_YOGA7.md` §4)
 is ready. W1 and later need the boot loop.
 
-## 7. Open questions
+## 7. Decisions taken before implementation (user, 2026-11-28)
+
+| question | answer |
+|---|---|
+| How W0 captures without losing ssh | **A detached script**, as on ryzen: started over ssh, it unloads `mt7925e`, traces load → scan → join to disk, reloads the driver, and ssh returns. A wedge costs a manual power cycle |
+| Which source to follow | **FreeBSD main's mt76** (§3: Linux v7.0 underneath) |
+| Access point security | **WPA2-PSK or mixed WPA2/WPA3**: `akuma-wpa` as it is, no SAE needed |
+| Feature layout | **Split now**, in the first implementation commit: `wifi` becomes `/dev/wifi0` + the station + `wifisim`; `rtw89` and `mt7925` are driver features, both in `all`, so ryzen's default build is unchanged. A build that names `wifi` explicitly adds `rtw89` |
+
+## 8. Open questions
 
 - What exactly the RAM firmware needs before it accepts a scan. The CLC
   (country) blob is loaded from inside the RAM code file in `mt7925_load_clc`;
