@@ -7,7 +7,9 @@ things are in progress:
    Linux already on the laptop (§4).
 2. **The wifi driver** for the MediaTek MT7925, which is the laptop's only
    network. The port has its own doc,
-   [`AKUMA_WIFI_MT7925.md`](AKUMA_WIFI_MT7925.md).
+   [`AKUMA_WIFI_MT7925.md`](AKUMA_WIFI_MT7925.md). **W0 is done** (2026-11-28,
+   its §8): two unattended captures of Linux loading the card and joining,
+   with `overlays/yoga7/w0-trace.sh`.
 
 The laptop is the third bare-metal amd64 target, after the trashcan
 ([`AKUMA_AMD64_ON_HP_500_502NJ.md`](AKUMA_AMD64_ON_HP_500_502NJ.md)) and ryzen

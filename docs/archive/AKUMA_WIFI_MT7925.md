@@ -1,6 +1,6 @@
 # Wifi on the MediaTek MT7925 (yoga7): where the driver comes from, and why
 
-**Status, 2026-11-28: planned.** No code yet. This records the decisions made
+**Status, 2026-11-28: W0 done** (§8): Linux recorded loading, scanning and joining. No Akuma code yet. This records the decisions made
 before W0 and the reasons for them, so the port does not reopen them. The
 machine is [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md).
 
@@ -157,7 +157,40 @@ is ready. W1 and later need the boot loop.
 | Access point security | **WPA2-PSK or mixed WPA2/WPA3**: `akuma-wpa` as it is, no SAE needed |
 | Feature layout | **Split now**, in the first implementation commit: `wifi` becomes `/dev/wifi0` + the station + `wifisim`; `rtw89` and `mt7925` are driver features, both in `all`, so ryzen's default build is unchanged. A build that names `wifi` explicitly adds `rtw89` |
 
-## 8. Open questions
+## 8. W0 results, 2026-11-28
+
+Script: [`overlays/yoga7/w0-trace.sh`](../../overlays/yoga7/w0-trace.sh)
+(from ryzen's, see its header). Two runs, both unattended over ssh, each
+back on the network within 30 s. The data stays off the repository, in
+`~/.akuma/yoga7-w0/` on the workstation and `/var/tmp/akuma-w0/` on yoga7
+(it holds the card's MAC):
+
+| run | what | recorded |
+|---|---|---|
+| `20261128-185512-load` | mmiotrace: unbind → bind (probe + firmware download) → `ip link up` → down | **6 324 MMIO accesses** (1 940 R, 4 384 W) on BAR0 only (2 MiB @ `0xb0600000`; BAR2 is never mapped). 6 092 of them are in `0xd4xxx`, the WFDMA host block. 476 MCU sends, 233 MCU events, 961 IRQs |
+| `20261128-185626-join` | mt76 `reg_rr`/`reg_wr` tracepoints (no mmiotrace) while NetworkManager joins the WPA2 network | **21 417 bus-op accesses** (7 450 R, 13 967 W; ring indices excluded, see the script). 585 MCU sends, 456 events, 563 RX descriptors, 7 mgmt TX + 7 mgmt RX (auth, assoc req/resp, ADDBA actions), 2 key installs. Associated 5 s after NM got the card |
+
+What the numbers already settle:
+
+- **The start is small.** Load, download and start come to 6 324 register
+  accesses, against rtw89's ~17 000 after `fw ready` alone. That supports
+  porting over replaying (§4).
+- **Rings as the source says.** MCU commands go on TX ring 15 (`MT7925_TXQ_MCU_WM`):
+  163 at load, 272 for a full join. The firmware goes over ring 16 (`MT7925_TXQ_FWDL`):
+  313 chunks, 1 275 392 bytes, the same in both runs. Every event arrives on RX
+  queue 1 (`MT_RXQ_MCU`).
+- **Binding to `wlp192s0` takes 2–3 s**, the firmware download included.
+- **Keys:** each install is one 124-byte command, UNI `0x03`
+  (`STA_REC_UPDATE`) carrying the key TLV, issued from `wpa_supplicant`'s task
+  inside `mt7925_mcu_add_key`. `redact` zeroed both past their 48-byte header
+  (verified), plus 18 occurrences of the network's name.
+- **The firmware changed after boot.** yoga7 booted with build `20250305`;
+  both runs loaded `20260605` (the linux-firmware package was updated on disk
+  in the meantime). The trace is of the newer one, whose sha256s are in each
+  run's `fw-files.txt`. Akuma ships whichever file `fetch-firmware.sh` copies;
+  pin it to these hashes.
+
+## 9. Open questions
 
 - What exactly the RAM firmware needs before it accepts a scan. The CLC
   (country) blob is loaded from inside the RAM code file in `mt7925_load_clc`;
