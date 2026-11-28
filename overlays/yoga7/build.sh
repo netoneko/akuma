@@ -80,6 +80,17 @@ for f in $T/*.bin; do
     echo "image: $n $($DEBUGFS -R "stat $n" $OUT/root.img 2>/dev/null | grep -o 'Size: [0-9]*')"
 done
 
+# This overlay's rootfs/ onto the image (klog enabled): directories, then files;
+# debugfs `write` refuses to overwrite, so an existing file is removed first.
+(cd overlays/yoga7/rootfs && find . -mindepth 1 -type d | sed 's|^\./||' | sort) | while read -r d; do
+    $DEBUGFS -w -R "mkdir /$d" $OUT/root.img >/dev/null 2>&1
+done
+(cd overlays/yoga7/rootfs && find . -type f | sed 's|^\./||' | sort) | while read -r f; do
+    $DEBUGFS -w -R "rm /$f" $OUT/root.img >/dev/null 2>&1
+    $DEBUGFS -w -R "write overlays/yoga7/rootfs/$f /$f" $OUT/root.img >/dev/null 2>&1
+    echo "overlay: /$f $($DEBUGFS -R "stat /$f" $OUT/root.img 2>/dev/null | grep -o 'Size: [0-9]*')"
+done
+
 cp target/x86_64-unknown-none/release/amd64-ssh-test-key* $OUT/ 2>/dev/null
 cp overlays/yoga7/grub.cfg $OUT/
 md5sum $OUT/akuma-amd64 $OUT/akuma-amd64.tests $OUT/root.img
