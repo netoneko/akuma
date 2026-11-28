@@ -46,6 +46,7 @@
     "crates/akuma-middleware",
     "crates/akuma-mmap",
     "crates/akuma-mmu",
+    "crates/akuma-mt7925",
     "crates/akuma-multiboot2",
     "crates/akuma-mw-no-dynamic-loading",
     "crates/akuma-mw-signed-exec",

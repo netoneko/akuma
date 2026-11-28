@@ -161,22 +161,14 @@ fn stat_node(node: Node) -> Stat {
         Kind::Symlink => (S_IFLNK | 0o777, 1),
     };
     // A stable inode number per node: the canonical path's hash (two names for one node, `self` and `<pid>`, agree).
-    let mut h = Hash(0xcbf2_9ce4_8422_2325);
-    let _ = node.write_canonical(&mut h);
+    // The longest canonical spelling is `4294967295/fd/4294967295` (24 bytes); rendered on the stack, as
+    // `akuma-vfs-glue` does, then FNV-1a over it.
+    let mut buf = [0u8; 32];
+    let mut pos = 0;
+    let _ = node.write_canonical(&mut akuma_primitives::console::FmtBuf { buf: &mut buf, pos: &mut pos });
+    let h = buf[..pos].iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     let t = i64::try_from(crate::host::wall_ns() / 1_000_000_000).unwrap_or(0);
-    Stat { st_dev: PROC_DEV, st_ino: h.0 | 1, st_mode: mode, st_nlink: nlink, st_blksize: 1024, st_atime: t, st_mtime: t, st_ctime: t, ..Stat::default() }
-}
-
-/// FNV-1a over the canonical path.
-struct Hash(u64);
-
-impl core::fmt::Write for Hash {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for b in s.bytes() {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-        }
-        Ok(())
-    }
+    Stat { st_dev: PROC_DEV, st_ino: h | 1, st_mode: mode, st_nlink: nlink, st_blksize: 1024, st_atime: t, st_mtime: t, st_ctime: t, ..Stat::default() }
 }
 
 fn put_stat(k: &mut Kernel, st: &Stat, out: u64) -> u64 {

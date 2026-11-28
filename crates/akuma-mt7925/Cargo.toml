@@ -1,0 +1,13 @@
+[package]
+name = "akuma-mt7925"
+version = "0.1.0"
+edition = "2024"
+description = "Pure bring-up logic for the MediaTek MT7925 (mt7925e) wifi card on yoga7: the chip-address remap, the WFDMA rings, the ROM-patch and RAM-code container parsers and download, and the MCU command framing, behind register- and DMA-memory traits; host-tested against a register trace of Linux doing the same, no card required."
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[features]
+default = []

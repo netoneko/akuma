@@ -1,0 +1,498 @@
+//! The MT7925 from probe to running firmware.
+//!
+//! `mt7925_pci_probe`'s register work, `mt7925_dma_init`, `mt7925e_mcu_init` and `mt7925_run_firmware` up
+//! to the NIC capability query — each the MT7925/PCIe arm of its mt76
+//! namesake, in mt76's order, polled instead of interrupt-driven.
+//!
+//! # Polled, not interrupt-driven
+//!
+//! Linux runs the rings from an interrupt handler and a tasklet: they mask
+//! the host interrupt, read and acknowledge `HOST_INT_STA`, and schedule NAPI.
+//! Here the waits poll the rings themselves (a TX ring's DMA index, an RX
+//! descriptor's `DMA_DONE`), and [`Card::service`] performs the tasklet's
+//! acknowledgements — `HOST_INT_STA`, and the MCU's software interrupt
+//! `MT_MCU_CMD` — without the masking and unmasking around them. The host
+//! interrupt stays disabled (`HOST_INT_ENA` = 0) throughout. Those accesses
+//! are the ones the golden test leaves out, together with the ring indices,
+//! because in Linux they interleave with the rest at the scheduler's whim.
+
+use crate::dma::{self, RxRing, TxRing, layout};
+use crate::fw::{self, Plan, Source};
+use crate::hw::Hw;
+use crate::mcu::{self, Cmd, NicCap, Seq};
+use crate::{Bus, Mem, regs};
+
+/// Where a bring-up stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    FwOwn,
+    DrvOwn,
+    WfsysReset,
+    DmaDisable,
+    PatchSem,
+    Patch,
+    PatchFinish,
+    PatchRelease,
+    Ram,
+    FwStart,
+    N9Ready,
+    NicCap,
+}
+
+/// Why it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A register poll gave up; the last value it read.
+    Poll(Stage, u32),
+    /// No answer to a command within the MCU timeout.
+    Timeout(Stage, Cmd),
+    /// The command ring stayed full.
+    RingFull(Stage),
+    /// The command and its body do not fit a buffer.
+    TooLong(Stage),
+    /// The firmware said no; its status.
+    Refused(Stage, u8),
+    /// A firmware file is malformed.
+    File(Stage, fw::Bad),
+    /// A firmware file could not be read.
+    Read(Stage),
+    /// The answer was not the shape expected.
+    BadEvent(Stage),
+}
+
+/// `MT792x_DRV_OWN_RETRY_COUNT`.
+const OWN_RETRIES: u32 = 10;
+/// `mdev->mcu.timeout` after `mt7925_mcu_send_message`: 3 s.
+const MCU_TIMEOUT_US: u32 = 3_000_000;
+/// How long one turn of a wait loop sleeps.
+const STEP_US: u32 = 20;
+
+/// The interrupt sources `mt792x_dma_enable` enables (`MT_INT_TX_DONE_ALL |
+/// MT_INT_RX_DONE_DATA | _WM | MT_INT_MCU_CMD`); [`Card::service`]
+/// acknowledges exactly these.
+const IRQ_MASK: u32 = (regs::HOST_TX_DONE_INT_ENA15 | regs::HOST_TX_DONE_INT_ENA16 | regs::HOST_TX_DONE_INT_ENA17)
+    | regs::HOST_TX_DONE_INT_ENA0
+    | 0x0007_fff0 // GENMASK(18, 4)
+    | regs::HOST_RX_DONE_INT_ENA2
+    | regs::HOST_RX_DONE_INT_ENA0
+    | regs::INT_MCU_CMD;
+
+/// The largest event kept (`MT_RX_BUF_SIZE`).
+pub const EVT_MAX: usize = 2048;
+
+/// What a successful bring-up found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// `(MT_HW_CHIPID << 16) | (MT_HW_REV & 0xff)`: `0x79250000` on yoga7.
+    pub rev: u32,
+    /// `PATCH_IS_DL`: the patch was already in, from a previous owner.
+    pub patch_was_loaded: bool,
+    pub patch_build: [u8; 16],
+    pub ram_build: [u8; 16],
+    pub cap: NicCap,
+    /// Events that arrived while waiting for something else.
+    pub unsolicited: u32,
+}
+
+/// The card: register file, DMA memory, the rings' host halves, the MCU
+/// sequence counter, and the last event read.
+pub struct Card<B, M> {
+    pub hw: Hw<B>,
+    pub mem: M,
+    pub wm: TxRing,
+    pub fwdl: TxRing,
+    pub evt: RxRing,
+    pub rx: RxRing,
+    seq: Seq,
+    evt_buf: [u8; EVT_MAX],
+    evt_len: usize,
+    pub unsolicited: u32,
+}
+
+impl<B: Bus, M: Mem> Card<B, M> {
+    pub const fn new(bus: B, mem: M) -> Self {
+        Self {
+            hw: Hw::new(bus),
+            mem,
+            wm: TxRing::new(layout::WM, 0),
+            fwdl: TxRing::new(layout::FWDL, 0),
+            evt: RxRing::new(layout::EVT, 0),
+            rx: RxRing::new(layout::RX, 0),
+            seq: Seq::new(),
+            evt_buf: [0; EVT_MAX],
+            evt_len: 0,
+            unsolicited: 0,
+        }
+    }
+
+    /// The last event [`Card::command`] returned: header and payload.
+    #[must_use]
+    pub fn event(&self) -> &[u8] {
+        &self.evt_buf[..self.evt_len]
+    }
+
+    // ---------------------------------------------------------------- probe
+
+    /// `mt792xe_mcu_fw_pmctrl`: give the chip to the firmware.
+    fn fw_own(&mut self) -> Result<(), Error> {
+        let mut last = 0;
+        for _ in 0..OWN_RETRIES {
+            self.hw.wr(regs::CONN_ON_LPCTL, regs::PCIE_LPCR_HOST_SET_OWN);
+            match self.hw.poll(regs::CONN_ON_LPCTL, regs::PCIE_LPCR_HOST_OWN_SYNC, regs::PCIE_LPCR_HOST_OWN_SYNC, 50, 1) {
+                Ok(_) => return Ok(()),
+                Err(v) => last = v,
+            }
+        }
+        Err(Error::Poll(Stage::FwOwn, last))
+    }
+
+    /// `__mt792xe_mcu_drv_pmctrl`: take it back for the driver. (mt76 also
+    /// sleeps 2–3 ms after each write when ASPM is supported; that is a delay
+    /// only, so it is done unconditionally.)
+    fn drv_own(&mut self) -> Result<(), Error> {
+        let mut last = 0;
+        for _ in 0..OWN_RETRIES {
+            self.hw.wr(regs::CONN_ON_LPCTL, regs::PCIE_LPCR_HOST_CLR_OWN);
+            self.hw.bus.delay_us(2000);
+            match self.hw.poll(regs::CONN_ON_LPCTL, regs::PCIE_LPCR_HOST_OWN_SYNC, 0, 50, 1) {
+                Ok(_) => return Ok(()),
+                Err(v) => last = v,
+            }
+        }
+        Err(Error::Poll(Stage::DrvOwn, last))
+    }
+
+    /// `mt792x_wfsys_reset`.
+    fn wfsys_reset(&mut self) -> Result<(), Error> {
+        self.hw.clear(regs::WFSYS_SW_RST, regs::WFSYS_SW_RST_B);
+        self.hw.bus.delay_us(50_000);
+        self.hw.set(regs::WFSYS_SW_RST, regs::WFSYS_SW_RST_B);
+        self.hw
+            .poll_msec(regs::WFSYS_SW_RST, regs::WFSYS_SW_INIT_DONE, regs::WFSYS_SW_INIT_DONE, 500)
+            .map(|_| ())
+            .map_err(|v| Error::Poll(Stage::WfsysReset, v))
+    }
+
+    /// `mt792x_dma_disable(dev, force = true)`.
+    fn dma_disable(&mut self) -> Result<(), Error> {
+        self.hw.clear(
+            regs::WFDMA0_GLO_CFG,
+            regs::GLO_CFG_TX_DMA_EN
+                | regs::GLO_CFG_RX_DMA_EN
+                | regs::GLO_CFG_CSR_DISP_BASE_PTR_CHAIN_EN
+                | regs::GLO_CFG_OMIT_TX_INFO
+                | regs::GLO_CFG_OMIT_RX_INFO
+                | regs::GLO_CFG_OMIT_RX_INFO_PFET2,
+        );
+        self.hw
+            .poll(regs::WFDMA0_GLO_CFG, regs::GLO_CFG_TX_DMA_BUSY | regs::GLO_CFG_RX_DMA_BUSY, 0, 100, 1)
+            .map_err(|v| Error::Poll(Stage::DmaDisable, v))?;
+        self.hw.clear(regs::WFDMA0_GLO_CFG_EXT0, regs::WFDMA0_CSR_TX_DMASHDL_ENABLE);
+        self.hw.set(regs::DMASHDL_SW_CONTROL, regs::DMASHDL_BYPASS);
+        let rst = regs::WFDMA0_RST_DMASHDL_ALL_RST | regs::WFDMA0_RST_LOGIC_RST;
+        self.hw.clear(regs::WFDMA0_RST, rst);
+        self.hw.set(regs::WFDMA0_RST, rst);
+        Ok(())
+    }
+
+    /// `mt792x_dma_prefetch` (MT7925 arm).
+    fn dma_prefetch(&mut self) {
+        let h = &mut self.hw;
+        h.wr(regs::rx_ring_ext_ctrl(0), regs::prefetch(0x0000, 0x4));
+        h.wr(regs::rx_ring_ext_ctrl(1), regs::prefetch(0x0040, 0x4));
+        h.wr(regs::rx_ring_ext_ctrl(2), regs::prefetch(0x0080, 0x4));
+        h.wr(regs::rx_ring_ext_ctrl(3), regs::prefetch(0x00c0, 0x4));
+        h.wr(regs::tx_ring_ext_ctrl(0), regs::prefetch(0x0100, 0x10));
+        h.wr(regs::tx_ring_ext_ctrl(1), regs::prefetch(0x0200, 0x10));
+        h.wr(regs::tx_ring_ext_ctrl(2), regs::prefetch(0x0300, 0x10));
+        h.wr(regs::tx_ring_ext_ctrl(3), regs::prefetch(0x0400, 0x10));
+        h.wr(regs::tx_ring_ext_ctrl(15), regs::prefetch(0x0500, 0x4));
+        h.wr(regs::tx_ring_ext_ctrl(16), regs::prefetch(0x0540, 0x4));
+    }
+
+    /// `mt792x_dma_enable` (MT7925 arm), without `mt76_connac_irq_enable`:
+    /// the host interrupt stays off.
+    fn dma_enable(&mut self) {
+        self.dma_prefetch();
+        let h = &mut self.hw;
+        h.wr(regs::WFDMA0_RST_DTX_PTR, !0);
+        h.wr(regs::WFDMA0_RST_DRX_PTR, !0);
+        h.wr(regs::WFDMA0_PRI_DLY_INT_CFG0, 0);
+        h.set(
+            regs::WFDMA0_GLO_CFG,
+            regs::GLO_CFG_TX_WB_DDONE
+                | regs::GLO_CFG_FIFO_LITTLE_ENDIAN
+                | regs::GLO_CFG_CLK_GAT_DIS
+                | regs::GLO_CFG_OMIT_TX_INFO
+                | crate::field_prep(regs::GLO_CFG_DMA_SIZE, 3)
+                | regs::GLO_CFG_FIFO_DIS_CHECK
+                | regs::GLO_CFG_RX_WB_DDONE
+                | regs::GLO_CFG_CSR_DISP_BASE_PTR_CHAIN_EN
+                | regs::GLO_CFG_OMIT_RX_INFO_PFET2,
+        );
+        h.set(regs::WFDMA0_GLO_CFG, regs::GLO_CFG_TX_DMA_EN | regs::GLO_CFG_RX_DMA_EN);
+        h.rmw(regs::UWFDMA0_GLO_CFG_EXT1, 1 << 28, 1 << 28);
+        h.set(regs::WFDMA0_INT_RX_PRI, 0x0f00);
+        h.set(regs::WFDMA0_INT_TX_PRI, 0x7f00);
+        h.set(regs::WFDMA_DUMMY_CR, regs::WFDMA_NEED_REINIT);
+        h.set(regs::MCU2HOST_SW_INT_ENA, regs::MCU_CMD_WAKE_RX_PCIE);
+    }
+
+    /// `mt7925_dma_init`.
+    fn dma_init(&mut self) -> Result<(), Error> {
+        self.dma_disable()?;
+        let bus = &mut self.hw.bus;
+        dma::alloc(bus, &mut self.mem, &layout::TX0);
+        bus.wr(regs::tx_ring_ext_ctrl(0), 0x4);
+        let wm = dma::alloc(bus, &mut self.mem, &layout::WM);
+        let fwdl = dma::alloc(bus, &mut self.mem, &layout::FWDL);
+        let evt = dma::alloc(bus, &mut self.mem, &layout::EVT);
+        let rx = dma::alloc(bus, &mut self.mem, &layout::RX);
+        self.wm = TxRing::new(layout::WM, wm);
+        self.fwdl = TxRing::new(layout::FWDL, fwdl);
+        self.evt = RxRing::new(layout::EVT, evt);
+        self.rx = RxRing::new(layout::RX, rx);
+        // `mt76_init_queues`: the frame queue first, then the event queue.
+        self.rx.fill(&mut self.hw.bus, &mut self.mem);
+        self.evt.fill(&mut self.hw.bus, &mut self.mem);
+        self.dma_enable();
+        Ok(())
+    }
+
+    /// The register half of `mt7925_pci_probe`, from `__mt792x_mcu_fw_pmctrl`
+    /// to `mt7925_dma_init`. Returns the revision.
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn probe(&mut self) -> Result<u32, Error> {
+        self.fw_own()?;
+        self.drv_own()?;
+        let rev = (self.hw.rr(regs::HW_CHIPID) << 16) | (self.hw.rr(regs::HW_REV) & 0xff);
+        self.hw.rmw_field(regs::HW_EMI_CTL, regs::HW_EMI_CTL_SLPPROT_EN, 1);
+        self.wfsys_reset()?;
+        self.hw.wr(regs::WFDMA0_HOST_INT_ENA, 0);
+        self.hw.wr(regs::PCIE_MAC_INT_ENABLE, 0xff);
+        self.dma_init()?;
+        Ok(rev)
+    }
+
+    // ------------------------------------------------------------------ MCU
+
+    /// The tasklet's acknowledgements, without its masking: clear the
+    /// `HOST_INT_STA` bits that are set, and the MCU's software interrupt.
+    pub fn service(&mut self) {
+        let intr = self.hw.rr(regs::WFDMA0_HOST_INT_STA) & IRQ_MASK;
+        if intr == 0 {
+            return;
+        }
+        self.hw.wr(regs::WFDMA0_HOST_INT_STA, intr);
+        if intr & regs::INT_MCU_CMD != 0 {
+            let sw = self.hw.rr(regs::MCU_CMD);
+            self.hw.wr(regs::MCU_CMD, sw);
+        }
+    }
+
+    /// Queue one buffer on `ring`, reaping completed entries and waiting
+    /// while it is full.
+    fn push(&mut self, stage: Stage, fwdl: bool, data_len: usize, fill: impl Fn(&mut [u8])) -> Result<(), Error> {
+        let mut waited = 0;
+        loop {
+            let ring = if fwdl { &mut self.fwdl } else { &mut self.wm };
+            if data_len > ring.spec.slot_bytes as usize {
+                return Err(Error::TooLong(stage));
+            }
+            let mut tmp = [0u8; 4096];
+            fill(&mut tmp[..data_len]);
+            match ring.push(&mut self.hw.bus, &mut self.mem, &tmp[..data_len]) {
+                Ok(_) => return Ok(()),
+                Err(dma::RingError::TooLong) => return Err(Error::TooLong(stage)),
+                Err(dma::RingError::Full) => {
+                    ring.reap(&mut self.hw.bus);
+                    self.service();
+                    if waited >= MCU_TIMEOUT_US {
+                        return Err(Error::RingFull(stage));
+                    }
+                    self.hw.bus.delay_us(STEP_US);
+                    waited += STEP_US;
+                }
+            }
+        }
+    }
+
+    /// Wait for the event answering `seq`; events with another sequence
+    /// number are counted and dropped, as `mt76_mcu_get_response` +
+    /// `mt7925_mcu_parse_response` drop them with `-EAGAIN`.
+    fn wait(&mut self, stage: Stage, cmd: Cmd, seq: u8) -> Result<(), Error> {
+        let mut waited = 0;
+        loop {
+            if let Some(rx) = self.evt.peek(&self.mem) {
+                let len = rx.len.min(EVT_MAX);
+                self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
+                self.evt_len = len;
+                self.evt.release(&mut self.hw.bus, &mut self.mem);
+                match mcu::parse_event(self.event()) {
+                    Some(e) if e.seq == seq => return Ok(()),
+                    _ => self.unsolicited += 1,
+                }
+                continue;
+            }
+            self.service();
+            if waited >= MCU_TIMEOUT_US {
+                return Err(Error::Timeout(stage, cmd));
+            }
+            self.hw.bus.delay_us(STEP_US);
+            waited += STEP_US;
+        }
+    }
+
+    /// `mt76_mcu_send_and_get_msg`: frame `body` as `cmd`, send it on the
+    /// command ring, and with `wait_resp` wait for its answer
+    /// ([`Card::event`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn command(&mut self, stage: Stage, cmd: Cmd, body: &[u8], wait_resp: bool) -> Result<(), Error> {
+        let seq = self.seq.take();
+        let hlen = mcu::header_len(cmd);
+        self.push(stage, false, hlen + body.len(), |buf| {
+            mcu::write_header(&mut buf[..hlen], cmd, seq, body.len());
+            buf[hlen..].copy_from_slice(body);
+        })?;
+        if wait_resp { self.wait(stage, cmd, seq) } else { Ok(()) }
+    }
+
+    /// `__mt76_mcu_send_firmware`: `len` bytes of `src` from `off`, in
+    /// [`fw::CHUNK`]s, on the download ring, unanswered.
+    fn scatter(&mut self, stage: Stage, src: &mut impl Source, off: usize, len: usize) -> Result<(), Error> {
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(fw::CHUNK);
+            let _seq = self.seq.take();
+            let mut chunk = [0u8; fw::CHUNK];
+            if !src.read_at(off + done, &mut chunk[..n]) {
+                return Err(Error::Read(stage));
+            }
+            self.push(stage, true, n, |buf| buf.copy_from_slice(&chunk[..n]))?;
+            self.fwdl.reap(&mut self.hw.bus);
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// `mt76_connac_mcu_init_download`.
+    fn init_download(&mut self, stage: Stage, r: &fw::Region) -> Result<(), Error> {
+        let mut body = [0u8; 12];
+        body[0..4].copy_from_slice(&r.addr.to_le_bytes());
+        body[4..8].copy_from_slice(&r.len.to_le_bytes());
+        body[8..12].copy_from_slice(&r.mode.to_le_bytes());
+        let id = if fw::is_patch_addr(r.addr) { mcu::cid::PATCH_START_REQ } else { mcu::cid::TARGET_ADDRESS_LEN_REQ };
+        self.command(stage, Cmd::Legacy(id), &body, true)
+    }
+
+    /// `mt76_connac_mcu_patch_sem_ctrl`: the status byte.
+    fn patch_sem(&mut self, stage: Stage, get: bool) -> Result<u8, Error> {
+        let op: u32 = u32::from(get);
+        self.command(stage, Cmd::Legacy(mcu::cid::PATCH_SEM_CONTROL), &op.to_le_bytes(), true)?;
+        mcu::legacy_status(self.event()).ok_or(Error::BadEvent(stage))
+    }
+
+    /// `mt76_connac2_load_patch`. `Ok(true)` if the patch was already in.
+    fn load_patch(&mut self, src: &mut impl Source, plan: &Plan) -> Result<bool, Error> {
+        match self.patch_sem(Stage::PatchSem, true)? {
+            mcu::PATCH_IS_DL => return Ok(true),
+            mcu::PATCH_NOT_DL_SEM_SUCCESS => {}
+            s => return Err(Error::Refused(Stage::PatchSem, s)),
+        }
+        let result = (|| {
+            for r in plan.regions() {
+                self.init_download(Stage::Patch, r)?;
+                self.scatter(Stage::Patch, src, r.off, r.len as usize)?;
+            }
+            // `mt76_connac_mcu_start_patch`: check_crc 0.
+            self.command(Stage::PatchFinish, Cmd::Legacy(mcu::cid::PATCH_FINISH_REQ), &[0; 4], true)?;
+            match mcu::legacy_status(self.event()) {
+                Some(0) => Ok(()),
+                Some(s) => Err(Error::Refused(Stage::PatchFinish, s)),
+                None => Err(Error::BadEvent(Stage::PatchFinish)),
+            }
+        })();
+        // The semaphore is released whatever happened, as mt76's `out:` does.
+        let rel = self.patch_sem(Stage::PatchRelease, false);
+        result?;
+        match rel? {
+            mcu::PATCH_REL_SEM_SUCCESS => Ok(false),
+            s => Err(Error::Refused(Stage::PatchRelease, s)),
+        }
+    }
+
+    /// `mt76_connac_mcu_send_ram_firmware` (WM only; the MT7925 has no WA).
+    fn load_ram(&mut self, src: &mut impl Source, plan: &Plan) -> Result<(), Error> {
+        for r in plan.regions() {
+            self.init_download(Stage::Ram, r)?;
+            self.scatter(Stage::Ram, src, r.off, r.len as usize)?;
+        }
+        let mut body = [0u8; 8];
+        body[0..4].copy_from_slice(&plan.start_option.to_le_bytes());
+        body[4..8].copy_from_slice(&plan.start_addr.to_le_bytes());
+        self.command(Stage::FwStart, Cmd::Legacy(mcu::cid::FW_START_REQ), &body, true)
+    }
+
+    /// `mt7925_mcu_get_nic_capability`.
+    fn nic_capability(&mut self) -> Result<NicCap, Error> {
+        let mut body = [0u8; 8];
+        mcu::tlv(&mut body[4..], 3, 4); // UNI_CHIP_CONFIG_NIC_CAPA
+        self.command(Stage::NicCap, Cmd::Uni { id: mcu::uni::CHIP_CONFIG, query: false }, &body, true)?;
+        let ev = self.event();
+        ev.get(mcu::EVT_HDR..).and_then(mcu::parse_nic_cap).ok_or(Error::BadEvent(Stage::NicCap))
+    }
+
+    /// `mt7925e_mcu_init` through `mt7925_mcu_get_nic_capability`: own
+    /// handshake, L0s off, ROM patch, RAM code, `FW_N9_RDY`, capabilities.
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn run_firmware(&mut self, patch: &mut impl Source, ram: &mut impl Source, rev: u32) -> Result<Report, Error> {
+        let pplan = fw::patch_plan(patch).map_err(|e| Error::File(Stage::Patch, e))?;
+        let rplan = fw::ram_plan(ram).map_err(|e| Error::File(Stage::Ram, e))?;
+        self.fw_own()?;
+        self.drv_own()?;
+        self.hw.rmw_field(regs::PCIE_MAC_PM, regs::PCIE_MAC_PM_L0S_DIS, 1);
+        let patch_was_loaded = self.load_patch(patch, &pplan)?;
+        self.load_ram(ram, &rplan)?;
+        self.hw
+            .poll_msec(regs::CONN_ON_MISC, regs::TOP_MISC2_FW_N9_RDY, regs::TOP_MISC2_FW_N9_RDY, 1500)
+            .map_err(|v| Error::Poll(Stage::N9Ready, v))?;
+        let cap = self.nic_capability()?;
+        Ok(Report {
+            rev,
+            patch_was_loaded,
+            patch_build: pplan.build,
+            ram_build: rplan.build,
+            cap,
+            unsolicited: self.unsolicited,
+        })
+    }
+
+    /// [`Card::probe`] then [`Card::run_firmware`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn bring_up(&mut self, patch: &mut impl Source, ram: &mut impl Source) -> Result<Report, Error> {
+        let rev = self.probe()?;
+        self.run_firmware(patch, ram, rev)
+    }
+
+    /// Quiesce the card for the next owner: DMA off and the chip handed
+    /// back to its firmware, as `mt7925_pci_remove` → `mt792x_dma_cleanup`
+    /// and `mt792xe_mcu_fw_pmctrl` leave it. Errors are ignored: this runs on
+    /// the way out.
+    pub fn shutdown(&mut self) {
+        let _ = self.dma_disable();
+        self.hw.wr(regs::WFDMA0_HOST_INT_ENA, 0);
+        let _ = self.fw_own();
+    }
+}

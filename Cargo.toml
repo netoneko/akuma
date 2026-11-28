@@ -114,6 +114,7 @@ default-members = [
     "crates/akuma-usb",
     "crates/akuma-nvme",
     "crates/akuma-rtw89",
+    "crates/akuma-mt7925",
     "crates/akuma-ieee80211",
     "crates/akuma-wpa",
     "crates/akuma-wifi",
