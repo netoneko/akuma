@@ -32,7 +32,7 @@ herd ─ "wifi" service (/bin/wifi auto)
          │ reads /etc/wifi/*  (0600)
          │ write "scan wlan0" → read results → choose → write "connect wlan0 <ssid> <psk>"
          ▼
-/dev/wifi0 ── crates/akuma-kernel-amd64/src/wifi.rs ── backend: simulated radio (`wifisim`) │ rtw89 (W2: receives; not yet a backend)
+/dev/wifi0 ── crates/akuma-kernel-amd64/src/wifi.rs ── backend: simulated radio (`wifisim`) │ rtw89 (`rtw89wifi`) │ mt7925 (`mt7925wifi`)
 ```
 
 ## Where the code is
@@ -72,7 +72,7 @@ result. Readers ignore keys they do not know, so the kernel may add some.
 
 ```
 iface=wlan0
-radio=sim                      none | sim | rtw89
+radio=sim                      none | sim | rtw89 | mt7925
 state=connected                no-radio | down | scanning | associating | connected | failed
 ssid=616b756d612d73696d2d77706132
 bssid=02:00:00:00:00:02
@@ -100,6 +100,7 @@ gets its own cursor. `close` frees it.
 | none | default | **no `/dev/wifi0` node at all** (`open` is `ENOENT`, `ls /dev` omits it) |
 | simulated | `wifisim` on the kernel command line (PVH and multiboot2 paths) | `akuma_wifi::sim`, below. **`wifisim=lossy`** (2026-10-12) adds a seeded fault model — scans that miss a network 1 in 4, joins that sit in `associating` for a few reads 1 in 3 (and 1 in 8 of those end `timeout`), a `connected` link that drops to `associating` 1 in 25 reads and comes back `connected` or `failed`, a signal that wanders — so `wifi auto` can be soaked against a radio that behaves like the real one (ryzen entry 15) |
 | rtw89 | `rtw89wifi` (multiboot2 path, after the root mount) | ryzen's RTL8852CE, kept up after its bring-up; `crates/akuma-kernel-amd64/src/rtw89_sta.rs` is the backend. **Joins a WPA2-PSK network and carries IP** (2026-10-06): scan, auth, assoc, the 4-way handshake in the kernel, keys installed (survey doc § 5.4), then DHCP, SNTP, DNS and **ssh into Akuma over wifi** (§ 5.6) — the stack runs on `ExternalDevice::Queued`. Outbound TCP works since the station is yielded to by blocking socket waits (§ 5.6). W1 (`rtw89`, firmware) and W2 (`rtw89rx`, receive) are the earlier stages, below |
+| mt7925 | `mt7925wifi` (multiboot2 path, after the root mount) | yoga7's MT7925, kept up as a station interface; `crates/akuma-drivers-amd64/src/mt7925_sta.rs` is the backend. **Joins WPA2-PSK and carries IP**: scan, auth, assoc, the 4-way handshake in the kernel, keys in the card, DHCP, ssh over wifi (below) |
 
 **The simulated radio** is deterministic: the same networks every boot, scans
 complete at once, and fixed rules for `connect`. A test that passes against it
@@ -117,18 +118,39 @@ These names and the passphrase are the simulator's, fake and public. Real
 network names and passphrases never go in the repo. Real passphrases live on
 the laptop in `~/.akuma/wifi/<network>`.
 
-## The radio: MT7925 (`akuma-mt7925`), stage W1
+## The radio: MT7925 (`akuma-mt7925`)
 
-yoga7's card, `14c3:7925`, feature `mt7925`. It is a port of mt76's `mt7925e`, not a replay of a recording:
-[`../../archive/AKUMA_WIFI_MT7925.md`](../../archive/AKUMA_WIFI_MT7925.md).
+yoga7's card, `14c3:7925`, feature `mt7925`. It is a port of mt76's `mt7925e`,
+not a replay of a recording. Its join is firmware commands, not register
+scripts: [`../../archive/AKUMA_WIFI_MT7925.md`](../../archive/AKUMA_WIFI_MT7925.md)
+(§ 13 for the station).
 
 | piece | where | does |
 |---|---|---|
-| the sequence | `crates/akuma-mt7925` (`forbid(unsafe_code)`, host-tested) | the chip-address remap, WFDMA rings, ROM patch + RAM code download, MCU framing, the NIC capability query; `tests/sim_chip.rs` replays Linux's probe of this card |
-| the hardware | `crates/akuma-drivers-amd64/src/mt7925.rs` | finds `14c3:7925`, D0, maps the 2 MiB BAR0, bus mastering on the root port, `.bss` DMA memory below 4 GiB, streams `/lib/firmware/mediatek/mt7925/*.bin`, logs `[mt7925]` lines, always hands the card back to its firmware |
-| the boot token | `mt7925` (multiboot2 path, after the root mount) | `overlays/yoga7` entry 0 |
+| the sequence | `crates/akuma-mt7925` (`forbid(unsafe_code)`, host-tested) | the chip-address remap, WFDMA rings, ROM patch + RAM code download, MCU framing, the NIC capability query (`tests/sim_chip.rs` replays Linux's probe of this card); `mac_init` and the station interface (`scan`); the join's UNI records (`join`); frames out through TX ring 0 (`tx`) |
+| the hardware | `crates/akuma-drivers-amd64/src/mt7925.rs` | finds `14c3:7925`, D0, maps the 2 MiB BAR0, bus mastering on the root port, `.bss` DMA memory below 4 GiB, streams `/lib/firmware/mediatek/mt7925/*.bin`, logs `[mt7925]` lines |
+| the station | `crates/akuma-drivers-amd64/src/mt7925_sta.rs` | `/dev/wifi0`'s radio: passive scan of 39 channels, then `BSS_INFO`/`STA_REC` → `ROC` → auth → assoc → records → 4-way handshake → message 4 freed → keys. WPA2-PSK only. A **legacy** station (802.11a/g rates, 20 MHz, WMM). The card's own MAC. Prefers the strongest 5 GHz BSS of the wanted network |
+| the boot tokens | multiboot2 path, after the root mount | `mt7925`: bring-up, one scan, report, card shut down (`overlays/yoga7` entry 3). `mt7925wifi`: kept as the station (entry 6) |
 
-Polled: the host interrupt stays off, and waits read the rings. Not a `/dev/wifi0` backend yet.
+Polled: the host interrupt stays off, and waits read the rings.
+
+Rules the port depends on:
+
+- **A WTBL entry with no peer is addressed with MUAR 0x0e.** That is the
+  interface's own entry (`join::BMC_WCID`), which holds the group key, as
+  `__mt76_connac_mcu_alloc_sta_req` addresses it. With MUAR 0 the firmware
+  accepts the key and broadcasts are never decrypted: unicast works, ARP does
+  not, and clients see `no route to host` (archive § 13).
+- **A TX frame buffer is the card's until TX-free returns its token**, not
+  until the ring's DMA index passes the descriptor. Cut-through: the MAC
+  fetches the frame later (`akuma_mt7925::tx`).
+- **Message 4 must have left before the pairwise key goes in**: the station
+  waits for its token (`Card::tx_done`).
+- **A decrypted frame arrives with its CCMP header and MIC stripped** and the
+  Protected bit still set. The packet number is in descriptor group 1
+  (`scan::Frame::decrypted`).
+- **RX header translation is off** (`STA_REC_HDR_TRANS` `dis_rx_hdr_tran`), so
+  frames arrive as 802.11.
 
 ## The radio: RTL8852CE (`akuma-rtw89`)
 

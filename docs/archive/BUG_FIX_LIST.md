@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1701
-- **Docs contributing at least one fix:** 504
+- **Total distinct fixes counted:** 1702
+- **Docs contributing at least one fix:** 505
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.7% | 15 |
 | SSH | 56 | 3.3% | 23 |
 | VFS & Filesystem | 150 | 8.8% | 49 |
-| Boot & Drivers | 145 | 8.5% | 26 |
+| Boot & Drivers | 146 | 8.6% | 27 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
 | Misc / Cross-cutting | 98 | 5.8% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1701** | **100.0%** | **504** |
+| **Total** | **1702** | **100.0%** | **505** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2111,7 +2111,10 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (145 fixes, 26 docs)
+## Boot & Drivers (146 fixes, 27 docs)
+
+### docs/archive/AKUMA_WIFI_MT7925.md
+- the MT7925 station installed the group key on the interface's own WTBL entry with MUAR 0 instead of 0x0e, so the card never decrypted broadcasts: unicast ssh worked while ARP went unanswered and clients saw `no route to host`; `join::key` addresses that entry with 0x0e as mt76 does (§ 13)
 
 ### docs/archive/AMD64_BOOT_EPOCH.md
 - The main amd64 kernel ignored the supplied `epoch=`; it now seeds the wall clock before init and permits SNTP correction.

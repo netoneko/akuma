@@ -300,6 +300,84 @@ Next, W3: an active probe or authentication needs the CLC/power-limit
 commands (Linux's 0x2c answers show which are refused), then ROC, auth/assoc
 and STA_REC.
 
+## 13. W3–W5 on the metal: ssh over the MT7925 (2026-11-29)
+
+**Akuma on yoga7 is reachable over its own wifi.** Boot 6 (entry 6,
+`mt7925wifi`, commit `cf1a98db`) scanned, joined the home network with
+WPA2-PSK, got its address by DHCP and served `ssh -p 2222` over the link. Boot 7
+(commit `1b5126cc`) stayed reachable for the whole boot window, from the
+workstation and from the user's machine alike.
+
+### What was built
+
+| piece | where |
+|---|---|
+| the join's records: `BSS_INFO` (prepare, connected with a 20 MHz RLM, keyed), `STA_REC` for the AP as a **legacy** peer (receive header translation off), `ROC` acquire/abort, `BCNFT`, `IFS_TIME`, `STA_REC_KEY_V3` | `akuma_mt7925::join`, checked byte for byte against the W0 join trace with the addresses replaced |
+| frames out: the cut-through TXD + hardware TXP, TX ring 0's 64-slot pool, tokens busy until the card's TX-free notification returns them, TX status by PID | `akuma_mt7925::tx`, `dma::TxRing::push_frame`, `Card::send_frame` |
+| frames in: RX ring 2 drained (`Card::next_rx`); a decrypted frame's packet number from descriptor group 1 (the card strips the CCMP header and MIC) | `scan::frame` → `Frame::decrypted` |
+| the legacy association request (OFDM rates, power capability, RSN, WMM; capability ESS + privacy) | `akuma_ieee80211::sta::ASSOC_TAIL_5G_LEGACY` / `_2G_LEGACY` |
+| the station: scan, join, 4-way handshake (`akuma_wpa::eapol::Supplicant`), keys, replay check (`akuma_ieee80211::ccmp::Replay`), the data path over `wifi::LINK` | `crates/akuma-drivers-amd64/src/mt7925_sta.rs`, modelled on `rtw89_sta.rs` |
+| the boot token `mt7925wifi`: the card is kept as `/dev/wifi0`'s radio instead of being shut down | `mt7925.rs` (`KEPT`, `shutdown_for_reset`), `wifi.rs` (`Backend::Mt7925`) |
+
+The userspace half was already on p5: `/etc/wifi`, `/bin/wifi`, herd's
+`wifi auto` service. The tool derives the PSK, so the kernel never sees a
+passphrase.
+
+### Boot 6: joined, but reachable only once
+
+```
+[mt7925] scan: 26 beacons, 17 networks          (three scans by `wifi auto`)
+[mt7925] join: bss 62:d8:a4:xx:xx:xx ch 6 ssid#.. basic 0xf dtim 1
+[mt7925] roc: granted after ms 108
+[mt7925] auth: tx acked, answered / auth: accepted
+[mt7925] assoc: tx acked, answered / assoc: accepted, aid 20
+[mt7925] eapol: message 1 answered
+[mt7925] eapol: message 3 answered, keys installed, group key id 1
+[SmolNet] DHCP configured
+[mt7925] link: rx data 149 delivered 149 replayed 0 ... tx 66 tx failed 0
+```
+
+Every firmware command was accepted the first time. Nothing Linux also sends
+was needed: no CLC, no power limits, no EDCA, no RX filter. ssh worked once, 74 s
+into the boot. Then every client got `no route to host`, while the station's
+own reports showed it associated and passing traffic, with no deauthentication.
+
+**Cause.** The working ssh was unicast all the way. The workstation already had
+.183's MAC cached, because Pop uses the same card and so the same MAC, and DHCP
+gave Akuma the same address. A client that had to **ARP** for the box never got
+an answer. ARP requests are broadcast, and broadcast frames are encrypted with
+the **group** key. That key went into the interface's own WTBL entry (19) with
+`muar_idx` 0. mt76 addresses an entry with no peer behind it with MUAR 0x0e
+(`__mt76_connac_mcu_alloc_sta_req`: `if (wcid && !wcid->sta) hdr.muar_idx =
+0xe`). The trace shows 0x0e on that entry's HDR_TRANS record, which `join.rs`
+had copied, but not on its key, whose bytes the trace zeroes. The firmware
+accepted the record either way (status 0).
+
+**Fix.** `join::key` sends MUAR 0x0e for `Key::Group` (`key_layout` pins it).
+The link report gained `group` (group-addressed data received) and `refused`
+(normal frames the decoder rejected, decrypt failures among them), so a repeat
+shows in the log instead of only at a client.
+
+**Verified.** Boot 7: ssh from the workstation every minute across the boot
+window, and from the user's machine.
+
+### Open
+
+- **It joins on 2.4 GHz.** Both boots joined channel 6, though `find` prefers
+  the 5 GHz BSS (channel 60). Either the scan did not list it or `wifi auto`
+  named the BSSID. The 5 GHz path (`Band::G5` records, the 5 GHz tail) has
+  host tests only.
+- **Legacy rates only**, 20 MHz, no A-MPDU. That is enough for ssh. HT/VHT/HE is
+  the next speed step, and needs the `STA_REC` HT/VHT/HE TLVs and their
+  association elements.
+- **No beacon-loss detection.** A link lost without a deauthentication is not
+  noticed. The firmware's BSS beacon-timeout event is not decoded yet.
+- **No deauthentication on `disconnect`**, as on rtw89.
+- **The IPv6 probe.** `socket(domain=10, type=0x2): unsupported` in the log is
+  a userspace IPv6 check getting `EAFNOSUPPORT` (the stack is IPv4-only), not
+  the wifi.
+- The pre-commit hook has not run on any W2–W5 commit (`--no-verify`, by request).
+
 ## Background
 
 - [`AKUMA_YOGA7.md`](AKUMA_YOGA7.md): the machine and its bring-up
@@ -308,5 +386,6 @@ and STA_REC.
 - `crates/akuma-rtw89/README.md`: the crate shape, the test pattern, the
   licence section
 - `docs/reference/subsystems/wifi.md`: `/dev/wifi0`, the in-kernel station, no supplicant
+- [`AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](AKUMA_AMD64_ON_RYZEN_LAPTOP.md) §5.6: the 32 KiB kernel-stack trap the station daemon avoids by keeping the card in its static
 - Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
   FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
