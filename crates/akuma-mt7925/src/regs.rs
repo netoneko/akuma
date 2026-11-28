@@ -110,3 +110,64 @@ pub const HOST_TX_DONE_INT_ENA16: u32 = 1 << 26;
 pub const HOST_TX_DONE_INT_ENA17: u32 = 1 << 27;
 /// `MT_INT_MCU_CMD` (`MCU2HOST_SW_INT_ENA`).
 pub const INT_MCU_CMD: u32 = 1 << 29;
+
+// ---- `mt7925_mac_init` (chip addresses; band 1 is band 0 + 0x10000) ----
+/// `MT_MDP_DCR0` / `MT_MDP_DCR0_DAMSDU_EN` and `MT_MDP_DCR1` / `_MAX_RX_LEN`.
+pub const MDP_DCR0: u32 = 0x820c_c800;
+pub const MDP_DCR0_DAMSDU_EN: u32 = 1 << 15;
+pub const MDP_DCR1: u32 = 0x820c_c804;
+pub const MDP_DCR1_MAX_RX_LEN: u32 = 0xfff8; // GENMASK(15, 3)
+/// `MT_WTBL_UPDATE`: `_WLAN_IDX`, `_ADM_COUNT_CLEAR`, `_BUSY`.
+pub const WTBL_UPDATE: u32 = 0x820d_4380;
+pub const WTBL_UPDATE_WLAN_IDX: u32 = 0xfff;
+pub const WTBL_UPDATE_ADM_COUNT_CLEAR: u32 = 1 << 14;
+pub const WTBL_UPDATE_BUSY: u32 = 1 << 31;
+/// `MT_WTBL_ITCR` / `_WR` / `_EXEC`, `MT_WTBL_ITDR0`, `MT_WTBL_ITDR1` and
+/// `MT_WTBL_SPE_IDX_SEL`: the fixed-rate table.
+pub const WTBL_ITCR: u32 = 0x820d_43b0;
+pub const WTBL_ITCR_WR: u32 = 1 << 16;
+pub const WTBL_ITCR_EXEC: u32 = 1 << 31;
+pub const WTBL_ITDR0: u32 = 0x820d_43b8;
+pub const WTBL_ITDR1: u32 = 0x820d_43bc;
+pub const WTBL_SPE_IDX_SEL: u32 = 1 << 6;
+/// `MT792x_WTBL_SIZE`, `MT792x_BASIC_RATES_TBL`.
+pub const WTBL_SIZE: u32 = 20;
+pub const BASIC_RATES_TBL: u32 = 11;
+
+/// The per-band block base: `(band) ? 0x820fx000 : 0x820ex000`.
+const fn band(b: u32, base0: u32) -> u32 {
+    base0 + b * 0x10_000
+}
+/// `MT_TMAC_CTCR0(band)`: `_INS_DDLMT_REFTIME` (5:0), `_EN` (17), `_VHT_SMPDU_EN` (18).
+pub const fn tmac_ctcr0(b: u32) -> u32 {
+    band(b, 0x820e_4000) + 0x0f4
+}
+pub const TMAC_CTCR0_INS_DDLMT_REFTIME: u32 = 0x3f;
+pub const TMAC_CTCR0_INS_DDLMT_EN: u32 = 1 << 17;
+pub const TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN: u32 = 1 << 18;
+/// `MT_WF_RMAC_MIB_TIME0(band)`, `MT_WF_RMAC_MIB_AIRTIME0(band)`, `_RXTIME_EN`.
+pub const fn rmac_mib_time0(b: u32) -> u32 {
+    band(b, 0x820e_5000) + 0x3c4
+}
+pub const fn rmac_mib_airtime0(b: u32) -> u32 {
+    band(b, 0x820e_5000) + 0x380
+}
+pub const RMAC_MIB_RXTIME_EN: u32 = 1 << 30;
+/// `MT_MIB_SCR1(band)`: `MT_MIB_TXDUR_EN`, `MT_MIB_RXDUR_EN`.
+pub const fn mib_scr1(b: u32) -> u32 {
+    band(b, 0x820e_d000) + 0x004
+}
+pub const MIB_TXDUR_EN: u32 = 1 << 8;
+pub const MIB_RXDUR_EN: u32 = 1 << 9;
+/// `MT_DMA_DCR0(band)`: `_MAX_RX_LEN` (15:3), `_RXD_G5_EN` (23).
+pub const fn dma_dcr0(b: u32) -> u32 {
+    band(b, 0x820e_7000)
+}
+pub const DMA_DCR0_MAX_RX_LEN: u32 = 0xfff8;
+pub const DMA_DCR0_RXD_G5_EN: u32 = 1 << 23;
+/// `MT_WTBLOFF_TOP_RSCR(band)`: `_RCPI_MODE` (31:30), `_RCPI_PARAM` (25:24).
+pub const fn wtbloff_rscr(b: u32) -> u32 {
+    band(b, 0x820e_9000) + 0x008
+}
+pub const WTBLOFF_RSCR_RCPI_MODE: u32 = 0xc000_0000;
+pub const WTBLOFF_RSCR_RCPI_PARAM: u32 = 0x0300_0000;

@@ -640,15 +640,7 @@ struct Seen {
     beacons: u32,
 }
 
-/// FNV-1a: SSIDs go to the log as hashes, not names — the log is read
-/// off the laptop's disk, and the neighbours' network names are theirs.
-pub fn fnv1a(b: &[u8]) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for &x in b {
-        h = (h ^ u32::from(x)).wrapping_mul(0x0100_0193);
-    }
-    h
-}
+pub use akuma_ieee80211::fnv1a;
 
 /// Stage W2: the rest of Linux's start replayed (`script::UP`), the RX filter
 /// opened to every beacon, then [`LISTEN_MS`] of receiving on channel 1.

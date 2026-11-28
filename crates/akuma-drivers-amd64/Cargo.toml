@@ -39,7 +39,7 @@ wifi = ["dep:akuma-wifi", "dep:akuma-net", "dep:akuma-primitives", "dep:spinning
 rtw89 = ["wifi", "dep:akuma-rtw89", "dep:akuma-ieee80211", "dep:akuma-wpa", "dep:akuma-pci", "dep:akuma-dma"]
 # yoga7's MediaTek MT7925 (`mt7925` boot token; `docs/archive/AKUMA_WIFI_MT7925.md`). Off,
 # its ~500 KiB of DMA rings and buffers leave `.bss`.
-mt7925 = ["wifi", "dep:akuma-mt7925", "dep:akuma-pci", "dep:akuma-dma"]
+mt7925 = ["wifi", "dep:akuma-mt7925", "dep:akuma-ieee80211", "dep:akuma-pci", "dep:akuma-dma"]
 # The AMD SVM hypervisor: `/dev/kvm0`, the `/dev/kvm` ioctl surface and the `/dev/net/tun`
 # tap behind its gateway (`docs/reference/subsystems/kvm.md`). AMD only; off, none of the
 # three nodes opens, as on a CPU without SVM.

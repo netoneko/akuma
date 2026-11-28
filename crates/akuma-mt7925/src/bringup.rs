@@ -20,6 +20,7 @@ use crate::dma::{self, RxRing, TxRing, layout};
 use crate::fw::{self, Plan, Source};
 use crate::hw::Hw;
 use crate::mcu::{self, Cmd, NicCap, Seq};
+use crate::scan;
 use crate::{Bus, Mem, regs};
 
 /// Where a bring-up stopped.
@@ -37,6 +38,13 @@ pub enum Stage {
     FwStart,
     N9Ready,
     NicCap,
+    MacInit,
+    Efuse,
+    Domain,
+    Rts,
+    DevInfo,
+    BssInfo,
+    Scan,
 }
 
 impl Stage {
@@ -56,6 +64,13 @@ impl Stage {
             Self::FwStart => "FW_START",
             Self::N9Ready => "FW_N9_RDY",
             Self::NicCap => "NIC capability",
+            Self::MacInit => "mac_init",
+            Self::Efuse => "EFUSE buffer mode",
+            Self::Domain => "SET_DOMAIN_INFO",
+            Self::Rts => "RTS threshold",
+            Self::DevInfo => "DEV_INFO",
+            Self::BssInfo => "BSS_INFO",
+            Self::Scan => "SCAN_REQ",
         }
     }
 }
@@ -499,6 +514,117 @@ impl<B: Bus, M: Mem> Card<B, M> {
     pub fn bring_up(&mut self, patch: &mut impl Source, ram: &mut impl Source) -> Result<Report, Error> {
         let rev = self.probe()?;
         self.run_firmware(patch, ram, rev)
+    }
+
+    // ------------------------------------------------------------------- W2
+
+    /// `mt7925_mac_init`: MDP limits, every WTBL entry's airtime counters
+    /// cleared, both bands' MAC blocks, and the basic-rate table.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Poll`] if a WTBL update stays busy.
+    pub fn mac_init(&mut self) -> Result<(), Error> {
+        let h = &mut self.hw;
+        h.rmw_field(regs::MDP_DCR1, regs::MDP_DCR1_MAX_RX_LEN, 1536);
+        h.set(regs::MDP_DCR0, regs::MDP_DCR0_DAMSDU_EN);
+        for i in 0..regs::WTBL_SIZE {
+            // `mt7925_mac_wtbl_update`
+            h.rmw(regs::WTBL_UPDATE, regs::WTBL_UPDATE_WLAN_IDX, i | regs::WTBL_UPDATE_ADM_COUNT_CLEAR);
+            h.poll(regs::WTBL_UPDATE, regs::WTBL_UPDATE_BUSY, 0, 5000, 1).map_err(|v| Error::Poll(Stage::MacInit, v))?;
+        }
+        for b in 0..2 {
+            // `mt792x_mac_init_band`
+            h.rmw_field(regs::tmac_ctcr0(b), regs::TMAC_CTCR0_INS_DDLMT_REFTIME, 0x3f);
+            h.set(regs::tmac_ctcr0(b), regs::TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN | regs::TMAC_CTCR0_INS_DDLMT_EN);
+            h.set(regs::rmac_mib_time0(b), regs::RMAC_MIB_RXTIME_EN);
+            h.set(regs::rmac_mib_airtime0(b), regs::RMAC_MIB_RXTIME_EN);
+            h.set(regs::mib_scr1(b), regs::MIB_TXDUR_EN);
+            h.set(regs::mib_scr1(b), regs::MIB_RXDUR_EN);
+            h.rmw_field(regs::dma_dcr0(b), regs::DMA_DCR0_MAX_RX_LEN, 1536);
+            h.clear(regs::dma_dcr0(b), regs::DMA_DCR0_RXD_G5_EN);
+            h.rmw(regs::wtbloff_rscr(b), regs::WTBLOFF_RSCR_RCPI_MODE | regs::WTBLOFF_RSCR_RCPI_PARAM, 0x0300_0000);
+        }
+        // `mt7925_mac_init_basic_rates`: `mt76_rates[]`' hardware values as
+        // `MT_TX_RATE_MODE | MT_TX_RATE_IDX` — CCK 1/2/5.5/11, then OFDM
+        // 6/9/12/18/24/36/48/54 (mode 1, rate codes 0xb..0xc).
+        const RATES: [u32; 12] = [0x00, 0x01, 0x02, 0x03, 0x4b, 0x4f, 0x4a, 0x4e, 0x49, 0x4d, 0x48, 0x4c];
+        for (i, r) in RATES.iter().enumerate() {
+            // `mt7925_mac_set_fixed_rate_table`
+            h.wr(regs::WTBL_ITDR0, *r);
+            h.wr(regs::WTBL_ITDR1, regs::WTBL_SPE_IDX_SEL);
+            h.wr(regs::WTBL_ITCR, regs::WTBL_ITCR_WR | regs::WTBL_ITCR_EXEC | (regs::BASIC_RATES_TBL + i as u32));
+        }
+        Ok(())
+    }
+
+    /// A UNI set command that must succeed: sent, answered, and the answer's
+    /// status 0. Returns nothing; the answer is [`Card::event`].
+    fn uni_ok(&mut self, stage: Stage, id: u16, body: &[u8]) -> Result<(), Error> {
+        self.command(stage, Cmd::Uni { id, query: false }, body, true)?;
+        match scan::result_status(self.event()) {
+            Some((_, 0)) => Ok(()),
+            Some((_, st)) => Err(Error::Refused(stage, st as u8)),
+            None => Err(Error::BadEvent(stage)),
+        }
+    }
+
+    /// From running firmware to an interface that can scan: `mt7925_mac_init`,
+    /// `mt7925_mcu_set_eeprom`, `__mt7925_start` (channel domain, RTS
+    /// threshold) and `mt7925_add_interface` for a station on own-MAC 0 with
+    /// address `mac`. What Linux also sends here and this does not: the CLC
+    /// and per-rate power limits, the firmware log switch, `EDCA_UPDATE` and
+    /// the RX filter.
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn start_station(&mut self, mac: &[u8; 6]) -> Result<(), Error> {
+        self.mac_init()?;
+        let mut b = [0u8; 16 + scan::CHANNELS.len() * 8];
+        let n = scan::efuse_buffer_mode(&mut b).ok_or(Error::TooLong(Stage::Efuse))?;
+        self.uni_ok(Stage::Efuse, mcu::uni::EFUSE_CTRL, &b[..n])?;
+        let n = scan::channel_domain(&mut b, &scan::CHANNELS).ok_or(Error::TooLong(Stage::Domain))?;
+        self.uni_ok(Stage::Domain, mcu::uni::SET_DOMAIN_INFO, &b[..n])?;
+        let n = scan::rts_thresh(&mut b, 0x92b).ok_or(Error::TooLong(Stage::Rts))?;
+        self.uni_ok(Stage::Rts, mcu::uni::BAND_CONFIG, &b[..n])?;
+        // `mt7925_mac_link_bss_add`: the interface's WTBL entry, then add_dev.
+        self.hw.rmw(
+            regs::WTBL_UPDATE,
+            regs::WTBL_UPDATE_WLAN_IDX,
+            u32::from(scan::vif_wcid(0)) | regs::WTBL_UPDATE_ADM_COUNT_CLEAR,
+        );
+        self.hw
+            .poll(regs::WTBL_UPDATE, regs::WTBL_UPDATE_BUSY, 0, 5000, 1)
+            .map_err(|v| Error::Poll(Stage::DevInfo, v))?;
+        let n = scan::dev_info(&mut b, 0, mac).ok_or(Error::TooLong(Stage::DevInfo))?;
+        self.uni_ok(Stage::DevInfo, mcu::uni::DEV_INFO_UPDATE, &b[..n])?;
+        let n = scan::bss_basic(&mut b, 0).ok_or(Error::TooLong(Stage::BssInfo))?;
+        self.uni_ok(Stage::BssInfo, mcu::uni::BSS_INFO_UPDATE, &b[..n])
+    }
+
+    /// Start a passive scan of `channels` as scan number `seq`; its frames
+    /// and its [`scan::EID_SCAN_DONE`] arrive through [`Card::next_event`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`].
+    pub fn scan(&mut self, seq: u8, channels: &[scan::Channel]) -> Result<(), Error> {
+        let mut b = [0u8; scan::SCAN_LEN];
+        let n = scan::scan_req(&mut b, 0, seq, channels).ok_or(Error::TooLong(Stage::Scan))?;
+        self.uni_ok(Stage::Scan, mcu::uni::SCAN_REQ, &b[..n])
+    }
+
+    /// The next buffer on the event ring, if one is there: copied into
+    /// [`Card::event`] and its slot given back to the card. Never waits.
+    pub fn next_event(&mut self) -> Option<&[u8]> {
+        self.service();
+        let rx = self.evt.peek(&self.mem)?;
+        let len = rx.len.min(EVT_MAX);
+        self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
+        self.evt_len = len;
+        self.evt.release(&mut self.hw.bus, &mut self.mem);
+        Some(self.event())
     }
 
     /// Quiesce the card for the next owner: DMA off and the chip handed

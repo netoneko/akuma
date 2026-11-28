@@ -282,6 +282,108 @@ fn report_error(e: Error) {
     serial::puts("\n");
 }
 
+/// One access point a scan heard.
+#[derive(Clone, Copy)]
+struct Seen {
+    bssid: [u8; 6],
+    ssid_hash: u32,
+    ssid_len: u8,
+    channel: u8,
+    rcpi: u8,
+    /// Bit 0: RSN present; bit 1: PSK; bit 2: CCMP pairwise.
+    rsn: u8,
+    frames: u32,
+}
+
+const MAX_SEEN: usize = 48;
+/// How long a scan may take before this gives up on `SCAN_DONE` (Linux's
+/// took 2.2 s on yoga7, 39 channels).
+const SCAN_WAIT_MS: u64 = 10_000;
+
+/// Stage W2: the station interface up, one passive scan of every channel,
+/// and what it heard — BSSIDs by OUI only, SSIDs as FNV-1a hashes.
+fn scan_and_report(card: &mut Card<Regs, Statics>, mac: &[u8; 6]) {
+    if let Err(e) = card.start_station(mac) {
+        report_error(e);
+        return;
+    }
+    say("station interface up");
+    let seq = 1;
+    if let Err(e) = card.scan(seq, &akuma_mt7925::scan::CHANNELS) {
+        report_error(e);
+        return;
+    }
+    let mut seen = [Seen { bssid: [0; 6], ssid_hash: 0, ssid_len: 0, channel: 0, rcpi: 0, rsn: 0, frames: 0 }; MAX_SEEN];
+    let mut n = 0;
+    let (mut frames, mut other, mut done) = (0u32, 0u32, false);
+    let t0 = tsc();
+    let ticks_ms = (tsc_hz() / 1000).max(1);
+    while (tsc() - t0) / ticks_ms < SCAN_WAIT_MS {
+        let Some(ev) = card.next_event() else {
+            spin_us(200);
+            continue;
+        };
+        if akuma_mt7925::scan::scan_done(ev).is_some() {
+            done = true;
+            break;
+        }
+        let Some(f) = akuma_mt7925::scan::frame(ev) else {
+            other += 1;
+            continue;
+        };
+        frames += 1;
+        let Some(b) = akuma_ieee80211::beacon::parse(f.body, false) else { continue };
+        if let Some(e) = seen[..n].iter_mut().find(|e| e.bssid == b.bssid) {
+            e.frames += 1;
+            e.rcpi = e.rcpi.max(f.rcpi);
+        } else if n < MAX_SEEN {
+            let rsn = b.rsn.map_or(0, |r| 1 | (u8::from(r.akm_psk) << 1) | (u8::from(r.pairwise_ccmp) << 2));
+            seen[n] = Seen {
+                bssid: b.bssid,
+                ssid_hash: akuma_ieee80211::fnv1a(b.ssid),
+                ssid_len: b.ssid.len() as u8,
+                channel: b.channel.unwrap_or(f.channel),
+                rcpi: f.rcpi,
+                rsn,
+                frames: 1,
+            };
+            n += 1;
+        }
+    }
+    serial::puts("[mt7925] scan: ");
+    serial::puts(if done { "done in " } else { "no SCAN_DONE after " });
+    serial::put_dec((tsc() - t0) / ticks_ms);
+    serial::puts(" ms, ");
+    serial::put_dec(u64::from(frames));
+    serial::puts(" frames, ");
+    serial::put_dec(u64::from(other));
+    serial::puts(" other events, ");
+    serial::put_dec(n as u64);
+    serial::puts(" networks\n");
+    for e in &seen[..n] {
+        serial::puts("[mt7925]   bss ");
+        for (i, b) in e.bssid[..3].iter().enumerate() {
+            if i > 0 {
+                serial::puts(":");
+            }
+            serial::put_hexn(u64::from(*b), 2);
+        }
+        serial::puts(":xx:xx:xx ch ");
+        serial::put_dec(u64::from(e.channel));
+        serial::puts(" ssid#");
+        serial::put_hexn(u64::from(e.ssid_hash), 8);
+        serial::puts(" len ");
+        serial::put_dec(u64::from(e.ssid_len));
+        serial::puts(if e.rsn & 1 == 0 { " open" } else if e.rsn & 6 == 6 { " wpa2-psk-ccmp" } else { " rsn-other" });
+        // dBm = (rcpi - 220) / 2
+        serial::puts(" rssi -");
+        serial::put_dec(u64::from(220u8.saturating_sub(e.rcpi) / 2));
+        serial::puts(" frames ");
+        serial::put_dec(u64::from(e.frames));
+        serial::puts("\n");
+    }
+}
+
 /// `mt7925` on the command line: bring the card up to running firmware,
 /// report, and shut it down again.
 pub fn init(cmdline: &str) {
@@ -388,6 +490,7 @@ pub fn init(cmdline: &str) {
             serial::puts(" capability elements, ");
             serial::put_dec(u64::from(r.unsolicited));
             serial::puts(" unsolicited events\n");
+            scan_and_report(&mut card, &r.cap.mac);
         }
         Err(e) => {
             report_error(e);

@@ -27,3 +27,14 @@ pub type Addr = [u8; 6];
 
 /// The broadcast address.
 pub const BROADCAST: Addr = [0xff; 6];
+
+/// FNV-1a, how the drivers log an SSID: as a hash, not a name — the logs are
+/// read off the laptops' disks, and the neighbours' network names are theirs.
+#[must_use]
+pub fn fnv1a(b: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &x in b {
+        h = (h ^ u32::from(x)).wrapping_mul(0x0100_0193);
+    }
+    h
+}

@@ -22,6 +22,12 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 
 ## Curated
 
+### Framebuffer Wayland kiosk
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| F1 | Assess and port kiosk-rs for Akuma's framebuffer and input, as described in [the kiosk proposal](KIOSK_RS_FRAMEBUFFER.md) | Run native Wayland Chromium without Kami's PNG screencast path | Demonstrate interactive Chromium on Akuma, verify compositor and console cleanup, and compare performance with Kami |
+
 ### From the type-system work (`docs/reference/safety-types.md`, `docs/archive/TYPE_SYSTEM_SAFETY_REPORT.md`)
 
 | # | Item | Why it matters | What closes it |

@@ -77,6 +77,7 @@ pub mod fw;
 pub mod hw;
 pub mod mcu;
 pub mod regs;
+pub mod scan;
 
 /// The card's register file as the driver sees it: 32-bit accesses at
 /// offsets into BAR0 (2 MiB), plus a way to wait.
