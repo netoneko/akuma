@@ -712,6 +712,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-affinity",
  "akuma-build-identity",
+ "akuma-dmesg",
  "akuma-elf-exec",
  "akuma-exec-core",
  "akuma-fdtable",

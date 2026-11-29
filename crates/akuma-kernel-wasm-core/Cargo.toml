@@ -19,6 +19,8 @@ akuma-build-identity = { path = "../akuma-build-identity" }
 
 [dependencies]
 akuma-affinity = { path = "../akuma-affinity" }
+# The kernel log behind dmesg(1) and syslog(2)'s action decode, as on the other kernels.
+akuma-dmesg = { path = "../akuma-dmesg" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }
 akuma-exec-core = { path = "../akuma-exec-core" }
 akuma-fdtable = { path = "../akuma-fdtable" }

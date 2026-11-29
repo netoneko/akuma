@@ -193,6 +193,7 @@ pub fn dispatch(k: &mut Kernel) {
             if a[1] < 8 || !k.me().space.put_u64(gva(a[2]), mask) { neg_errno(EINVAL) } else { 8 }
         }
         nr::UNAME => uname(k.me(), a[0]),
+        nr::SYSLOG => syslog(k.me(), a[0], a[1], a[2]),
         nr::SYSINFO => sysinfo(k, a[0]),
         nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
         nr::TGKILL => k.kill(a[1], a[2]),
@@ -441,6 +442,53 @@ static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
     let b = field(b, 4, b"aarch64");
     field(b, 5, b"(none)")
 };
+
+/// `syslog(2)` (`klogctl`, what `dmesg` calls) over [`host::KLOG`]. Every process is root here, so there is no
+/// permission check. Console off/on set and clear quiet ([`host::TRACE_QUIET`]); the other no-op actions are accepted.
+fn syslog(p: &mut Process, action: u64, buf: u64, len: u64) -> u64 {
+    use akuma_dmesg::Action;
+    let Some(action) = Action::decode(action) else { return neg_errno(EINVAL) };
+    let klog = host::KLOG.get();
+    match action {
+        Action::ConsoleOff => *crate::process::TRACE.get() |= host::TRACE_QUIET,
+        Action::ConsoleOn => *crate::process::TRACE.get() &= !host::TRACE_QUIET,
+        _ => {}
+    }
+    if action.is_noop() {
+        return 0;
+    }
+    match action {
+        Action::SizeBuffer => return host::KLOG_CAP as u64,
+        Action::SizeUnread => return klog.len() as u64,
+        Action::Clear => {
+            klog.clear();
+            return 0;
+        }
+        _ => {}
+    }
+    if buf == 0 || len == 0 {
+        return neg_errno(EINVAL);
+    }
+    // A bounded staging buffer, copied out a chunk at a time until the caller's buffer or the log runs out.
+    let mut stage = [0u8; 1024];
+    let want = (len as usize).min(klog.len());
+    let mut done = 0;
+    while done < want {
+        let take = (want - done).min(stage.len());
+        let n = klog.snapshot_from(done, &mut stage[..take]);
+        if n == 0 {
+            break;
+        }
+        if !p.space.copy_out(gva(buf + done as u64), &stage[..n]) {
+            return neg_errno(EFAULT);
+        }
+        done += n;
+    }
+    if action.clears() {
+        klog.clear();
+    }
+    done as u64
+}
 
 fn uname(p: &mut Process, buf: u64) -> u64 {
     if p.space.copy_out(gva(buf), &UTSNAME) { 0 } else { neg_errno(EFAULT) }

@@ -52,7 +52,8 @@ pub extern "C" fn akuma_rootfs_buf(len: usize) -> usize {
     rootfs::buf(len)
 }
 
-/// Bit 0: trace every syscall and fault on the console (`[trace] ...`). Off by default.
+/// Bit 0: trace every syscall and fault on the console (`[trace] ...`). Bit 1: quiet, kernel messages go to the
+/// `dmesg` log only (`akuma_kernel_wasm_core::host::TRACE_QUIET`). Both off by default.
 #[unsafe(no_mangle)]
 pub extern "C" fn akuma_trace(flags: u32) {
     *akuma_kernel_wasm_core::process::TRACE.get() = flags;

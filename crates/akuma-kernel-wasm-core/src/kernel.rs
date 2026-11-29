@@ -116,10 +116,16 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
     }
     let (argv, envp) = strings[..n].split_at(argc.min(n));
 
+    // The boot banner: what `dmesg` shows first (and the console too, unless the host asked for quiet).
+    host::print(format_args!(
+        "Akuma {} ({}-{}), the wasm64 kernel: aarch64 EL0 on kwemu, {} MiB RAM\n",
+        env!("AKUMA_KERNEL_VERSION"),
+        env!("AKUMA_GIT_SHA"),
+        env!("AKUMA_BUILD_PROFILE"),
+        crate::mem::frames_total() * 4096 / (1024 * 1024),
+    ));
     let imported = rootfs::mount(host::wall_ns() / 1_000_000_000);
-    if *crate::process::TRACE.get() & 1 != 0 {
-        host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", disk().used()));
-    }
+    host::print(format_args!("[akuma] root file system: {imported} entries, {} inodes\n", disk().used()));
     let Some(space) = UserAddressSpace::new() else { return fail(-1, format_args!("out of memory")) };
     {
         let init = &mut kern.tasks[0];

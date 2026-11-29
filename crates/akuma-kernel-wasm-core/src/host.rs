@@ -79,16 +79,36 @@ pub fn net_udp(id: u32, ip: u32, port: u16, bytes: &[u8]) {
     (HOST.get().net_udp)(id, ip, port, bytes);
 }
 
-struct Stderr;
+/// Bytes of kernel log kept for `dmesg` (the tail; older text is dropped).
+pub const KLOG_CAP: usize = 16 * 1024;
 
-impl Write for Stderr {
+/// The kernel's log: everything [`print`] says, read back by `syslog(2)` (`dmesg`). The ring is `akuma-dmesg`'s,
+/// the one both other kernels' consoles keep.
+pub static KLOG: Global<akuma_dmesg::Ring<KLOG_CAP>> = Global::new(akuma_dmesg::Ring::new());
+
+/// [`crate::process::TRACE`] bit 1: **quiet**.
+///
+/// Kernel messages go to the log only, not the console (Linux's `quiet`, or `dmesg -n 1`), unless syscall tracing
+/// (bit 0) is on. `syslog(2)`'s console off/on actions flip it.
+pub const TRACE_QUIET: u32 = 1 << 1;
+
+struct Klog {
+    console: bool,
+}
+
+impl Write for Klog {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        write(2, s.as_bytes());
+        KLOG.get().push_bytes(s.as_bytes());
+        if self.console {
+            write(2, s.as_bytes());
+        }
         Ok(())
     }
 }
 
-/// Kernel text on the console: formatted straight into the host, no buffer and no allocation.
+/// Kernel text: into the log, and on the console unless quiet. Formatted straight through, no buffer and no
+/// allocation.
 pub fn print(args: fmt::Arguments<'_>) {
-    let _ = Stderr.write_fmt(args);
+    let t = *crate::process::TRACE.get();
+    let _ = Klog { console: t & TRACE_QUIET == 0 || t & 1 != 0 }.write_fmt(args);
 }
