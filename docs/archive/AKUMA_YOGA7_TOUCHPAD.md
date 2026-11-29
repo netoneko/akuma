@@ -1,6 +1,7 @@
 # yoga7's touchpad never came up
 
-**Status, 2026-11-29: fix written, host-tested and built; awaiting the metal boot.**
+**Status, 2026-11-29: bring-up passed on the metal (first boot, entry 7, `b0148b0d`); touch, click,
+tap and scroll by hand still to be checked.**
 
 ## Symptom
 
@@ -67,11 +68,30 @@ controller (`0xfedc2000`, AOAC device 5).
 [touchpad] up: /dev/input/mouse0
 ```
 
+## On the metal (2026-11-29, `b0148b0d`, grub entry 7)
+
+```
+[touchpad] SYNA2BA6 declares 0x2c on \_SB.I2CA
+[touchpad] SYNA2BA6 @0x2c on dw_i2c 0xfedc2000
+[touchpad] dw_i2c v=0x000000003230322a fs=135:240 (kept) fifo=128/128
+[touchpad] hid 06cb:cfd8 @0x2c reg 0x0020 rdesc=694 maxin=64
+[touchpad] ptp report 3 contacts=5 range=1584x924 -> 1920x1200
+[touchpad] up: /dev/input/mouse0
+[touchpad] polls=4096 nack=0 empty=4096 reports=0 other=0 down=0
+```
+
+Up on the first boot, 33 s to sshd. The probe got a valid descriptor at the first candidate
+and register, which are the DSDT's values. Idle polling: no NACKs and no failures. A read of
+`/dev/input/mouse0` returns `EAGAIN` with no finger down. The controller differs from ryzen's
+(FIFO 128, not 256; counts 135:240, kept from firmware) and needed no change.
+
 ## Still open
 
-- Not run on the metal yet. Address, register, controller, AOAC wake and descriptor are
-  now all measured from yoga7's own firmware and Linux; what is left is the bus itself
-  (timing counts, the reset ack) and the gesture feel.
+- Contacts, click, tap-to-click and two-finger scroll by hand (`reports=` above 0, the
+  Verify steps of `docs/reference/subsystems/touchpad.md`), and how the gestures feel on
+  this sensor's coarser 1584×924 range.
+- `/dev/input/mouse0` opens by path but `ls`/`stat` do not show it (on ryzen too; not
+  part of this fix).
 - If the AML says a controller other than `I2CA`, the driver still uses `0xfedc2000`;
   the `declares … on` line shows it, and `touchpad=0xMMIO:0xADDR` overrides (not the case
   on yoga7).
