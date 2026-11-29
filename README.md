@@ -4,6 +4,20 @@
 
 **This project is built with various AI tools as an experiment** to understand if models at the time could be used to produce some working software and dive into a domain I had some familiarity with but never got to explore. Reading Andrew Tannenbaum 20 years ago certainly helped but looking at the code and putting stuff togeter and getting to the point of running real software on custom bare bones kernel is an exciting hobby even if it only runs in QEMU.
 
+## Try Akuma
+
+**In your browser:** <https://live.akuma.sh> — Akuma compiled to WebAssembly, running unmodified aarch64 Alpine
+(busybox, apk, curl) on kwemu, the AArch64 emulator from [unkernel](https://unkernel.dev). Needs Chrome/Edge 133+ or
+Firefox 134+; there is no network in the browser.
+
+**In your terminal**, with real networking (Node 24+):
+
+```sh
+curl -fsSL https://live.akuma.sh/run.sh | sh
+```
+
+Then `uname -a`, `dmesg`, `apk add <pkg>`. The site and its build: [live.akuma.sh](https://github.com/netoneko/live.akuma.sh).
+
 **Bare-metal AArch64 OS in Rust — preemptive kernel, Linux ABI, SSH, containers, apk, TCC/Clang/GCC/rustc, Git**
 
 **Self-hosting achieved on aarch64** (2026-08-16) - see [here](./docs/archive/AKUMA_SELF_HOSTING.md).
