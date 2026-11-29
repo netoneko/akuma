@@ -20,6 +20,7 @@ default-members = [
     "crates/akuma-cpu",
     "crates/akuma-dmesg",
     "crates/akuma-power",
+    "crates/akuma-dcn-aux",
     "crates/akuma-dwi2c",
     "crates/akuma-hid",
     "crates/akuma-i2c-hid",
@@ -445,6 +446,8 @@ sc-epoll        = ["akuma-syscalls-glue/sc-epoll", "akuma-kernel-glue/sc-epoll",
 # `all-drivers` is in `default`, so the default (bare-metal) image carries every one. A smaller
 # set needs `--no-default-features`, because cargo features only add.
 all-drivers = ["akuma-drivers-amd64/all"]
+backlight = ["akuma-drivers-amd64/backlight"]
+ec = ["akuma-drivers-amd64/ec"]
 fbcon = ["akuma-drivers-amd64/fbcon"]
 hda = ["akuma-drivers-amd64/hda"]
 i8042 = ["akuma-drivers-amd64/i8042"]

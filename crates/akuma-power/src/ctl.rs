@@ -18,8 +18,13 @@ pub enum Ctl {
     /// `0` is refused on purpose: this lever is the framebuffer console's
     /// colour scaling, which cannot truly blank a panel, and answering a
     /// `dim=0` with "success" would promise a watt the pixel maths does not
-    /// deliver. A real blank is the backlight lever (P3), a different command.
+    /// deliver. On a machine with a backlight driver the same factor scales the
+    /// panel's luminance instead (`backlight::effective`).
     Dim(u8),
+    /// `backlight=<percent>` — the user's brightness level, clamped to `1..=100`: what
+    /// the brightness keys move and what an idle dim is a fraction of. `EINVAL` from
+    /// the kernel on a machine with no backlight driver.
+    Backlight(u8),
 }
 
 /// The result of decoding one line: accepted, or refused with the errno the
@@ -42,6 +47,10 @@ pub fn parse(line: &[u8]) -> Parsed {
     match key {
         b"dim" => match parse_u8(value) {
             Some(pct) if (1..=100).contains(&pct) => Parsed::Ok(Ctl::Dim(pct)),
+            _ => Parsed::Invalid,
+        },
+        b"backlight" => match parse_u8(value) {
+            Some(pct) if (1..=100).contains(&pct) => Parsed::Ok(Ctl::Backlight(pct)),
             _ => Parsed::Invalid,
         },
         _ => Parsed::Invalid,
@@ -98,6 +107,9 @@ mod tests {
     #[test]
     fn out_of_range_and_zero_are_refused_not_clamped_into_existence() {
         assert_eq!(parse(b"dim=0"), Parsed::Invalid);
+        assert_eq!(parse(b"backlight=40"), Parsed::Ok(Ctl::Backlight(40)));
+        assert_eq!(parse(b"backlight=0"), Parsed::Invalid);
+        assert_eq!(parse(b"backlight=101"), Parsed::Invalid);
         assert_eq!(parse(b"dim=101"), Parsed::Invalid);
         assert_eq!(parse(b"dim=255"), Parsed::Invalid);
     }

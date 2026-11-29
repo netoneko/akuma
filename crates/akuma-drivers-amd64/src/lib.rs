@@ -24,6 +24,10 @@
 
 extern crate alloc;
 
+#[cfg(feature = "backlight")]
+mod backlight;
+#[cfg(feature = "ec")]
+mod ec;
 #[cfg(feature = "fbcon")]
 mod fbcon;
 
@@ -55,6 +59,16 @@ mod wifi;
 pub fn register() {
     #[cfg(feature = "fbcon")]
     akuma_kernel_amd64::drivers::register_display(&fbcon::DISPLAY);
+    #[cfg(feature = "backlight")]
+    akuma_kernel_amd64::drivers::register_backlight(akuma_kernel_amd64::drivers::Backlight {
+        init: backlight::init,
+        set_pct: backlight::set_pct,
+    });
+    #[cfg(feature = "ec")]
+    akuma_kernel_amd64::drivers::register_platform_events(akuma_kernel_amd64::drivers::PlatformEvents {
+        discover: ec::discover,
+        poll: ec::poll,
+    });
     #[cfg(feature = "hda")]
     akuma_kernel_amd64::drivers::register_sound(akuma_kernel_amd64::drivers::Sound {
         init: hda::init,

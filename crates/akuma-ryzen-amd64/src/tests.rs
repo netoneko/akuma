@@ -467,6 +467,22 @@ fn dsdt_machine(fadt: &[u8]) -> (FakeMem, acpi::Rsdp) {
 }
 
 #[test]
+fn the_acpi_mode_switch_is_read_from_the_fadt() {
+    // yoga7's FADT: SMI_CMD 0xB0, ACPI_ENABLE 0xA0, PM1a_CNT 0x404.
+    let mut f = fadt_bytes(0x6000, 0, 244);
+    f[48..52].copy_from_slice(&0xB0u32.to_le_bytes());
+    f[52] = 0xA0;
+    f[64..68].copy_from_slice(&0x404u32.to_le_bytes());
+    let sum = f.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+    f[9] = f[9].wrapping_sub(sum);
+    let (m, r) = dsdt_machine(&f);
+    assert_eq!(
+        acpi::acpi_mode(&m, &r),
+        Some(acpi::AcpiMode { smi_cmd: 0xB0, acpi_enable: 0xA0, pm1a_cnt: 0x404 })
+    );
+}
+
+#[test]
 fn the_dsdt_is_found_through_the_fadt() {
     // 64-bit pointer wins; the 32-bit one is deliberately wrong.
     let (m, r) = dsdt_machine(&fadt_bytes(0x9999, 0x6000, 244));

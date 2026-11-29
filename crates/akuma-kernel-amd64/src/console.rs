@@ -251,6 +251,8 @@ pub fn pump_once() -> bool {
     // The touchpad is polled whether or not a console process is attached: its
     // consumer is `/dev/input/mouse0`, not the tty.
     crate::drivers::pointer_poll();
+    // EC events (brightness keys): one status-port read when nothing is pending.
+    crate::drivers::platform_events_poll();
     let Some(ch) = channel() else {
         return false;
     };

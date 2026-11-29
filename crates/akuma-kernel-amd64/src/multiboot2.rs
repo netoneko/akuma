@@ -319,6 +319,9 @@ pub fn kmain_mb2(info: akuma_primitives::addr::PhysAddr, before_main: fn()) -> !
     crate::power::init(&machine, info.cmdline());
     // The touchpad: only decide here (a table scan); bring-up waits for `boot_to_init`.
     crate::drivers::pointer_discover(&machine, info.cmdline());
+    // EC query events (brightness keys): reads the tables, touches no hardware but the
+    // EC status port and, with `ec=acpi`, the FADT mode switch.
+    crate::drivers::platform_events_discover(&machine, info.cmdline());
 
     // The root filesystem. With `root=/dev/sda1` on the command line, bring up
     // the xHCI + USB mass-storage stack and mount the persistent partition; on
@@ -564,6 +567,9 @@ fn boot_to_init(info: &BootInfo<'_>, have_net: bool, run_shell: bool) {
     // `touchpad=`, a no-op elsewhere. After the LAPIC is calibrated because its
     // bring-up delays (60 ms power-on, 100 ms reset) spin on the TSC.
     crate::drivers::pointer_init();
+    // The panel backlight (`backlight`): reads the panel over AUX and adopts its level;
+    // writes nothing until a key, `backlight=` or `dim=` asks. Its AUX polls spin on the TSC.
+    crate::power::init_backlight(cmdline);
 
     if run_shell {
         crate::splash::phase(2);

@@ -66,16 +66,20 @@ pub struct PortRange {
 
 /// Every I/O port this crate can touch. The registry the types are checked
 /// against, and the list to read when asking "who owns port N?".
-pub const RANGES: [PortRange; 12] = [
+pub const RANGES: [PortRange; 16] = [
     PortRange { name: "pic-master-mask", first: 0x21, last: 0x21, width: 1 },
     PortRange { name: "pit", first: 0x40, last: 0x43, width: 1 },
     PortRange { name: "i8042-data", first: 0x60, last: 0x60, width: 1 },
     PortRange { name: "system-control-b", first: 0x61, last: 0x61, width: 1 },
+    PortRange { name: "acpi-ec-data", first: 0x62, last: 0x62, width: 1 },
     PortRange { name: "i8042-status-command", first: 0x64, last: 0x64, width: 1 },
+    PortRange { name: "acpi-ec-status-command", first: 0x66, last: 0x66, width: 1 },
     PortRange { name: "cmos", first: 0x70, last: 0x71, width: 1 },
     PortRange { name: "pic-slave-mask", first: 0xA1, last: 0xA1, width: 1 },
+    PortRange { name: "smi-command", first: 0xB0, last: 0xB0, width: 1 },
     PortRange { name: "debugcon", first: 0xE9, last: 0xE9, width: 1 },
     PortRange { name: "uart-com1", first: 0x3F8, last: 0x3FF, width: 1 },
+    PortRange { name: "pm1a-control", first: 0x404, last: 0x404, width: 1 },
     PortRange { name: "pci-config-address", first: 0xCF8, last: 0xCFB, width: 4 },
     PortRange { name: "reset-control", first: 0xCF9, last: 0xCF9, width: 1 },
     PortRange { name: "pci-config-data", first: 0xCFC, last: 0xCFF, width: 4 },
@@ -326,6 +330,86 @@ impl I8042Controller {
     /// drain first (status bit 1).
     pub fn write_command(&self, command: u8) {
         raw::outb(Self::STATUS_COMMAND, command);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ACPI embedded controller
+// ---------------------------------------------------------------------------
+
+/// The ACPI embedded controller's host interface (ACPI 6.x §12.2): a data port and a
+/// status/command port.
+///
+/// Not fixed by the PC architecture the way the i8042 is: the EC's
+/// `_CRS` declares them. `0x62`/`0x66` is the near-universal pair and is what yoga7's
+/// DSDT `EC0._CRS` says. A driver checks its DSDT before taking this device
+/// (`akuma_power::ecq::declares_standard_ports`).
+#[derive(Clone, Copy, Debug)]
+pub struct AcpiEc;
+
+pub const ACPI_EC: AcpiEc = AcpiEc;
+
+impl AcpiEc {
+    const DATA: u16 = 0x62;
+    const STATUS_COMMAND: u16 = 0x66;
+
+    /// `EC_SC` read: the status register (`OBF`, `IBF`, `CMD`, `BURST`, `SCI_EVT`).
+    /// Reading it has no side effect.
+    #[must_use]
+    pub fn status(&self) -> u8 {
+        raw::inb(Self::STATUS_COMMAND)
+    }
+
+    /// `EC_DATA` read: take one byte, clearing `OBF`.
+    #[must_use]
+    pub fn read_data(&self) -> u8 {
+        raw::inb(Self::DATA)
+    }
+
+    /// `EC_SC` write: a command (`RD_EC`, `WR_EC`, `QR_EC`, ...). The caller waits for
+    /// `IBF` to clear first.
+    pub fn write_command(&self, command: u8) {
+        raw::outb(Self::STATUS_COMMAND, command);
+    }
+
+    /// `EC_DATA` write: a command's operand. The caller waits for `IBF` to clear first.
+    pub fn write_data(&self, value: u8) {
+        raw::outb(Self::DATA, value);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ACPI legacy-to-ACPI mode switch
+// ---------------------------------------------------------------------------
+
+/// The FADT's mode switch on an AMD FCH: `SMI_CMD` at `0xB0` and the low byte of
+/// `PM1a_CNT` at `0x404` (ACPI 6.x §4.8.2.5).
+///
+/// Both come from the FADT, so a driver takes
+/// this only when `akuma_ryzen_amd64::acpi::acpi_mode` names exactly these ports.
+///
+/// Writing `ACPI_ENABLE` hands the machine's fixed events (power button, lid on some
+/// firmware) and the SCI from SMM to the OS. That is memory-safe and a platform policy
+/// change; the driver does it only when the command line asks.
+#[derive(Clone, Copy, Debug)]
+pub struct AcpiModePorts;
+
+pub const ACPI_MODE: AcpiModePorts = AcpiModePorts;
+
+impl AcpiModePorts {
+    pub const SMI_CMD: u16 = 0xB0;
+    pub const PM1A_CNT: u16 = 0x404;
+
+    /// `PM1a_CNT.SCI_EN`: the machine is in ACPI mode.
+    #[must_use]
+    pub fn sci_enabled(&self) -> bool {
+        raw::inb(Self::PM1A_CNT) & 1 != 0
+    }
+
+    /// Ask the firmware to switch to ACPI mode by writing the FADT's `ACPI_ENABLE`
+    /// value to `SMI_CMD`. The caller then waits for [`Self::sci_enabled`].
+    pub fn request_acpi_mode(&self, acpi_enable: u8) {
+        raw::outb(Self::SMI_CMD, acpi_enable);
     }
 }
 

@@ -216,3 +216,11 @@ fn truncated_declarations_are_not_regions() {
     let d = decl(b"ERAM", 0, &[b'B', b'A', b'S', b'E', 0x0A, 1]);
     assert_eq!(find_region(&d, b"ERAM"), None);
 }
+
+#[test]
+fn backlight_fact_only_with_a_driver() {
+    let mut out = [0u8; 32];
+    assert_eq!(crate::render::render_backlight(&mut out, None), 0);
+    let n = crate::render::render_backlight(&mut out, Some(58));
+    assert_eq!(&out[..n], b"backlight=58\n");
+}

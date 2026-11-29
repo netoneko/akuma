@@ -26,8 +26,10 @@
 #![forbid(unsafe_code)]
 
 pub mod aml;
+pub mod backlight;
 pub mod ctl;
 pub mod ec;
+pub mod ecq;
 pub mod ledger;
 pub mod render;
 pub mod sim;

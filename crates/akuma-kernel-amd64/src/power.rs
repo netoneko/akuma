@@ -22,7 +22,7 @@
 //! bytes out of the window into a stack array and renders into the caller's
 //! buffer. Nothing here can fail under memory pressure.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use akuma_power::aml::{self, MAX_DECL_LEN};
 use akuma_power::ctl::{parse, Ctl, Parsed};
@@ -187,15 +187,74 @@ pub fn dim_pct() -> u8 {
 /// Record and apply a dim factor. The clamp already happened in
 /// `akuma_power::ctl::parse`; this asserts the same invariant on the kernel
 /// side because a second caller will eventually exist and the two must not
-/// drift.
+/// drift. With a backlight driver the factor scales the panel's luminance and
+/// the console's colours stay whole; without one it is the console's colour
+/// scaling, as before.
 pub fn set_dim_pct(pct: u8) {
     let pct = pct.clamp(1, 100);
     DIM_PCT.store(pct, Ordering::Release);
-    crate::drivers::fb_set_dim(pct);
+    if BACKLIGHT_UP.load(Ordering::Acquire) {
+        apply_backlight();
+    } else {
+        crate::drivers::fb_set_dim(pct);
+    }
 }
 
-/// Longest `/dev/power` snapshot; the facts are two short lines.
-const DEV_SNAPSHOT_MAX: usize = 64;
+// ---------------------------------------------------------------------------
+// The backlight: the user's level (keys, `backlight=`) times the dim factor
+// (`akuma_power::backlight::effective`), sent to the panel by the backlight
+// driver. Absent, everything above behaves as it did.
+// ---------------------------------------------------------------------------
+
+/// A backlight driver came up.
+static BACKLIGHT_UP: AtomicBool = AtomicBool::new(false);
+/// The user's brightness level, percent `1..=100`: what the panel showed at boot, then
+/// whatever the keys and `backlight=` made it.
+static USER_BACKLIGHT: AtomicU8 = AtomicU8::new(100);
+
+/// Probe the backlight (after the PCI scan). Adopts what the panel shows as the user
+/// level and writes nothing.
+pub fn init_backlight(cmdline: &str) {
+    if let Some(pct) = crate::drivers::backlight_init(cmdline) {
+        USER_BACKLIGHT.store(pct.clamp(1, 100), Ordering::Release);
+        BACKLIGHT_UP.store(true, Ordering::Release);
+    }
+}
+
+/// The user's level, when a backlight is up.
+#[must_use]
+pub fn user_backlight() -> Option<u8> {
+    BACKLIGHT_UP.load(Ordering::Acquire).then(|| USER_BACKLIGHT.load(Ordering::Acquire))
+}
+
+fn set_user_backlight(pct: u8) {
+    USER_BACKLIGHT.store(pct.clamp(1, 100), Ordering::Release);
+    apply_backlight();
+}
+
+fn apply_backlight() {
+    let pct = akuma_power::backlight::effective(USER_BACKLIGHT.load(Ordering::Acquire), dim_pct());
+    let _ = crate::drivers::backlight_set(pct);
+}
+
+/// An embedded-controller event (`drivers::PlatformEvents`).
+///
+/// The brightness keys move the user level one rung of `akuma_power::backlight::LADDER`. Every event counts as user
+/// activity, so `powersaved` lifts an idle dim on its next lap.
+pub fn platform_event(e: akuma_power::ecq::Event) {
+    use akuma_power::backlight::{step_down, step_up};
+    use akuma_power::ecq::Event;
+    crate::input::note_input();
+    let Some(cur) = user_backlight() else { return };
+    match e {
+        Event::BrightnessUp => set_user_backlight(step_up(cur)),
+        Event::BrightnessDown => set_user_backlight(step_down(cur)),
+        Event::Lid => {}
+    }
+}
+
+/// Longest `/dev/power` snapshot; the facts are three short lines.
+const DEV_SNAPSHOT_MAX: usize = 80;
 
 /// `read(fd)` on a `/dev/power` descriptor: the same facts `/proc/power`
 /// appends — `idle_ms=` and `dim=` — regenerated fresh per read. There is no
@@ -210,6 +269,7 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
     }
     let mut snap = [0u8; DEV_SNAPSHOT_MAX];
     let n = render::render_kernel_facts(&mut snap, crate::input::idle_ms(), dim_pct());
+    let n = n + render::render_backlight(&mut snap[n..], user_backlight());
     let n = n.min(len);
     if !crate::uaccess::write_bytes(buf, &snap[..n]) {
         return crate::fd::errno::EFAULT;
@@ -217,9 +277,10 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
     n as u64
 }
 
-/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>` lines. All lines
-/// are parsed before any is applied (`wifi`'s rule), so a batch with one bad
-/// line changes nothing.
+/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>` and
+/// `backlight=<percent>` lines. All lines are parsed before any is applied
+/// (`wifi`'s rule), so a batch with one bad line changes nothing; `backlight=`
+/// without a backlight driver is such a bad line.
 pub fn dev_write(buf: u64, len: usize) -> u64 {
     if len == 0 {
         return 0;
@@ -234,15 +295,22 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
         return crate::fd::errno::EFAULT;
     }
     let text = &text[..len];
-    let mut applied = false;
-    for line in text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace)) {
+    let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
+    for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(pct)) => {
-                set_dim_pct(pct);
-                applied = true;
-            }
-            Parsed::Invalid => return crate::fd::errno::EINVAL,
+            Parsed::Ok(Ctl::Dim(_)) => {}
+            Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
+            Parsed::Ok(Ctl::Backlight(_)) | Parsed::Invalid => return crate::fd::errno::EINVAL,
         }
+    }
+    let mut applied = false;
+    for line in lines() {
+        match parse(line) {
+            Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
+            Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
+            Parsed::Invalid => {}
+        }
+        applied = true;
     }
     if applied {
         len as u64
@@ -269,5 +337,6 @@ pub fn render_proc(out: &mut [u8]) -> usize {
         }
         _ => render::render(out, Source::None, None, None),
     };
-    n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct())
+    let n = n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct());
+    n + render::render_backlight(&mut out[n..], user_backlight())
 }

@@ -60,8 +60,8 @@ Three invariants, each stated where it is enforced (`crates/akuma-kernel-amd64/s
 
 **Off by default.** `idlemwait` swaps the idle bracket's wait instruction for
 `mwait` (CPUID-gated, hint 0) as a third A/B arm. The decision procedure,
-phases and the QEMU smoke evidence are in
-[`../../../proposals/RYZEN_POWERSAVE_DEMON.md`](../../../proposals/RYZEN_POWERSAVE_DEMON.md).
+phases and the QEMU smoke evidence were in `proposals/RYZEN_POWERSAVE_DEMON.md`, removed in
+`7416fa60` (`git show 7416fa60^:proposals/RYZEN_POWERSAVE_DEMON.md`).
 
 ## Watchdog feeding
 
@@ -102,12 +102,44 @@ between the meter and a lever:
   re-reads `/dev/power`'s `dim=` at start, so a restart mid-dim continues the
   staircase instead of double-stepping.
 
-The dim is the console's colour scaling: it lowers what the pixels emit but
-does not touch the panel's backlight — that lever (EC/backlight register,
-P3 in the demon proposal) gets its own `/dev/power` command when the kernel
-has the register map. `dim=0` is refused (`EINVAL`) for exactly that reason:
-software scaling cannot truly blank a panel, and pretending otherwise would
-promise a watt the pixels do not deliver.
+Without a backlight driver the dim is the console's colour scaling: it lowers what the
+pixels emit but does not touch the panel's backlight. With one (below) the same factor
+scales the panel's luminance and the console's colours stay whole. `dim=0` is refused
+(`EINVAL`) either way: neither lever truly blanks a panel.
+
+## The backlight (`backlight` + `ec` drivers)
+
+Stability grade: **C** — written from a measurement of Linux on yoga7 (2026-11-29), not yet
+run on the metal.
+
+Two inputs, one lever (`akuma_power::backlight`):
+
+- the **user level**, `1..=100` %: the brightness keys (one rung of `LADDER` each) and
+  `backlight=<pct>` written to `/dev/power`; at boot it is whatever the panel was showing
+  (`pct_of` the luminance the firmware left), so a kernel that probes the panel writes nothing;
+- the **dim factor**, `dim=<pct>` from `powersaved`.
+
+The panel shows `effective(user, dim)` = their product, mapped to luminance on a square law
+(`millinits`, `Range::YOGA7` = 2–400 nits). So an idle dim never loses the user's level, and a
+key press counts as input (`input::note_input`) — the daemon lifts the dim on its next lap.
+`/proc/power` and `/dev/power` gain a `backlight=<user pct>` line when a backlight driver is up;
+`backlight=` on a machine without one is `EINVAL`.
+
+- **`backlight`** (`crates/akuma-drivers-amd64/src/backlight.rs` over `akuma-dcn-aux`): the
+  Radeon 840M (`1002:1902`, DCN 3.6) only. BAR5 mapped; AUX engine 0 must already be enabled by
+  the firmware and the panel must say eDP ≥ 1.5 with AUX brightness (`dpcd::Caps`), else it
+  logs why and stays off. The level is one native AUX write of six bytes at DPCD `0x320`
+  (millinits, 24-bit LE, then `00 32 00`); `0x734` reads back what the panel shows. The
+  register map is measured, not specified: `akuma-dcn-aux`'s tests replay the capture write for
+  write. `backlight=off` on the command line disables it.
+- **`ec`** (`src/ec.rs`, `akuma_power::ecq`): the query numbers come from the DSDT/SSDTs —
+  the `_Qxx` whose body is `Notify(<…LCD…>, 0x86/0x87)` (up/down) or `Notify(<…LID…>, 0x80)` —
+  and the EC must be `PNP0C09` at `0x62`/`0x66`. The console pump reads the status port each
+  pass; on `SCI_EVT` it issues `QR_EC` and maps the byte. An unmapped query is logged once.
+  `ec=off` disables it; `ec=acpi` asks the firmware for ACPI mode (FADT `SMI_CMD` ←
+  `ACPI_ENABLE`) if it is in legacy mode and keys never arrive.
+
+Incident and measurement: [`archive/AKUMA_YOGA7_BACKLIGHT.md`](../../archive/AKUMA_YOGA7_BACKLIGHT.md).
 
 ### The decision map
 

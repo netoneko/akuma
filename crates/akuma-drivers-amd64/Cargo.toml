@@ -11,7 +11,7 @@ workspace = true
 # not install it, so the machine half's probe for that class does nothing. `all` is what the
 # bin's default (bare-metal) image enables; the root `Cargo.toml` names the smaller sets.
 [features]
-all = ["fbcon", "hda", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
+all = ["backlight", "ec", "fbcon", "hda", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
 # The bin's `no-tests`: drivers register no boot-suite checks.
 no-tests = []
 # The storage and keyboard drivers a test box keeps (the bin's `headless`).
@@ -55,6 +55,13 @@ xhci = [
 nvme = ["dep:akuma-nvme", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:spinning_top"]
 # The i8042 keyboard controller (PS/2, or the firmware's USB legacy emulation of one).
 i8042 = ["dep:akuma-port", "dep:spinning_top"]
+# yoga7's panel backlight: eDP luminance over the Radeon 840M's AUX channel, driven by the
+# user level and `powersaved`'s dim (`docs/archive/AKUMA_YOGA7_BACKLIGHT.md`). Off, `dim=` scales
+# the console's colours as before.
+backlight = ["dep:akuma-dcn-aux", "dep:akuma-power", "dep:akuma-primitives", "dep:spinning_top"]
+# The ACPI embedded controller's query events: the brightness keys (and lid) by the DSDT's
+# `_Qxx` notifies, polled from the console pump.
+ec = ["dep:akuma-port", "dep:akuma-power", "dep:akuma-ryzen-amd64", "dep:spinning_top"]
 # Intel HD Audio playback behind `/dev/dsp`.
 hda = ["dep:akuma-hda", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:akuma-virtio", "dep:spinning_top"]
 
@@ -67,6 +74,7 @@ akuma-kvm-amd64 = { path = "../akuma-kvm-amd64", optional = true }
 akuma-primitives = { path = "../akuma-primitives", optional = true }
 akuma-boot-amd64 = { path = "../akuma-boot-amd64", optional = true }
 akuma-cpu = { path = "../akuma-cpu", optional = true }
+akuma-dcn-aux = { path = "../akuma-dcn-aux", optional = true }
 akuma-dma = { path = "../akuma-dma", optional = true }
 akuma-dwi2c = { path = "../akuma-dwi2c", optional = true }
 akuma-fbcon = { path = "../akuma-fbcon", optional = true }
@@ -78,6 +86,7 @@ akuma-i2c-hid = { path = "../akuma-i2c-hid", optional = true }
 akuma-multiboot2 = { path = "../akuma-multiboot2", optional = true }
 akuma-nvme = { path = "../akuma-nvme", optional = true }
 akuma-port = { path = "../akuma-port", optional = true }
+akuma-power = { path = "../akuma-power", optional = true }
 akuma-selftest = { path = "../akuma-selftest", optional = true }
 akuma-usb = { path = "../akuma-usb", optional = true }
 akuma-usb-storage = { path = "../akuma-usb-storage", optional = true }

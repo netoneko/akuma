@@ -37,6 +37,63 @@ pub fn sound_init(selftest: bool) {
     }
 }
 
+/// Backlight: the panel's own luminance, the lever `crate::power` drives with the user's
+/// level and the power daemon's dim factor. Probed once PCI has been scanned.
+#[derive(Clone, Copy)]
+pub struct Backlight {
+    /// Find the panel and read what it shows now, as a percent of its range. `None`: no
+    /// backlight this driver can set; nothing was written.
+    pub init: fn(cmdline: &str) -> Option<u8>,
+    /// Show `pct` (`1..=100`) of the range. False when the write did not complete.
+    pub set_pct: fn(pct: u8) -> bool,
+}
+
+static BACKLIGHT: Registered<Backlight> = Registered::new("no backlight driver registered");
+
+/// Install the backlight driver. Idempotent by `Registered`'s contract.
+pub fn register_backlight(driver: Backlight) {
+    BACKLIGHT.register(driver);
+}
+
+/// Probe for a backlight; `None` without a driver.
+pub fn backlight_init(cmdline: &str) -> Option<u8> {
+    BACKLIGHT.get().and_then(|d| (d.init)(cmdline))
+}
+
+/// Set the backlight; false without a driver.
+pub fn backlight_set(pct: u8) -> bool {
+    BACKLIGHT.get().is_some_and(|d| (d.set_pct)(pct))
+}
+
+/// Platform events: the embedded controller's query events (brightness keys, lid), handed
+/// to `crate::power::platform_event`.
+#[derive(Clone, Copy)]
+pub struct PlatformEvents {
+    /// Decide from the ACPI tables whether the EC is usable and which queries mean what.
+    pub discover: fn(&MachineDescription, &str),
+    /// Drain pending events; the console pump calls this every pass.
+    pub poll: fn(),
+}
+
+static PLATFORM_EVENTS: Registered<PlatformEvents> = Registered::new("no platform-event driver registered");
+
+/// Install the platform-event driver. Idempotent by `Registered`'s contract.
+pub fn register_platform_events(driver: PlatformEvents) {
+    PLATFORM_EVENTS.register(driver);
+}
+
+pub fn platform_events_discover(machine: &MachineDescription, cmdline: &str) {
+    if let Some(d) = PLATFORM_EVENTS.get() {
+        (d.discover)(machine, cmdline);
+    }
+}
+
+pub fn platform_events_poll() {
+    if let Some(d) = PLATFORM_EVENTS.get() {
+        (d.poll)();
+    }
+}
+
 /// Pointer: `/dev/input/mouse0` and the console's mouse reports. Found by a table scan on the
 /// multiboot2 path and brought up just before `init`.
 #[derive(Clone, Copy)]
@@ -841,6 +898,10 @@ pub mod services {
     }
     pub mod input {
         pub use crate::input::note_input;
+    }
+    /// Where platform events (brightness keys, lid) go.
+    pub mod power {
+        pub use crate::power::platform_event;
     }
     pub mod machine {
         pub use crate::machine::Physmap;

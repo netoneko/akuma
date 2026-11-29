@@ -276,6 +276,33 @@ pub fn dsdt<M: PhysMem + ?Sized>(m: &M, rsdp: &Rsdp) -> Option<TableHeader> {
     (t.signature == *b"DSDT").then_some(t)
 }
 
+/// The FADT's legacy-to-ACPI mode switch (ACPI 6.x §4.8.2.5, §5.2.9).
+///
+/// The port the OS
+/// writes [`AcpiMode::acpi_enable`] to, and the `PM1a_CNT` block whose bit 0 (`SCI_EN`)
+/// says the switch happened. All zero on a hardware-reduced or always-ACPI machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcpiMode {
+    pub smi_cmd: u32,
+    pub acpi_enable: u8,
+    pub pm1a_cnt: u32,
+}
+
+/// [`AcpiMode`] from the FADT: `SMI_CMD` at offset 48, `ACPI_ENABLE` at 52,
+/// `PM1a_CNT_BLK` at 64.
+#[must_use]
+pub fn acpi_mode<M: PhysMem + ?Sized>(m: &M, rsdp: &Rsdp) -> Option<AcpiMode> {
+    let fadt = find_table(m, rsdp, b"FACP")?;
+    if fadt.length < 68 {
+        return None;
+    }
+    Some(AcpiMode {
+        smi_cmd: read_u32(m, fadt.addr + 48)?,
+        acpi_enable: crate::mem::read_n::<1, M>(m, fadt.addr + 52)?[0],
+        pm1a_cnt: read_u32(m, fadt.addr + 64)?,
+    })
+}
+
 /// Most IOAPICs this will report. One is what both machines have.
 pub const MAX_IOAPICS: usize = 4;
 /// Most CPUs this will report, matching the largest vCPU count measured.

@@ -221,6 +221,35 @@ fn the_ps2_controller_status_data_and_command_ports() {
     assert_within(&log, &["i8042-data", "i8042-status-command"]);
 }
 
+// ---- ACPI EC ------------------------------------------------------------
+
+#[test]
+fn ec_status_data_and_commands_land_on_0x62_0x66() {
+    reset();
+    queue_read(0x66, 0x21);
+    queue_read(0x62, 0x12);
+    assert_eq!(ACPI_EC.status(), 0x21);
+    ACPI_EC.write_command(0x84);
+    assert_eq!(ACPI_EC.read_data(), 0x12);
+    ACPI_EC.write_data(0x7);
+    let log = take_log();
+    assert_eq!(log, [r(0x66, 0x21), w(0x66, 0x84), r(0x62, 0x12), w(0x62, 0x07)]);
+    assert_within(&log, &["acpi-ec-data", "acpi-ec-status-command"]);
+}
+
+#[test]
+fn acpi_mode_switch_lands_on_smi_cmd_and_pm1a() {
+    reset();
+    queue_read(0x404, 0x00);
+    queue_read(0x404, 0x01);
+    assert!(!ACPI_MODE.sci_enabled());
+    ACPI_MODE.request_acpi_mode(0xA0);
+    assert!(ACPI_MODE.sci_enabled());
+    let log = take_log();
+    assert_eq!(log, [r(0x404, 0), w(0xB0, 0xA0), r(0x404, 1)]);
+    assert_within(&log, &["smi-command", "pm1a-control"]);
+}
+
 // ---- reset control ------------------------------------------------------
 
 #[test]

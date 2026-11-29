@@ -1,0 +1,8 @@
+[package]
+name = "akuma-dcn-aux"
+version = "0.1.0"
+edition = "2024"
+description = "AMD display engine (DCN) DisplayPort AUX channel: measured register map, transactions over a register bus, eDP backlight DPCD"
+
+[lints]
+workspace = true

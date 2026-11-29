@@ -165,6 +165,10 @@ name = "akuma-cpu"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-dcn-aux"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-dma"
 version = "0.1.0"
 dependencies = [
@@ -185,6 +189,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-boot-amd64",
  "akuma-cpu",
+ "akuma-dcn-aux",
  "akuma-dma",
  "akuma-dwi2c",
  "akuma-fbcon",
@@ -203,6 +208,7 @@ dependencies = [
  "akuma-pagetable",
  "akuma-pci",
  "akuma-port",
+ "akuma-power",
  "akuma-primitives",
  "akuma-rtw89",
  "akuma-ryzen-amd64",

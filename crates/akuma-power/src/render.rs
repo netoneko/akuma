@@ -110,6 +110,15 @@ pub fn render(
 /// Always both lines, never absent — "the daemon has not dimmed" (`dim=100`)
 /// must be distinguishable from "a kernel too old to say" (no line), the same
 /// reading rule `source=none` established.
+/// `backlight=<user percent>`, the line a machine with a backlight driver adds after
+/// [`render_kernel_facts`]; nothing on one without.
+pub fn render_backlight(out: &mut [u8], user_pct: Option<u8>) -> usize {
+    let Some(p) = user_pct else { return 0 };
+    let mut w = Buf { buf: out, pos: 0 };
+    let _ = writeln!(w, "backlight={p}");
+    w.pos
+}
+
 pub fn render_kernel_facts(out: &mut [u8], idle_ms: u64, dim_pct: u8) -> usize {
     let mut w = Buf { buf: out, pos: 0 };
     let _ = writeln!(w, "idle_ms={idle_ms}");
