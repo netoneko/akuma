@@ -1,4 +1,4 @@
-//! PTP decode against the real Goodix descriptor, and the wire format.
+//! PTP decode against the real Goodix and Synaptics descriptors, and the wire format.
 
 use akuma_hid::fixtures::GOODIX_GXTP5100 as G;
 
@@ -135,4 +135,33 @@ fn wire_records() {
     let r = encode(&PointerEvent::Move { x: 70_000, y: 1 });
     assert_eq!(&r[4..6], &[0xff, 0xff]);
     assert_eq!(r.len(), EVENT_BYTES);
+}
+
+#[test]
+fn layout_of_the_synaptics_descriptor() {
+    let l = PtpLayout::from_descriptor(akuma_hid::fixtures::SYNAPTICS_SYNA2BA6).unwrap();
+    // Same shape as the Goodix (5 x 40-bit contacts, count, button), a
+    // coarser sensor range; every clickpad threshold is in % or pixels.
+    assert_eq!((l.report_id, l.payload_len, l.contacts), (3, 29, 5));
+    assert_eq!((l.x_min, l.x_max, l.y_min, l.y_max), (0, 1584, 0, 924));
+    assert!(l.geometry(2880, 1800).is_ok());
+}
+
+#[test]
+fn synaptics_has_the_ptp_mode_features() {
+    use akuma_hid::{Filter, HidParser, ItemKind, report_size};
+    let d = akuma_hid::fixtures::SYNAPTICS_SYNA2BA6;
+    let mut found = [None; 3];
+    let mut p = HidParser::new(d, Filter::Kind(ItemKind::Feature));
+    while let Some(i) = p.next_item() {
+        for (k, u) in [0x52u32, 0x57, 0x58].into_iter().enumerate() {
+            if i.kind == ItemKind::Feature && i.usage == (0x0D << 16 | u) && found[k].is_none() {
+                found[k] = Some((i.report_id, i.loc, report_size(d, ItemKind::Feature, i.report_id)));
+            }
+        }
+    }
+    // Input Mode alone in report 4; Surface and Button Switch share report 6,
+    // so the driver must write report 6 once with both bits set.
+    let ids = found.map(|f| f.map(|(id, loc, len)| (id, loc.pos, len)));
+    assert_eq!(ids, [Some((4, 0, Some(1))), Some((6, 0, Some(1))), Some((6, 1, Some(1)))]);
 }

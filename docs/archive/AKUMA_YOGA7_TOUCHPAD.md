@@ -38,9 +38,23 @@ controller (`0xfedc2000`, AOAC device 5).
   `0x0020`) and takes the first that returns a valid 30-byte HID descriptor. A wrong
   address NACKs and a wrong register fails `HidDescriptor::parse`, so nothing is written
   to a device before it identifies itself. `Dw::set_target` retargets the controller.
-- The report-descriptor buffer went 1 KiB → 2 KiB (Synaptics PTP descriptors are larger
-  than Goodix's 665 bytes; a longer one used to fail with "descriptor larger than the
-  static buffers").
+
+## Checked against yoga7's own tables (2026-11-29, from Pop)
+
+- **DSDT**: `\_SB.I2CA.TPDD`, `_HID "SYNA2BA6"`, `_CRS` one `I2cSerialBusV2 (0x002C, …,
+  400 kHz, "\_SB.I2CA")` plus `GpioInt` pin 8; `_DSM` (HID GUID) func 1 returns **`0x20`**.
+  `I2CA` is `AMDI0010` at `0xFEDC2000`; its `_PS0` is `DSAD (I2A0 = 5, 0)`, i.e. the AOAC byte
+  `0xFED81E40 + 2*5`, the same wake `i2c::wake` performs on ryzen. The scan run on this
+  DSDT (`scan_real_table`, `AKUMA_DSDT=…`) returns exactly `[0x2c]` on `\_SB.I2CA`.
+- The same DSDT also declares the other SKUs' pads, each `_STA`-gated on `TPID`:
+  `CIRQ1080` (`TPDE`, TPID 2) and `ELAN06FA` (`TPDF`, TPID 6), both at `0x2c` on `I2CA`.
+  The scan finds `SYNA2BA6` first; a unit with another pad still answers at `0x2c` and its
+  register is probed, so only the logged name would be wrong.
+- **Report descriptor** (`/sys/bus/hid/devices/0018:06CB:CFD8.0001/report_descriptor`,
+  694 bytes, now `akuma_hid::fixtures::SYNAPTICS_SYNA2BA6`): PTP report 3, 29-byte payload,
+  5 contacts, range 1584×924, contact count and button present — the Goodix's shape. Input
+  Mode is feature report 4; Surface and Button Switch share report 6, the case
+  `enable_ptp_mode`'s one-write-per-report rule exists for. It fits the 1 KiB buffer.
 
 ## What a good yoga7 boot should log
 
@@ -55,10 +69,12 @@ controller (`0xfedc2000`, AOAC device 5).
 
 ## Still open
 
-- Not run on the metal yet. The address and register are the Synaptics convention and
-  the AML scan; both are probed, so a wrong guess shows as `no HID descriptor: nack=…`.
+- Not run on the metal yet. Address, register, controller, AOAC wake and descriptor are
+  now all measured from yoga7's own firmware and Linux; what is left is the bus itself
+  (timing counts, the reset ack) and the gesture feel.
 - If the AML says a controller other than `I2CA`, the driver still uses `0xfedc2000`;
-  the `declares … on` line shows it, and `touchpad=0xMMIO:0xADDR` overrides.
+  the `declares … on` line shows it, and `touchpad=0xMMIO:0xADDR` overrides (not the case
+  on yoga7).
 - The PTP decode, clickpad policy and tap limits were tuned on the Goodix; a Synaptics
   report layout is parsed from its descriptor, but the gesture feel is unverified.
 

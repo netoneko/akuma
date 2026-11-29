@@ -63,9 +63,9 @@ const NAME_LEN: usize = 8;
 const WINDOW_BEFORE: u64 = 512;
 const WINDOW_AFTER: u64 = 3584;
 
-/// Longest HID report descriptor accepted (the Goodix one is 665 bytes;
-/// Synaptics PTP descriptors run larger).
-const RDESC_MAX: usize = 2048;
+/// Longest HID report descriptor accepted (Goodix `GXTP5100` 665 bytes,
+/// Synaptics `SYNA2BA6` 694).
+const RDESC_MAX: usize = 1024;
 /// Longest input read buffer (`wMaxInputLength` is 32 on the Goodix).
 const INBUF: usize = 128;
 /// Consecutive failed polls before the pad is given up on.

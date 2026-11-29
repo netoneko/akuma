@@ -2,6 +2,7 @@
 
 extern crate std;
 use std::vec;
+use std::borrow::ToOwned;
 use std::vec::Vec;
 
 use crate::acpi::*;
@@ -176,4 +177,26 @@ fn iasl_output_scans_like_the_hand_assembly() {
     let bus = c.first.unwrap();
     assert_eq!(bus.source(), b"\\_SB.I2CA");
     assert_eq!(bus.speed_hz, 400_000);
+}
+
+/// A real table, outside the tree: `AKUMA_DSDT=/path/to/DSDT cargo test -p
+/// akuma-i2c-hid -- --ignored scan_real_table --nocapture`. Scans it the way
+/// the kernel does (a 512-byte-before / 3584-byte-after window around the
+/// first known name, after the 36-byte header) and prints the candidates.
+#[test]
+#[ignore = "needs AKUMA_DSDT"]
+fn scan_real_table() {
+    let path = std::env::var("AKUMA_DSDT").expect("AKUMA_DSDT");
+    let t = std::fs::read(path).unwrap();
+    let body = &t[36..];
+    let (pad, at) = find_known(body).expect("a known pad");
+    let start = at.saturating_sub(512);
+    let end = (at + 3584).min(body.len());
+    let c = candidates(&body[start..end], at - start, pad);
+    std::println!(
+        "{} candidates {:x?} first {:?}",
+        core::str::from_utf8(pad.hid).unwrap(),
+        c.as_slice(),
+        c.first.map(|b| (b.addr, core::str::from_utf8(b.source()).unwrap().to_owned()))
+    );
 }
