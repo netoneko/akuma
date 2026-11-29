@@ -110,6 +110,7 @@ Found 2026-11-24. The gate is pinned and the hook skips non-Rust commits; what i
 | G2 | The shared per-architecture target dir (`shared_target_dir` in `scripts/gate.py`) is **not yet measured** | the claim is that kernels 2..N of an architecture only pay their LTO link | one cold `scripts/gate.py` run, compare per-build seconds with the table in the doc |
 | G3 | `akuma-ext2` pin/unlink and rename tests take ~70 s each under load; `akuma-fbcon` and other crates were never timed | host-tests is still ~16 min | `cargo test -- --report-time` per crate, then opt-level or opt-in |
 | G4 | `getcpu` is not served by the taoxichuan and shanghai amd64 kernels (returns -38); the gate lists both in `scripts/gate/xfail.txt` | two known gate failures, and any program that calls `getcpu` (JVM, Go runtime, glibc `sched_getcpu`) fails there | enable the tokio kernels' `getcpu` feature (`crates/akuma-tokio-kernel-amd64/src/lib.rs`, PHASE-2-GETCPU) for both and delete the two xfail lines (the gate reports an XPASS until you do) |
+| G5 | The main AArch64 kernel does not serve `getcpu` (returns -38; glue's own dispatch has no `GETCPU` arm, only the tokio and amd64 kernels do); found by booting the AArch64 gateprobe on QEMU TCG 2026-11-29 | same JVM/Go/glibc failures as G4, on the main kernel | wire `akuma_syscalls_glue::sched::sys_getcpu` into the AArch64 dispatch; the probe then passes `getcpu` |
 
 ### Wasm kernel, parked (`docs/reference/subsystems/wasm.md` § Not done)
 

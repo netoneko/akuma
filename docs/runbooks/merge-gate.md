@@ -41,6 +41,7 @@ that passes does (`XPASS`), so the list cannot rot. Never add a line without a r
 ## Not covered (be honest about it)
 
 * **aarch64 kernels are built, not booted.** This x86 box has no aarch64 KVM and TCG blows the budget. Boot them on the Mac.
+  A TCG boot works at **`SMP=1`** (2026-11-29): build the probe with `RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" cargo build --release --target aarch64-unknown-linux-musl` in `scripts/gate/gateprobe`, put it in an ext2 image as `/bin/gateprobe`, and run `INSTANCE=40 HVF=0 SMP=1 MEMORY=2048M INIT=/bin/gateprobe INITARGS=--timeout=240 OBJCOPY=<rustup nightly rust-objcopy> scripts/cargo_runner.sh <akuma-aarch64 ELF>` (`INSTANCE>0`: port 44 is privileged; `OBJCOPY`: the host `objcopy` cannot read AArch64). Allow ~10 minutes. `--timeout=N` stretches the probe's 20 s per-check deadline. At `SMP=2` TCG starves a vCPU (`[BKL] stuck ... tag=502`, the idle hold) and the probe times out; that is the emulator, not a verdict.
 * `tokioprobe`'s HTTPS step (needs the internet) and the main kernel's live suites (`scripts/bwrap_suite.py`,
   `box_amd64_suite.py`, `epoll_suite.py`, ...) are separate; run the one for the subsystem you touched.
 * Only one amd64 SMP shape per boot job; the SMP matrix scripts are separate.

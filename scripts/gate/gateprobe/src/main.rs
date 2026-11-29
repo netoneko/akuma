@@ -610,7 +610,9 @@ fn main() {
         }
         return;
     }
-    let only: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    // `--timeout=N` stretches the per-check deadline (seconds) for a slow guest, e.g. aarch64 under QEMU TCG.
+    let deadline: u64 = args.iter().find_map(|a| a.strip_prefix("--timeout=")).and_then(|v| v.parse().ok()).unwrap_or(20);
+    let only: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| !a.starts_with("--timeout=")).collect();
     let mut failed = 0;
     for (name, f) in CHECKS {
         if !only.is_empty() && !only.contains(name) {
@@ -622,7 +624,7 @@ fn main() {
         thread::spawn(move || {
             let _ = tx.send(f());
         });
-        match rx.recv_timeout(Duration::from_secs(20)) {
+        match rx.recv_timeout(Duration::from_secs(deadline)) {
             Ok(Ok(d)) => println!("GATE {name} PASS {d} ({:.2}s)", t0.elapsed().as_secs_f64()),
             Ok(Err(e)) => {
                 failed += 1;
@@ -630,7 +632,7 @@ fn main() {
             }
             Err(_) => {
                 failed += 1;
-                println!("GATE {name} FAIL timed out after 20s (stage {}, sent {} served {} echoed {})", STAGE.load(std::sync::atomic::Ordering::SeqCst), SENT.load(std::sync::atomic::Ordering::SeqCst), SERVED.load(std::sync::atomic::Ordering::SeqCst), ECHOED.load(std::sync::atomic::Ordering::SeqCst));
+                println!("GATE {name} FAIL timed out after {deadline}s (stage {}, sent {} served {} echoed {})", STAGE.load(std::sync::atomic::Ordering::SeqCst), SENT.load(std::sync::atomic::Ordering::SeqCst), SERVED.load(std::sync::atomic::Ordering::SeqCst), ECHOED.load(std::sync::atomic::Ordering::SeqCst));
             }
         }
         let _ = std::io::stdout().flush();
