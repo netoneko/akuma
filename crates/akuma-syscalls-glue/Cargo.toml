@@ -94,3 +94,6 @@ akuma-native = []
 
 [lints]
 workspace = true
+
+[build-dependencies]
+akuma-build-identity = { path = "../akuma-build-identity" }

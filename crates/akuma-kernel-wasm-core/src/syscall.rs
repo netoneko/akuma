@@ -420,11 +420,29 @@ fn sysinfo(k: &mut Kernel, out: u64) -> u64 {
     if k.me().space.copy_out(gva(out), akuma_pod::bytes_of(&info)) { 0 } else { neg_errno(EFAULT) }
 }
 
-fn uname(p: &mut Process, buf: u64) -> u64 {
-    let mut u = [0u8; 6 * 65];
-    for (i, s) in ["Linux", "akuma", "6.12.0-akuma", "#1 wasm64", "aarch64", ""].iter().enumerate() {
-        u[i * 65..i * 65 + s.len()].copy_from_slice(s.as_bytes());
+/// `uname`: Akuma's identity, field for field what `akuma-syscalls-glue` answers on the other kernels -
+/// `Akuma akuma <release> <git-sha>-<profile> aarch64 (none)`. `release` is the workspace's kernel version and
+/// `version` the commit, both from `akuma-build-identity` (`build.rs`); `machine` is the CPU the programs run on
+/// (kwemu is AArch64), not the wasm64 host. One `.rodata` image, one copy out.
+static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
+    const N: usize = akuma_syscalls_linux::uts::FIELD_LEN;
+    const fn field(mut b: [u8; 6 * N], i: usize, v: &[u8]) -> [u8; 6 * N] {
+        let mut j = 0;
+        while j < v.len() && j < N - 1 {
+            b[i * N + j] = v[j];
+            j += 1;
+        }
+        b
     }
-    if p.space.copy_out(gva(buf), &u) { 0 } else { neg_errno(EFAULT) }
+    let b = field([0; 6 * N], 0, b"Akuma");
+    let b = field(b, 1, b"akuma");
+    let b = field(b, 2, env!("AKUMA_KERNEL_VERSION").as_bytes());
+    let b = field(b, 3, concat!(env!("AKUMA_GIT_SHA"), "-", env!("AKUMA_BUILD_PROFILE")).as_bytes());
+    let b = field(b, 4, b"aarch64");
+    field(b, 5, b"(none)")
+};
+
+fn uname(p: &mut Process, buf: u64) -> u64 {
+    if p.space.copy_out(gva(buf), &UTSNAME) { 0 } else { neg_errno(EFAULT) }
 }
 

@@ -13,6 +13,10 @@ crate-type = ["rlib"]
 [lints]
 workspace = true
 
+[build-dependencies]
+# uname: the commit and the kernel release, derived exactly as the other kernels derive them.
+akuma-build-identity = { path = "../akuma-build-identity" }
+
 [dependencies]
 akuma-affinity = { path = "../akuma-affinity" }
 akuma-elf-exec = { path = "../akuma-elf-exec" }

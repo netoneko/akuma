@@ -138,6 +138,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-build-identity"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-cmos-rtc"
 version = "0.1.0"
 
@@ -707,6 +711,7 @@ name = "akuma-kernel-wasm-core"
 version = "0.1.0"
 dependencies = [
  "akuma-affinity",
+ "akuma-build-identity",
  "akuma-elf-exec",
  "akuma-exec-core",
  "akuma-fdtable",
@@ -1187,6 +1192,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-bkl",
  "akuma-boot",
+ "akuma-build-identity",
  "akuma-config",
  "akuma-cow",
  "akuma-cpu",

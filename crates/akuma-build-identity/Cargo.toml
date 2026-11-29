@@ -1,0 +1,11 @@
+[package]
+name = "akuma-build-identity"
+version = "0.1.0"
+edition = "2024"
+description = "The build identity every Akuma kernel stamps into uname (git SHA, kernel release from the workspace manifest), as cargo:rustc-env from a build script. Build-dependency only."
+
+# Not in the root `default-members`: it needs std, and a bare `cargo build` at the root targets the kernel.
+# Tests: `cargo test -p akuma-build-identity --target <host>`.
+
+[lints]
+workspace = true
