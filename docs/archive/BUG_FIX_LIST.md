@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1702
-- **Docs contributing at least one fix:** 505
+- **Total distinct fixes counted:** 1703
+- **Docs contributing at least one fix:** 506
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.7% | 15 |
 | SSH | 56 | 3.3% | 23 |
 | VFS & Filesystem | 150 | 8.8% | 49 |
-| Boot & Drivers | 146 | 8.6% | 27 |
+| Boot & Drivers | 147 | 8.6% | 28 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
 | Misc / Cross-cutting | 98 | 5.8% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1702** | **100.0%** | **505** |
+| **Total** | **1703** | **100.0%** | **506** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2111,7 +2111,7 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (146 fixes, 27 docs)
+## Boot & Drivers (147 fixes, 28 docs)
 
 ### docs/archive/AKUMA_WIFI_MT7925.md
 - the MT7925 station installed the group key on the interface's own WTBL entry with MUAR 0 instead of 0x0e, so the card never decrypted broadcasts: unicast ssh worked while ARP went unanswered and clients saw `no route to host`; `join::key` addresses that entry with 0x0e as mt76 does (§ 13)
@@ -2279,6 +2279,9 @@ aren't recorded anywhere else.)
 - `SET_REPORT(feature)` replaces the whole report and Surface Switch and Button Switch share one, so writing them separately cleared the first and the pad reported the button but no contacts; `enable_ptp_mode` builds one payload per report id
 - polling an interrupt-less I2C-HID pad every 100 ms idle only ever read the lift-off frame of a tap, because the pad holds just its latest report; idle polling is 16 ms
 - `Move` is an absolute pad position, so the console pointer followed wherever fingers rested and two-finger scrolling dragged it onto herdr's right pane; the policy emits `Lift` when a stroke ends and the console bridge moves the pointer relatively (anchor, 3/2 gain, clamped)
+
+### docs/archive/AKUMA_YOGA7_TOUCHPAD.md
+- yoga7's touchpad never came up because the driver was gated on ryzen's Goodix `GXTP5100` name and hard-coded its slave address `0x5d` and HID-descriptor register `0x0001`; yoga7's is a Synaptics `SYNA2BA6` at `0x2c`, register `0x20`. `akuma_i2c_hid::acpi::KNOWN_PADS` names the pads, the pad's own `Device ()` in the AML supplies the address, and the driver probes each candidate address and both registers for a valid descriptor
 
 ### docs/archive/NETWORKING_AUDIT.md
 - RTL8169 `resync_rx_cursor` scanned from cursor+1, so it skipped the completed frame under the cursor and reordered delivery (confirmed by a failing `FakeChip` test, and a candidate for the healthy-receiver `mpc=0` stall arms); the scan starts at the cursor

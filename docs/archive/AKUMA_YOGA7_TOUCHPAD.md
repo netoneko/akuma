@@ -1,7 +1,7 @@
 # yoga7's touchpad never came up
 
-**Status, 2026-11-29: bring-up passed on the metal (first boot, entry 7, `b0148b0d`); touch, click,
-tap and scroll by hand still to be checked.**
+**Status, 2026-11-29: fixed and verified on the metal**: it came up on the first boot (entry 7,
+`b0148b0d`), and the user then used the pad by hand on the console ("works fine").
 
 ## Symptom
 
@@ -87,9 +87,9 @@ and register, which are the DSDT's values. Idle polling: no NACKs and no failure
 
 ## Still open
 
-- Contacts, click, tap-to-click and two-finger scroll by hand (`reports=` above 0, the
-  Verify steps of `docs/reference/subsystems/touchpad.md`), and how the gestures feel on
-  this sensor's coarser 1584×924 range.
+- Hand use was reported as working as a whole. Tap-to-click and two-finger scroll were
+  not checked one at a time, and nobody has tuned the gestures for this sensor's coarser
+  1584×924 range.
 - `/dev/input/mouse0` opens by path but `ls`/`stat` do not show it (on ryzen too; not
   part of this fix).
 - If the AML says a controller other than `I2CA`, the driver still uses `0xfedc2000`;

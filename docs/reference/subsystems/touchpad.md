@@ -4,8 +4,8 @@ Stability grade: **B** — metal-verified on the ryzen laptop (IdeaPad 16AHP9,
 Goodix `GXTP5100`) on 2026-10-16: bring-up, one- and two-finger contacts,
 click, right-click, two-finger scroll (natural direction by default), and the
 pointer in herdr on the framebuffer console (relative motion, click and
-scroll). yoga7 (Yoga Slim 7 14AGP11, Synaptics `SYNA2BA6`, `06cb:cfd8`) is
-known to the discovery table since 2026-11-29 but **not yet metal-verified**
+scroll). yoga7 (Yoga Slim 7 14AGP11, Synaptics `SYNA2BA6`, `06cb:cfd8`) was
+metal-verified on 2026-11-29: bring-up, and the pad in use on the console
 (`docs/archive/AKUMA_YOGA7_TOUCHPAD.md`). Every other box skips all of it.
 The run predates tap-to-click: the tap limits below are host-tested
 (`crates/akuma-touchpad` tests), not yet metal-verified.
