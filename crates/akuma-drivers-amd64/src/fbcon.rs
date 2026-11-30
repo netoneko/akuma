@@ -585,8 +585,8 @@ pub fn cursor_idle() -> Option<(u16, u16)> {
 }
 
 /// TSC cycles and bytes the framebuffer console has spent on output since the
-/// last quiet moment: what a TUI's frames cost the screen (`kami tui` scrolling
-/// felt slow with the program itself taking 3 ms a frame).
+/// last quiet moment: what a TUI's frames cost the screen (a full-screen TUI
+/// scrolled slowly with the program itself taking 3 ms a frame).
 static BURST_CYCLES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static BURST_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 

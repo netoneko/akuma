@@ -1,8 +1,8 @@
-//! What a `kami tui` scroll costs the console, in surface writes.
+//! What a full-screen TUI's scroll costs the console, in surface writes.
 //!
-//! `KAMI_STREAM=<file> cargo test -p akuma-fbcon --test kami_scroll -- --ignored --nocapture`
-//! replays a captured terminal stream (`userspace/kami/probe/tui_scroll_ssh.py --out`)
-//! split at its `=====SCROLL=====` marker and prints the pixel writes the scroll
+//! `TUI_STREAM=<file> cargo test -p akuma-fbcon --test tui_scroll -- --ignored --nocapture`
+//! replays a captured terminal stream (a program's raw output, e.g. from `script -q`, with a
+//! line `=====SCROLL=====` inserted where scrolling starts), split at that marker, and prints the pixel writes the scroll
 //! phase made. Pixel writes to write-combined video memory are the cost that
 //! matters; the host time printed is only for comparison between changes.
 
@@ -31,9 +31,9 @@ impl Surface for Counting {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs TUI_STREAM=<captured stream>"]
 fn scroll_phase_cost() {
-    let path = std::env::var("KAMI_STREAM").expect("KAMI_STREAM=<file>");
+    let path = std::env::var("TUI_STREAM").expect("TUI_STREAM=<file>");
     let data = std::fs::read(path).unwrap();
     let text = String::from_utf8_lossy(&data).into_owned();
     let (pre, post) = text.split_once("=====SCROLL=====").expect("marker");

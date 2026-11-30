@@ -10,10 +10,8 @@ need the **one** failing call out of a hundred thousand. Built for Chromium
 It's a kernel command-line flag, read at `run_init`:
 
 ```sh
-# Firecracker rig (userspace/kami/probe/akuma/run-fc.sh):
-KARGS=strace_err sh run-fc.sh
-# local QEMU:
-KCMDLINE=strace_err sh amd64/run.sh
+# local QEMU (console to the terminal; tee it to a log):
+KCMDLINE=strace_err sh amd64/run.sh 2>&1 | tee akuma.log
 # metal (GRUB line):
 multiboot2 /boot/akuma/akuma-amd64 init=/bin/herd strace_err
 ```
@@ -40,7 +38,7 @@ single `tprint!` so SMP cannot shred it:
 ## 2. Summarise
 
 ```sh
-grep -a '\[sc!\]' kami-fc.log | sed -E 's/^\[T[0-9.]+\] //; s/ a1=0x[0-9a-f]+ a2=0x[0-9a-f]+ a3=0x[0-9a-f]+//' \
+grep -a '\[sc!\]' akuma.log | sed -E 's/^\[T[0-9.]+\] //; s/ a1=0x[0-9a-f]+ a2=0x[0-9a-f]+ a3=0x[0-9a-f]+//' \
   | awk '{$2=""; $3=""; print}' | sort | uniq -c | sort -rn | head -50
 ```
 
@@ -62,8 +60,8 @@ Add `strace_nr=<n,n,...>` to also print every call of those numbers, failed
 or not. `readlink`/`readlinkat` (89, 267) print the target they returned:
 
 ```sh
-KARGS="strace_err strace_nr=89,267" sh run-fc.sh
-grep -a 'nr=89 ' kami-fc.log | grep '/proc/self/exe'
+KCMDLINE="strace_err strace_nr=89,267" sh amd64/run.sh 2>&1 | tee akuma.log
+grep -a 'nr=89 ' akuma.log | grep '/proc/self/exe'
 #   ... -> 26 "/proc/self/exe" = "/usr/lib/chromium/chromium"
 #   ... -> 8  "/proc/self/exe" = "chromium"      <- same pid, later: the bug
 ```
@@ -94,8 +92,8 @@ sed -n '/syscall_table! *{/,/^}/p' crates/akuma-syscalls-abi/src/lib.rs \
 ## 5. Correlate with the kernel's own log
 
 `dmesg` in the guest reads the same ring as the serial log, so the `[sc!]`
-lines, `[Fault]`, `no row` and OOM lines all land in it. The Chromium smoke
-saves it to `/tmp/dmesg.txt` and `run-fc.sh` dumps it to `out/dmesg.txt`.
+lines, `[Fault]`, `no row` and OOM lines all land in it: `dmesg > /tmp/dmesg.txt`
+at the end of a run keeps them with the program's own output.
 
 ## The heavier tools, and when they are worth it
 

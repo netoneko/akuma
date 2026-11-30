@@ -8,7 +8,7 @@ hardware acceleration, modesetting and a general desktop are separate projects.
 
 ## Why
 
-[`kami`](../userspace/kami/README.md) already runs headless Chromium and presents
+[`kami`](../docs/archive/KAMI.md) already runs headless Chromium and presents
 CDP screencast PNGs on `/dev/fb0`. A Wayland compositor would let Chromium use
 its normal window and input path and avoid the screencast PNG round trip. It is
 not yet known whether it improves latency or stability on Akuma. Keep Kami as a
@@ -109,7 +109,7 @@ piece of kernel or input-stack work, not just a compositor key mapping.
   write-combining shared mapping. The console is muted while owned and restored
   on release. It has one scanout buffer: panning away from the origin fails;
   there is no page-flip or vblank interface. PVH/microvm has no framebuffer.
-* [`kami/src/fb.rs`](../userspace/kami/src/fb.rs) demonstrates opening, querying,
+* kami's `src/fb.rs` (retired; [record](../docs/archive/KAMI.md)) demonstrated opening, querying,
   mapping, checking geometry and using the channel offsets and stride. Its
   implementation accepts 32 bpp. It is a useful reference, not a compositor.
 * [`ptp.rs`](../crates/akuma-touchpad/src/ptp.rs) defines the non-evdev,
@@ -117,7 +117,7 @@ piece of kernel or input-stack work, not just a compositor key mapping.
   wheel and lift. Kami uses tty input; keyboard event fidelity needs investigation.
 * Unix sockets, `SCM_RIGHTS`, shared file mappings and `memfd_create` have
   implementations; Chromium's headless path exercised fd passing and shared
-  files ([Kami's record](../userspace/kami/README.md)). This is evidence to
+  files ([Kami's record](../docs/archive/KAMI.md)). This is evidence to
   build on, not proof that a Wayland client and server interoperate. The memfd
   implementation is backed by an unlinked `/tmp` file
   ([source](../crates/akuma-kernel-amd64/src/usermode.rs)); test the required
@@ -183,7 +183,7 @@ The record is [`docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md`](../docs/archive/KIOS
    Chromium (Wayland Ozone, software, `wl_shm`) as its one client; it exits when Chromium does.
 2. **Then herdr.** kiosk takes a sub-rectangle of the framebuffer, at a position and size read from
    herdr's pane layout, so Chromium sits in a herdr pane. No graphics cross a terminal stream.
-3. **Kami goes.** Once kiosk is verified running Chromium, `userspace/kami` (and the kitty-graphics
+3. **Kami goes — done 2026-11-30.** Once kiosk is verified running Chromium, `userspace/kami` (and the kitty-graphics
    path it needed in `akuma-fbcon`) is removed completely **before this branch merges**.
 
 The keyboard prerequisite in the assessment above is met by a kernel node rather than the tty:

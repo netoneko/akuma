@@ -122,8 +122,9 @@ a shell. Hiding or controlling the browser more gracefully is for later.
   2.7 MB/s on the NVMe rig, so starting the browser takes minutes. This needs measuring, not guessing.
 - **herdr (F3).** The next step is kiosk on a sub-rectangle of the framebuffer, placed from
   herdr's pane geometry.
-- **Kami (F4).** Once Chromium is verified under kiosk, `userspace/kami` and its kitty-graphics path
-  are removed before this branch merges.
+- ~~**Kami (F4).**~~ Done 2026-11-30: `userspace/kami` is removed; its README is
+  [`KAMI.md`](KAMI.md). There was no kitty-graphics code on this branch to remove (that path lived only
+  on `compositor-for-chrome`).
 - **ASCII art renders wrong** on akuma.sh in Chromium, cause unknown. A monospace font fallback
   is the first suspect: p5 has DejaVu, Liberation, Noto and Open Sans.
 - **Flaky connectivity** under Chromium's load, on the MT7925 with `nosmp`.

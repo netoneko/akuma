@@ -81,7 +81,7 @@ fn boot_reports_become_edges_releases_first() {
     got.clear();
     // rolled over: nothing, and the state is kept
     d.feed(0b10, &[1; 6], |e| got.push(e));
-    assert!(got.is_empty());
+    assert_eq!(got, [] as [KeyEvent; 0]);
     // everything up
     d.feed(0, &[0; 6], |e| got.push(e));
     assert_eq!(got, [ev(KEY_LEFTSHIFT, false), ev(30, false), ev(48, false)]);

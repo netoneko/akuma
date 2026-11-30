@@ -8,10 +8,10 @@ body { margin: 0; font: 20px sans-serif; background: #fdf6e3; color: #222; }
 </style></head>
 <body>
 <div class="bar"></div>
-<h1>Chromium in a herdr pane</h1>
-<p>Rendered by Chromium, sent by kami as kitty graphics, placed by herdr, composited by Akuma's console.</p>
+<h1>Chromium under kiosk</h1>
+<p>Rendered by Chromium in software, a Wayland client of kiosk, composited through wgpu onto /dev/fb0.</p>
 <div class="box" style="background:#dc322f"></div><div class="box" style="background:#859900"></div><div class="box" style="background:#268bd2"></div>
 <p id="t">0</p>
-<p><input id="i" placeholder="type here (press i first)" size="30"></p>
+<p><input id="i" placeholder="type here" size="30"></p>
 <script>let n = 0; setInterval(() => { document.getElementById('t').textContent = ++n; }, 500);</script>
 </body></html>

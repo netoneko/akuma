@@ -1,5 +1,11 @@
 # kami (紙, "paper")
 
+> **Retired 2026-11-30.** `userspace/kami` was removed on branch `kiosk-rs-fb` once Chromium ran
+> as a native Wayland client of the kiosk compositor on the yoga's metal
+> ([`KIOSK_RS_WGPU_FRAMEBUFFER.md`](KIOSK_RS_WGPU_FRAMEBUFFER.md), FUTURE_WORK F4). This was its
+> README; relative paths below (`src/`, `probe/`) name files in that tree, which `git log` still has
+> (last commit with it: the parent of the removal).
+
 A headless Chromium on the Linux framebuffer. Chromium renders in software and
 sends a PNG screencast over the DevTools Protocol, and `kami` blits each frame
 onto `/dev/fb0`. Keys typed on the tty go back as CDP input events.
@@ -637,7 +643,7 @@ the trashcan:
   dumps any screenshot into `out/`.
 
 Details are in the scripts' headers and in
-[`docs/handoff-kernel-chromium-support.md`](../../docs/handoff-kernel-chromium-support.md),
+[`KAMI_HANDOFF_ROUND4.md`](../KAMI_HANDOFF_ROUND4.md),
 which is also where the remaining kernel work is laid out.
 
 ## Tumblr on the ryzen laptop (2026-10-08)

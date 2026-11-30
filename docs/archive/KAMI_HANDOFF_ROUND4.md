@@ -40,7 +40,7 @@ prove each one, and say exactly where you stopped.
    Fixes 11–19. Note what `[sc!]` **cannot** show: `EAGAIN` (a `clone` at the
    thread ceiling), and anything that fails identically on Linux. When the
    last failing call before a crash is Linux-identical, go to `strace_pid=`.
-3. `userspace/kami/README.md` (status, `build.sh`, the two "Future" sections:
+3. `KAMI.md` (status, `build.sh`, the two "Future" sections:
    reading mode / `.md` output, and the rio pane).
 4. `docs/runbooks/amd64-bare-metal-loop.md` ("Two machines at once",
    `hpbox.stage()` / `hpbox.reboot_to("akuma")`, and the `git bundle` note:
@@ -178,7 +178,7 @@ and is not written yet (needs a built-in font; `akuma-fbcon`'s would drag in
 
 - In `docs/archive/AKUMA_AMD64_CHROMIUM_KERNEL_WORK.md`: add a numbered
   `## Fix N` per closed item and correct "Still open".
-- Update `userspace/kami/README.md`'s status paragraph.
+- Update `KAMI.md`'s status paragraph.
 - Add symptom rows to `docs/README.md` and a reference-doc section for any
   new subsystem behaviour.
 - Rewrite this file for the next round.

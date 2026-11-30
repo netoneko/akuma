@@ -13,7 +13,7 @@ pages stable (Fixes 29-30). Round 4b (2026-10-09 evening) measured where the
 key-to-frame time goes and tried to reproduce the tumblr deaths. Read these
 first, in this order:
 
-1. `userspace/kami/README.md` § "Frame latency: where the 120 ms goes" and
+1. `KAMI.md` § "Frame latency: where the 120 ms goes" and
    § "Tumblr under Firecracker: the rig, and what did not reproduce".
 2. `docs/archive/AKUMA_AMD64_CHROMIUM_KERNEL_WORK.md` Fix 31 and the "Open"
    table (the last five rows are this round's).
