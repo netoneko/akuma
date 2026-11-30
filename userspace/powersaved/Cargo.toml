@@ -3,7 +3,7 @@ name = "powersaved"
 version = "0.1.0"
 edition = "2024"
 
-# `powersaved` — the power-saving daemon. Reads `/proc/power` once a second
+# `powersaved` — the power-saving daemon. Reads `/dev/power` once a second
 # and drives the console dim factor through `/dev/power`: an idle keyboard
 # steps the screen down, a keystroke brings it straight back. Replaces the
 # would-be shell loop on purpose — dedicated binaries, not scripts (see

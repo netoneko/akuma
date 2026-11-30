@@ -1,6 +1,6 @@
 //! `powersaved`'s pure half: the dim decision and the command line.
 //!
-//! The daemon's only input is `/proc/power`'s `idle_ms=` (console-input
+//! The daemon's input is `/dev/power`'s `idle_ms=` (console-input
 //! inactivity, `crates/akuma-kernel-amd64/src/input.rs`) and its only effect is a `dim=<percent>`
 //! line to `/dev/power`. Everything between those — which idle duration maps
 //! to which brightness, when a change is worth a write, what the argv meant —
@@ -120,7 +120,10 @@ pub fn parse_stages(args: &[&str], out: &mut [Stage]) -> Option<usize> {
         n += 1;
     }
     out[..n].sort_unstable_by_key(|s| s.after_ms);
-    Some(n)
+    out[..n]
+        .windows(2)
+        .all(|pair| pair[0].after_ms < pair[1].after_ms && pair[0].pct >= pair[1].pct)
+        .then_some(n)
 }
 
 /// `80` — a brightness percent, 1..=100, for `base_pct=`.
@@ -207,6 +210,8 @@ mod tests {
         assert_eq!(parse_stages(&[], &mut out), None);
         // one malformed entry poisons the whole list
         assert_eq!(parse_stages(&["60000:60", "zap"], &mut out), None);
+        assert_eq!(parse_stages(&["60000:60", "60000:30"], &mut out), None);
+        assert_eq!(parse_stages(&["60000:30", "180000:60"], &mut out), None);
     }
 
     #[test]
