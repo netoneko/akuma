@@ -127,6 +127,7 @@ def main():
     ap.add_argument("--kiosk", action="store_true", help="also ship /bin/kiosk and overlays/kiosk's session script, test page and click batches")
     ap.add_argument("--url", help="with --kiosk: write /etc/kiosk.url (file:///root/kiosk.html is the click test)")
     ap.add_argument("--attended", action="store_true", help="with --kiosk: no /etc/kiosk.inject pointer test (someone is at the laptop); implies --no-wait")
+    ap.add_argument("--stage", action="store_true", help="ship and install everything, but do not arm or reboot (someone is using Pop); `sh arm.sh <entry>` later")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
@@ -144,6 +145,9 @@ def main():
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
     push_rootfs(a.delay, a.kiosk, a.url, a.attended)
+    if a.stage:
+        print(f"staged; boot it with: sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
+        return
     t0 = time.time()
     sh(f"sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
     print(f"armed entry {a.entry}")

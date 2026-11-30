@@ -24,6 +24,11 @@ exec 3<&0
 # The binary, not /usr/bin/chromium: Alpine's launcher script hung under Akuma
 # (busybox sh, 2026-11-30). Software only: shared-memory buffers, which is all
 # the compositor imports. No sandbox: Akuma has no user namespaces or seccomp.
+# KIOSK_WINDOWED=1: no --kiosk, and the compositor maximizes instead of going
+# fullscreen, so Chromium shows its tab strip and address bar. --test-type drops
+# the "unsupported flag: --no-sandbox" bar; no "Restore pages?" after a kill.
+mode=--kiosk
+[ "$KIOSK_WINDOWED" = 1 ] && mode="--test-type --hide-crash-restore-bubble"
 # Super+q / Alt+F4: quit (the browser with it); in a herdr pane only while it is focused.
 /bin/kiosk --exit-key Super+q --exit-key Alt+F4 -- /usr/lib/chromium/chromium \
     --ozone-platform=wayland --no-sandbox --no-zygote \
@@ -33,7 +38,7 @@ exec 3<&0
     --no-default-browser-check --no-first-run --disable-breakpad --mute-audio \
     --disable-features=Translate,MediaRouter,OptimizationHints,IsolateOrigins,site-per-process \
     --renderer-process-limit=4 --user-data-dir=/tmp/chromium-profile \
-    --kiosk "$url" <&3 >/var/log/kiosk.log 2>&1 &
+    $mode "$url" <&3 >/var/log/kiosk.log 2>&1 &
 k=$!
 if [ -n "$KIOSK_DEBUG" ]; then
     (
