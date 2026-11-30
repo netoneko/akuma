@@ -180,16 +180,46 @@ fn collect(
         return collect_file(path, files, seen, all);
     }
     if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.')
-                || matches!(name.as_ref(), "target" | "__pycache__" | "node_modules")
-            {
-                continue;
+        let canonical = fs::canonicalize(path)?;
+        collect_dir(path, &canonical, files, seen, all)?;
+    }
+    Ok(())
+}
+
+// Descendant directories are never symlinks, so their canonical path can be
+// built from the canonical root. Only symlinked files need another lookup.
+fn collect_dir(
+    path: &Path,
+    canonical: &Path,
+    files: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+    all: bool,
+) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let display_name = name.to_string_lossy();
+        if display_name.starts_with('.')
+            || matches!(
+                display_name.as_ref(),
+                "target" | "__pycache__" | "node_modules"
+            )
+        {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let child = entry.path();
+        if kind.is_symlink() {
+            if child.is_file() {
+                collect_file(&child, files, seen, all)?;
             }
-            collect(&entry.path(), files, seen, all)?;
+        } else if kind.is_dir() {
+            collect_dir(&child, &canonical.join(&name), files, seen, all)?;
+        } else if kind.is_file()
+            && metrics::language(&child, all).is_some()
+            && seen.insert(canonical.join(&name))
+        {
+            files.push(child);
         }
     }
     Ok(())

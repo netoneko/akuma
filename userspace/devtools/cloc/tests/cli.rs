@@ -563,3 +563,37 @@ fn revision_pipeline_handles_many_blobs_in_order() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn overlapping_roots_and_symlink_files_are_deduplicated() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!(
+        "akuma-cloc-symlink-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join("src/nested")).unwrap();
+    fs::write(dir.join("src/a.rs"), "fn a() {}\n").unwrap();
+    fs::write(dir.join("src/nested/b.rs"), "fn b() {}\n").unwrap();
+    symlink("a.rs", dir.join("src/alias.rs")).unwrap();
+    fs::hard_link(dir.join("src/a.rs"), dir.join("src/hardlink.rs")).unwrap();
+    symlink("nested", dir.join("src/alias_dir")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
+        .args(["--json", "src", "src/./a.rs", "src/alias.rs", "src/nested"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["total"]["files"], 3);
+    assert_eq!(report["total"]["code"], 3);
+    fs::remove_dir_all(dir).unwrap();
+}
