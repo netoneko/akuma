@@ -499,3 +499,67 @@ fn binary_only_report_does_not_query_dependency_graph() {
     assert!(!dir.join("called").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn revision_pipeline_handles_many_blobs_in_order() {
+    let dir = std::env::temp_dir().join(format!(
+        "akuma-cloc-batch-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    for i in 0..1700 {
+        fs::write(
+            dir.join(format!("src/f{i:04}.rs")),
+            format!(
+                "// file {i}\n{}#[cfg(test)]\nfn test() {{}}\n",
+                "fn live() {}\n".repeat(32)
+            ),
+        )
+        .unwrap();
+    }
+    git(&["add", "src"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        run(&["--rev", "HEAD", "--json", "src"]),
+        run(&["--json", "src"])
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

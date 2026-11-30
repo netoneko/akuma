@@ -1,6 +1,6 @@
 use crate::metrics::{self, Metrics};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 pub fn read(
@@ -57,37 +57,81 @@ pub fn read(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let mut input = child.stdin.take().unwrap();
+    let input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let mut rows = Vec::new();
-    for (path, oid) in entries {
-        writeln!(input, "{oid}")
-            .and_then(|_| input.flush())
-            .map_err(|e| e.to_string())?;
-        let mut header = String::new();
-        output.read_line(&mut header).map_err(|e| e.to_string())?;
-        let size = header
-            .split_whitespace()
-            .nth(2)
-            .and_then(|s| s.parse::<usize>().ok())
-            .ok_or_else(|| format!("git cat-file returned {header:?}"))?;
-        let mut bytes = vec![0; size];
-        output.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        let mut newline = [0];
-        output.read_exact(&mut newline).map_err(|e| e.to_string())?;
-        rows.push((
-            path.clone(),
-            metrics::scan_any(
-                &String::from_utf8_lossy(&bytes),
-                Path::new(&path),
-                kernel_gate,
-            ),
-        ));
-    }
-    drop(input);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(entries.len());
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(workers * 2);
+    let receiver = std::sync::Mutex::new(receiver);
+    let processed = std::thread::scope(|scope| {
+        // Write requests concurrently with reading: either pipe can fill on a large revision.
+        let writer = scope.spawn(|| -> std::io::Result<()> {
+            let mut input = BufWriter::new(input);
+            for (_, oid) in &entries {
+                writeln!(input, "{oid}")?;
+            }
+            input.flush()
+        });
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let entries = &entries;
+            let receiver = &receiver;
+            handles.push(scope.spawn(move || {
+                let mut rows = Vec::new();
+                loop {
+                    let job = receiver.lock().unwrap().recv();
+                    let Ok((index, bytes)) = job else { break };
+                    let m = metrics::scan_any(
+                        &String::from_utf8_lossy(&bytes),
+                        &entries[index].0,
+                        kernel_gate,
+                    );
+                    rows.push((index, m));
+                }
+                rows
+            }));
+        }
+        let read_result = (|| -> Result<(), String> {
+            for index in 0..entries.len() {
+                let mut header = String::new();
+                output.read_line(&mut header).map_err(|e| e.to_string())?;
+                let size = header
+                    .split_whitespace()
+                    .nth(2)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or_else(|| format!("git cat-file returned {header:?}"))?;
+                let mut bytes = vec![0; size];
+                output.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                let mut newline = [0];
+                output.read_exact(&mut newline).map_err(|e| e.to_string())?;
+                sender.send((index, bytes)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        drop(sender);
+        if read_result.is_err() {
+            let _ = child.kill();
+        }
+        let write_result = writer.join().unwrap();
+        let rows = handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>();
+        read_result?;
+        write_result.map_err(|e| e.to_string())?;
+        Ok::<_, String>(rows)
+    });
     let status = child.wait().map_err(|e| e.to_string())?;
+    let mut processed = processed?;
     if !status.success() {
         return Err("git cat-file failed".into());
     }
+    processed.sort_by_key(|(index, _)| *index);
+    let rows = entries
+        .into_iter()
+        .zip(processed)
+        .map(|((path, _), (_, metrics))| (path, metrics))
+        .collect();
     Ok(rows)
 }
