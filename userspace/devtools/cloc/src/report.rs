@@ -14,6 +14,14 @@ impl Agg {
     fn add(&mut self, m: &Metrics) {
         self.files += 1;
         self.test_files += usize::from(m.whole_file_test);
+        self.add_metrics(m);
+    }
+    fn merge(&mut self, other: &Agg) {
+        self.files += other.files;
+        self.test_files += other.test_files;
+        self.add_metrics(&other.m);
+    }
+    fn add_metrics(&mut self, m: &Metrics) {
         macro_rules! add { ($($f:ident),*) => { $(self.m.$f += m.$f;)* }; }
         add!(
             blank,
@@ -192,10 +200,8 @@ pub fn json_report(paths: &[PathBuf], rows: &[(PathBuf, Metrics)]) -> Value {
     let mut platforms = BTreeMap::new();
     for (name, members) in buckets {
         let mut agg = Agg::default();
-        for (path, m) in rows {
-            if members.contains(&component(path)) {
-                agg.add(m);
-            }
+        for component in &members {
+            agg.merge(&comps[component]);
         }
         let mut val = agg.json();
         val["components"] = json!(members);

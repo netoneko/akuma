@@ -404,6 +404,7 @@ fn platform_buckets_use_each_target_dependency_graph() {
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("lib.rs"), "fn f() {}\n").unwrap();
     }
+    fs::write(dir.join("crates/shared/src/tests.rs"), "fn check() {}\n").unwrap();
     let cargo = bin.join("cargo");
     fs::write(&cargo, format!(
         "#!/bin/sh\nprintf '%s\\n' 'shared v1.0.0 ({0}/crates/shared)'\ncase \"$*\" in *aarch64-unknown-none*) printf '%s\\n' 'arm v1.0.0 ({0}/crates/arm)' ;; *x86_64-unknown-none*) printf '%s\\n' 'x86 v1.0.0 ({0}/crates/x86)' ;; esac\n",
@@ -431,8 +432,13 @@ fn platform_buckets_use_each_target_dependency_graph() {
             report["by_platform"][bucket]["components"],
             serde_json::json!([format!("crates/{name}")])
         );
-        assert_eq!(report["by_platform"][bucket]["files"], 1);
+        assert_eq!(
+            report["by_platform"][bucket]["files"],
+            if name == "shared" { 2 } else { 1 }
+        );
     }
+    assert_eq!(report["by_platform"]["shared crates"]["test_files"], 1);
+    assert_eq!(report["by_platform"]["shared crates"]["test_code"], 1);
     fs::remove_dir_all(dir).unwrap();
 }
 
