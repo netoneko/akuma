@@ -801,6 +801,44 @@ pub fn nvme_guest_write(offset: u64, data: &[u8]) -> Result<(), &'static str> {
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.guest_write)(offset, data))
 }
 
+/// Key events: `/dev/input/kbd0`.
+///
+/// Every press and release from the i8042 and USB keyboards as evdev codes (`akuma-keys`). The
+/// console's byte stream is the other half of the same keys. Registered by whichever keyboard
+/// driver is built; the first registration wins.
+#[derive(Clone, Copy)]
+pub struct KeyEvents {
+    /// A keyboard came up: `/dev/input/kbd0` exists.
+    pub present: fn() -> bool,
+    /// A `/dev/input/kbd0` read would not block.
+    pub pending: fn() -> bool,
+    /// `read(2)` on `/dev/input/kbd0`: whole records, or `EAGAIN`.
+    pub dev_read: fn(buf: u64, len: usize) -> u64,
+}
+
+static KEY_EVENTS: Registered<KeyEvents> = Registered::new("no key-event driver registered");
+
+/// Install the key-event source. Idempotent by `Registered`'s contract.
+pub fn register_key_events(driver: KeyEvents) {
+    KEY_EVENTS.register(driver);
+}
+
+#[must_use]
+pub fn key_events_present() -> bool {
+    KEY_EVENTS.get().is_some_and(|d| (d.present)())
+}
+
+#[must_use]
+pub fn key_events_pending() -> bool {
+    KEY_EVENTS.get().is_some_and(|d| (d.pending)())
+}
+
+/// `ENODEV` without a driver; `open` refuses the node while [`key_events_present`] is false.
+#[must_use]
+pub fn key_events_dev_read(buf: u64, len: usize) -> u64 {
+    KEY_EVENTS.get().map_or(crate::fd::errno::ENODEV, |d| (d.dev_read)(buf, len))
+}
+
 /// Keyboard: the i8042 (PS/2, or the firmware's USB legacy emulation of one), one of the
 /// console's three input sources (`input`).
 #[derive(Clone, Copy)]

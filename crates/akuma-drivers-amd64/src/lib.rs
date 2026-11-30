@@ -35,6 +35,8 @@ mod fbcon;
 mod hda;
 #[cfg(feature = "i8042")]
 mod kbd;
+#[cfg(any(feature = "i8042", feature = "xhci"))]
+mod keys;
 #[cfg(feature = "nvme")]
 mod nvme;
 #[cfg(feature = "xhci")]
@@ -124,6 +126,13 @@ pub fn register() {
         init: kbd::init,
         getb: kbd::getb,
         has_byte: kbd::has_byte,
+    });
+    // `/dev/input/kbd0`, fed by whichever keyboards are built.
+    #[cfg(any(feature = "i8042", feature = "xhci"))]
+    akuma_kernel_amd64::drivers::register_key_events(akuma_kernel_amd64::drivers::KeyEvents {
+        present: keys::present,
+        pending: keys::pending,
+        dev_read: keys::dev_read,
     });
     #[cfg(feature = "kvm")]
     akuma_kernel_amd64::drivers::register_hypervisor(&akuma_kvm_amd64::HYPERVISOR);

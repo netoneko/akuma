@@ -260,6 +260,10 @@ pub enum FileDescriptor {
     /// laptop's touchpad (`akuma-touchpad::ptp::encode`). Only the amd64
     /// kernel opens one, and only when a touchpad came up; reads never block.
     DevMouse,
+    /// The key node (`/dev/input/kbd0`): 8-byte press/release records in evdev
+    /// codes (`akuma-keys::encode`) from the i8042 and USB keyboards. Only the
+    /// amd64 kernel opens one, and only when a keyboard came up; reads never block.
+    DevKbd,
     /// The tap clone device (`/dev/net/tun`): Ethernet frames (with a virtio-net header) to and from
     /// the hypervisor's gateway, for a userspace VMM's network device (`crates/akuma-kvm-amd64/src/tun.rs`).
     /// Only the amd64 kernel opens one, with the `/dev/kvm` node armed; one at a time.

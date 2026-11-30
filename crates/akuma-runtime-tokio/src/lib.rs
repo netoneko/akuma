@@ -110,6 +110,7 @@ pub fn install(k: Kernel) {
         probed_core_count: k.online_cpus,
         poll_console_state: |_| None,
         dev_mouse_has_events: || false,
+        dev_kbd_has_events: || false,
         dev_tun_has_frame: || false,
     });
     // Pipe wakes go to the thread by number, with a fresh handle: the handle a

@@ -1,0 +1,10 @@
+[package]
+name = "akuma-keys"
+version = "0.1.0"
+edition = "2024"
+description = "Key events as evdev codes: /dev/input/kbd0's record format, its queue, and the PS/2 set-1 and USB HID boot-report translations"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -50,11 +50,12 @@ kvm = ["dep:akuma-kvm-amd64"]
 xhci = [
     "dep:akuma-xhci", "dep:akuma-usb", "dep:akuma-usb-storage", "dep:akuma-dma", "dep:akuma-pci",
     "dep:akuma-primitives", "dep:akuma-selftest", "dep:spinning_top", "dep:akuma-irq-lock",
+    "dep:akuma-keys",
 ]
 # NVMe: the bare-metal root disk (`root=/dev/nvme0n1pN`) and the hypervisor's guest partition.
 nvme = ["dep:akuma-nvme", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:spinning_top"]
 # The i8042 keyboard controller (PS/2, or the firmware's USB legacy emulation of one).
-i8042 = ["dep:akuma-port", "dep:spinning_top"]
+i8042 = ["dep:akuma-port", "dep:spinning_top", "dep:akuma-keys", "dep:akuma-primitives"]
 # yoga7's panel backlight: eDP luminance over the Radeon 840M's AUX channel, driven by the
 # user level and `powersaved`'s dim (`docs/archive/AKUMA_YOGA7_BACKLIGHT.md`). Off, `dim=` scales
 # the console's colours as before.
@@ -98,6 +99,7 @@ akuma-rtw89 = { path = "../akuma-rtw89", optional = true }
 akuma-mt7925 = { path = "../akuma-mt7925", optional = true }
 akuma-ryzen-amd64 = { path = "../akuma-ryzen-amd64", optional = true }
 akuma-touchpad = { path = "../akuma-touchpad", optional = true }
+akuma-keys = { path = "../akuma-keys", optional = true }
 akuma-virtio = { path = "../akuma-virtio", optional = true }
 akuma-wifi = { path = "../akuma-wifi", optional = true }
 akuma-wpa = { path = "../akuma-wpa", optional = true }

@@ -78,6 +78,8 @@ static PRESENT: AtomicBool = AtomicBool::new(false);
 /// none decoded). Single-core boots serialise naturally; this makes it
 /// explicit.
 struct Kbd {
+    /// The `/dev/input/kbd0` half of the same scancodes (`crate::keys`).
+    set1: akuma_keys::set1::Decoder,
     /// Modifier state, one bit each (`MOD_*`).
     mods: u8,
     /// A decoded byte that [`has_byte`] pulled off the controller and
@@ -99,7 +101,7 @@ struct Kbd {
 
 impl Kbd {
     const fn new() -> Self {
-        Self { mods: 0, pending: 0, alt_follow: 0, qbuf: [0; Q_CAP], q_head: 0, q_tail: 0 }
+        Self { set1: akuma_keys::set1::Decoder::new(), mods: 0, pending: 0, alt_follow: 0, qbuf: [0; Q_CAP], q_head: 0, q_tail: 0 }
     }
 
     /// Queue one slice; drops bytes if (impossibly — the longest sequence is
@@ -270,6 +272,7 @@ pub fn init() -> bool {
         I8042.write_command(CMD_ENABLE_KBD);
     }
     PRESENT.store(true, Ordering::Release);
+    crate::keys::mark_up();
     true
 }
 
@@ -392,6 +395,9 @@ impl Kbd {
                 continue; // the mouse; not ours
             }
             log_scancode(sc);
+            if let Some(ev) = self.set1.feed(sc) {
+                crate::keys::push(ev);
+            }
             if let Some(c) = self.decode(sc) {
                 return Some(c);
             }

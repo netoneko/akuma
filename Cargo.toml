@@ -25,6 +25,7 @@ default-members = [
     "crates/akuma-hid",
     "crates/akuma-i2c-hid",
     "crates/akuma-touchpad",
+    "crates/akuma-keys",
     "crates/akuma-cow",
     "crates/akuma-procfs",
     "crates/akuma-user-space",

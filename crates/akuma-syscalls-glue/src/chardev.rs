@@ -59,6 +59,7 @@ pub const fn is_chardev(d: &FileDescriptor) -> bool {
             | FileDescriptor::DevKvm(_)
             | FileDescriptor::DevTun
             | FileDescriptor::DevMouse
+            | FileDescriptor::DevKbd
     )
 }
 
