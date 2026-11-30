@@ -128,7 +128,7 @@ pub fn scan_world(
     let mut unsafe_spans: Vec<(usize, usize)> = Vec::new();
     let (mut pending, mut pending_line, mut whole, mut unsafe_pending) = (false, 0, false, false);
     let mut unsafe_watch = 0;
-    let mut last_ident = String::new();
+    let mut last_ident = "";
     while i < n {
         let c = b[i];
         if c == b'\n' {
@@ -217,11 +217,13 @@ pub fn scan_world(
             code[line] = true;
             static ARCH: OnceLock<Regex> = OnceLock::new();
             let attr = &text[start..j.min(n)];
-            for m in ARCH
-                .get_or_init(|| Regex::new(r#"\btarget_arch\s*=\s*"([a-z0-9_]+)""#).unwrap())
-                .captures_iter(attr)
-            {
-                arches.insert(m[1].to_string());
+            if attr.contains("target_arch") {
+                for m in ARCH
+                    .get_or_init(|| Regex::new(r#"\btarget_arch\s*=\s*"([a-z0-9_]+)""#).unwrap())
+                    .captures_iter(attr)
+                {
+                    arches.insert(m[1].to_string());
+                }
             }
             if world.map_or_else(|| is_test_gate(attr, kernel_gate), |w| is_excluded(attr, w)) {
                 if inner {
@@ -275,7 +277,7 @@ pub fn scan_world(
                         }
                         k += 1;
                     }
-                    if matches!(last_ident.as_str(), "asm" | "global_asm" | "naked_asm")
+                    if matches!(last_ident, "asm" | "global_asm" | "naked_asm")
                         && line > open_line
                     {
                         for v in &mut code[open_line + 1..line] {
@@ -321,7 +323,7 @@ pub fn scan_world(
                     while let Some(ch) = char_at(text, k).filter(|c| is_ident(*c)) {
                         k += ch.len_utf8();
                     }
-                    last_ident.clear();
+                    last_ident = "";
                     i = k;
                     continue;
                 }
@@ -367,18 +369,18 @@ pub fn scan_world(
                 i += ch.len_utf8();
             }
             let prev = last_ident;
-            last_ident = text[start..i].to_owned();
+            last_ident = &text[start..i];
             if last_ident == "mut" {
                 mut_lines.push(line);
             } else if matches!(
-                last_ident.as_str(),
+                last_ident,
                 "clone" | "cloned" | "to_vec" | "to_owned" | "to_string" | "get_fd" | "table_get"
             ) {
                 let mut k = i;
                 while k < n && (b[k] == b' ' || b[k] == b'\t') {
                     k += 1;
                 }
-                let fd = matches!(last_ident.as_str(), "get_fd" | "table_get");
+                let fd = matches!(last_ident, "get_fd" | "table_get");
                 if k < n
                     && b[k] == b'('
                     && ((fd && prev != "fn")
@@ -394,7 +396,7 @@ pub fn scan_world(
                     && sp.pdepth == pdepth
                     && last_ident != "pub"
                 {
-                    sp.kind = if item(&last_ident) { 1 } else { 2 };
+                    sp.kind = if item(last_ident) { 1 } else { 2 };
                 }
             }
             if unsafe_watch != 0 && last_ident != "unsafe" {
@@ -487,10 +489,14 @@ pub fn scan_world(
     let mut live = BTreeSet::new();
     let mut live_unsafe = BTreeSet::new();
     static FORBID: OnceLock<Regex> = OnceLock::new();
-    let caps = FORBID.get_or_init(|| Regex::new(r#"(?m)^\s*#!\[(cfg_attr\(\s*feature\s*=\s*"no-tests"\s*,\s*)?forbid\([^)]*\bunsafe_code\b"#).unwrap()).captures(text);
     let root = path
         .file_name()
         .is_some_and(|n| n == "lib.rs" || n == "main.rs");
+    let caps = if root && text.contains("unsafe_code") {
+        FORBID.get_or_init(|| Regex::new(r#"(?m)^\s*#!\[(cfg_attr\(\s*feature\s*=\s*"no-tests"\s*,\s*)?forbid\([^)]*\bunsafe_code\b"#).unwrap()).captures(text)
+    } else {
+        None
+    };
     let mut out = Metrics {
         whole_file_test: whole,
         forbids_unsafe: root && caps.is_some(),
