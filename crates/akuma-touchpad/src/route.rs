@@ -11,9 +11,12 @@
 //!   leaves the region stays with it), the event becomes a record for
 //!   `/dev/input/mouse0`: motion as [`kind::ABS`] relative to the region's
 //!   corner, buttons and wheel as they are;
-//! - anywhere else, the console program's report, as before.
+//! - anywhere else, the console program's report, as before; the first event
+//!   back on the console's side after the region's also owes the region a
+//!   [`kind::LEAVE`] ([`Router::take_leave`]), so it stops drawing its cursor.
 //!
 //! [`kind::ABS`]: crate::ptp::kind::ABS
+//! [`kind::LEAVE`]: crate::ptp::kind::LEAVE
 
 use crate::PointerEvent;
 use crate::ptp::{EVENT_BYTES, encode, encode_abs};
@@ -49,11 +52,45 @@ pub enum Routed {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Router {
     captured: bool,
+    /// The last routed event went to the region.
+    inside: bool,
+    /// A `LEAVE` is owed to the region.
+    left: bool,
 }
 
 impl Router {
     /// Route `ev`. With no region this is exactly [`MouseEncoder::feed`].
     pub fn route(
+        &mut self,
+        enc: &mut MouseEncoder,
+        ev: &PointerEvent,
+        region: Option<Region>,
+        mode: Tracking,
+        sgr: bool,
+        grid: &Grid,
+        out: &mut [u8],
+    ) -> Routed {
+        let routed = self.decide(enc, ev, region, mode, sgr, grid, out);
+        match routed {
+            Routed::Region(_) => self.inside = true,
+            Routed::Console(_) if self.inside => {
+                self.inside = false;
+                self.left = true;
+            }
+            _ => {}
+        }
+        routed
+    }
+
+    /// A `LEAVE` record is owed to the region (the pointer went back to the
+    /// console's side); reading it clears it.
+    pub const fn take_leave(&mut self) -> bool {
+        let l = self.left;
+        self.left = false;
+        l
+    }
+
+    fn decide(
         &mut self,
         enc: &mut MouseEncoder,
         ev: &PointerEvent,
@@ -158,8 +195,12 @@ mod tests {
         assert_eq!(u16::from_le_bytes([rec[4], rec[5]]), 0);
         let up = PointerEvent::Button { button: Button::Left, down: false };
         assert!(matches!(go(&mut r, &mut e, up), Routed::Region(_)));
-        // released: the console's again
+        // released: the console's again, and the region is told once
         assert!(matches!(go(&mut r, &mut e, mv(190, 0)), Routed::Console(_)));
+        assert!(r.take_leave());
+        assert!(!r.take_leave());
+        assert!(matches!(go(&mut r, &mut e, mv(180, 0)), Routed::Console(_)));
+        assert!(!r.take_leave());
     }
 
     #[test]

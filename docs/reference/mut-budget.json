@@ -119,7 +119,7 @@
   "crates/akuma-tokio-kernel-aarch64": 55,
   "crates/akuma-tokio-kernel-amd64": 192,
   "crates/akuma-tokio-kernel-core": 99,
-  "crates/akuma-touchpad": 66,
+  "crates/akuma-touchpad": 73,
   "crates/akuma-trap-aarch64": 4,
   "crates/akuma-trap-amd64": 20,
   "crates/akuma-tty": 103,

@@ -1,0 +1,30 @@
+# Pointer test for the kiosk in a herdr pane (yoga7 entry 9, herdr-kiosk):
+# batches of /dev/input/mouse0 `inject` lines, a screenshot after each. Pad
+# motion is screen motion x3/2 (akuma_touchpad::stroke). The console clamps the
+# pointer to its grid, so batch 1 first throws it into the top-left corner
+# (~15, 9) and every position after is known. The kiosk pane is x>=975, y>=49.
+# 1: corner, then +1200,+510 px -> over the kiosk at ~(240, 470) in its pane
+inject lift
+inject move 1500 1000
+inject move 0 0
+inject lift
+inject move 0 0
+inject move 800 340
+---
+# 2: click there -> the page logs "down 0 ~240,470"; herdr focuses the kiosk pane
+inject button left down
+inject button left up
+---
+# 3: -600 px -> herdr's left pane at x~615: the kiosk's cursor disappears (LEAVE)
+inject lift
+inject move 800 340
+inject move 400 340
+---
+# 4: click in herdr's pane -> herdr may focus it (kiosk logs focused=false)
+inject button left down
+inject button left up
+---
+# 5: +450 px -> back over the kiosk at ~(90, 470)
+inject lift
+inject move 400 340
+inject move 700 340

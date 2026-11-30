@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1704
-- **Docs contributing at least one fix:** 507
+- **Total distinct fixes counted:** 1709
+- **Docs contributing at least one fix:** 508
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.7% | 15 |
 | SSH | 56 | 3.3% | 23 |
 | VFS & Filesystem | 150 | 8.8% | 49 |
-| Boot & Drivers | 147 | 8.6% | 28 |
+| Boot & Drivers | 152 | 8.9% | 29 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
-| Misc / Cross-cutting | 98 | 5.8% | 28 |
+| Misc / Cross-cutting | 98 | 5.7% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1704** | **100.0%** | **507** |
+| **Total** | **1709** | **100.0%** | **508** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2114,7 +2114,7 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (147 fixes, 28 docs)
+## Boot & Drivers (152 fixes, 29 docs)
 
 ### docs/archive/AKUMA_WIFI_MT7925.md
 - the MT7925 station installed the group key on the interface's own WTBL entry with MUAR 0 instead of 0x0e, so the card never decrypted broadcasts: unicast ssh worked while ARP went unanswered and clients saw `no route to host`; `join::key` addresses that entry with 0x0e as mt76 does (§ 13)
@@ -2320,6 +2320,13 @@ aren't recorded anywhere else.)
 
 ### docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md
 - The multiboot2 path applied the `idlesleep` policy only inside `start_secondaries`' closure, which the full-suite boot never runs; both entries apply the command-line policies
+
+### docs/archive/KIOSK_HERDR_POINTER.md
+- the kiosk applied `mouse0`'s absolute finger position as the pointer position, so each new stroke dragged the pointer back; `akuma_touchpad::stroke` makes it relative (anchor per stroke, gain 3/2), shared with the console bridge
+- in a herdr pane the kiosk got no pointer because the console bridge drained the pad into herdr's mouse reports; `akuma_touchpad::route` sends events over the fb0 owner's region to `mouse0` as `ABS` records
+- the herdr launcher split a pane in a restored, hidden tab and the kiosk drew over the visible one; `Region::Hidden` plus a `tab.get` poll, and the launcher fills the rightmost pane of the tab on screen
+- a `mouse0` read also popped the pad queue the console bridge pops, so the kiosk won the race and saw raw finger motion meant for herdr; while the bridge runs `mouse0` returns only routed records
+- the kiosk kept drawing its cursor after the pointer left its pane, beside the console's marker; the router sends a `LEAVE` record and the kiosk hides its cursor
 
 ## Signals & Exceptions (51 fixes, 21 docs)
 

@@ -41,7 +41,7 @@ use akuma_i2c_hid::{
     encode_command, encode_reset, encode_set_power, is_reset_ack, opcode,
 };
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
-use akuma_touchpad::ptp::{Ctl, EVENT_BYTES, PtpDecoder, PtpLayout, encode, parse_ctl};
+use akuma_touchpad::ptp::{Ctl, EVENT_BYTES, PtpDecoder, PtpLayout, encode, encode_leave, parse_ctl};
 use akuma_touchpad::route::{Region, Routed, Router};
 use akuma_touchpad::tty::{Grid, MAX_REPORT, MouseEncoder, Tracking};
 use akuma_touchpad::{Clickpad, Config};
@@ -771,7 +771,7 @@ pub fn has_events() -> bool {
         return false;
     }
     let _irq = akuma_primitives::irq::IrqGuard::new();
-    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.fwd_len > 0 || p.pad.pending()))
+    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.fwd_len > 0 || (!p.bridge_on && p.pad.pending())))
 }
 
 /// `read(fd)` on `/dev/input/mouse0`: whole 8-byte records
@@ -794,8 +794,9 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
         let Some(p) = g.as_mut() else {
             return errno::ENODEV;
         };
-        // What the console bridge routed to the region first (it is only
-        // there while the bridge runs), then the pad's own events.
+        // While the console bridge runs it owns the pad's queue and hands this
+        // node only what it routed here; a reader popping the queue too would
+        // race it for every event and see raw finger motion meant for herdr.
         while n < want
             && let Some(rec) = p.fwd_pop()
         {
@@ -803,6 +804,7 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
             n += 1;
         }
         while n < want
+            && !p.bridge_on
             && let Some(ev) = p.pad.pop()
         {
             out[n * EVENT_BYTES..(n + 1) * EVENT_BYTES].copy_from_slice(&encode(&ev));
@@ -886,6 +888,9 @@ pub fn console_bridge(out: &mut [u8]) -> usize {
             Routed::Region(rec) => p.fwd_push(rec),
             Routed::Nothing => {}
         }
+        if p.router.take_leave() {
+            p.fwd_push(encode_leave());
+        }
     }
     let (col, row) = p.mouse.cell();
     display::fb_set_pointer(Some((row.saturating_sub(1) as usize, col.saturating_sub(1) as usize)));
@@ -893,7 +898,8 @@ pub fn console_bridge(out: &mut [u8]) -> usize {
 }
 
 /// `write(fd)` on `/dev/input/mouse0`: control lines (`natural`, `natural=0|1`,
-/// `tap`, `tap=0|1`). Every line is parsed before any applies, so a batch with
+/// `tap`, `tap=0|1`, `inject ...` for a synthetic pointer event). Every line is
+/// parsed before any applies, so a batch with
 /// a bad line changes nothing (`/dev/power`'s rule).
 pub fn dev_write(buf: u64, len: usize) -> u64 {
     if len == 0 {
@@ -931,6 +937,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                 TAP.store(on, Ordering::Relaxed);
                 serial::puts(if on { "  [touchpad] tap-to-click on\n" } else { "  [touchpad] tap-to-click off\n" });
             }
+            Ctl::Inject(ev) => p.pad.inject(ev),
         }
     }
     len as u64

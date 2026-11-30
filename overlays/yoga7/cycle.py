@@ -59,7 +59,7 @@ def kiosk_tar(url=None):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
         k = os.path.join(ROOT, "overlays/kiosk/rootfs")
-        for rel in ("usr/local/bin/kiosk", "root/kiosk.html", "etc/kiosk.ctl"):
+        for rel in ("usr/local/bin/kiosk", "root/kiosk.html", "etc/kiosk.ctl", "etc/kiosk.inject"):
             t.add(os.path.join(k, rel), "./" + rel)
         t.add(KIOSK_BIN, "./bin/kiosk")
         if url:

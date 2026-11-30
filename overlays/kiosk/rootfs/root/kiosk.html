@@ -24,6 +24,7 @@ let n = 0, clicks = 0, lines = [];
 setInterval(() => { document.getElementById('t').textContent = ++n; }, 500);
 const log = s => { lines.push(s); lines = lines.slice(-8); document.getElementById('log').textContent = 'clicks: ' + clicks + '\n' + lines.join('\n'); };
 document.getElementById('b').onclick = e => { clicks++; document.getElementById('b').style.background = ['#dc322f', '#859900', '#268bd2'][clicks % 3]; log('click ' + e.clientX + ',' + e.clientY); };
+document.addEventListener('pointerdown', e => log('down ' + e.button + ' ' + e.clientX + ',' + e.clientY));
 document.addEventListener('contextmenu', e => log('contextmenu ' + e.clientX + ',' + e.clientY));
 window.addEventListener('hashchange', () => log('navigated ' + location.hash));
 document.getElementById('s').onchange = e => log('select ' + e.target.value);

@@ -429,6 +429,11 @@ impl Clickpad {
         self.dropped_moves
     }
 
+    /// Queue an event as if the pad had decided it (`mouse0`'s `inject` line).
+    pub fn inject(&mut self, ev: PointerEvent) {
+        self.push(ev);
+    }
+
     fn push(&mut self, ev: PointerEvent) {
         if self.len == EVENT_CAP {
             // Moves are droppable (the next frame re-reports position);
