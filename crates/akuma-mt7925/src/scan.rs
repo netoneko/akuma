@@ -240,6 +240,31 @@ pub fn scan_done(evt: &[u8]) -> Option<u8> {
     (evt.get(36) == Some(&EID_SCAN_DONE)).then(|| evt.get(EVT_HDR).copied()).flatten()
 }
 
+/// The hardware scan completion TLV. The same event ID also carries
+/// channel information and scheduled scan results.
+#[must_use]
+pub fn hw_scan_done(evt: &[u8]) -> bool {
+    let Some(rx) = dw(evt, 0) else { return false };
+    let pkt_type = rx >> RXD0_PKT_TYPE_SHIFT;
+    let pkt_flag = (rx >> RXD0_PKT_FLAG_SHIFT) & 0xf;
+    if pkt_type != PKT_TYPE_RX_EVENT || pkt_flag == 1 || scan_done(evt).is_none() {
+        return false;
+    }
+    // FreeBSD mt7925_scan_work skips four bytes after the MCU RX descriptor.
+    let Some(mut tlvs) = evt.get(EVT_HDR + 4..) else { return false };
+    while let Some(&[tag_lo, tag_hi, len_lo, len_hi]) = tlvs.first_chunk::<4>() {
+        let len = usize::from(u16::from_le_bytes([len_lo, len_hi]));
+        if len < 4 || len > tlvs.len() {
+            return false;
+        }
+        if u16::from_le_bytes([tag_lo, tag_hi]) == 0 {
+            return true; // UNI_EVENT_SCAN_DONE_BASIC
+        }
+        tlvs = &tlvs[len..];
+    }
+    false
+}
+
 // The RX descriptor (connac3): `MT_RXD0_*`, `MT_RXD1_NORMAL_GROUP_*`,
 // `MT_RXD2_NORMAL_HDR_OFFSET`, `MT_RXD3_NORMAL_CH_FREQ`.
 const RXD0_PKT_TYPE_SHIFT: u32 = 27;
@@ -414,6 +439,28 @@ mod tests {
         e[36] = EID_SCAN_DONE;
         e[44] = 0x81;
         assert_eq!(scan_done(&e), Some(0x81));
+    }
+
+    #[test]
+    fn only_well_formed_basic_tlv_completes_hardware_scan() {
+        let mut e = [0u8; EVT_HDR + 16];
+        e[..4].copy_from_slice(&(PKT_TYPE_RX_EVENT << RXD0_PKT_TYPE_SHIFT).to_le_bytes());
+        e[36] = EID_SCAN_DONE;
+        e[44] = 0x81;
+        e[48..].copy_from_slice(&[2, 0, 4, 0, 3, 0, 4, 0, 0, 0, 4, 0]);
+        assert!(!hw_scan_done(&e[..56]));
+        assert!(hw_scan_done(&e));
+        assert!(!hw_scan_done(&e[..59]));
+        e[58] = 0;
+        assert!(!hw_scan_done(&e));
+        e[58] = 5;
+        assert!(!hw_scan_done(&e));
+        e[58] = 4;
+        e[..4].copy_from_slice(&((PKT_TYPE_RX_EVENT << RXD0_PKT_TYPE_SHIFT) | (1 << RXD0_PKT_FLAG_SHIFT)).to_le_bytes());
+        assert!(!hw_scan_done(&e));
+        e[..4].copy_from_slice(&(PKT_TYPE_RX_EVENT << RXD0_PKT_TYPE_SHIFT).to_le_bytes());
+        e[36] = EID_RESULT;
+        assert!(!hw_scan_done(&e));
     }
 
     /// A probe response from the W0 join run, as the event ring delivered

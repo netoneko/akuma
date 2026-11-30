@@ -125,6 +125,43 @@ fn status_parser_skips_unknown_keys_and_needs_state() {
     assert_eq!(Status::parse(b"state=sleepy\n"), None, "unknown state");
 }
 
+#[test]
+fn mt7925_scan_and_retry_status_round_trips() {
+    use crate::status::ScanResult;
+    let mut s = Status::no_radio(wlan0());
+    s.radio = "mt7925";
+    s.start_connect(Ssid::new(b"home").unwrap());
+    s.link = Link::Failed;
+    s.error = Error::Timeout;
+    s.retry_pending = Some(true);
+    for outcome in [ScanResult::Fresh, ScanResult::Cached, ScanResult::Failed] {
+        s.scan_result = Some(outcome);
+        let mut buf = [0u8; 512];
+        let n = s.write(&mut buf).unwrap();
+        assert_eq!(Status::parse(&buf[..n]), Some(s));
+    }
+    s.finish_disconnect();
+    assert_eq!((s.link, s.retry_pending, s.disconnects), (Link::Down, Some(false), Some(1)));
+}
+
+#[test]
+fn disconnect_cancels_an_in_flight_lossy_sim_join() {
+    let iface = wlan0();
+    let mut r = SimRadio::new_lossy(iface, 1);
+    for _ in 0..100 {
+        r.apply(&Command::Connect { iface, ssid: Ssid::new(b"akuma-sim-open").unwrap(), psk: None, bssid: None });
+        if r.status().link == Link::Associating {
+            r.apply(&Command::Disconnect { iface });
+            for _ in 0..10 {
+                assert_eq!(r.observe().link, Link::Down);
+            }
+            assert_eq!(r.status().disconnects, Some(1));
+            return;
+        }
+    }
+    panic!("the simulated radio never started a slow join");
+}
+
 // ---------------------------------------------------------------- sim
 
 fn connect(r: &mut SimRadio, ssid: &[u8], psk: Option<[u8; 32]>) -> (Link, Error) {

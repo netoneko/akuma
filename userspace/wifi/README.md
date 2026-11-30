@@ -9,19 +9,29 @@ supplicant: the kernel does the WPA2 handshake. How the pieces fit:
 
 | command | does |
 |---|---|
-| `wifi status` | the link: `wlan0: connected to <ssid> (<bssid>), chan 6, -55 dBm, wpa2-psk (radio sim)` |
-| `wifi scan` | scan, then list what is in range, strongest first; `*` marks known networks |
+| `wifi status` | show the link state, actual BSSID and channel, join error and driver retry, IPv4 address when associated on real radios, and whether automatic joins are paused |
+| `wifi scan` | list results strongest first with `*` beside joinable saved networks. MT7925 reports a fresh or cached scan and reports a missing completion as a failure |
 | `wifi list` | known networks: name, priority, autoconnect, `open`/`psk`, SSID. **Never the key** |
 | `wifi add <name> [ssid] < passfile` | one line on stdin (8–63 printable ASCII) → PSK → `/etc/wifi/<name>`, `0600`. The SSID defaults to the name |
 | `wifi add -i` | interactive: asks for the network name (the SSID, any bytes: spaces, symbols, UTF-8) and the password (echo off; empty = open network), then writes the same file. The file name is derived from the SSID and printed (see below) |
 | `wifi add-open <name> [ssid]` | an open network |
-| `wifi connect [name]` | join `<name>`, or with no name scan and join the best known network in range; waits for `connected` or `failed` (exit 1 on failure) |
-| `wifi disconnect` | drop the link |
-| `wifi forget <name>` | delete the file (disconnecting first if it is the current network) |
-| `wifi auto` | the herd service: every 5 s, if not connected, scan and join the best known network; back off to 60 s after failures. While the kernel reports `scanning` or `associating` it waits — the rtw89 station rejoins a dropped link by itself, and a scan or connect then only restarts it |
+| `wifi connect [name]` | join a named profile, or scan and select one. Waits for association or a join failure. A failure prints the driver error and exits 1. Association or driver-owned retry clears the automatic-join pause |
+| `wifi disconnect` | pause automatic joins and wait for the driver to confirm it dropped the link and canceled retries. The pause survives service restarts and reboot on a persistent root |
+| `wifi resume` | clear the pause so the running `wifi auto` service can join again |
+| `wifi forget <name>` | delete the file and disconnect if it matches the active link or pending retry |
+| `wifi auto` | the herd service. Waits for driver retries and scans only when an eligible profile exists. A terminal authentication or security failure cools down the submitted profile for 60 s so another profile can win. Editing its settings makes it eligible again |
 
 "Best" means `autoconnect = true`, in range, joinable (an open network with no
-key, or WPA2 with one), then highest `priority`, then strongest signal.
+key, or WPA2 with one), then highest `priority`, then strongest signal. The scan candidate in the
+manager log ranks the profile. MT7925 chooses a WPA2 BSSID itself, preferring
+5 GHz, then signal, and tries alternate BSSIDs after timeouts. A configured
+`bssid` stays authoritative. Check `wifi status` for the actual channel and
+IPv4 address. A local ping or a new SSH connection checks reachability
+separately.
+
+Manual commands and the herd service share a control lock. A manual command
+may wait for a scan or join already in progress. Scripts that write directly
+to `/dev/wifi0` bypass this coordination.
 
 Network names are file names: 1–64 of `[A-Za-z0-9._-]`, not starting with a
 dot. An SSID can be anything (`ssid_hex =` in the file covers bytes that are
@@ -73,5 +83,5 @@ control characters, backslashes and non-UTF-8 bytes as `\xNN`.
   spaces in a passphrase are lost. Use `psk = <64 hex>` for one that has them.
   (`wifi add` always writes the derived `psk`.)
 - Status is polled (100 ms steps); `/dev/wifi0` has no `poll(2)` readiness yet.
-- The one real radio is ryzen's RTL8852CE (`rtw89wifi`); everywhere else
-  only `wifisim` / `wifisim=lossy` gives the tool something to manage.
+- The real radios are Yoga 7’s MT7925 (`mt7925wifi`) and Ryzen’s RTL8852CE
+  (`rtw89wifi`). QEMU can use `wifisim` or `wifisim=lossy`.

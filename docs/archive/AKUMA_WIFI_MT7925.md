@@ -389,3 +389,58 @@ window, and from the user's machine.
 - [`AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](AKUMA_AMD64_ON_RYZEN_LAPTOP.md) §5.6: the 32 KiB kernel-stack trap the station daemon avoids by keeping the card in its static
 - Source followed: Linux `drivers/net/wireless/mediatek/mt76/` (also
   FreeBSD `sys/contrib/dev/mediatek/mt76/`), BSD-3-Clause-Clear
+
+## Yoga 7 awake Wi-Fi follow-up
+
+The station policy in `akuma-mt7925::station` is shared by the PCIe driver
+and host tests. A timeout triggers a new scan after 1, 2, 4, 8, 16, then 30 s
+of backoff. A lost link detected by the driver starts a fresh scan
+immediately. The same BSSID on a new channel is eligible. Unpinned retries
+give other WPA2 BSSIDs a turn after a timeout, and a pin still constrains all
+attempts. Authentication and unsupported security failures return control
+to the manager. The manager can then cool down its selected profile and try
+another. Successful joins and manual disconnect reset backoff.
+
+The external reference for the scan completion change is FreeBSD src
+`7a5d7dfa3f504d88521da026cf7c546f0f121a4e`, under
+`sys/contrib/dev/mediatek/mt76/mt7925/`. The basic scan-completion TLV
+in `mt7925_scan_work` signals completion. Channel information and
+scheduled-scan results share the event ID. `mt7925_queue_rx_skb` distinguishes
+MCU events from frames on the event ring, and `mt7925_mcu_hw_scan` wraps the
+request sequence at seven bits. Akuma's W2 metal log above
+establishes that this firmware sends `SCAN_DONE`. The log does not contain
+its raw completion TLVs or establish how its sequence field correlates with
+requests. A basic completion observed during the sweep marks it fresh.
+A delayed completion after a timed-out sweep remains ambiguous. Confirm the
+TLVs and sequence on Yoga 7 before adding strict correlation.
+[FreeBSD main.c](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/main.c#L1323)
+[FreeBSD mcu.h](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.h)
+[FreeBSD scan request](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.c#L2958)
+[FreeBSD mac.c](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mac.c#L1209)
+
+FreeBSD handles beacon-loss reports for a matching station with beacon
+filtering enabled. The available Akuma captures leave open whether the
+current Akuma firmware setup emits that event and what precedes it after a
+silent AP power cut. Silent link loss, safe off-channel scans during
+association, a real disassociation on manual disconnect, and reduced 2 ms
+associated ring polling remain driver work. Userspace still polls the
+control device. Its IPv4 diagnostic reports the current interface address
+and identifies link-local addresses. DHCP lease acquisition and reachability
+are separate milestones. [FreeBSD mcu.c](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.c#L275)
+
+On the next hardware boot, use console access on entry 7 and confirm that
+herd runs one `powersave` and one `wifi auto`, and that both the staged
+image and installed p5 carry the expected binaries and configs. Confirm
+physical dim and restore at 60/180/600 s idle and after a daemon restart,
+with keyboard, touchpad and EC brightness keys. Record AUX failures
+separately from the commanded dim. Compare equally long awake battery runs
+with a valid EC source, fixed starting brightness and the same traffic.
+
+While disconnected, capture a fresh scan and a known 5 GHz BSSID. Join the
+pinned BSSID and check the actual channel, address acquisition and fresh
+SSH on port 2222 from a client without a warm ARP entry. While associated
+check that a scan reports cached results. Test one bad saved key with a
+working fallback, alternate BSSIDs or a channel change, AP deauth and
+return, silent AP power loss, and a longer rekey soak. During a retry,
+disconnect and check that the link stays down across a service restart,
+repeat across an entry 7 reboot, then resume and check that DHCP and SSH return.

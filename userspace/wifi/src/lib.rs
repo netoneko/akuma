@@ -20,9 +20,9 @@
 
 extern crate alloc;
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
-use akuma_wifi::status::{Bss, Link};
+use akuma_wifi::status::{Bss, Error, Link, Status};
 use akuma_wifi::{Bssid, PSK_LEN, Security, Ssid, hex};
 
 /// Where known networks live, one file each.
@@ -278,6 +278,59 @@ pub const fn auto_step(link: Link) -> AutoStep {
         Link::NoRadio => AutoStep::NoRadio,
         Link::Scanning | Link::Associating => AutoStep::Wait,
         Link::Down | Link::Failed => AutoStep::Join,
+    }
+}
+
+const PROFILE_COOLDOWN_US: u64 = 60_000_000;
+const LEGACY_RETRY_GRACE_US: u64 = 35_000_000;
+
+/// Tracks the profile submitted by this manager through autonomous retries.
+#[derive(Default)]
+pub struct AutoProfiles {
+    active: Option<(Network, Option<u32>)>,
+    cooldown: Vec<(Network, u64)>,
+    legacy_retry_until: Option<u64>,
+}
+
+impl AutoProfiles {
+    pub fn submitted(&mut self, network: Network, generation: Option<u32>) {
+        self.active = Some((network, generation));
+        self.legacy_retry_until = None;
+    }
+
+    pub fn observe(&mut self, now: u64, status: &Status) -> AutoStep {
+        if self.active.as_ref().is_some_and(|(profile, generation)| {
+            *generation != status.connects || profile.ssid != status.ssid
+        }) {
+            self.active = None;
+        }
+        if matches!(status.link, Link::Connected | Link::Down) {
+            self.legacy_retry_until = None;
+        }
+        if status.link != Link::Failed {
+            return auto_step(status.link);
+        }
+        if status.retry_pending == Some(true) {
+            return AutoStep::Wait;
+        }
+        if status.retry_pending.is_none()
+            && status.radio == "mt7925"
+            && matches!(status.error, Error::NotFound | Error::Timeout)
+            && now < *self.legacy_retry_until.get_or_insert(now.saturating_add(LEGACY_RETRY_GRACE_US))
+        {
+            return AutoStep::Wait;
+        }
+        if matches!(status.error, Error::AuthFailed | Error::Unsupported)
+            && let Some((profile, _)) = self.active.take()
+        {
+            self.cooldown.push((profile, now.saturating_add(PROFILE_COOLDOWN_US)));
+        }
+        AutoStep::Join
+    }
+
+    pub fn retain_eligible(&mut self, now: u64, profiles: &mut Vec<Network>) {
+        self.cooldown.retain(|(failed, until)| *until > now && profiles.contains(failed));
+        profiles.retain(|n| n.autoconnect && !self.cooldown.iter().any(|(failed, _)| failed == n));
     }
 }
 

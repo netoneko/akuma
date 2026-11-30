@@ -176,6 +176,9 @@ pub fn adopt(card: Card, backoff: bool) {
     if let Some(iface) = IfName::new(b"wlan0") {
         let mut s = Status::no_radio(iface);
         s.radio = "rtw89";
+        s.connects = Some(0);
+        s.disconnects = Some(0);
+        s.retry_pending = Some(false);
         *STATUS.lock() = Some(s);
     }
     crate::wifi::register_rtw89();
@@ -206,22 +209,8 @@ pub fn write_status(out: &mut [u8]) -> Option<usize> {
     STATUS.lock().as_ref()?.write(out)
 }
 
-/// A command from `/dev/wifi0`. The newest pending one wins; the status shows
-/// it taken at once, so a reader polling for the outcome never sees the state
-/// from before it.
+/// Queue a command for the station daemon.
 pub fn request(c: &Command) {
-    if let Some(s) = STATUS.lock().as_mut() {
-        match c {
-            Command::Scan { .. } => {}
-            Command::Connect { ssid, .. } => {
-                s.link = Link::Associating;
-                s.ssid = *ssid;
-                s.bssid = [0; 6];
-                s.error = JoinError::None;
-            }
-            Command::Disconnect { .. } => {}
-        }
-    }
     *REQUEST.lock() = Some(*c);
     let slot = SLOT.load(Ordering::Acquire);
     if slot != usize::MAX {
@@ -296,6 +285,7 @@ extern "C" fn daemon() -> ! {
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
                 st.wanted = Some(Wanted { ssid, psk, bssid, chan: 0 });
                 st.backoff_ms = REJOIN_FIRST_MS;
+                with_status(|s| s.start_connect(ssid));
                 st.join_wanted(&mut card);
             }
             Some(Command::Disconnect { .. }) => st.disconnect(),
@@ -511,7 +501,9 @@ impl Station {
     /// link, so it listens there only.
     fn sweep(&mut self, card: &mut Card, target: Option<(&Ssid, Option<Bssid>)>) {
         if !self.ready && !self.start(card, true) {
-            with_status(|s| s.scans += 1);
+            if target.is_none() {
+                with_status(|s| s.scans = s.scans.wrapping_add(1));
+            }
             return;
         }
         let was = STATUS.lock().as_ref().map_or(Link::Down, |s| s.link);
@@ -606,7 +598,9 @@ impl Station {
         with_status(|s| {
             s.bss = found;
             s.nbss = n;
-            s.scans += 1;
+            if target.is_none() {
+                s.scans = s.scans.wrapping_add(1);
+            }
             if s.link == Link::Scanning {
                 s.link = was;
             }
@@ -658,6 +652,7 @@ impl Station {
                 }
                 with_status(|s| {
                     s.link = Link::Failed;
+                    s.retry_pending = Some(matches!(e, JoinError::Timeout | JoinError::NotFound));
                     s.error = e;
                     s.bssid = [0; 6];
                     s.chan = 0;
@@ -891,6 +886,7 @@ impl Station {
                     self.peer = Some(peer);
                     with_status(|s| {
                         s.link = Link::Connected;
+                        s.retry_pending = Some(false);
                         s.error = JoinError::None;
                     });
                     return Ok(());
@@ -919,15 +915,7 @@ impl Station {
         if self.peer.take().is_some() {
             say("disconnected");
         }
-        with_status(|s| {
-            s.link = Link::Down;
-            s.ssid = Ssid::EMPTY;
-            s.bssid = [0; 6];
-            s.chan = 0;
-            s.signal = 0;
-            s.security = Security::Open;
-            s.error = JoinError::None;
-        });
+        with_status(Status::finish_disconnect);
     }
 
     /// Between requests: drain the RX ring; while joined, answer group

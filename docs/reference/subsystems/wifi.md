@@ -80,9 +80,20 @@ chan=6
 signal=-55                     dBm
 security=wpa2-psk              open | wpa2-psk | other
 error=none                     none | not-found | auth-failed | unsupported | timeout
-scans=1                        completed scans; a scanner waits for this to move
+scans=1                        external scan requests processed
+connects=1                     external connects started
+disconnects=0                  external disconnects completed
+retry_pending=no               driver owns a retry after a failed join: yes | no
+scan_result=fresh              MT7925 external scan: fresh | cached | failed
 bss ssid=… bssid=… chan=… signal=… security=…
 ```
+
+The four fields after `scans` are optional for older kernels and backends.
+The command counters advance independently of autonomous work. They let
+serialized `wifi` commands wait for the corresponding state transition.
+`wifi` and the herd manager serialize their mutations with an abstract Unix
+socket. Raw device writers bypass that lock and real radios still have a
+single pending command slot.
 
 **Reads are a snapshot per descriptor.** The first read on a descriptor takes
 a snapshot. Later reads continue through it, and the read at its end returns 0

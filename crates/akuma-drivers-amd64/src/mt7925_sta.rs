@@ -42,10 +42,11 @@ use akuma_mt7925::bringup::{Error as CardError, Stage};
 use akuma_mt7925::join::{self, Ap, Band, Key, Phase, StaState};
 use akuma_mt7925::mcu::uni;
 use akuma_mt7925::scan;
+use akuma_mt7925::station::{Reconnect, Wanted};
 use akuma_mt7925::tx::Txd;
 use akuma_net::queued::FRAME_MAX;
 use akuma_wifi::cmd::Command;
-use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
+use akuma_wifi::status::{Bss, Error as JoinError, Link, ScanResult, Status};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_wpa::eapol::{self, Action, Supplicant};
 use spinning_top::Spinlock;
@@ -67,8 +68,6 @@ const MGMT_TRIES: u32 = 4;
 /// The 4-way handshake, from association on.
 const HANDSHAKE_MS: u64 = 10_000;
 const JOIN_ATTEMPTS: u32 = 3;
-const REJOIN_FIRST_MS: u64 = 1000;
-const REJOIN_MAX_MS: u64 = 30_000;
 const IDLE_MS: u64 = 50;
 const POLL_MS: u64 = 2;
 /// Buffers drained from a ring per look.
@@ -156,6 +155,9 @@ pub fn adopt(card: Card, mac: [u8; 6]) {
     if let Some(iface) = IfName::new(b"wlan0") {
         let mut s = Status::no_radio(iface);
         s.radio = "mt7925";
+        s.connects = Some(0);
+        s.disconnects = Some(0);
+        s.retry_pending = Some(false);
         *STATUS.lock() = Some(s);
     }
     crate::wifi::register_mt7925();
@@ -185,14 +187,6 @@ pub fn write_status(out: &mut [u8]) -> Option<usize> {
 
 /// A command from `/dev/wifi0`; the newest pending one wins.
 pub fn request(c: &Command) {
-    if let Some(s) = STATUS.lock().as_mut()
-        && let Command::Connect { ssid, .. } = c
-    {
-        s.link = Link::Associating;
-        s.ssid = *ssid;
-        s.bssid = [0; 6];
-        s.error = JoinError::None;
-    }
     *REQUEST.lock() = Some(*c);
     wake_daemon();
 }
@@ -291,14 +285,6 @@ struct Peer {
     replay: ccmp::Replay,
 }
 
-/// What `connect` asked for.
-#[derive(Clone, Copy)]
-struct Wanted {
-    ssid: Ssid,
-    psk: Option<[u8; PSK_LEN]>,
-    bssid: Option<Bssid>,
-}
-
 #[derive(Default)]
 struct LinkStats {
     rx_data: u32,
@@ -315,9 +301,7 @@ struct Station {
     mac: [u8; 6],
     extra: [Extra; MAX_BSS],
     peer: Option<Peer>,
-    wanted: Option<Wanted>,
-    retry_at: u64,
-    backoff_ms: u64,
+    reconnect: Reconnect,
     roc_token: u8,
     scan_seq: u8,
     stats: LinkStats,
@@ -402,9 +386,7 @@ extern "C" fn daemon() -> ! {
         mac: *MAC.lock(),
         extra: [NO_EXTRA; MAX_BSS],
         peer: None,
-        wanted: None,
-        retry_at: 0,
-        backoff_ms: REJOIN_FIRST_MS,
+        reconnect: Reconnect::default(),
         roc_token: 0,
         scan_seq: 1,
         stats: LinkStats::default(),
@@ -418,16 +400,17 @@ extern "C" fn daemon() -> ! {
         }
         let req = REQUEST.lock().take();
         match req {
-            Some(Command::Scan { .. }) => st.scan(card),
+            Some(Command::Scan { .. }) => st.scan(card, true),
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
-                st.wanted = Some(Wanted { ssid, psk, bssid });
-                st.backoff_ms = REJOIN_FIRST_MS;
+                st.clear_peer();
+                st.reconnect.connect(Wanted { ssid, psk, bssid });
+                with_status(|s| s.start_connect(ssid));
                 st.join_wanted(card);
             }
             Some(Command::Disconnect { .. }) => st.disconnect(),
             None => {
                 st.idle(card);
-                if st.peer.is_none() && st.wanted.is_some() && now_us() >= st.retry_at {
+                if st.reconnect.due(now_us()) {
                     st.join_wanted(card);
                 }
             }
@@ -439,13 +422,20 @@ extern "C" fn daemon() -> ! {
 impl Station {
     /// A passive scan of every channel. Associated, the radio stays on the
     /// access point's channel: the last results stand.
-    fn scan(&mut self, card: &mut Card) {
+    fn scan(&mut self, card: &mut Card, requested: bool) {
         if self.peer.is_some() {
-            with_status(|s| s.scans += 1);
+            with_status(|s| {
+                s.scan_result = Some(ScanResult::Cached);
+                s.scans = s.scans.wrapping_add(1);
+            });
             return;
         }
-        with_status(|s| s.link = Link::Scanning);
-        self.scan_seq = self.scan_seq.wrapping_add(1).max(1);
+        let mut previous = Link::Down;
+        with_status(|s| {
+            previous = s.link;
+            s.link = Link::Scanning;
+        });
+        self.scan_seq = self.scan_seq.wrapping_add(1) & 0x7f;
         let mut found = [Bss::EMPTY; MAX_BSS];
         let mut extra = [NO_EXTRA; MAX_BSS];
         let mut n = 0;
@@ -460,7 +450,7 @@ impl Station {
                 for _ in 0..DRAIN {
                     let Some(ev) = card.next_event() else { break };
                     any = true;
-                    if scan::scan_done(ev).is_some() {
+                    if scan::hw_scan_done(ev) {
                         done = true;
                         break;
                     }
@@ -493,73 +483,68 @@ impl Station {
         serial::puts(" beacons, ");
         serial::put_dec(n as u64);
         serial::puts(if done { " networks\n" } else { " networks (no SCAN_DONE)\n" });
-        self.extra = extra;
+        if done {
+            self.extra = extra;
+        }
         with_status(|s| {
-            s.bss = found;
-            s.nbss = n;
-            s.scans += 1;
-            if s.link == Link::Scanning {
-                s.link = Link::Down;
+            if done {
+                s.bss = found;
+                s.nbss = n;
             }
+            if requested {
+                s.scan_result = Some(if done { ScanResult::Fresh } else { ScanResult::Failed });
+                s.scans = s.scans.wrapping_add(1);
+            }
+            s.link = previous;
         });
     }
 
-    /// The access point to join for `ssid`: the named BSSID, else the
-    /// strongest one on 5 GHz, else the strongest. Scans if none is known.
-    fn find(&mut self, card: &mut Card, ssid: &Ssid, bssid: Option<Bssid>) -> Option<(Bss, Extra)> {
-        let look = |extra: &[Extra; MAX_BSS]| {
-            let s = STATUS.lock();
-            let s = s.as_ref()?;
-            let mut best: Option<Bss> = None;
-            for b in s.results().iter().filter(|b| b.ssid == *ssid && bssid.is_none_or(|w| w == b.bssid)) {
-                let key = |x: &Bss| (x.chan > 14, x.signal);
-                if best.is_none_or(|c| key(b) > key(&c)) {
-                    best = Some(*b);
-                }
-            }
-            let b = best?;
-            let e = extra.iter().find(|e| e.bssid == b.bssid).copied().unwrap_or(NO_EXTRA);
-            Some((b, e))
-        };
-        if let Some(r) = look(&self.extra) {
-            return Some(r);
-        }
-        self.scan(card);
-        look(&self.extra)
+    fn select_ap(&mut self) -> Option<Bss> {
+        let status = STATUS.lock();
+        self.reconnect.select_ap(status.as_ref()?.results())
     }
 
     fn join_wanted(&mut self, card: &mut Card) {
-        let Some(w) = self.wanted else { return };
-        match self.join(card, &w.ssid, w.psk.as_ref(), w.bssid) {
-            Ok(()) => self.backoff_ms = REJOIN_FIRST_MS,
+        let Some(w) = self.reconnect.wanted() else { return };
+        with_status(|s| s.link = Link::Associating);
+        let ap = self.select_ap().or_else(|| {
+            self.scan(card, false);
+            self.select_ap()
+        });
+        let result = ap.ok_or(JoinError::NotFound).and_then(|bss| self.join(card, &w, bss));
+        match result {
+            Ok(()) => self.reconnect.connected(),
             Err(e) => {
+                let retry_in_ms = self.reconnect.failed(now_us(), e, ap);
                 serial::puts("[mt7925] join failed: ");
                 serial::puts(e.name());
                 with_status(|s| {
                     s.link = Link::Failed;
                     s.error = e;
+                    s.retry_pending = Some(retry_in_ms.is_some());
                     s.bssid = [0; 6];
                     s.chan = 0;
+                    s.signal = 0;
+                    if retry_in_ms.is_some() {
+                        // Rescan before retrying so the AP can move channels.
+                        s.nbss = 0;
+                    }
                 });
-                if matches!(e, JoinError::Timeout | JoinError::NotFound) {
+                if let Some(delay) = retry_in_ms {
                     serial::puts("; retrying in ");
-                    serial::put_dec(self.backoff_ms / 1000);
+                    serial::put_dec(delay / 1000);
                     serial::puts(" s\n");
-                    self.retry_at = now_us() + self.backoff_ms * 1000;
-                    self.backoff_ms = (self.backoff_ms * 2).min(REJOIN_MAX_MS);
-                    // The access point may have moved: rescan before the retry.
-                    with_status(|s| s.nbss = 0);
                 } else {
                     serial::puts("; not retrying\n");
-                    self.wanted = None;
                 }
             }
         }
     }
 
-    fn join(&mut self, card: &mut Card, ssid: &Ssid, psk: Option<&[u8; PSK_LEN]>, bssid: Option<Bssid>) -> Joined {
-        let (bss, extra) = self.find(card, ssid, bssid).ok_or(JoinError::NotFound)?;
-        let psk = match (bss.security, psk) {
+    fn join(&mut self, card: &mut Card, wanted: &Wanted, bss: Bss) -> Joined {
+        let ssid = &wanted.ssid;
+        let extra = self.extra.iter().find(|e| e.bssid == bss.bssid).copied().unwrap_or(NO_EXTRA);
+        let psk = match (bss.security, wanted.psk.as_ref()) {
             (Security::Wpa2Psk, Some(k)) => k,
             (Security::Wpa2Psk, None) => return Err(JoinError::AuthFailed),
             _ => return Err(JoinError::Unsupported),
@@ -584,6 +569,8 @@ impl Station {
         serial::puts("\n");
         with_status(|s| {
             s.link = Link::Associating;
+            s.error = JoinError::None;
+            s.retry_pending = Some(false);
             s.ssid = *ssid;
             s.bssid = bss.bssid;
             s.chan = bss.chan;
@@ -842,15 +829,25 @@ impl Station {
         Err(if mic_failures > 0 { JoinError::AuthFailed } else { JoinError::Timeout })
     }
 
-    fn link_lost(&mut self) {
-        self.peer = None;
+    fn clear_peer(&mut self) -> bool {
         LINK.flush_transmit();
-        LINK.link_changed();
-        self.retry_at = now_us();
-        self.backoff_ms = REJOIN_FIRST_MS;
+        let had_peer = self.peer.take().is_some();
+        if had_peer {
+            LINK.link_changed();
+        }
+        had_peer
+    }
+
+    fn link_lost(&mut self) {
+        self.clear_peer();
+        self.reconnect.link_lost(now_us());
+        let rejoining = self.reconnect.wanted().is_some();
         with_status(|s| {
-            s.link = if self.wanted.is_some() { Link::Associating } else { Link::Down };
+            s.link = if rejoining { Link::Associating } else { Link::Down };
+            s.retry_pending = Some(rejoining);
             s.bssid = [0; 6];
+            s.chan = 0;
+            s.signal = 0;
             s.nbss = 0;
         });
     }
@@ -858,21 +855,11 @@ impl Station {
     /// Forget the association. No deauthentication goes out: the access
     /// point times the station out.
     fn disconnect(&mut self) {
-        self.wanted = None;
-        LINK.flush_transmit();
-        if self.peer.take().is_some() {
-            LINK.link_changed();
+        self.reconnect.disconnect();
+        if self.clear_peer() {
             say("disconnected");
         }
-        with_status(|s| {
-            s.link = Link::Down;
-            s.ssid = Ssid::EMPTY;
-            s.bssid = [0; 6];
-            s.chan = 0;
-            s.signal = 0;
-            s.security = Security::Open;
-            s.error = JoinError::None;
-        });
+        with_status(Status::finish_disconnect);
     }
 
     /// Between requests: drain both rings; joined, deliver data, answer
