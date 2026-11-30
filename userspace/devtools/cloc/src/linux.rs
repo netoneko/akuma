@@ -166,17 +166,26 @@ fn audit(
                         let mut lines = None;
                         let mut live = whole.code;
                         if bucket == "image" {
-                            let pre = text
-                                .split('\n')
-                                .map(|l| {
-                                    if l.trim_start().starts_with('#') {
-                                        enabled.replace_all(l, "defined($1)").into_owned()
-                                    } else {
-                                        l.into()
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n");
+                            // Most files have no IS_* predicate to rewrite.
+                            let pre = if ["IS_ENABLED", "IS_BUILTIN", "IS_REACHABLE"]
+                                .iter()
+                                .any(|name| text.contains(name))
+                            {
+                                std::borrow::Cow::Owned(
+                                    text.split('\n')
+                                        .map(|l| {
+                                            if l.trim_start().starts_with('#') {
+                                                enabled.replace_all(l, "defined($1)").into_owned()
+                                            } else {
+                                                l.into()
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                )
+                            } else {
+                                std::borrow::Cow::Borrowed(text.as_str())
+                            };
                             let mut syms = BTreeSet::new();
                             for line in pre.lines().filter(|s| directive.is_match(s)) {
                                 for m in symbol.find_iter(line) {
@@ -205,6 +214,7 @@ fn audit(
                                     .spawn()
                                     .map_err(|e| format!("unifdef: {e}"))?;
                                 let mut input = child.stdin.take().unwrap();
+                                let pre = pre.into_owned();
                                 let writer =
                                     std::thread::spawn(move || input.write_all(pre.as_bytes()));
                                 let output = child.wait_with_output().map_err(|e| e.to_string())?;

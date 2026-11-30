@@ -187,7 +187,7 @@ fn linux_audit_matches_python_for_synthetic_build() {
     let source = src.join("drivers/net/test.c");
     fs::write(
         &source,
-        "#if CONFIG_FOO\nint yes;\n#else\nint no;\n#endif\n#if CONFIG_BAR\nint no2;\n#endif\n",
+        "#if IS_ENABLED(CONFIG_FOO)\nint yes;\n#else\nint no;\n#endif\n#if CONFIG_BAR\nint no2;\n#endif\n",
     )
     .unwrap();
     fs::write(
