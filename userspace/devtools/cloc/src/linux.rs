@@ -131,96 +131,145 @@ fn audit(
             undefined.insert(format!("{s}_MODULE"));
         }
     }
+    let jobs: Vec<_> = [("image", image), ("build-time", host)]
+        .into_iter()
+        .flat_map(|(bucket, paths)| paths.into_iter().map(move |path| (bucket, path)))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(jobs.len());
+    let mut completed = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let jobs = &jobs;
+            let next = &next;
+            let defined = &defined;
+            let undefined = &undefined;
+            let enabled = &enabled;
+            let directive = &directive;
+            let symbol = &symbol;
+            let simple = &simple;
+            handles.push(scope.spawn(move || {
+                let mut completed = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((bucket, path)) = jobs.get(index) else {
+                        break;
+                    };
+                    let bucket = *bucket;
+                    let value = (|| -> Result<_, String> {
+                        let text =
+                            String::from_utf8_lossy(&fs::read(&path).map_err(|e| e.to_string())?)
+                                .into_owned();
+                        let (whole, whole_lines) = metrics::scan_linux(&text, &path);
+                        let mut lines = None;
+                        let mut live = whole.code;
+                        if bucket == "image" {
+                            let pre = text
+                                .split('\n')
+                                .map(|l| {
+                                    if l.trim_start().starts_with('#') {
+                                        enabled.replace_all(l, "defined($1)").into_owned()
+                                    } else {
+                                        l.into()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let mut syms = BTreeSet::new();
+                            for line in pre.lines().filter(|s| directive.is_match(s)) {
+                                for m in symbol.find_iter(line) {
+                                    syms.insert(m.as_str().to_string());
+                                }
+                            }
+                            let mut args = Vec::new();
+                            for s in &syms {
+                                if let Some(v) = defined.get(s) {
+                                    args.push(format!("-D{s}={v}"));
+                                }
+                            }
+                            for s in &syms {
+                                if undefined.contains(s) {
+                                    args.push(format!("-U{s}"));
+                                }
+                            }
+                            let mut live_text = None;
+                            if !args.is_empty() || simple.is_match(&pre) {
+                                let mut child = Command::new("unifdef")
+                                    .args(["-b", "-k"])
+                                    .args(args)
+                                    .stdin(Stdio::piped())
+                                    .stdout(Stdio::piped())
+                                    .stderr(Stdio::piped())
+                                    .spawn()
+                                    .map_err(|e| format!("unifdef: {e}"))?;
+                                let mut input = child.stdin.take().unwrap();
+                                let writer =
+                                    std::thread::spawn(move || input.write_all(pre.as_bytes()));
+                                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                                let _ = writer.join();
+                                if matches!(output.status.code(), Some(0 | 1)) {
+                                    live_text =
+                                        Some(String::from_utf8_lossy(&output.stdout).into_owned());
+                                }
+                            }
+                            lines = Some(if let Some(live_text) = live_text {
+                                let (m, set) = metrics::scan_linux(&live_text, &path);
+                                live = m.code;
+                                set
+                            } else {
+                                whole_lines
+                            });
+                        }
+                        let area = if bucket == "build-time" {
+                            "build-time".into()
+                        } else if path.starts_with(obj) && !path.starts_with(src) {
+                            "(generated)".into()
+                        } else {
+                            let rel = path.strip_prefix(src).unwrap_or(path);
+                            let parts: Vec<_> = rel.components().collect();
+                            if parts.len() > 2
+                                && ["arch", "drivers", "include", "fs", "net"]
+                                    .iter()
+                                    .any(|x| parts[0].as_os_str() == *x)
+                            {
+                                parts[..2]
+                                    .iter()
+                                    .collect::<PathBuf>()
+                                    .to_string_lossy()
+                                    .into_owned()
+                            } else {
+                                parts
+                                    .first()
+                                    .map(|p| p.as_os_str().to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            }
+                        };
+                        Ok((bucket.to_owned(), area, whole.code, live, lines))
+                    })();
+                    completed.push((index, value));
+                }
+                completed
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    completed.sort_by_key(|(index, _)| *index);
     let mut rows: BTreeMap<(String, String), [usize; 3]> = BTreeMap::new();
     let mut result = Lines::new();
-    for (bucket, set) in [("image", image), ("build-time", host)] {
-        for path in set {
-            let text =
-                String::from_utf8_lossy(&fs::read(&path).map_err(|e| e.to_string())?).into_owned();
-            let (whole, _) = metrics::scan_linux(&text, &path);
-            let mut live = whole.code;
-            if bucket == "image" {
-                let pre = text
-                    .split('\n')
-                    .map(|l| {
-                        if l.trim_start().starts_with('#') {
-                            enabled.replace_all(l, "defined($1)").into_owned()
-                        } else {
-                            l.into()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let mut syms = BTreeSet::new();
-                for line in pre.lines().filter(|s| directive.is_match(s)) {
-                    for m in symbol.find_iter(line) {
-                        syms.insert(m.as_str().to_string());
-                    }
-                }
-                let mut args = Vec::new();
-                for s in &syms {
-                    if let Some(v) = defined.get(s) {
-                        args.push(format!("-D{s}={v}"));
-                    }
-                }
-                for s in &syms {
-                    if undefined.contains(s) {
-                        args.push(format!("-U{s}"));
-                    }
-                }
-                let mut live_text = None;
-                if !args.is_empty() || simple.is_match(&pre) {
-                    let mut child = Command::new("unifdef")
-                        .args(["-b", "-k"])
-                        .args(args)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .map_err(|e| format!("unifdef: {e}"))?;
-                    let mut input = child.stdin.take().unwrap();
-                    let writer = std::thread::spawn(move || input.write_all(pre.as_bytes()));
-                    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-                    let _ = writer.join();
-                    if matches!(output.status.code(), Some(0 | 1)) {
-                        live_text = Some(String::from_utf8_lossy(&output.stdout).into_owned());
-                    }
-                }
-                let (m, set) = metrics::scan_linux(live_text.as_deref().unwrap_or(&text), &path);
-                if live_text.is_some() {
-                    live = m.code;
-                }
-                result.insert(path.clone(), set);
-            }
-            let area = if bucket == "build-time" {
-                "build-time".into()
-            } else if path.starts_with(obj) && !path.starts_with(src) {
-                "(generated)".into()
-            } else {
-                let rel = path.strip_prefix(src).unwrap_or(&path);
-                let parts: Vec<_> = rel.components().collect();
-                if parts.len() > 2
-                    && ["arch", "drivers", "include", "fs", "net"]
-                        .iter()
-                        .any(|x| parts[0].as_os_str() == *x)
-                {
-                    parts[..2]
-                        .iter()
-                        .collect::<PathBuf>()
-                        .to_string_lossy()
-                        .into_owned()
-                } else {
-                    parts
-                        .first()
-                        .map(|p| p.as_os_str().to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                }
-            };
-            let row = rows.entry((bucket.into(), area)).or_default();
-            row[0] += 1;
-            row[1] += whole.code;
-            row[2] += live;
+    for (index, value) in completed {
+        let (bucket, area, whole, live, lines) = value?;
+        if let Some(lines) = lines {
+            result.insert(jobs[index].1.clone(), lines);
         }
+        let row = rows.entry((bucket, area)).or_default();
+        row[0] += 1;
+        row[1] += whole;
+        row[2] += live;
     }
     Ok((rows, result))
 }

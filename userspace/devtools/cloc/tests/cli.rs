@@ -195,6 +195,22 @@ fn linux_audit_matches_python_for_synthetic_build() {
         format!("source_test.o := {}\n", source.display()),
     )
     .unwrap();
+    let plain = src.join("drivers/net/plain.c");
+    fs::write(&plain, "int plain;\n").unwrap();
+    fs::write(
+        obj.join("drivers/net/.plain.o.cmd"),
+        format!("source_plain.o := {}\n", plain.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("tools")).unwrap();
+    fs::create_dir_all(obj.join("tools")).unwrap();
+    let host = src.join("tools/host.c");
+    fs::write(&host, "int host;\n").unwrap();
+    fs::write(
+        obj.join("tools/.host.o.cmd"),
+        format!("source_host.o := {}\n", host.display()),
+    )
+    .unwrap();
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
     let py = Command::new("python3")
