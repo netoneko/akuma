@@ -435,3 +435,45 @@ fn platform_buckets_use_each_target_dependency_graph() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn binary_only_report_does_not_query_dependency_graph() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "akuma-cloc-bin-only-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let cargo = dir.join("bin/cargo");
+    fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\nprintf called > '{}'\nexit 1\n",
+            dir.join("called").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
+        .args(["--json", "src"])
+        .env("PATH", dir.join("bin"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["by_platform"]["kernel bin"]["files"], 1);
+    assert!(!dir.join("called").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
