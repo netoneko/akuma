@@ -58,6 +58,10 @@ console = []
 # Off by default; ryzen's build enables it. Pulls in `akuma-vfat`, so a build without it
 # carries none of the FAT code and `mount -t vfat` answers `ENODEV` from glue.
 vfat = ["dep:akuma-vfat"]
+# Screenshots: `/dev/fb0` opened `O_RDONLY` by the host root is an observer that owns
+# nothing, and `AKUMA_FBIO_READ_SCREEN` copies the glass out. Off by default for
+# privacy: an image without it has no way for a program to read the screen.
+fbshot = []
 
 # The compile-time syscall debug mode the AArch64 kernel has (root
 # `Cargo.toml`'s `syscall-debug-info`): glue's per-arm `[syscall]` lines and the

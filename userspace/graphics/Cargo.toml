@@ -5,7 +5,7 @@
 # own workspace root and is reached by path, as Rio's sugarloaf does.
 [workspace]
 resolver = "3"
-members = ["kiosk-rs", "smithay-wgpu-renderer"]
+members = ["kiosk-rs", "smithay-wgpu-renderer", "fbshot"]
 exclude = ["akuma-cli-wgpu"]
 
 [profile.release]

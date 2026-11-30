@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build (or test) the graphics workspace for Akuma: static x86_64 musl binaries.
 #
-#   userspace/graphics/build.sh            # target/x86_64-unknown-linux-musl/release/kiosk
+#   userspace/graphics/build.sh            # kiosk and fbshot in target/x86_64-unknown-linux-musl/release
 #   userspace/graphics/build.sh test       # host tests (run as static musl binaries)
 #
 # Smithay links libxkbcommon. The host has none for musl, so Alpine's static
@@ -29,10 +29,13 @@ fi
 export RUSTFLAGS="${RUSTFLAGS:-} -L native=$LIB"
 
 case "${1:-build}" in
-build) cargo build --release --target $T -p kiosk-rs --no-default-features --features akuma ;;
+build)
+    cargo build --release --target $T -p kiosk-rs -p fbshot --no-default-features --features akuma
+    ;;
 test)
     cargo test --target $T -p smithay-wgpu-renderer
     cargo test --target $T -p kiosk-rs --no-default-features --features akuma
+    cargo test --target $T -p fbshot
     ;;
 *) echo "usage: $0 [build|test]" >&2; exit 2 ;;
 esac

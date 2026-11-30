@@ -97,6 +97,16 @@ fn open_framebuffer(flags: u32) -> u64 {
     if crate::fbdev::geometry().is_none() {
         return errno::ENOENT;
     }
+    // O_RDONLY: an observer (a screenshot), which owns nothing. Only with the
+    // `fbshot` feature (privacy: off by default) and only for the host root;
+    // without the feature an O_RDONLY open takes the screen as it always did.
+    #[cfg(feature = "fbshot")]
+    if flags & open_flags::O_ACCMODE == open_flags::O_RDONLY {
+        if akuma_exec::process::host_root().is_none() {
+            return errno::EACCES;
+        }
+        return install(FileDescriptor::DevFbView, flags);
+    }
     let Some(proc) = akuma_exec::process::current_process_shared() else {
         return errno::ESRCH;
     };
@@ -187,6 +197,7 @@ fn ioctl(fd: u32, d: &FileDescriptor, req: u32, arg: u64) -> Option<u64> {
         FileDescriptor::DevKvm(id) if *id > 0 => crate::drivers::hypervisor_api_ioctl(u64::from(fd), *id, req, arg),
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_ioctl(req, arg),
         FileDescriptor::DevFb => crate::fbdev::ioctl(req, arg),
+        FileDescriptor::DevFbView => crate::fbdev::observe_ioctl(req, arg),
         _ => return None,
     })
 }
@@ -216,7 +227,7 @@ fn fstat(d: &FileDescriptor) -> Option<Result<Stat, akuma_primitives::errno::Err
         // A misc character device (10, 243), beside wifi0's.
         FileDescriptor::DevPower => chr(20, 0o600, 10, 0xF3),
         // An fbdev node (29, 0), size 0: the size is `FBIOGET_FSCREENINFO`'s business.
-        FileDescriptor::DevFb => chr(17, 0o660, 29, 0),
+        FileDescriptor::DevFb | FileDescriptor::DevFbView => chr(17, 0o660, 29, 0),
         _ => return None,
     }))
 }

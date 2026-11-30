@@ -479,6 +479,25 @@ fn publish_region(region: Option<Rect>) {
     REGION_WH.store(wh, Release);
 }
 
+/// Pixels `x0..x0 + out.len()` of row `y` as the panel shows them, read from the
+/// scanout itself (not the console's back buffer: an owner draws straight to the
+/// scanout). Write-combining memory reads uncached, so this is slow — a
+/// screenshot's cost, never a draw path's. `false` off the screen or with no
+/// console. One console-lock hold per call.
+pub fn fb_read_span(y: usize, x0: usize, out: &mut [u32]) -> bool {
+    let mut g = CONSOLE.lock();
+    let Some(c) = g.as_mut() else { return false };
+    let fb = c.0.surface_mut();
+    if fb.bytes_per_pixel != 4 || y >= fb.height || x0.checked_add(out.len()).is_none_or(|e| e > fb.width) {
+        return false;
+    }
+    for (i, px) in out.iter_mut().enumerate() {
+        let Some(v) = fb.win.try_read::<u32>(y * fb.pitch + (x0 + i) * 4) else { return false };
+        *px = v;
+    }
+    true
+}
+
 /// The `/dev/fb0` owner's region, if it claimed one.
 pub fn fb_region() -> Option<Rect> {
     use core::sync::atomic::Ordering::Acquire;
@@ -1000,6 +1019,7 @@ pub static DISPLAY: akuma_kernel_amd64::drivers::Display = akuma_kernel_amd64::d
     set_region: fb_set_region,
     text_grid: fb_text_grid,
     region: fb_region,
+    read_span: fb_read_span,
     set_dim: fb_set_dim,
     force_unmute: fb_force_unmute,
     cursor_idle,

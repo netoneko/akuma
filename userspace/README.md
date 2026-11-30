@@ -2,6 +2,37 @@
 
 This guide explains how to create, build, and package new userspace applications for Akuma OS. It is designed to be agent-friendly and follows the established patterns for integrating Rust with C libraries and the Akuma kernel.
 
+## Directory map
+
+`userspace/` mixes programs built for Akuma with host-side tools, tests, and
+third-party integrations. The main groups are:
+
+- **Runtime libraries:** `libakuma`, `libakuma-tls`, and `akuma-ssh-crypto`.
+- **Applications and services:** `paws`, `herd`, `box`, `httpd`, `sshd`,
+  `wifi`, `powersaved`, `klogd`, `hget`, `tar`, `wall`, `wavplay`, `echo2`,
+  and `hello`.
+- **Probes and stress tests:** `abiprobe`, `allocstress`, `elftest`,
+  `epollprobe`, `ext2probe`, `forkprobe`, `fpcprobe`, `futexprobe`,
+  `jitprobe`, `memprobe`, `ncaprobe`, `seccomp_probe`, `shareprobe`,
+  `stackstress`, `termtest`, `tokioprobe`, `vfatprobe`, `nettest`,
+  `forktest`, and architecture-specific tests in `amd64`.
+- **Ports and integrations:** `apk-tools`, `llama.cpp`, `meow`, `rio`,
+  `rumpkernel`, `tcc`, and the separate `graphics` workspace. Some contain
+  Git submodules and need additional setup.
+- **Experiments and host support:** `scratch`, `embed-tls-host`, and
+  [`devtools`](devtools/README.md). The latter is reserved for host tools and
+  is independent of the guest workspace.
+- **Build infrastructure:** `Cargo.toml`, `Cargo.lock`, `.cargo/`, `build.sh`,
+  and the linker scripts. Generated `target/` directories are ignored by Git.
+
+The categories describe purpose; they are not Cargo workspace membership.
+Consult `Cargo.toml` and each project's instructions for build membership.
+Moving directories would affect path dependencies, packaging and scripts, so
+keep paths stable until those references can be migrated together. The two
+root linker scripts currently have identical contents, but `linker.ld` is
+referenced by build configuration; consolidate only after checking external
+consumers as well.
+
 ## Core Foundation
 
 All userspace software in Akuma relies on two primary components:
@@ -11,7 +42,7 @@ All userspace software in Akuma relies on two primary components:
 
 ## Project Structure
 
-New packages should be added as members of the `userspace` workspace.
+New Akuma packages should generally be added as members of the `userspace` workspace. Host developer tools belong in the separate `devtools` workspace.
 
 ```text
 userspace/

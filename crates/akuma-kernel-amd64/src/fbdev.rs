@@ -30,7 +30,9 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use akuma_fbdev::region::{AKUMA_FBIO_SET_REGION, AKUMA_FBIO_SET_REGION_CELLS, REGION_ARG_SIZE, Region};
+use akuma_fbdev::region::{
+    AKUMA_FBIO_READ_SCREEN, AKUMA_FBIO_SET_REGION, AKUMA_FBIO_SET_REGION_CELLS, REGION_ARG_SIZE, Region,
+};
 use akuma_fbdev::{Geometry, Open};
 use akuma_syscalls_linux::fb::{
     FB_VAR_SCREENINFO_SIZE, FBIOBLANK, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY,
@@ -151,8 +153,63 @@ pub fn ioctl(req: u32, arg: u64) -> u64 {
             apply_region(region);
             copy_out(arg, &akuma_fbdev::region::region_bytes(region, &g))
         }
+        #[cfg(feature = "fbshot")]
+        AKUMA_FBIO_READ_SCREEN => read_screen(arg, &g),
         _ => errno::ENOTTY,
     }
+}
+
+/// The ioctls an observer (`O_RDONLY`, `FileDescriptor::DevFbView`) may use:
+/// the geometry and the screen read. Anything that changes the screen is the
+/// owner's, `EBADF` as for a write on a read-only descriptor.
+pub fn observe_ioctl(req: u32, arg: u64) -> u64 {
+    match req {
+        FBIOGET_VSCREENINFO | FBIOGET_FSCREENINFO | AKUMA_FBIO_READ_SCREEN => ioctl(req, arg),
+        FBIOPUT_VSCREENINFO | FBIOPAN_DISPLAY | FBIOBLANK | AKUMA_FBIO_SET_REGION | AKUMA_FBIO_SET_REGION_CELLS => {
+            errno::EBADF
+        }
+        _ => errno::ENOTTY,
+    }
+}
+
+/// `AKUMA_FBIO_READ_SCREEN`: whole rows of the glass into `buf`, packed.
+/// Only with the `fbshot` feature.
+/// No allocation: a fixed chunk on the stack, one console-lock hold per chunk.
+#[cfg(feature = "fbshot")]
+fn read_screen(arg: u64, geom: &Geometry) -> u64 {
+    const CHUNK: usize = 512;
+    let mut req = [0u8; 16];
+    if arg == 0 || !crate::uaccess::read_bytes(arg, &mut req) {
+        return errno::EFAULT;
+    }
+    let buf = u64::from_le_bytes(req[..8].try_into().unwrap_or_default());
+    let len = u64::from_le_bytes(req[8..].try_into().unwrap_or_default());
+    if geom.bpp != 32 {
+        return errno::EINVAL;
+    }
+    let (width, height) = (geom.width as usize, geom.height as usize);
+    let row = (width * 4) as u64;
+    let rows = (len / row).min(height as u64) as usize;
+    let mut px = [0u32; CHUNK];
+    for y in 0..rows {
+        let mut col = 0;
+        while col < width {
+            let n = (width - col).min(CHUNK);
+            if !crate::drivers::fb_read_span(y, col, &mut px[..n]) {
+                return errno::EIO;
+            }
+            let mut bytes = [0u8; CHUNK * 4];
+            for (i, p) in px[..n].iter().enumerate() {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&p.to_le_bytes());
+            }
+            let at = buf + y as u64 * row + col as u64 * 4;
+            if !crate::uaccess::write_bytes(at, &bytes[..n * 4]) {
+                return errno::EFAULT;
+            }
+            col += n;
+        }
+    }
+    rows as u64 * row
 }
 
 fn apply_region(region: Region) {

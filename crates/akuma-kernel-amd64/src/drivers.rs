@@ -207,6 +207,8 @@ pub struct Display {
     pub text_grid: fn() -> Option<akuma_fbdev::region::TextGrid>,
     /// The owner's region, if it claimed one (for the pointer router).
     pub region: fn() -> Option<akuma_fbdev::region::Rect>,
+    /// Pixels of row `y` from `x0` as the panel shows them (a screenshot).
+    pub read_span: fn(y: usize, x0: usize, out: &mut [u32]) -> bool,
     /// Backlight-style dimming, percent.
     pub set_dim: fn(u8),
     /// Draw again whatever muted it: the crash path.
@@ -283,6 +285,11 @@ pub fn fb_set_region(region: Option<akuma_fbdev::region::Rect>) {
     if let Some(d) = DISPLAY.get() {
         (d.set_region)(region);
     }
+}
+
+#[must_use]
+pub fn fb_read_span(y: usize, x0: usize, out: &mut [u32]) -> bool {
+    DISPLAY.get().is_some_and(|d| (d.read_span)(y, x0, out))
 }
 
 #[must_use]

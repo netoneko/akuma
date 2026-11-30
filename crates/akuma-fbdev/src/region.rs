@@ -32,6 +32,15 @@ pub const REGION_ARG_SIZE: usize = 16;
 /// compositor inside a terminal multiplexer's pane (herdr) finds its pixels.
 pub const AKUMA_FBIO_SET_REGION_CELLS: u32 = 0xC010_46A1;
 
+/// `_IOW('F', 0xA2, [u64; 2])`: copy the screen **as it is on the glass** into a user buffer.
+///
+/// The argument is `buf, len`; rows are packed (`width * 4`
+/// bytes each, no pitch padding) in the format `FBIOGET_VSCREENINFO` describes,
+/// as many whole rows as fit. Returns the bytes written. Allowed on an observer
+/// (`O_RDONLY`) descriptor, which owns nothing: a screenshot of the console, an
+/// owner's pixels and its region together.
+pub const AKUMA_FBIO_READ_SCREEN: u32 = 0x4010_46A2;
+
 /// The console's text grid in pixels: what [`cells_to_rect`] converts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextGrid {

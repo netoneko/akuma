@@ -50,18 +50,20 @@ def ship(local, remote):
 
 
 KIOSK_BIN = os.path.join(ROOT, "userspace/graphics/target/x86_64-unknown-linux-musl/release/kiosk")
+FBSHOT_BIN = os.path.join(ROOT, "userspace/graphics/target/x86_64-unknown-linux-musl/release/fbshot")
 
 
-def kiosk_tar(url=None):
+def kiosk_tar(url=None, inject=True):
     """overlays/kiosk's session script and test page plus the compositor at
     /bin/kiosk; not the rig's herd or herdr config (p5 has its own)."""
     import io, tarfile
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
         k = os.path.join(ROOT, "overlays/kiosk/rootfs")
-        for rel in ("usr/local/bin/kiosk", "root/kiosk.html", "etc/kiosk.ctl", "etc/kiosk.inject"):
+        for rel in ("usr/local/bin/kiosk", "root/kiosk.html", "etc/kiosk.ctl") + (("etc/kiosk.inject",) if inject else ()):
             t.add(os.path.join(k, rel), "./" + rel)
         t.add(KIOSK_BIN, "./bin/kiosk")
+        t.add(FBSHOT_BIN, "./bin/fbshot")
         if url:
             data = (url + "\n").encode()
             info = tarfile.TarInfo("./etc/kiosk.url")
@@ -70,10 +72,13 @@ def kiosk_tar(url=None):
     return buf.getvalue()
 
 
-def push_rootfs(delay, kiosk=False, url=None):
+def push_rootfs(delay, kiosk=False, url=None, attended=False):
     tar = subprocess.run(["tar", "-C", os.path.join(OVERLAY, "rootfs"), "-cf", "-", "."], capture_output=True, check=True).stdout
     if kiosk:
-        push_tar(kiosk_tar(url))
+        push_tar(kiosk_tar(url, inject=not attended))
+    if attended:
+        # Nobody's pointer gets moved for them: no scripted pointer test.
+        sh("mkdir -p /mnt/akuma-p5 && mount /dev/nvme0n1p5 /mnt/akuma-p5 && rm -f /mnt/akuma-p5/etc/kiosk.inject; sync; umount /mnt/akuma-p5")
     push_tar(tar, delay)
 
 
@@ -121,6 +126,7 @@ def main():
     ap.add_argument("--no-wait", action="store_true")
     ap.add_argument("--kiosk", action="store_true", help="also ship /bin/kiosk and overlays/kiosk's session script, test page and click batches")
     ap.add_argument("--url", help="with --kiosk: write /etc/kiosk.url (file:///root/kiosk.html is the click test)")
+    ap.add_argument("--attended", action="store_true", help="with --kiosk: no /etc/kiosk.inject pointer test (someone is at the laptop); implies --no-wait")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
@@ -137,11 +143,11 @@ def main():
     if ship(os.path.join(OVERLAY, "grub.cfg"), f"{ESP}/grub.cfg.embedded"):
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
-    push_rootfs(a.delay, a.kiosk, a.url)
+    push_rootfs(a.delay, a.kiosk, a.url, a.attended)
     t0 = time.time()
     sh(f"sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
     print(f"armed entry {a.entry}")
-    if a.no_wait:
+    if a.no_wait or a.attended:
         return
     if not wait_down_up(t0):
         sys.exit("Pop did not come back: the boot hung (power button), or is still up")

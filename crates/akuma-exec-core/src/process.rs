@@ -241,6 +241,10 @@ pub enum FileDescriptor {
     /// it is the one with a boot-loader framebuffer — and it holds the screen's
     /// ownership while any process has it open (2026-10-03).
     DevFb,
+    /// `/dev/fb0` opened `O_RDONLY`: an **observer** (a screenshot tool). It owns
+    /// nothing — the console and any owner carry on — and has only the geometry
+    /// ioctls and `AKUMA_FBIO_READ_SCREEN`, no `mmap` (2026-11-30).
+    DevFbView,
     /// The wifi control device (`/dev/wifi0`): text commands in, driver state
     /// out (`akuma-wifi`, `proposals/AKUMA_WIFI_CONTROL.md`). Only the amd64
     /// kernel opens one; reads are served per descriptor from a snapshot so
