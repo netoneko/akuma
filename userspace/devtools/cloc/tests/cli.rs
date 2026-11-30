@@ -384,3 +384,54 @@ fn external_report_counts_resolved_library_sources() {
     assert!(text.contains("1 crates"), "{text}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn platform_buckets_use_each_target_dependency_graph() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "akuma-cloc-platforms-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["shared", "arm", "x86"] {
+        let source = dir.join("crates").join(name).join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("lib.rs"), "fn f() {}\n").unwrap();
+    }
+    let cargo = bin.join("cargo");
+    fs::write(&cargo, format!(
+        "#!/bin/sh\nprintf '%s\\n' 'shared v1.0.0 ({0}/crates/shared)'\ncase \"$*\" in *aarch64-unknown-none*) printf '%s\\n' 'arm v1.0.0 ({0}/crates/arm)' ;; *x86_64-unknown-none*) printf '%s\\n' 'x86 v1.0.0 ({0}/crates/x86)' ;; esac\n",
+        dir.display()
+    )).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
+        .args(["--json", "crates"])
+        .env("PATH", &bin)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for (bucket, name) in [
+        ("shared crates", "shared"),
+        ("aarch64-only crates", "arm"),
+        ("amd64-only crates", "x86"),
+    ] {
+        assert_eq!(
+            report["by_platform"][bucket]["components"],
+            serde_json::json!([format!("crates/{name}")])
+        );
+        assert_eq!(report["by_platform"][bucket]["files"], 1);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

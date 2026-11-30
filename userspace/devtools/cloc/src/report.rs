@@ -154,8 +154,11 @@ pub fn json_report(paths: &[PathBuf], rows: &[(PathBuf, Metrics)]) -> Value {
             .extend(m.arches.iter().cloned());
         files.push(json!({"path":path.to_string_lossy(),"language":metrics::language(path,true).unwrap(),"blank":m.blank+m.test_blank,"comment":m.comment+m.test_comment,"prod_code":m.code,"test_code":m.test_code,"test_file":m.whole_file_test,"unsafe_sites":m.unsafe_sites,"unsafe_code":m.unsafe_code,"test_unsafe_code":m.test_unsafe_code,"test_unsafe_sites":m.test_unsafe_sites,"forbids_unsafe":m.forbids_unsafe}));
     }
-    let a64 = linked("akuma", "Cargo.toml", "aarch64-unknown-none");
-    let x64 = linked("akuma", "Cargo.toml", "x86_64-unknown-none");
+    let (a64, x64) = std::thread::scope(|scope| {
+        let a64 = scope.spawn(|| linked("akuma", "Cargo.toml", "aarch64-unknown-none"));
+        let x64 = linked("akuma", "Cargo.toml", "x86_64-unknown-none");
+        (a64.join().unwrap(), x64)
+    });
     let graph = !a64.is_empty() || !x64.is_empty();
     let mut buckets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (c, arch) in arches {
