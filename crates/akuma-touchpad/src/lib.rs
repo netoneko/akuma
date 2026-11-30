@@ -43,6 +43,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ptp;
+pub mod stroke;
 pub mod tty;
 #[cfg(test)]
 mod tests;

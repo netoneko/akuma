@@ -8,9 +8,15 @@
 # (/var/log/kiosk-shot-N.ppm, through kiosk's SIGUSR1) into /var/log, readable
 # after the machine is back in another OS. KIOSK_WAYLAND_DEBUG=1: Chromium's
 # side of the Wayland protocol into the log (large).
-url=${1:-$(cat /etc/kiosk.url 2>/dev/null)}
+#
+# Scripted pointer input: kiosk reads /tmp/kiosk-ctl (KIOSK_CTL; the line format is in
+# kiosk-rs src/backend/akuma_ctl.rs). With KIOSK_DEBUG and /etc/kiosk.ctl present,
+# batch N of that file (batches split by `---` lines) is handed over at debug
+# minute N+1, before that minute's screenshot: an unattended click test.
+url=${1:-${KIOSK_URL:-$(cat /etc/kiosk.url 2>/dev/null)}}
 url=${url:-https://live.akuma.sh/}
 mkdir -p /tmp/chromium-profile
+export KIOSK_CTL=/tmp/kiosk-ctl
 [ -n "$KIOSK_WAYLAND_DEBUG" ] && export WAYLAND_DEBUG=1
 # An asynchronous command's stdin is /dev/null unless given one: hand kiosk the
 # console (it drains it while it holds the keyboard).
@@ -36,6 +42,10 @@ if [ -n "$KIOSK_DEBUG" ]; then
             n=$((n + 1))
             echo "--- $n $(date)"
             ps
+            if [ -f /etc/kiosk.ctl ] && [ $n -ge 2 ]; then
+                awk -v b=$((n - 1)) '/^---/ { k++; next } k + 1 == b' /etc/kiosk.ctl >$KIOSK_CTL.new
+                if [ -s $KIOSK_CTL.new ]; then echo "ctl batch $((n - 1))"; mv $KIOSK_CTL.new $KIOSK_CTL; sleep 5; fi
+            fi
             kill -USR1 $k 2>/dev/null && sleep 10 && cp /tmp/kiosk-shot.ppm /var/log/kiosk-shot-$n.ppm
         done
     ) >/var/log/kiosk-ps.log 2>&1 &
