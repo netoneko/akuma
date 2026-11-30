@@ -20,3 +20,10 @@
 [submodule "crates/akuma-fbcon/vendor/spleen"]
 	path = crates/akuma-fbcon/vendor/spleen
 	url = https://github.com/fcambus/spleen
+[submodule "userspace/graphics/akuma-cli-wgpu"]
+	path = userspace/graphics/akuma-cli-wgpu
+	url = https://github.com/netoneko/akuma-cli-wgpu
+[submodule "userspace/graphics/kiosk-rs"]
+	path = userspace/graphics/kiosk-rs
+	url = https://github.com/netoneko/kiosk-rs
+	branch = akuma

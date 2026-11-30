@@ -174,3 +174,17 @@ key presses, releases, modifiers and repeat needed by Wayland. If either fails,
 resolve that prerequisite before committing to a full port. Check syscall and
 library dependencies on the selected binary rather than assuming that Linux
 compatibility demonstrated by headless Chromium covers them.
+
+## Status and plan on branch `kiosk-rs-fb` (2026-11-30)
+
+The record is [`docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md`](../docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md).
+
+1. **Full framebuffer first.** kiosk-rs, with an `akuma` backend, owns all of `/dev/fb0` and runs
+   Chromium (Wayland Ozone, software, `wl_shm`) as its one client; it exits when Chromium does.
+2. **Then herdr.** kiosk takes a sub-rectangle of the framebuffer, at a position and size read from
+   herdr's pane layout, so Chromium sits in a herdr pane. No graphics cross a terminal stream.
+3. **Kami goes.** Once kiosk is verified running Chromium, `userspace/kami` (and the kitty-graphics
+   path it needed in `akuma-fbcon`) is removed completely **before this branch merges**.
+
+The keyboard prerequisite in the assessment above is met by a kernel node rather than the tty:
+`/dev/input/kbd0`, press/release records in evdev codes (`crates/akuma-keys`).

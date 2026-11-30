@@ -1,0 +1,16 @@
+# The graphics integration workspace (proposals/KIOSK_RS_FRAMEBUFFER.md): the
+# kiosk-rs compositor and the Smithay renderer that draws through Akuma's CPU
+# wgpu backend. Ordinary Linux programs for x86_64-unknown-linux-musl, like
+# kami — nothing here touches libakuma. akuma-cli-wgpu is a submodule with its
+# own workspace root and is reached by path, as Rio's sugarloaf does.
+[workspace]
+resolver = "3"
+members = ["kiosk-rs", "smithay-wgpu-renderer"]
+exclude = ["akuma-cli-wgpu"]
+
+[profile.release]
+lto = "thin"
+strip = true
+# The renderer is a software rasterizer; the compositor's per-frame copies are
+# compute-bound too.
+opt-level = 3

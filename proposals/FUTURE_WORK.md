@@ -27,6 +27,9 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
 | F1 | Assess and port kiosk-rs for Akuma's framebuffer and input, as described in [the kiosk proposal](KIOSK_RS_FRAMEBUFFER.md) | Run native Wayland Chromium without Kami's PNG screencast path | Demonstrate interactive Chromium on Akuma, verify compositor and console cleanup, and compare performance with Kami |
+| F2 | **Large-binary exec reads at ~2.7 MB/s**: Chromium's 296 MB binary took minutes to exec on the NVMe rig ([record](../docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md)) | Browser start time is dominated by it | Measure exec of a 300 MB ELF before/after; find whether it is per-page faults, the ext2 read path or the NVMe queue depth |
+| F3 | kiosk on a sub-rectangle of `/dev/fb0` placed from herdr's pane geometry ([plan](KIOSK_RS_FRAMEBUFFER.md#status-and-plan-on-branch-kiosk-rs-fb-2026-11-30)) | herdr and Chromium side by side without kitty graphics | Chromium in a herdr pane on the yoga, resized with the pane |
+| F4 | Remove `userspace/kami` and its kitty-graphics path once F1 is verified — before `kiosk-rs-fb` merges | One browser path, not two | `git grep -i kami` empty outside `docs/archive/` |
 
 ### yoga7 (`docs/archive/AKUMA_YOGA7.md`, `docs/archive/AKUMA_WIFI_MT7925.md` § Open)
 
