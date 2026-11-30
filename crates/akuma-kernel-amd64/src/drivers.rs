@@ -201,6 +201,10 @@ pub struct Display {
     pub mute: fn(),
     /// Resume drawing and repaint the grid.
     pub unmute_and_repaint: fn(),
+    /// A `/dev/fb0` owner's region: draw outside it (`Some`), or nowhere (`None`).
+    pub set_region: fn(Option<akuma_fbdev::region::Rect>),
+    /// The console's text grid in pixels (origin, cell size, cols, rows).
+    pub text_grid: fn() -> Option<akuma_fbdev::region::TextGrid>,
     /// Backlight-style dimming, percent.
     pub set_dim: fn(u8),
     /// Draw again whatever muted it: the crash path.
@@ -271,6 +275,17 @@ pub fn fb_unmute_and_repaint() {
     if let Some(d) = DISPLAY.get() {
         (d.unmute_and_repaint)();
     }
+}
+
+pub fn fb_set_region(region: Option<akuma_fbdev::region::Rect>) {
+    if let Some(d) = DISPLAY.get() {
+        (d.set_region)(region);
+    }
+}
+
+#[must_use]
+pub fn fb_text_grid() -> Option<akuma_fbdev::region::TextGrid> {
+    DISPLAY.get().and_then(|d| (d.text_grid)())
 }
 
 pub fn fb_set_dim(pct: u8) {
