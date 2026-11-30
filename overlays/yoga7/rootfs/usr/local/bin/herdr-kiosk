@@ -1,6 +1,6 @@
 #!/bin/sh
 # GRUB entry 9 (herdr-kiosk.conf): herdr on the console, and Chromium under the
-# kiosk compositor in herdr's right-hand pane (KIOSK_HERDR=1: kiosk owns only that
+# kiosk compositor filling herdr's second pane (KIOSK_HERDR=1: kiosk owns only that
 # pane's rectangle of /dev/fb0 and follows it; docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md).
 # The split happens from the background once herdr's server answers; herdr itself
 # is the console's foreground program. URL: /etc/kiosk.url, else the test page.
@@ -11,13 +11,19 @@ url=${url:-file:///root/kiosk.html}
 (
     exec >/var/log/herdr-kiosk.log 2>&1
     n=0
-    until first=$($H pane list 2>/dev/null | grep -o '"pane_id":"[^"]*"' | head -n 1 | cut -d'"' -f4) && [ -n "$first" ]; do
+    until $H tab list >/dev/null 2>&1; do
         n=$((n + 1)); [ $n -gt 60 ] && { echo "herdr never answered"; exit 1; }
         sleep 2
     done
-    echo "first pane $first"
-    out=$($H pane split "$first" --direction right --no-focus)
-    pane=$(echo "$out" | grep -o '"pane_id":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+    # Fill the second pane of the tab on screen (herdr's own two-pane setup);
+    # split only if the tab has one pane.
+    layout=$($H pane layout)
+    pane=$(echo "$layout" | grep -o '"focused":false,"pane_id":"[^"]*"' | head -n 1 | cut -d'"' -f6)
+    if [ -z "$pane" ]; then
+        first=$(echo "$layout" | grep -o '"pane_id":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+        out=$($H pane split "$first" --direction right --no-focus)
+        pane=$(echo "$out" | grep -o '"pane_id":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+    fi
     echo "kiosk pane $pane"
     $H pane run "$pane" "KIOSK_HERDR=1 KIOSK_DEBUG=1 /usr/local/bin/kiosk $url"
     sleep 5

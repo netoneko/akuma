@@ -205,6 +205,8 @@ pub struct Display {
     pub set_region: fn(Option<akuma_fbdev::region::Rect>),
     /// The console's text grid in pixels (origin, cell size, cols, rows).
     pub text_grid: fn() -> Option<akuma_fbdev::region::TextGrid>,
+    /// The owner's region, if it claimed one (for the pointer router).
+    pub region: fn() -> Option<akuma_fbdev::region::Rect>,
     /// Backlight-style dimming, percent.
     pub set_dim: fn(u8),
     /// Draw again whatever muted it: the crash path.
@@ -281,6 +283,11 @@ pub fn fb_set_region(region: Option<akuma_fbdev::region::Rect>) {
     if let Some(d) = DISPLAY.get() {
         (d.set_region)(region);
     }
+}
+
+#[must_use]
+pub fn fb_region() -> Option<akuma_fbdev::region::Rect> {
+    DISPLAY.get().and_then(|d| (d.region)())
 }
 
 #[must_use]
@@ -906,7 +913,7 @@ pub mod services {
     /// The framebuffer console's pointer cell and `/dev/fb0`'s geometry (the touchpad
     /// maps motion onto the screen).
     pub mod display {
-        pub use crate::drivers::{fb_mouse, fb_set_pointer};
+        pub use crate::drivers::{fb_mouse, fb_region, fb_set_pointer};
         pub use crate::fbdev::geometry;
     }
     /// Reading a firmware file off the root filesystem.

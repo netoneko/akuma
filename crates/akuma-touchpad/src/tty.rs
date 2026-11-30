@@ -122,6 +122,12 @@ impl MouseEncoder {
         self.stroke.lift();
     }
 
+    /// The pointer in panel pixels, once placed.
+    #[must_use]
+    pub const fn px(&self) -> Option<(i32, i32)> {
+        self.px
+    }
+
     /// Has the pointer been given a position yet (by [`MouseEncoder::warp`] or motion)?
     #[must_use]
     pub const fn placed(&self) -> bool {

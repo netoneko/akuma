@@ -251,6 +251,22 @@ pub mod kind {
     pub const WHEEL: u8 = 3;
     /// The pointer stroke ended; the next move starts a new one.
     pub const LIFT: u8 = 4;
+    /// The console's pointer is at `(x, y)` inside the `/dev/fb0` owner's region.
+    ///
+    /// Relative to the region's corner: an absolute position, not finger
+    /// travel. Sent instead of `MOVE` while a console program (herdr) has mouse
+    /// reporting on and the pointer is over the region ([`crate::route`]).
+    pub const ABS: u8 = 5;
+}
+
+/// An [`kind::ABS`] record.
+#[must_use]
+pub fn encode_abs(x: u16, y: u16) -> [u8; EVENT_BYTES] {
+    let mut r = [0u8; EVENT_BYTES];
+    r[0] = kind::ABS;
+    r[4..6].copy_from_slice(&x.to_le_bytes());
+    r[6..8].copy_from_slice(&y.to_le_bytes());
+    r
 }
 
 /// Encode one event as an [`EVENT_BYTES`] record, the wire format of
@@ -261,6 +277,7 @@ pub mod kind {
 /// | `MOVE` | 0 | 0 | x, u16 LE (panel px) | y, u16 LE |
 /// | `BUTTON` | 0 left, 1 right, 2 middle | 1 down, 0 up | 0 | 0 |
 /// | `WHEEL` | 0 | 0 | dx, i16 LE | dy, i16 LE |
+/// | `ABS` ([`encode_abs`]) | 0 | 0 | x, u16 LE (region px) | y, u16 LE |
 ///
 /// Byte 3 is reserved zero. Values saturate at the field width.
 #[must_use]

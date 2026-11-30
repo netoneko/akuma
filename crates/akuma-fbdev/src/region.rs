@@ -6,7 +6,8 @@
 //! `open` still takes the whole screen (the Linux behaviour). Then
 //! `ioctl(fd, AKUMA_FBIO_SET_REGION, &[x, y, w, h])` (four `u32`, panel pixels)
 //! narrows the claim to that rectangle; `w == 0 || h == 0` widens it back to the
-//! whole screen. The console clips every draw and every present to the outside of
+//! whole screen; `x ==` [`HIDDEN`] gives it all back to the console while keeping
+//! the device open (a herdr pane in a tab that is not on screen). The console clips every draw and every present to the outside of
 //! the region ([`Rect::spans_outside`]); the owner draws only inside it — nothing
 //! stops it drawing elsewhere, it just gets overwritten by the next console draw.
 //!
@@ -17,6 +18,9 @@ use crate::Geometry;
 
 /// `_IOW('F', 0xA0, [u32; 4])`.
 pub const AKUMA_FBIO_SET_REGION: u32 = 0x4010_46A0;
+/// `x` (or `col`) of a request for [`Region::Hidden`].
+pub const HIDDEN: u32 = u32::MAX;
+
 /// Bytes of the request: `x, y, w, h` as little-endian `u32`.
 pub const REGION_ARG_SIZE: usize = 16;
 
@@ -46,6 +50,9 @@ pub struct TextGrid {
 pub fn cells_to_rect(arg: &[u8; REGION_ARG_SIZE], grid: &TextGrid, screen: &Geometry) -> Option<Region> {
     let word = |i: usize| u32::from_le_bytes([arg[i * 4], arg[i * 4 + 1], arg[i * 4 + 2], arg[i * 4 + 3]]) as usize;
     let (col, row, cols, rows) = (word(0), word(1), word(2), word(3));
+    if col == HIDDEN as usize {
+        return Some(Region::Hidden);
+    }
     if cols == 0 || rows == 0 {
         return Some(Region::Whole);
     }
@@ -71,6 +78,7 @@ pub fn region_bytes(region: Region, screen: &Geometry) -> [u8; REGION_ARG_SIZE] 
     let r = match region {
         Region::Whole => Rect { x: 0, y: 0, w: screen.width, h: screen.height },
         Region::Rect(r) => r,
+        Region::Hidden => Rect { x: HIDDEN, y: 0, w: 0, h: 0 },
     };
     let mut b = [0u8; REGION_ARG_SIZE];
     for (i, v) in [r.x, r.y, r.w, r.h].into_iter().enumerate() {
@@ -95,6 +103,9 @@ pub enum Region {
     Whole,
     /// Just this rectangle: the console draws outside it.
     Rect(Rect),
+    /// Nothing: the owner keeps the device but shows nothing; the console draws
+    /// everywhere until the next claim.
+    Hidden,
 }
 
 /// Decode and check a request against the screen. `None` (`EINVAL`) when the
@@ -103,6 +114,9 @@ pub enum Region {
 pub fn decode(arg: &[u8; REGION_ARG_SIZE], screen: &Geometry) -> Option<Region> {
     let word = |i: usize| u32::from_le_bytes([arg[i * 4], arg[i * 4 + 1], arg[i * 4 + 2], arg[i * 4 + 3]]);
     let r = Rect { x: word(0), y: word(1), w: word(2), h: word(3) };
+    if r.x == HIDDEN {
+        return Some(Region::Hidden);
+    }
     if r.w == 0 || r.h == 0 {
         return Some(Region::Whole);
     }
@@ -161,7 +175,7 @@ mod tests {
         );
         assert_eq!(decode(&arg([961, 0, 960, 1200]), &g()), None);
         assert_eq!(decode(&arg([0, 1, 10, 1200]), &g()), None);
-        assert_eq!(decode(&arg([u32::MAX, 0, 2, 2]), &g()), None);
+        assert_eq!(decode(&arg([u32::MAX - 1, 0, 2, 2]), &g()), None);
     }
 
     #[test]
@@ -200,5 +214,15 @@ mod tests {
         assert!(a.0 >= a.1 && b.0 >= b.1);
         assert!(r.contains(100, 10) && r.contains(149, 14));
         assert!(!r.contains(150, 10) && !r.contains(100, 15));
+    }
+
+    #[test]
+    fn hidden() {
+        let mut a = [0u8; REGION_ARG_SIZE];
+        a[..4].copy_from_slice(&HIDDEN.to_le_bytes());
+        assert_eq!(decode(&a, &g()), Some(Region::Hidden));
+        let grid = TextGrid { origin_x: 15, origin_y: 9, cell_w: 11, cell_h: 22, cols: 171, rows: 53 };
+        assert_eq!(cells_to_rect(&a, &grid, &g()), Some(Region::Hidden));
+        assert_eq!(region_bytes(Region::Hidden, &g())[..4], HIDDEN.to_le_bytes());
     }
 }

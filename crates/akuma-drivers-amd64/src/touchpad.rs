@@ -42,6 +42,7 @@ use akuma_i2c_hid::{
 };
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
 use akuma_touchpad::ptp::{Ctl, EVENT_BYTES, PtpDecoder, PtpLayout, encode, parse_ctl};
+use akuma_touchpad::route::{Region, Routed, Router};
 use akuma_touchpad::tty::{Grid, MAX_REPORT, MouseEncoder, Tracking};
 use akuma_touchpad::{Clickpad, Config};
 use spinning_top::Spinlock;
@@ -92,6 +93,37 @@ struct Pad {
     /// mouse reports a console program asked for ([`console_bridge`]).
     mouse: MouseEncoder,
     bridge_on: bool,
+    /// Which events the bridge hands to the `/dev/fb0` owner's region instead
+    /// ([`akuma_touchpad::route`]), and those records, waiting for `mouse0`.
+    router: Router,
+    fwd: [[u8; EVENT_BYTES]; FWD],
+    fwd_head: usize,
+    fwd_len: usize,
+}
+
+/// Records routed to the region that `mouse0` has not read yet; the oldest is
+/// dropped when a reader falls this far behind.
+const FWD: usize = 64;
+
+impl Pad {
+    fn fwd_push(&mut self, rec: [u8; EVENT_BYTES]) {
+        if self.fwd_len == FWD {
+            self.fwd_head = (self.fwd_head + 1) % FWD;
+            self.fwd_len -= 1;
+        }
+        self.fwd[(self.fwd_head + self.fwd_len) % FWD] = rec;
+        self.fwd_len += 1;
+    }
+
+    fn fwd_pop(&mut self) -> Option<[u8; EVENT_BYTES]> {
+        if self.fwd_len == 0 {
+            return None;
+        }
+        let rec = self.fwd[self.fwd_head];
+        self.fwd_head = (self.fwd_head + 1) % FWD;
+        self.fwd_len -= 1;
+        Some(rec)
+    }
 }
 
 #[derive(Default)]
@@ -481,6 +513,10 @@ fn bring_up(mmio: u64, addrs: &[u8], regs: [u16; 2]) -> Option<Pad> {
         st: Stats { dumps: 6, ..Stats::default() },
         mouse: MouseEncoder::new(),
         bridge_on: false,
+        router: Router::default(),
+        fwd: [[0; EVENT_BYTES]; FWD],
+        fwd_head: 0,
+        fwd_len: 0,
     })
 }
 
@@ -735,7 +771,7 @@ pub fn has_events() -> bool {
         return false;
     }
     let _irq = akuma_primitives::irq::IrqGuard::new();
-    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.pad.pending()))
+    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.fwd_len > 0 || p.pad.pending()))
 }
 
 /// `read(fd)` on `/dev/input/mouse0`: whole 8-byte records
@@ -758,6 +794,14 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
         let Some(p) = g.as_mut() else {
             return errno::ENODEV;
         };
+        // What the console bridge routed to the region first (it is only
+        // there while the bridge runs), then the pad's own events.
+        while n < want
+            && let Some(rec) = p.fwd_pop()
+        {
+            out[n * EVENT_BYTES..(n + 1) * EVENT_BYTES].copy_from_slice(&rec);
+            n += 1;
+        }
         while n < want
             && let Some(ev) = p.pad.pop()
         {
@@ -826,10 +870,22 @@ pub fn console_bridge(out: &mut [u8]) -> usize {
         let (cx, cy) = grid.center();
         p.mouse.warp(cx, cy, &grid);
     }
+    // A `/dev/fb0` owner's region (the kiosk in a herdr pane) takes the
+    // pointer while it is over the region.
+    let region = display::fb_region().map(|r| Region {
+        x: r.x.cast_signed(),
+        y: r.y.cast_signed(),
+        w: r.w.cast_signed(),
+        h: r.h.cast_signed(),
+    });
     let mut n = 0;
     while out.len() - n >= BRIDGE_ROOM {
         let Some(ev) = p.pad.pop() else { break };
-        n += p.mouse.feed(&ev, mode, sgr, &grid, &mut out[n..]);
+        match p.router.route(&mut p.mouse, &ev, region, mode, sgr, &grid, &mut out[n..]) {
+            Routed::Console(k) => n += k,
+            Routed::Region(rec) => p.fwd_push(rec),
+            Routed::Nothing => {}
+        }
     }
     let (col, row) = p.mouse.cell();
     display::fb_set_pointer(Some((row.saturating_sub(1) as usize, col.saturating_sub(1) as usize)));

@@ -455,6 +455,7 @@ pub fn fb_mute() {
 /// Blocking `lock`: called from `close`/exit and from the console pump, never
 /// from an interrupt or fault path (that is [`fb_force_unmute`]).
 pub fn fb_unmute_and_repaint() {
+    publish_region(None);
     FB_MUTED.store(false, core::sync::atomic::Ordering::Release);
     let mut g = CONSOLE.lock();
     if let Some(c) = g.as_mut() {
@@ -464,11 +465,35 @@ pub fn fb_unmute_and_repaint() {
     }
 }
 
+/// The owner's region for the pointer router (`touchpad::console_bridge`), which
+/// runs with the pad lock held and must not take the console's: `(x << 32 | y,
+/// w << 32 | h)`, `w == 0` for none.
+static REGION_XY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static REGION_WH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn publish_region(region: Option<Rect>) {
+    use core::sync::atomic::Ordering::Release;
+    let (xy, wh) = region.map_or((0, 0), |r| (u64::from(r.x) << 32 | u64::from(r.y), u64::from(r.w) << 32 | u64::from(r.h)));
+    REGION_WH.store(0, Release);
+    REGION_XY.store(xy, Release);
+    REGION_WH.store(wh, Release);
+}
+
+/// The `/dev/fb0` owner's region, if it claimed one.
+pub fn fb_region() -> Option<Rect> {
+    use core::sync::atomic::Ordering::Acquire;
+    let wh = REGION_WH.load(Acquire);
+    let xy = REGION_XY.load(Acquire);
+    let (w, h) = ((wh >> 32) as u32, wh as u32);
+    (w != 0 && h != 0).then_some(Rect { x: (xy >> 32) as u32, y: xy as u32, w, h })
+}
+
 /// A `/dev/fb0` owner narrowed (`Some`) or widened (`None`) its claim
 /// (`akuma_fbdev::region`): with a region the console draws again everywhere
 /// outside it, repainted from its grid; without one it is muted, as after `open`.
 /// Blocking `lock`, like [`fb_unmute_and_repaint`]: an ioctl, never an interrupt path.
 pub fn fb_set_region(region: Option<Rect>) {
+    publish_region(region);
     let Some(r) = region else {
         fb_mute();
         if let Some(c) = CONSOLE.lock().as_mut() {
@@ -974,6 +999,7 @@ pub static DISPLAY: akuma_kernel_amd64::drivers::Display = akuma_kernel_amd64::d
     unmute_and_repaint: fb_unmute_and_repaint,
     set_region: fb_set_region,
     text_grid: fb_text_grid,
+    region: fb_region,
     set_dim: fb_set_dim,
     force_unmute: fb_force_unmute,
     cursor_idle,

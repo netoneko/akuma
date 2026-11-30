@@ -159,6 +159,8 @@ fn apply_region(region: Region) {
     match region {
         Region::Whole => crate::drivers::fb_set_region(None),
         Region::Rect(r) => crate::drivers::fb_set_region(Some(r)),
+        // An empty hole: the console clips nothing away and draws everywhere.
+        Region::Hidden => crate::drivers::fb_set_region(Some(akuma_fbdev::region::Rect { x: 0, y: 0, w: 0, h: 0 })),
     }
 }
 
