@@ -17,6 +17,10 @@ url=${1:-${KIOSK_URL:-$(cat /etc/kiosk.url 2>/dev/null)}}
 url=${url:-https://live.akuma.sh/}
 mkdir -p /tmp/chromium-profile
 export KIOSK_CTL=/tmp/kiosk-ctl
+# The compositor's raster pool spins 50 ms after every render pass, waiting for
+# work; Chromium's frames are plain copies and never use it, so seven threads
+# spun through every scroll on cores Chromium needed (~10% of all busy time).
+export AKUMA_SPIN_MS="${AKUMA_SPIN_MS:-0}"
 [ -n "$KIOSK_WAYLAND_DEBUG" ] && export WAYLAND_DEBUG=1
 # An asynchronous command's stdin is /dev/null unless given one: hand kiosk the
 # console (it drains it while it holds the keyboard).

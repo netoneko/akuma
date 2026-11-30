@@ -510,15 +510,18 @@ impl ImportMemWl for WgpuRenderer {
             let texture = match reuse {
                 Some(texture) => {
                     if damage.is_empty() {
+                        stats::add(&stats::IMPORT_PX, w, h);
                         self.write(&texture, bytes, offset as usize, stride as usize, full);
                     }
                     for rect in damage {
+                        stats::add(&stats::IMPORT_PX, rect.size.w, rect.size.h);
                         self.write(&texture, bytes, offset as usize, stride as usize, *rect);
                     }
                     texture
                 }
                 None => {
                     let texture = self.create_texture(w as u32, h as u32, fourcc);
+                    stats::add(&stats::IMPORT_PX, w, h);
                     self.write(&texture, bytes, offset as usize, stride as usize, full);
                     if let Some(c) = cache {
                         *c.0.lock().unwrap() = Some((self.id.clone(), texture.clone()));
@@ -544,6 +547,27 @@ impl ImportDma for WgpuRenderer {
 
 // Default method only; with ImportMemWl this gives smithay's blanket ImportAll.
 impl ImportDmaWl for WgpuRenderer {}
+
+/// Pixel counters a compositor can sample (`stats::take`): what each frame cost.
+pub mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Client-buffer pixels copied into textures (`import_shm_buffer`).
+    pub static IMPORT_PX: AtomicU64 = AtomicU64::new(0);
+    /// Pixels drawn as plain copies (opaque, 1:1).
+    pub static COPY_PX: AtomicU64 = AtomicU64::new(0);
+    /// Pixels drawn through the blended software quad path.
+    pub static BLEND_PX: AtomicU64 = AtomicU64::new(0);
+
+    /// `(import, copy, blend)` since the last call.
+    pub fn take() -> (u64, u64, u64) {
+        (IMPORT_PX.swap(0, Ordering::Relaxed), COPY_PX.swap(0, Ordering::Relaxed), BLEND_PX.swap(0, Ordering::Relaxed))
+    }
+
+    pub(crate) fn add(c: &AtomicU64, w: i32, h: i32) {
+        c.fetch_add((w.max(0) as u64) * (h.max(0) as u64), Ordering::Relaxed);
+    }
+}
 
 enum Op {
     Copy {
@@ -770,6 +794,7 @@ impl Frame for WgpuFrame<'_, '_> {
             let local = Rectangle::new(rect.loc - dst.loc, rect.size);
             let opaque = texture.0.opaque || opaque_regions.iter().any(|o| o.contains_rect(local));
             if copyable && opaque {
+                stats::add(&stats::COPY_PX, rect.size.w, rect.size.h);
                 self.ops.push(Op::Copy {
                     texture: texture.clone(),
                     src: ((src.loc.x as i32 + local.loc.x) as u32, (src.loc.y as i32 + local.loc.y) as u32),
@@ -777,6 +802,7 @@ impl Frame for WgpuFrame<'_, '_> {
                     size: (rect.size.w as u32, rect.size.h as u32),
                 });
             } else {
+                stats::add(&stats::BLEND_PX, rect.size.w, rect.size.h);
                 blend.push(rect);
             }
         }
