@@ -73,7 +73,7 @@ static RX_BUF: DmaArray<u8, { layout::RX.buf_bytes() }, A4K> = DmaArray::new();
 
 /// BAR0, mapped. Every offset the crate hands in is below 2 MiB: chip
 /// addresses above it are translated by `akuma_mt7925::hw` first.
-pub(crate) struct Regs(MmioWindow);
+pub struct Regs(MmioWindow);
 
 impl Bus for Regs {
     fn rr(&mut self, off: u32) -> u32 {
@@ -88,7 +88,7 @@ impl Bus for Regs {
 }
 
 /// The statics as the crate's [`Mem`].
-pub(crate) struct Statics;
+pub struct Statics;
 
 fn desc(r: Region) -> Option<&'static dyn DescRing> {
     Some(match r {

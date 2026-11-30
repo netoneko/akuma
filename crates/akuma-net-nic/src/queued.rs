@@ -15,11 +15,15 @@
 //!
 //! # No spinning
 //!
-//! Both sides only ever `try_lock`. The queues sit between two threads that
+//! Neither side waits unboundedly. The queues sit between two threads that
 //! may share one core (`nosmp` on the metal), and a thread spinning on a lock
-//! its preempted holder cannot release until the spinner yields is a hang. A
-//! contended push drops the frame (counted); a contended pop answers "nothing
-//! yet". TCP and DHCP both retransmit, so a lost frame is latency, not loss.
+//! its preempted holder cannot release until the spinner yields is a hang. So
+//! each side retries a lock a bounded number of times ([`BRIEF_TRIES`], a few
+//! microseconds) and then gives up: a contended push drops the frame (counted),
+//! a contended pop answers "nothing yet". The bound matters on SMP, where the
+//! two threads really do run at once and a holder on another core releases
+//! within a frame copy: a single `try_lock` turned every such collision into a
+//! drop (the yoga7's first all-cores boot, 2026-11-30).
 //!
 //! # Link changes
 //!
@@ -44,6 +48,23 @@ use spinning_top::Spinlock;
 pub const FRAME_MAX: usize = 1536;
 /// Frames queued per direction.
 pub const SLOTS: usize = 16;
+
+/// Attempts at a contended queue lock before giving up.
+///
+/// Long enough for a holder on another core to finish copying one frame, short
+/// enough that a holder preempted on this core costs microseconds, not a hang.
+pub const BRIEF_TRIES: u32 = 1024;
+
+/// `l`, if it can be had within [`BRIEF_TRIES`] attempts.
+fn brief<T>(l: &Spinlock<T>) -> Option<spinning_top::guard::SpinlockGuard<'_, T>> {
+    for _ in 0..BRIEF_TRIES {
+        if let Some(g) = l.try_lock() {
+            return Some(g);
+        }
+        core::hint::spin_loop();
+    }
+    None
+}
 
 /// A FIFO of up to [`SLOTS`] frames.
 struct Ring {
@@ -168,7 +189,7 @@ impl FrameQueues {
     /// Driver side: hand a received Ethernet frame to the stack. `false` if
     /// it was dropped (queue full or busy, or longer than [`FRAME_MAX`]).
     pub fn deliver(&self, frame: &[u8]) -> bool {
-        let ok = self.rx.try_lock().is_some_and(|mut r| r.push(frame));
+        let ok = brief(&self.rx).is_some_and(|mut r| r.push(frame));
         if !ok {
             self.rx_dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -177,12 +198,12 @@ impl FrameQueues {
 
     /// Driver side: the next Ethernet frame the stack sent, into `out`.
     pub fn next_transmit(&self, out: &mut [u8]) -> Option<usize> {
-        self.tx.try_lock()?.pop(out)
+        brief(&self.tx)?.pop(out)
     }
 
     /// Driver side: forget every queued transmit (the link went down).
     pub fn flush_transmit(&self) {
-        if let Some(mut t) = self.tx.try_lock() {
+        if let Some(mut t) = brief(&self.tx) {
             t.head = 0;
             t.count = 0;
         }
@@ -237,7 +258,7 @@ impl QueuedDevice {
     /// The next received frame, in this device's scratch: valid until the
     /// next call.
     pub(crate) fn take_rx_frame(&mut self) -> Option<(*mut u8, usize)> {
-        let n = self.q.rx.try_lock()?.pop(&mut self.rx_scratch)?;
+        let n = brief(&self.q.rx)?.pop(&mut self.rx_scratch)?;
         Some((self.rx_scratch.as_mut_ptr(), n))
     }
 
@@ -252,7 +273,7 @@ impl QueuedDevice {
         if divert(&self.tx_scratch[..end]) {
             return res;
         }
-        let ok = self.q.tx.try_lock().is_some_and(|mut t| t.push(&self.tx_scratch[..end]));
+        let ok = brief(&self.q.tx).is_some_and(|mut t| t.push(&self.tx_scratch[..end]));
         if ok {
             // Rung later, outside the stack's lock (`ring_deferred`).
             self.q.tx_pending.store(true, Ordering::Release);
