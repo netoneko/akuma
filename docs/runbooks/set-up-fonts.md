@@ -13,7 +13,9 @@ kernel (`crates/akuma-fbcon`, `font = N` in `/etc/console.conf`).
 1. **Font files** under `/usr/share/fonts`, from Alpine packages:
    `font-dejavu` (the default sans, serif and **mono**), `font-liberation`
    (metric stand-ins for Arial, Times and Courier), `font-noto` and
-   `font-noto-emoji` (wide coverage, emoji). Any others are optional.
+   `font-noto-emoji` (wide coverage, emoji), and `font-noto-cjk` (community; 75 MB)
+   for Chinese/Japanese/Korean: without it a kanji such as akuma.sh's `悪` logo
+   is an empty box. Any others are optional.
 2. **A fontconfig config**, `/etc/fonts/fonts.conf`. Without it fontconfig
    still finds files, but it cannot answer `monospace`/`sans-serif`/`serif`, and
    Chromium falls back to whatever comes first.
@@ -25,7 +27,7 @@ kernel (`crates/akuma-fbcon`, `font = N` in `/etc/console.conf`).
 ### A root made with apk (ryzen's layout)
 
 ```sh
-apk add fontconfig font-dejavu font-liberation font-noto font-noto-emoji
+apk add fontconfig font-dejavu font-liberation font-noto font-noto-emoji font-noto-cjk
 fc-cache -f
 ```
 
@@ -70,10 +72,18 @@ replace Alpine's config.
 Chromium reads the configuration once, at start. Quit the kiosk (Super+q) and
 start it again.
 
+### Adding a font package without a network
+
+Fetch the `.apk` on another machine (`https://dl-cdn.alpinelinux.org/alpine/latest-stable/<repo>/x86_64/`),
+copy it to the box and `apk add --allow-untrusted ./<file>.apk`. From a host that has the root
+mounted (Pop on the yoga7), unpacking its `usr/` into the root also works; apk does not know about
+those files until the `apk add`.
+
 ## Verify
 
 ```sh
 for f in monospace sans-serif serif Arial; do printf '%-12s ' $f; fc-match "$f"; done
+fc-list :lang=ja family | head -3     # a CJK face, for kanji
 ```
 
 Expect a monospace face for `monospace` (`Noto Sans Mono` with Alpine's
