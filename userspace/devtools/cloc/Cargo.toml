@@ -1,0 +1,9 @@
+[package]
+name = "akuma-cloc"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_json = "1"
+regex = "1"
+toml = "0.8"
