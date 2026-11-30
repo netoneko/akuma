@@ -65,7 +65,8 @@ kernel never runs PBKDF2. `-` joins an open network.
 | unknown verb | `EOPNOTSUPP` |
 | an interface other than `wlan0` | `ENODEV` |
 | missing/extra argument, bad hex, a key that is not 64 hex digits, bad BSSID | `EINVAL` |
-| more than 512 bytes in one `write` | `EINVAL` |
+| more than 512 bytes or more than one command in a `write` | `EINVAL` |
+| a real radio already has an explicit command queued or running | `EBUSY` |
 
 **Read** the driver's state: `key=value` lines, then one `bss` line per scan
 result. Readers ignore keys they do not know, so the kernel may add some.
@@ -84,16 +85,17 @@ scans=1                        external scan requests processed
 connects=1                     external connects started
 disconnects=0                  external disconnects completed
 retry_pending=no               driver owns a retry after a failed join: yes | no
-scan_result=fresh              MT7925 external scan: fresh | cached | failed
+scan_result=fresh              MT7925 external scan: fresh | cached | unverified | failed
+command_pending=no             an external command is queued or running: yes | no
 bss ssid=… bssid=… chan=… signal=… security=…
 ```
 
-The four fields after `scans` are optional for older kernels and backends.
-The command counters advance independently of autonomous work. They let
-serialized `wifi` commands wait for the corresponding state transition.
-`wifi` and the herd manager serialize their mutations with an abstract Unix
-socket. Raw device writers bypass that lock and real radios still have a
-single pending command slot.
+The fields after `scans` are optional for older kernels and backends.
+The command counters advance independently of autonomous work. A real radio
+holds its command slot until the daemon publishes the outcome. Serialized
+`wifi` commands check the applicable counter and wait for the slot to clear.
+Raw device writers bypass the userspace lock and can submit a new command
+after the slot clears. Each read contains the latest status snapshot.
 
 **Reads are a snapshot per descriptor.** The first read on a descriptor takes
 a snapshot. Later reads continue through it, and the read at its end returns 0

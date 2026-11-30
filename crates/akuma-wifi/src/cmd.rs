@@ -28,6 +28,38 @@ impl Command {
     }
 }
 
+/// One explicit station command, held through its first reported outcome.
+pub enum CommandSlot {
+    Idle,
+    Queued(Command),
+    Running,
+}
+
+impl CommandSlot {
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub fn submit(&mut self, command: Command) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        *self = Self::Queued(command);
+        true
+    }
+
+    pub fn begin(&mut self) -> Option<Command> {
+        let Self::Queued(command) = *self else { return None };
+        *self = Self::Running;
+        Some(command)
+    }
+
+    pub fn finish(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
 /// Why a line was refused. Each maps to an errno in the kernel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CmdError {

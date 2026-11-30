@@ -370,8 +370,9 @@ window, and from the user's machine.
 - **Legacy rates only**, 20 MHz, no A-MPDU. That is enough for ssh. HT/VHT/HE is
   the next speed step, and needs the `STA_REC` HT/VHT/HE TLVs and their
   association elements.
-- **No beacon-loss detection.** A link lost without a deauthentication is not
-  noticed. The firmware's BSS beacon-timeout event is not decoded yet.
+- **Silent AP loss remained open in these runs.** The
+  [beacon-loss follow-up](#beacon-loss-and-command-completion) adds the
+  firmware event path and lists the hardware checks still needed.
 - **No deauthentication on `disconnect`**, as on rtw89.
 - **The IPv6 probe.** `socket(domain=10, type=0x2): unsupported` in the log is
   a userspace IPv6 check getting `EAFNOSUPPORT` (the stack is IPv4-only), not
@@ -411,8 +412,9 @@ request sequence at seven bits. Akuma's W2 metal log above
 establishes that this firmware sends `SCAN_DONE`. The log does not contain
 its raw completion TLVs or establish how its sequence field correlates with
 requests. A basic completion observed during the sweep marks it fresh.
-A delayed completion after a timed-out sweep remains ambiguous. Confirm the
-TLVs and sequence on Yoga 7 before adding strict correlation.
+A delayed completion after a timed-out sweep remains ambiguous. The
+[completion follow-up](#beacon-loss-and-command-completion) records how the
+driver handles that case.
 [FreeBSD main.c](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/main.c#L1323)
 [FreeBSD mcu.h](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.h)
 [FreeBSD scan request](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.c#L2958)
@@ -421,7 +423,8 @@ TLVs and sequence on Yoga 7 before adding strict correlation.
 FreeBSD handles beacon-loss reports for a matching station with beacon
 filtering enabled. The available Akuma captures leave open whether the
 current Akuma firmware setup emits that event and what precedes it after a
-silent AP power cut. Silent link loss, safe off-channel scans during
+silent AP power cut. The [completion follow-up](#beacon-loss-and-command-completion)
+implements event handling for this case. Safe off-channel scans during
 association, a real disassociation on manual disconnect, and reduced 2 ms
 associated ring polling remain driver work. Userspace still polls the
 control device. Its IPv4 diagnostic reports the current interface address
@@ -444,3 +447,46 @@ working fallback, alternate BSSIDs or a channel change, AP deauth and
 return, silent AP power loss, and a longer rekey soak. During a retry,
 disconnect and check that the link stays down across a service restart,
 repeat across an entry 7 reboot, then resume and check that DHCP and SSH return.
+
+### Beacon loss and command completion
+
+The driver already sent the BCNFT BSS record during association. It now sets
+the receive filter's drop-other-beacon bit after the WPA2 keys are installed
+and clears it before disconnected scans and on explicit disconnect. An
+unsolicited beacon-loss event for BSS 0 while the filter is enabled and the
+station has a keyed peer runs the existing link-loss path and wakes DHCP
+polling. The MCU wait retains unsolicited events, even when their header
+sequence matches a command reply, and checks the event type and command ID
+when accepting a generic UNI result.
+
+The firmware layout and filter lifecycle come from FreeBSD src
+`7a5d7dfa3f504d88521da026cf7c546f0f121a4e`. The references are
+`mt7925_mcu_set_beacon_filter`, `mt7925_mcu_set_rxfilter` and the
+connection-loss handlers in `mt7925/mcu.c`, the event structure in
+`mt7925/mt7925.h`, the filter bit in `mt792x_regs.h` and the event ID
+and unsolicited flag in `mt76_connac_mcu.h`.
+[FreeBSD MT7925 firmware commands](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.c)
+[FreeBSD MT7925 event layouts](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mt7925.h)
+[FreeBSD RX filter bits](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt792x_regs.h)
+[FreeBSD UNI event IDs](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt76_connac_mcu.h)
+
+On scan timeout the driver sends FreeBSD's UNI scan cancellation using the
+seven-bit scan request number. A later sweep is fresh if the sole late
+completion was drained before the next request. Once two scans may have
+outstanding completions, the driver runs later sweeps to their deadline and
+labels available results `unverified` until firmware restart. Completion
+during the initial MCU reply wait is also unverified because the wait can
+consume scan frames. The source and captures do not establish a request
+identifier in the MT7925 UNI BASIC completion or prove that a cancellation
+acknowledgement excludes a later BASIC. The hardware test needs to capture
+both the request header and raw completion header across a normal sweep and
+a forced timeout. [FreeBSD scan cancellation](https://github.com/freebsd/freebsd-src/blob/7a5d7dfa3f504d88521da026cf7c546f0f121a4e/sys/contrib/dev/mediatek/mt76/mt7925/mcu.c#L3222)
+
+Confirm on the Yoga 7 that the filter command is acknowledged and that
+cutting power to the associated AP produces the firmware loss report. Check
+the link generation, DHCP reset, scan and rejoin on AP return, then confirm
+broadcast delivery from a client with an empty ARP cache. The event carries a
+BSS index without an association generation. The available captures leave
+open whether a late report can arrive after that index has been reused. At
+the device boundary, send overlapping commands and verify that the second
+write returns `EBUSY` until the first publishes its result.

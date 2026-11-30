@@ -81,9 +81,12 @@ impl Backend {
         }
     }
 
-    fn apply(&mut self, c: &cmd::Command) {
+    fn submit(&mut self, c: cmd::Command) -> bool {
         match self {
-            Self::Sim(r) => r.apply(c),
+            Self::Sim(r) => {
+                r.apply(&c);
+                true
+            }
             #[cfg(feature = "rtw89")]
             Self::Rtw89 => crate::rtw89_sta::request(c),
             #[cfg(feature = "mt7925")]
@@ -229,8 +232,8 @@ pub fn read(tgid: u32, fd: u32, buf: u64, len: usize) -> u64 {
     n as u64
 }
 
-/// `write(fd, buf, len)` on a `/dev/wifi0` descriptor: one or more command
-/// lines. All are parsed before any is applied, so a bad line applies nothing.
+/// Submit one complete command in a write. A busy station keeps its
+/// accepted command until the daemon publishes the outcome.
 pub fn write(buf: u64, len: usize) -> u64 {
     if len == 0 {
         return 0;
@@ -242,21 +245,20 @@ pub fn write(buf: u64, len: usize) -> u64 {
     if !akuma_kernel_amd64::drivers::services::uaccess::read_bytes(buf, &mut text[..len]) {
         return errno::EFAULT;
     }
-    let text = &text[..len];
-    let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
-    for line in lines() {
-        match cmd::parse(line) {
-            Ok(c) if c.iface().as_str().as_bytes() != IFACE => return errno::ENODEV,
-            Ok(_) => {}
-            Err(e) => return refusal(e),
-        }
+    let mut lines = text[..len].split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
+    let Some(line) = lines.next() else { return len as u64 };
+    if lines.next().is_some() {
+        return errno::EINVAL;
     }
+    let command = match cmd::parse(line) {
+        Ok(c) if c.iface().as_str().as_bytes() == IFACE => c,
+        Ok(_) => return errno::ENODEV,
+        Err(e) => return refusal(e),
+    };
     let mut b = BACKEND.lock();
     let Some(backend) = b.as_mut() else { return errno::ENODEV };
-    for line in lines() {
-        if let Ok(c) = cmd::parse(line) {
-            backend.apply(&c);
-        }
+    if !backend.submit(command) {
+        return errno::EBUSY;
     }
     len as u64
 }

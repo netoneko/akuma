@@ -194,7 +194,7 @@ pub const SCAN_LEN: usize = 4 + SCAN_REQ_LEN + SCAN_SSID_LEN + SCAN_BSSID_LEN + 
 
 /// `mt7925_mcu_hw_scan` for a **passive** scan (no SSIDs, so no probe
 /// requests and no IE TLV) of `channels` (at most 64) on interface `idx`.
-/// `seq` is the scan's own 7-bit number, echoed by [`scan_done`].
+/// `seq` is the 7-bit scan number, independent of the MCU command sequence.
 pub fn scan_req(out: &mut [u8], idx: u8, seq: u8, channels: &[Channel]) -> Option<usize> {
     if channels.len() > 64 {
         return None;
@@ -230,11 +230,10 @@ pub fn scan_req(out: &mut [u8], idx: u8, seq: u8, channels: &[Channel]) -> Optio
 #[must_use]
 pub fn result_status(evt: &[u8]) -> Option<(u16, u32)> {
     let p = evt.get(EVT_HDR..EVT_HDR + 8)?;
-    Some((u16::from_le_bytes([p[0], p[1]]), u32::from_le_bytes([p[4], p[5], p[6], p[7]])))
+    Some((u16::from(p[0]), u32::from_le_bytes([p[4], p[5], p[6], p[7]])))
 }
 
-/// `SCAN_DONE`'s scan number (the request's `seq_num`, band bit included),
-/// from a whole event.
+/// First payload byte of a `SCAN_DONE` event, used by the bring-up smoke test.
 #[must_use]
 pub fn scan_done(evt: &[u8]) -> Option<u8> {
     (evt.get(36) == Some(&EID_SCAN_DONE)).then(|| evt.get(EVT_HDR).copied()).flatten()
@@ -244,10 +243,7 @@ pub fn scan_done(evt: &[u8]) -> Option<u8> {
 /// channel information and scheduled scan results.
 #[must_use]
 pub fn hw_scan_done(evt: &[u8]) -> bool {
-    let Some(rx) = dw(evt, 0) else { return false };
-    let pkt_type = rx >> RXD0_PKT_TYPE_SHIFT;
-    let pkt_flag = (rx >> RXD0_PKT_FLAG_SHIFT) & 0xf;
-    if pkt_type != PKT_TYPE_RX_EVENT || pkt_flag == 1 || scan_done(evt).is_none() {
+    if crate::mcu::unsolicited_event(evt).is_none_or(|header| header.eid != EID_SCAN_DONE) {
         return false;
     }
     // FreeBSD mt7925_scan_work skips four bytes after the MCU RX descriptor.
@@ -263,6 +259,50 @@ pub fn hw_scan_done(evt: &[u8]) -> bool {
         tlvs = &tlvs[len..];
     }
     false
+}
+
+/// `UNI_SCAN_CANCEL` uses the seven-bit scan number and the BSS index.
+#[must_use]
+pub fn cancel_request(idx: u8, seq: u8) -> [u8; 12] {
+    let mut body = [0; 12];
+    body[0] = seq & 0x7f;
+    body[1] = idx;
+    tlv(&mut body[4..], 2, 8);
+    body
+}
+
+/// A prior scan may still produce an untagged completion after a timeout.
+#[derive(Default)]
+pub enum CompletionFence {
+    #[default]
+    Clear,
+    Waiting,
+    Ambiguous,
+}
+
+impl CompletionFence {
+    /// Call just before sending a scan, after draining any prior completion.
+    /// Once two scans may have outstanding events, a later BASIC event
+    /// cannot establish which scan completed.
+    pub fn begin(&mut self, drained: bool) -> bool {
+        match self {
+            Self::Clear => true,
+            Self::Waiting if drained => {
+                *self = Self::Clear;
+                true
+            }
+            _ => {
+                *self = Self::Ambiguous;
+                false
+            }
+        }
+    }
+
+    pub fn missed(&mut self) {
+        if matches!(self, Self::Clear) {
+            *self = Self::Waiting;
+        }
+    }
 }
 
 // The RX descriptor (connac3): `MT_RXD0_*`, `MT_RXD1_NORMAL_GROUP_*`,
@@ -446,6 +486,7 @@ mod tests {
         let mut e = [0u8; EVT_HDR + 16];
         e[..4].copy_from_slice(&(PKT_TYPE_RX_EVENT << RXD0_PKT_TYPE_SHIFT).to_le_bytes());
         e[36] = EID_SCAN_DONE;
+        e[38] = 1 << 2;
         e[44] = 0x81;
         e[48..].copy_from_slice(&[2, 0, 4, 0, 3, 0, 4, 0, 0, 0, 4, 0]);
         assert!(!hw_scan_done(&e[..56]));
@@ -461,6 +502,25 @@ mod tests {
         e[..4].copy_from_slice(&(PKT_TYPE_RX_EVENT << RXD0_PKT_TYPE_SHIFT).to_le_bytes());
         e[36] = EID_RESULT;
         assert!(!hw_scan_done(&e));
+    }
+
+    #[test]
+    fn an_untagged_completion_cannot_make_a_later_scan_fresh() {
+        let mut fence = CompletionFence::default();
+        assert!(fence.begin(false));
+        fence.missed();
+        assert!(!fence.begin(false));
+        assert!(!fence.begin(true));
+    }
+
+    #[test]
+    fn draining_the_only_outstanding_completion_before_submission_recovers_freshness() {
+        let mut fence = CompletionFence::default();
+        assert!(fence.begin(false));
+        fence.missed();
+        assert!(fence.begin(true));
+        assert!(fence.begin(false));
+        assert_eq!(cancel_request(0, 0x81), [1, 0, 0, 0, 2, 0, 8, 0, 0, 0, 0, 0]);
     }
 
     /// A probe response from the W0 join run, as the event ring delivered

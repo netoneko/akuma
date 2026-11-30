@@ -175,6 +175,19 @@ impl Chip {
                 }
                 Self::event(1, seq, 0, &[])
             }
+            Cmd::Uni { id: akuma_mt7925::mcu::uni::SCAN_REQ, .. } => {
+                let mut push = |eid, payload: &[u8]| {
+                    let mut e = Self::event(eid, seq, 0, payload);
+                    e[..4].copy_from_slice(&(7u32 << 27).to_le_bytes());
+                    e[38] = 1 << 2;
+                    self.post(&e);
+                };
+                push(0x0c, &[0, 0, 0, 0, 0, 0, 8, 0, 5, 1, 0, 0]);
+                push(0x0c, &[1, 0, 0, 0, 0, 0, 8, 0, 6, 1, 0, 0]);
+                push(0x0e, &[0, 0, 0, 0, 0, 0, 4, 0]);
+                self.post(&Self::event(1, seq, 0, &[8, 0, 0, 0, 1, 0, 0, 0]));
+                Self::event(1, seq, 0, &[0x16, 0, 0, 0, 0, 0, 0, 0])
+            }
             Cmd::Uni { id: 0x0e, .. } => {
                 assert_eq!(body, [0, 0, 0, 0, 3, 0, 4, 0], "NIC_CAPA query");
                 let mut p = vec![0u8; 428 - 44];
@@ -472,4 +485,16 @@ fn a_silent_firmware_times_out() {
         c.bring_up(&mut Bytes(patch_file()), &mut Bytes(ram_file())).map(|r| r.rev),
         Err(Error::Timeout(Stage::PatchSem, Cmd::Legacy(0x10)))
     );
+}
+
+
+#[test]
+fn scan_wait_keeps_unsolicited_events_and_rejects_a_result_for_another_command() {
+    let (_, mut card) = card(Chip::new());
+    card.bring_up(&mut Bytes(patch_file()), &mut Bytes(ram_file())).unwrap();
+    card.scan(1, &[]).unwrap();
+    assert_eq!(card.take_beacon_loss(), Some(akuma_mt7925::mcu::BeaconLoss { bss_index: 0, reason: 5 }));
+    assert_eq!(card.take_beacon_loss(), None);
+    assert!(card.take_scan_done());
+    assert!(!card.take_scan_done());
 }

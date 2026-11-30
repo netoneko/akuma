@@ -162,6 +162,8 @@ pub struct Card<B, M> {
     /// An `EID_ROC` event arrived (while a command waited, or through
     /// [`Card::next_event`]); the caller clears it before asking.
     pub roc_granted: bool,
+    scan_done: bool,
+    beacon_loss: Option<mcu::BeaconLoss>,
     pub unsolicited: u32,
 }
 
@@ -184,6 +186,8 @@ impl<B: Bus, M: Mem> Card<B, M> {
             tx_freed: 0,
             last_txs: None,
             roc_granted: false,
+            scan_done: false,
+            beacon_loss: None,
             unsolicited: 0,
         }
     }
@@ -380,9 +384,8 @@ impl<B: Bus, M: Mem> Card<B, M> {
         }
     }
 
-    /// Wait for the event answering `seq`; events with another sequence
-    /// number are counted and dropped, as `mt76_mcu_get_response` +
-    /// `mt7925_mcu_parse_response` drop them with `-EAGAIN`.
+    /// Wait for the command's own reply. Unsolicited events share the ring
+    /// and can arrive before it, including during a scan or a rekey.
     fn wait(&mut self, stage: Stage, cmd: Cmd, seq: u8) -> Result<(), Error> {
         let mut waited = 0;
         loop {
@@ -391,13 +394,20 @@ impl<B: Bus, M: Mem> Card<B, M> {
                 self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
                 self.evt_len = len;
                 self.evt.release(&mut self.hw.bus, &mut self.mem);
-                match mcu::parse_event(self.event()) {
-                    Some(e) if e.seq == seq => return Ok(()),
-                    _ => {
-                        self.note_unsolicited();
-                        self.unsolicited += 1;
-                    }
+                let reply = mcu::parse_event(self.event()).is_some_and(|event| {
+                    event.seq == seq && mcu::unsolicited_event(self.event()).is_none()
+                        && match cmd {
+                            Cmd::Uni { id: mcu::uni::CHIP_CONFIG, .. } => event.eid == mcu::eid::UNI_CHIP_CONFIG,
+                            Cmd::Uni { id, .. } => event.eid == mcu::eid::UNI_RESULT
+                                && scan::result_status(self.event()).is_some_and(|(cid, _)| cid == id),
+                            _ => true,
+                        }
+                });
+                if reply {
+                    return Ok(());
                 }
+                self.note_unsolicited();
+                self.unsolicited += 1;
                 continue;
             }
             self.service();
@@ -647,6 +657,20 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.uni_ok(Stage::Scan, mcu::uni::SCAN_REQ, &b[..n])
     }
 
+    pub fn cancel_scan(&mut self, seq: u8) -> Result<(), Error> {
+        self.uni_ok(Stage::Scan, mcu::uni::SCAN_REQ, &scan::cancel_request(0, seq))
+    }
+
+    /// Consume a completion, including one received while waiting for an MCU reply.
+    pub fn take_scan_done(&mut self) -> bool {
+        core::mem::take(&mut self.scan_done)
+    }
+
+    /// Consume a firmware beacon-loss report. The card has one station BSS.
+    pub fn take_beacon_loss(&mut self) -> Option<mcu::BeaconLoss> {
+        self.beacon_loss.take()
+    }
+
     /// The next buffer on the event ring, if one is there: copied into
     /// [`Card::event`] and its slot given back to the card. Never waits.
     /// TX-free notifications and TX statuses are consumed here (and still
@@ -666,6 +690,10 @@ impl<B: Bus, M: Mem> Card<B, M> {
     fn note_unsolicited(&mut self) {
         self.note_tx(true);
         let buf = &self.evt_buf[..self.evt_len];
+        self.scan_done |= scan::hw_scan_done(buf);
+        if let Some(event) = mcu::beacon_loss(buf).filter(|event| event.bss_index == 0) {
+            self.beacon_loss = Some(event);
+        }
         if crate::tx::pkt_type(buf) == Some(7) && mcu::parse_event(buf).is_some_and(|e| e.eid == crate::join::EID_ROC) {
             self.roc_granted = true;
         }

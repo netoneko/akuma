@@ -10,7 +10,7 @@ supplicant: the kernel does the WPA2 handshake. How the pieces fit:
 | command | does |
 |---|---|
 | `wifi status` | show the link state, actual BSSID and channel, join error and driver retry, IPv4 address when associated on real radios, and whether automatic joins are paused |
-| `wifi scan` | list results strongest first with `*` beside joinable saved networks. MT7925 reports a fresh or cached scan and reports a missing completion as a failure |
+| `wifi scan` | list results strongest first with `*` beside joinable saved networks. MT7925 labels fresh, cached and unverified results and reports a failed scan |
 | `wifi list` | known networks: name, priority, autoconnect, `open`/`psk`, SSID. **Never the key** |
 | `wifi add <name> [ssid] < passfile` | one line on stdin (8–63 printable ASCII) → PSK → `/etc/wifi/<name>`, `0600`. The SSID defaults to the name |
 | `wifi add -i` | interactive: asks for the network name (the SSID, any bytes: spaces, symbols, UTF-8) and the password (echo off; empty = open network), then writes the same file. The file name is derived from the SSID and printed (see below) |
@@ -30,8 +30,9 @@ IPv4 address. A local ping or a new SSH connection checks reachability
 separately.
 
 Manual commands and the herd service share a control lock. A manual command
-may wait for a scan or join already in progress. Scripts that write directly
-to `/dev/wifi0` bypass this coordination.
+may wait for a scan or join already in progress. A direct write to
+`/dev/wifi0` on a real radio returns `EBUSY` while a command is queued or
+running.
 
 Network names are file names: 1–64 of `[A-Za-z0-9._-]`, not starting with a
 dot. An SSID can be anything (`ssid_hex =` in the file covers bytes that are

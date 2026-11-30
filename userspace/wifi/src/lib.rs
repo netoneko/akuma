@@ -299,6 +299,9 @@ impl AutoProfiles {
     }
 
     pub fn observe(&mut self, now: u64, status: &Status) -> AutoStep {
+        if status.command_pending == Some(true) {
+            return AutoStep::Wait;
+        }
         if self.active.as_ref().is_some_and(|(profile, generation)| {
             *generation != status.connects || profile.ssid != status.ssid
         }) {

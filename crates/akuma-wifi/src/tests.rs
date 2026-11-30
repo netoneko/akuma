@@ -79,6 +79,25 @@ fn command_refusals() {
     assert!(cmd::parse(b"scan wlan0\r\n").is_ok(), "CRLF");
 }
 
+#[test]
+fn command_slot_refuses_another_request_until_the_running_command_finishes() {
+    use crate::cmd::CommandSlot;
+    let scan = Command::Scan { iface: wlan0() };
+    let disconnect = Command::Disconnect { iface: wlan0() };
+    let mut slot = CommandSlot::Idle;
+    assert!(slot.submit(scan));
+    assert!(slot.is_busy());
+    assert!(!slot.submit(disconnect));
+    assert_eq!(slot.begin(), Some(scan));
+    assert!(slot.is_busy());
+    assert_eq!(slot.begin(), None);
+    assert!(!slot.submit(disconnect));
+    slot.finish();
+    assert!(!slot.is_busy());
+    assert!(slot.submit(disconnect));
+    assert_eq!(slot.begin(), Some(disconnect));
+}
+
 // ---------------------------------------------------------------- status
 
 #[test]
@@ -134,7 +153,8 @@ fn mt7925_scan_and_retry_status_round_trips() {
     s.link = Link::Failed;
     s.error = Error::Timeout;
     s.retry_pending = Some(true);
-    for outcome in [ScanResult::Fresh, ScanResult::Cached, ScanResult::Failed] {
+    s.command_pending = Some(true);
+    for outcome in [ScanResult::Fresh, ScanResult::Cached, ScanResult::Unverified, ScanResult::Failed] {
         s.scan_result = Some(outcome);
         let mut buf = [0u8; 512];
         let n = s.write(&mut buf).unwrap();

@@ -42,7 +42,8 @@ use wifi::{
 const OFFLINE: &str = "/etc/wifi/.offline";
 const POLL_MS: u64 = 100;
 const JOIN_WAIT_US: u64 = 90_000_000;
-const COMMAND_WAIT_US: u64 = 100_000_000;
+const SCAN_WAIT_US: u64 = 18_000_000;
+const COMMAND_WAIT_US: u64 = 110_000_000;
 const COMMAND_LOCK: &[u8] = b"akuma.wifi.command";
 const AUTO_LOCK: &[u8] = b"akuma.wifi.auto";
 const DEVICE: &str = "/dev/wifi0";
@@ -148,17 +149,23 @@ fn send(c: &Command) -> Result<(), String> {
     }
     let r = write(fd, &line[..n]);
     close(fd);
-    if r == n as isize { Ok(()) } else { Err(format!("{DEVICE}: command write returned {r}, expected {n}")) }
+    if r == n as isize {
+        Ok(())
+    } else if r == -16 {
+        Err(format!("{DEVICE}: another Wi-Fi command is in progress"))
+    } else {
+        Err(format!("{DEVICE}: command write returned {r}, expected {n}"))
+    }
 }
 
-/// Scan and wait (up to ~10 s) for the result.
+/// Scan and wait for the result, including firmware cancellation on timeout.
 fn scan() -> Result<Status, String> {
     let before = read_status()?.scans;
     send(&Command::Scan { iface: iface() })?;
-    let deadline = uptime().saturating_add(10_000_000);
+    let deadline = uptime().saturating_add(SCAN_WAIT_US);
     while uptime() < deadline {
         let s = read_status()?;
-        if s.scans != before {
+        if s.scans != before && s.command_pending != Some(true) {
             return if s.scan_result == Some(ScanResult::Failed) {
                 Err(String::from("driver did not complete the scan"))
             } else {
@@ -167,7 +174,7 @@ fn scan() -> Result<Status, String> {
         }
         sleep_ms(POLL_MS);
     }
-    Err(String::from("scan did not complete within 10 s"))
+    Err(String::from("scan did not complete within 18 s"))
 }
 
 /// Join and wait (up to ~90 s) until connected or failed. A real radio retries
@@ -181,7 +188,7 @@ fn join(n: &Network, mut submitted: impl FnMut(Option<u32>)) -> Result<Status, S
     let deadline = uptime().saturating_add(JOIN_WAIT_US);
     while uptime() < deadline {
         let s = read_status()?;
-        if s.connects == generation && s.ssid == n.ssid
+        if s.command_pending != Some(true) && s.connects == generation && s.ssid == n.ssid
             && (s.link == Link::Failed
                 || (s.link == Link::Connected && n.bssid.is_none_or(|bssid| s.bssid == bssid)))
         {
@@ -379,6 +386,8 @@ fn cmd_scan() {
         out("Using cached results while associated.\n");
     } else if s.scan_result == Some(ScanResult::Fresh) {
         out("Fresh scan completed.\n");
+    } else if s.scan_result == Some(ScanResult::Unverified) {
+        out("Scan results available. Firmware completion could not be verified.\n");
     }
     let known = known();
     out("   signal chan security  bssid              ssid\n");
@@ -584,7 +593,7 @@ fn disconnect_link() -> Result<(), String> {
     let deadline = uptime().saturating_add(JOIN_WAIT_US);
     while uptime() < deadline {
         let s = read_status()?;
-        if s.link == Link::Down && s.disconnects == generation {
+        if s.command_pending != Some(true) && s.link == Link::Down && s.disconnects == generation {
             return Ok(());
         }
         sleep_ms(POLL_MS);

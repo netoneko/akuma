@@ -45,7 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use akuma_ieee80211::{beacon, ccmp};
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_rtw89::{rx, script, tx};
-use akuma_wifi::cmd::Command;
+use akuma_wifi::cmd::{Command, CommandSlot};
 use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_net::queued::FRAME_MAX;
@@ -116,7 +116,7 @@ static ADOPTED: AtomicBool = AtomicBool::new(false);
 /// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
 const TX_PER_LAP: usize = akuma_net::queued::SLOTS;
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
-static REQUEST: Spinlock<Option<Command>> = Spinlock::new(None);
+static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Signature of the access points the last scan printed (see `scan`).
 static LAST_SCAN_SIG: AtomicU32 = AtomicU32::new(0);
@@ -206,16 +206,25 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    STATUS.lock().as_ref()?.write(out)
+    let status = {
+        let request = REQUEST.lock();
+        let mut status = (*STATUS.lock())?;
+        status.command_pending = Some(request.is_busy());
+        status
+    };
+    status.write(out)
 }
 
 /// Queue a command for the station daemon.
-pub fn request(c: &Command) {
-    *REQUEST.lock() = Some(*c);
+pub fn request(c: Command) -> bool {
+    if !REQUEST.lock().submit(c) {
+        return false;
+    }
     let slot = SLOT.load(Ordering::Acquire);
     if slot != usize::MAX {
         akuma_kernel_amd64::drivers::services::sched::wake(slot);
     }
+    true
 }
 
 /// The stack queued a frame: end the daemon's nap now rather than at its
@@ -279,7 +288,7 @@ extern "C" fn daemon() -> ! {
         st.stats.laps += 1;
         st.stats.max_gap_us = st.stats.max_gap_us.max(now - last_lap);
         last_lap = now;
-        let req = REQUEST.lock().take();
+        let req = REQUEST.lock().begin();
         match req {
             Some(Command::Scan { .. }) => st.scan(&mut card),
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
@@ -298,6 +307,9 @@ extern "C" fn daemon() -> ! {
                     st.join_wanted(&mut card);
                 }
             }
+        }
+        if req.is_some() {
+            REQUEST.lock().finish();
         }
         // Joined, the daemon is the link's poll loop: a short nap keeps
         // receive latency at a couple of milliseconds.

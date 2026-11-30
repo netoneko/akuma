@@ -107,6 +107,7 @@ impl Bss {
 pub enum ScanResult {
     Fresh,
     Cached,
+    Unverified,
     Failed,
 }
 
@@ -134,6 +135,8 @@ pub struct Status {
     /// Connect requests started and disconnect requests completed.
     pub connects: Option<u32>,
     pub disconnects: Option<u32>,
+    /// An explicit command is queued or waiting for its first outcome.
+    pub command_pending: Option<bool>,
     pub bss: [Bss; MAX_BSS],
     pub nbss: usize,
 }
@@ -157,6 +160,7 @@ impl Status {
             scans: 0,
             connects: None,
             disconnects: None,
+            command_pending: None,
             bss: [Bss::EMPTY; MAX_BSS],
             nbss: 0,
         }
@@ -214,6 +218,7 @@ impl Status {
             w.kv_str("scan_result", match result {
                 ScanResult::Fresh => "fresh",
                 ScanResult::Cached => "cached",
+                ScanResult::Unverified => "unverified",
                 ScanResult::Failed => "failed",
             })?;
         }
@@ -222,6 +227,9 @@ impl Status {
         }
         if let Some(count) = self.disconnects {
             w.kv_num("disconnects", i64::from(count))?;
+        }
+        if let Some(pending) = self.command_pending {
+            w.kv_str("command_pending", if pending { "yes" } else { "no" })?;
         }
         for b in self.results() {
             w.str("bss ssid=")?;
@@ -278,7 +286,13 @@ impl Status {
                 b"scan_result" => s.scan_result = match v {
                     b"fresh" => Some(ScanResult::Fresh),
                     b"cached" => Some(ScanResult::Cached),
+                    b"unverified" => Some(ScanResult::Unverified),
                     b"failed" => Some(ScanResult::Failed),
+                    _ => None,
+                },
+                b"command_pending" => s.command_pending = match v {
+                    b"yes" => Some(true),
+                    b"no" => Some(false),
                     _ => None,
                 },
                 b"connects" => s.connects = Some(vs.parse().ok()?),
