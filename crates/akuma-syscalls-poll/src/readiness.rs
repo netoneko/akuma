@@ -120,10 +120,21 @@ pub enum FdState {
     /// forever, and spun at ~2 M syscalls/s with its UI starved.
     Epoll { pending: bool },
 
-    /// The pointer node (`/dev/input/mouse0`): whole 8-byte records waiting.
+    /// The pointer node (`/dev/input/mouse0`), and the key node (`/dev/input/kbd0`)
+    /// with the same semantics: whole 8-byte records waiting.
     /// Never writable — the pad has no transmit side. amd64 only; a kernel
     /// without the node answers `can_read: false`.
     DevMouse { can_read: bool },
+
+    /// A `NETLINK_ROUTE` stub socket (`akuma-syscalls-glue`'s `netlink`): readable
+    /// exactly while an acknowledgement is queued, always writable (a request is
+    /// answered or ignored, never queued behind a full socket).
+    ///
+    /// It used to fall into [`Self::Unmodelled`]: Chromium's network-change watcher
+    /// (an idle netlink socket in its browser process's epoll) was told "readable",
+    /// read `EAGAIN`, and asked again ~63 000 times a second, one core's worth
+    /// (`docs/archive/NETLINK_POLL_SPIN.md`).
+    Netlink { pending: bool },
 
     /// The tap node (`/dev/net/tun`): readable while the gateway has a frame for the guest, always
     /// writable (a frame is consumed or dropped, never queued behind a full ring).
@@ -316,6 +327,15 @@ pub const fn readiness(state: FdState, requested: u32) -> u32 {
 
         FdState::DevTun { can_read } => {
             if wants_in && can_read {
+                ready |= EPOLLIN;
+            }
+            if wants_out {
+                ready |= EPOLLOUT;
+            }
+        }
+
+        FdState::Netlink { pending } => {
+            if wants_in && pending {
                 ready |= EPOLLIN;
             }
             if wants_out {

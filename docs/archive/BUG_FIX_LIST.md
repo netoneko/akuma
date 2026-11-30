@@ -13,15 +13,15 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1703
-- **Docs contributing at least one fix:** 506
+- **Total distinct fixes counted:** 1704
+- **Docs contributing at least one fix:** 507
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 262 | 15.4% | 44 |
+| Syscall / ABI Compatibility Audits | 263 | 15.4% | 45 |
 | Memory & Virtual Memory | 206 | 12.1% | 74 |
-| Scheduler & Process Management | 161 | 9.5% | 55 |
+| Scheduler & Process Management | 161 | 9.4% | 55 |
 | SMP & Locking | 142 | 8.3% | 61 |
 | Networking | 106 | 6.2% | 40 |
 | Userspace Apps & Libraries | 59 | 3.5% | 25 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 98 | 5.8% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1703** | **100.0%** | **506** |
+| **Total** | **1704** | **100.0%** | **507** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (262 fixes, 44 docs)
+## Syscall / ABI Compatibility Audits (263 fixes, 45 docs)
 
 ### docs/archive/TOKIO_KERNEL_GATES_RERUN.md
 - `read_user_cstr` prefaulted a page-aligned string start on aarch64 only (`9cc41207`); on the tokio kernels, whose ring-0 fault handler fills only zero pages, `open` of a lazily mapped `.rodata` path returned `EFAULT` and tokioprobe's DNS lookup failed with `Invalid flags`; the prefault runs on every architecture again (found through Taoxichuan)
@@ -329,6 +329,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 
 ### docs/archive/AMD64_UNSAFE_REDUCTION_TRAP_MSR.md
 - `arch_prctl(ARCH_SET_FS | ARCH_SET_GS, addr)` wrote the MSR with whatever the program passed, and a non-canonical address raised `#GP` in ring 0, which halted the machine; it is `EPERM` now (as in Linux) via the canonical-checked `set_fs_base`/`set_user_gs_base`, and the context-switch restore skips a non-canonical stored value
+
+### docs/archive/NETLINK_POLL_SPIN.md
+- `FileDescriptor::NetlinkRoute` had no readiness arm and fell into `Unmodelled`, so Chromium's idle network-change netlink socket polled readable forever while `recv` returned `EAGAIN`, ~63 000 calls/s, one core on yoga7; `FdState::Netlink` is readable only while an acknowledgement is queued.
 
 ### docs/archive/EPOLL_ONESHOT_AND_NESTED_SPIN.md
 - `EPOLLONESHOT` was masked off as a registration bit and never acted on, so Bun's one-shot writability poll on stdout/stderr (always writable here) returned the same event forever and `claude` spun (318 M syscalls in 72 s), starving its UI of keyboard input; `InterestList` disarms a one-shot entry once it reports, until `EPOLL_CTL_MOD` or a re-ADD

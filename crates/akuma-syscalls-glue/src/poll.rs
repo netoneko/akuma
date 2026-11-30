@@ -750,6 +750,10 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
         akuma_exec::process::FileDescriptor::DevMouse => FdState::DevMouse {
             can_read: requested & ep::EPOLLIN != 0 && crate::hooks::dev_mouse_has_events(),
         },
+        // The netlink stub: readable only while an acknowledgement is queued. As
+        // `Unmodelled` it read "ready" forever while `recv` said `EAGAIN`, which is
+        // how Chromium's network-change watcher spun a core.
+        akuma_exec::process::FileDescriptor::NetlinkRoute(acks) => FdState::Netlink { pending: acks.has_reply() },
         akuma_exec::process::FileDescriptor::DevKbd => FdState::DevMouse {
             can_read: requested & ep::EPOLLIN != 0 && crate::hooks::dev_kbd_has_events(),
         },
