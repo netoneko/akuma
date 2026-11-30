@@ -1,6 +1,6 @@
 # yoga7 wifi on all cores (MT7925): link lost, daemon silent (2026-11-30)
 
-Status: **open**. Changes below are in; none has been run on the yoga yet.
+Status: **open** (narrowed). The changes below ran on the yoga 2026-11-30 (results at the end).
 
 ## Symptom
 
@@ -51,6 +51,27 @@ The same kernel on one core (boot 20, `nosmp`) moved 35 k frames without trouble
   is answered.
 - If it fails again, the `daemon stalled` line says whether the wake was lost (`parked`) or the
   thread never ran (`not parked`); that decides the next step.
+
+## Result: yoga7, entry 9, all 12 cores (2026-11-30)
+
+- 82 of 82 probes passed over 14 min (one every 10 s from the workstation: DNS, an HTTPS GET
+  of akuma.sh, a 0.5 MB download at ~180 KB/s), and the session ran over an hour on top of that
+  with the user browsing. At the end: delivered 68 721, tx failed 0, **rxq dropped 6, txq dropped 0**.
+- No `daemon stalled` line; the daemon ran its retry this time (see below). Whether pinning fixed
+  the stall or it simply did not recur is not known — the heartbeat stays in to catch it.
+- `wifi connect` while joined: `deauthenticated from the access point`, then the **same** AP
+  (2.4 GHz, ch 1) acknowledged three rounds of authentication and answered none, as in boot 21.
+  So the missing deauth was not the cause. The retry 1 s later picked the 5 GHz BSS of the
+  same network (ch 56) and joined first try; no probe failed across it. The `wifi` CLI reported
+  `failed: timeout` because it stopped waiting before the retry.
+
+Still open:
+- Why an AP ignores authentication right after it lost (or was told it lost) this station:
+  an AP-side hold-off is likely; the fix may be a longer pause, or preferring another BSS
+  after a failed rejoin (which the retry does by accident).
+- `replayed 415` of 69 k frames (0.6 %; 12 in boot 21): duplicates dropped by the replay check,
+  harmless if they are retransmissions; not yet checked against the retry bit.
+- The `wifi` CLI should wait through one retry before reporting a failed join.
 
 ## Background
 
