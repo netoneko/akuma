@@ -103,6 +103,14 @@ impl Bss {
         Self { ssid: Ssid::EMPTY, bssid: [0; 6], chan: 0, signal: 0, security: Security::Open };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScanResult {
+    Fresh,
+    Cached,
+    Unverified,
+    Failed,
+}
+
 /// Everything one read of `/dev/wifi0` reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Status {
@@ -117,9 +125,18 @@ pub struct Status {
     pub signal: i8,
     pub security: Security,
     pub error: Error,
-    /// Completed scans since boot: a reader that asked for a scan waits for
-    /// this to move.
+    /// Whether the driver owns a retry after reporting a failed join.
+    pub retry_pending: Option<bool>,
+    /// Outcome of the last scan request, if the backend reports it.
+    pub scan_result: Option<ScanResult>,
+    /// Scan requests processed since boot. The outcome, when available, is
+    /// reported by `scan_result`.
     pub scans: u32,
+    /// Connect requests started and disconnect requests completed.
+    pub connects: Option<u32>,
+    pub disconnects: Option<u32>,
+    /// An explicit command is queued or waiting for its first outcome.
+    pub command_pending: Option<bool>,
     pub bss: [Bss; MAX_BSS],
     pub nbss: usize,
 }
@@ -138,7 +155,12 @@ impl Status {
             signal: 0,
             security: Security::Open,
             error: Error::None,
+            retry_pending: None,
+            scan_result: None,
             scans: 0,
+            connects: None,
+            disconnects: None,
+            command_pending: None,
             bss: [Bss::EMPTY; MAX_BSS],
             nbss: 0,
         }
@@ -147,6 +169,29 @@ impl Status {
     #[must_use]
     pub fn results(&self) -> &[Bss] {
         &self.bss[..self.nbss.min(MAX_BSS)]
+    }
+
+    pub fn start_connect(&mut self, ssid: Ssid) {
+        self.connects = Some(self.connects.unwrap_or(0).wrapping_add(1));
+        self.link = Link::Associating;
+        self.ssid = ssid;
+        self.bssid = [0; 6];
+        self.chan = 0;
+        self.signal = 0;
+        self.error = Error::None;
+        self.retry_pending = Some(false);
+    }
+
+    pub fn finish_disconnect(&mut self) {
+        self.disconnects = Some(self.disconnects.unwrap_or(0).wrapping_add(1));
+        self.link = Link::Down;
+        self.ssid = Ssid::EMPTY;
+        self.bssid = [0; 6];
+        self.chan = 0;
+        self.signal = 0;
+        self.security = Security::Open;
+        self.error = Error::None;
+        self.retry_pending = Some(false);
     }
 
     /// Render as text into `out`; `None` if it does not fit. 4 KiB always
@@ -166,6 +211,26 @@ impl Status {
         w.kv_str("security", self.security.name())?;
         w.kv_str("error", self.error.name())?;
         w.kv_num("scans", i64::from(self.scans))?;
+        if let Some(pending) = self.retry_pending {
+            w.kv_str("retry_pending", if pending { "yes" } else { "no" })?;
+        }
+        if let Some(result) = self.scan_result {
+            w.kv_str("scan_result", match result {
+                ScanResult::Fresh => "fresh",
+                ScanResult::Cached => "cached",
+                ScanResult::Unverified => "unverified",
+                ScanResult::Failed => "failed",
+            })?;
+        }
+        if let Some(count) = self.connects {
+            w.kv_num("connects", i64::from(count))?;
+        }
+        if let Some(count) = self.disconnects {
+            w.kv_num("disconnects", i64::from(count))?;
+        }
+        if let Some(pending) = self.command_pending {
+            w.kv_str("command_pending", if pending { "yes" } else { "no" })?;
+        }
         for b in self.results() {
             w.str("bss ssid=")?;
             w.hex(b.ssid.as_bytes())?;
@@ -202,7 +267,7 @@ impl Status {
             let vs = core::str::from_utf8(v).ok()?;
             match k {
                 b"iface" => s.iface = IfName::new(v)?,
-                b"radio" => s.radio = ["none", "sim", "rtw89"].into_iter().find(|r| r.as_bytes() == v).unwrap_or("other"),
+                b"radio" => s.radio = ["none", "sim", "rtw89", "mt7925"].into_iter().find(|r| r.as_bytes() == v).unwrap_or("other"),
                 b"state" => {
                     s.link = Link::from_name(vs)?;
                     saw_state = true;
@@ -213,6 +278,25 @@ impl Status {
                 b"signal" => s.signal = vs.parse().ok()?,
                 b"security" => s.security = Security::from_name(vs)?,
                 b"error" => s.error = Error::from_name(vs)?,
+                b"retry_pending" => s.retry_pending = match v {
+                    b"yes" => Some(true),
+                    b"no" => Some(false),
+                    _ => None,
+                },
+                b"scan_result" => s.scan_result = match v {
+                    b"fresh" => Some(ScanResult::Fresh),
+                    b"cached" => Some(ScanResult::Cached),
+                    b"unverified" => Some(ScanResult::Unverified),
+                    b"failed" => Some(ScanResult::Failed),
+                    _ => None,
+                },
+                b"command_pending" => s.command_pending = match v {
+                    b"yes" => Some(true),
+                    b"no" => Some(false),
+                    _ => None,
+                },
+                b"connects" => s.connects = Some(vs.parse().ok()?),
+                b"disconnects" => s.disconnects = Some(vs.parse().ok()?),
                 b"scans" => s.scans = vs.parse().ok()?,
                 _ => {}
             }

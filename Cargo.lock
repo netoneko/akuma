@@ -856,6 +856,9 @@ dependencies = [
 [[package]]
 name = "akuma-mt7925"
 version = "0.1.0"
+dependencies = [
+ "akuma-wifi",
+]
 
 [[package]]
 name = "akuma-multiboot2"

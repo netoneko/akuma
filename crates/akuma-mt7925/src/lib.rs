@@ -79,6 +79,7 @@ pub mod mcu;
 pub mod regs;
 pub mod join;
 pub mod scan;
+pub mod station;
 pub mod tx;
 
 /// The card's register file as the driver sees it: 32-bit accesses at

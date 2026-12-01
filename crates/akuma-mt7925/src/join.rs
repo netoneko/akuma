@@ -230,6 +230,18 @@ pub fn ifs(out: &mut [u8], band: Band) -> Option<usize> {
     Some(24)
 }
 
+/// Toggle `MT_WF_RFCR_DROP_OTHER_BEACON` on the card's only PHY (band index 0).
+/// The BCNFT BSS record itself is programmed during association.
+#[must_use]
+pub fn beacon_rx_filter(enable: bool) -> [u8; 72] {
+    let mut body = [0; 72];
+    tlv(&mut body[4..], 0x0c, 68); // UNI_BAND_CONFIG_SET_MAC80211_RX_FILTER
+    body[8] = 1; // bitmap update
+    body[16..20].copy_from_slice(&(1u32 << 11).to_le_bytes());
+    body[20] = if enable { 1 } else { 2 }; // FIF_BIT_SET / FIF_BIT_CLR
+    body
+}
+
 /// `UNI_BSS_INFO_BCNFT`: beacon filtering on (`mt7925_mcu_uni_bss_bcnft`).
 pub fn bcnft(out: &mut [u8], ap: &Ap, dtim: u8) -> Option<usize> {
     let o = put(out, 16)?;
@@ -415,6 +427,18 @@ mod tests {
 
     const BSS: [u8; 6] = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
     const STA: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+    #[test]
+    fn beacon_filter_sets_and_clears_only_the_other_beacon_bit() {
+        let enabled = beacon_rx_filter(true);
+        let mut expected = [0; 72];
+        expected[..21].copy_from_slice(&[
+            0, 0, 0, 0, 0x0c, 0, 68, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 1,
+        ]);
+        assert_eq!(enabled, expected);
+        expected[20] = 2;
+        assert_eq!(beacon_rx_filter(false), expected);
+    }
+
     const AP60: Ap = Ap { bssid: BSS, channel: 60, beacon_interval: 100, basic_rates: 0x15 };
 
     /// Linux's pre-authentication BSS_INFO, addresses replaced.

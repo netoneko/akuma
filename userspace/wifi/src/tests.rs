@@ -2,10 +2,10 @@ extern crate std;
 
 use akuma_wifi::cmd::Command;
 use akuma_wifi::sim::{SIM_WPA2_PSK, SimRadio};
-use akuma_wifi::status::{Bss, Error, Link};
+use akuma_wifi::status::{Bss, Error, Link, Status};
 use akuma_wifi::{IfName, Security, Ssid, hex};
 
-use crate::{AutoStep, ConfigError, auto_backoff, auto_step, choose, derive_psk, parse_config, name_for_ssid, printable_ssid, replacing, scan_mark, valid_name};
+use crate::{AutoProfiles, AutoStep, ConfigError, auto_backoff, auto_step, choose, derive_psk, parse_config, name_for_ssid, printable_ssid, replacing, scan_mark, valid_name};
 
 fn h(s: &str) -> [u8; 32] {
     let mut k = [0u8; 32];
@@ -145,12 +145,14 @@ fn auto_keeps_the_lossy_radio_joined() {
         let mut radio = SimRadio::new_lossy(iface, seed * 0x9e37_79b9);
         let (mut joins, mut waits, mut no_range, mut connected_reads, mut reads) = (0u32, 0u32, 0u32, 0u32, 0u32);
         let mut backoff = 5;
+        let mut profiles = AutoProfiles::default();
+        let mut now = 0;
         // One iteration = one look by `cmd_auto`; `backoff` seconds of
         // reads (10 per second) pass in between, as the kernel's clock does.
         for look in 0..2000 {
             let s = *radio.observe();
             reads += 1;
-            let joined = match auto_step(s.link) {
+            let joined = match profiles.observe(now, &s) {
                 AutoStep::Keep => {
                     connected_reads += 1;
                     true
@@ -174,6 +176,7 @@ fn auto_keeps_the_lossy_radio_joined() {
                         Some((n, _)) => {
                             joins += 1;
                             radio.apply(&Command::Connect { iface, ssid: n.ssid, psk: n.psk, bssid: n.bssid });
+                            profiles.submitted(n.clone(), radio.status().connects);
                             // `join()`: read until connected or failed.
                             let mut outcome = None;
                             for _ in 0..900 {
@@ -187,12 +190,13 @@ fn auto_keeps_the_lossy_radio_joined() {
                             if st.link == Link::Failed {
                                 assert_eq!(st.error, Error::Timeout, "seed {seed}: the right key and a known network fail only by timeout");
                             }
-                            st.link == Link::Connected
+                            profiles.observe(now, &st) != AutoStep::Join
                         }
                     }
                 }
             };
             backoff = auto_backoff(backoff, joined);
+            now += backoff * 1_000_000;
             for _ in 0..backoff * 10 {
                 radio.observe();
             }
@@ -295,4 +299,82 @@ fn utf8_ssids_print_as_written() {
 fn utf8_ssid_survives_the_config_file() {
     let n = crate::Network { name: name_for_ssid("家のWiFi".as_bytes()), ssid: Ssid::new("家のWiFi".as_bytes()).unwrap(), psk: None, priority: 0, autoconnect: true, bssid: None };
     assert_eq!(parse_config(&n.name, &n.to_config()), Ok(n));
+}
+
+#[test]
+fn terminal_failure_after_a_driver_retry_allows_another_profile() {
+    let first = net("first", b"home", true, 10);
+    let second = net("second", b"guest", true, 0);
+    let scan = [
+        bss(b"home", 1, -50, Security::Wpa2Psk),
+        bss(b"guest", 2, -30, Security::Wpa2Psk),
+    ];
+    let mut policy = AutoProfiles::default();
+    let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+    s.radio = "mt7925";
+    s.start_connect(first.ssid);
+    policy.submitted(first.clone(), s.connects);
+    s.link = Link::Failed;
+    s.error = Error::Timeout;
+    s.retry_pending = Some(true);
+    assert_eq!(policy.observe(1, &s), AutoStep::Wait);
+    assert_eq!(policy.observe(120_000_000, &s), AutoStep::Wait);
+    s.link = Link::Associating;
+    assert_eq!(policy.observe(121_000_000, &s), AutoStep::Wait);
+    s.link = Link::Failed;
+    s.retry_pending = Some(false);
+    s.error = Error::AuthFailed;
+    let now = 122_000_000;
+    assert_eq!(policy.observe(now, &s), AutoStep::Join);
+    let mut profiles = std::vec![first.clone()];
+    policy.retain_eligible(now, &mut profiles);
+    assert!(profiles.is_empty());
+    let mut profiles = std::vec![first.clone(), second.clone()];
+    policy.retain_eligible(now, &mut profiles);
+    assert_eq!(choose(&profiles, &scan).unwrap().0, &second);
+    let mut edited = first.clone();
+    edited.psk = Some([2; 32]);
+    let mut profiles = std::vec![edited.clone(), second.clone()];
+    policy.retain_eligible(now, &mut profiles);
+    assert_eq!(choose(&profiles, &scan).unwrap().0, &edited);
+
+    policy.submitted(first.clone(), s.connects);
+    policy.observe(now, &s);
+    let mut profiles = std::vec![first, second];
+    policy.retain_eligible(now + 60_000_000, &mut profiles);
+    assert_eq!(choose(&profiles, &scan).unwrap().0.name, "first");
+}
+
+#[test]
+fn a_manual_join_is_not_charged_to_the_old_auto_profile() {
+    let auto = net("auto", b"home", true, 10);
+    let mut policy = AutoProfiles::default();
+    let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+    s.start_connect(auto.ssid);
+    policy.submitted(auto.clone(), s.connects);
+    s.start_connect(auto.ssid);
+    s.link = Link::Failed;
+    s.error = Error::AuthFailed;
+    assert_eq!(policy.observe(0, &s), AutoStep::Join);
+    let mut profiles = std::vec![auto];
+    policy.retain_eligible(0, &mut profiles);
+    assert_eq!(profiles.len(), 1);
+}
+
+#[test]
+fn old_mt7925_wait_is_bounded_and_other_backends_keep_their_policy() {
+    let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+    s.link = Link::Failed;
+    s.error = Error::NotFound;
+    let mut policy = AutoProfiles::default();
+    s.radio = "mt7925";
+    assert_eq!(policy.observe(100, &s), AutoStep::Wait);
+    assert_eq!(policy.observe(35_000_100, &s), AutoStep::Join);
+    for radio in ["sim", "rtw89"] {
+        s.radio = radio;
+        assert_eq!(policy.observe(100, &s), AutoStep::Join);
+        s.retry_pending = Some(true);
+        assert_eq!(policy.observe(100, &s), AutoStep::Wait);
+        s.retry_pending = None;
+    }
 }

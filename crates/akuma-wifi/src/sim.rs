@@ -119,7 +119,10 @@ impl SimRadio {
     pub fn new(iface: IfName) -> Self {
         let mut status = Status::no_radio(iface);
         status.radio = "sim";
+        status.connects = Some(0);
+        status.disconnects = Some(0);
         status.link = Link::Down;
+        status.retry_pending = Some(false);
         Self { status, fault: None }
     }
 
@@ -219,15 +222,13 @@ impl SimRadio {
                 s.scans += 1;
             }
             Command::Disconnect { .. } => {
-                s.link = Link::Down;
-                s.ssid = Ssid::EMPTY;
-                s.bssid = [0; 6];
-                s.chan = 0;
-                s.signal = 0;
-                s.security = Security::Open;
-                s.error = Error::None;
+                if let Some(f) = fault.as_mut() {
+                    f.pending = 0;
+                }
+                s.finish_disconnect();
             }
             Command::Connect { ssid, psk, bssid, .. } => {
+                s.start_connect(*ssid);
                 let found = networks().into_iter().find(|(b, _, _)| {
                     b.ssid == *ssid && bssid.is_none_or(|want| want == b.bssid)
                 });

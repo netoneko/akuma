@@ -8,7 +8,8 @@
 //! wifi add -i                     asks for the network name and password
 //! wifi add-open <name> [ssid]     an open network
 //! wifi connect [name]             join <name>, or the best known network in range
-//! wifi disconnect
+//! wifi disconnect                 drop the link and pause automatic joins
+//! wifi resume                     re-enable automatic joins
 //! wifi forget <name>
 //! wifi auto                       the herd service: keep the best known network joined
 //! ```
@@ -27,14 +28,24 @@ use alloc::vec::Vec;
 use alloc::format;
 
 use akuma_wifi::cmd::{self, Command};
-use akuma_wifi::status::{Link, Status};
+use akuma_wifi::status::{Link, ScanResult, Status};
 use akuma_wifi::{IfName, Ssid};
-use libakuma::{arg, argc, chmod, close, exit, mkdir_p, open, open_flags, print, read, read_dir, rename, sleep_ms, syscall, unlink, write};
+use libakuma::{
+    arg, argc, chmod, close, exit, mkdir_p, open, open_flags, print, read, read_dir, rename,
+    sleep_ms, socket, syscall, unlink, uptime, write,
+};
 use wifi::{
-    AutoStep, CONFIG_DIR, Network, auto_backoff, auto_step, choose, derive_psk, name_for_ssid, parse_config, printable_ssid, replacing,
+    AutoProfiles, AutoStep, CONFIG_DIR, Network, auto_backoff, choose, derive_psk, name_for_ssid, parse_config, printable_ssid, replacing,
     scan_mark, valid_name, valid_passphrase,
 };
 
+const OFFLINE: &str = "/etc/wifi/.offline";
+const POLL_MS: u64 = 100;
+const JOIN_WAIT_US: u64 = 90_000_000;
+const SCAN_WAIT_US: u64 = 18_000_000;
+const COMMAND_WAIT_US: u64 = 110_000_000;
+const COMMAND_LOCK: &[u8] = b"akuma.wifi.command";
+const AUTO_LOCK: &[u8] = b"akuma.wifi.auto";
 const DEVICE: &str = "/dev/wifi0";
 const IFACE: &[u8] = b"wlan0";
 
@@ -51,7 +62,7 @@ fn fail(s: &str) -> ! {
 
 fn usage() -> ! {
     out("usage: wifi status | scan | list | add [-i | <name> [ssid]] | add-open <name> [ssid] |\n");
-    out("            connect [name] | disconnect | forget <name> | auto\n");
+    out("            connect [name] | disconnect | resume | forget <name> | auto\n");
     exit(2)
 }
 
@@ -61,10 +72,54 @@ fn iface() -> IfName {
 
 // ---------------------------------------------------------------- device
 
+// An abstract Unix socket releases the lock on close or process exit.
+struct ControlLock(i32);
+
+impl Drop for ControlLock {
+    fn drop(&mut self) {
+        close(self.0);
+    }
+}
+
+fn try_lock(name: &[u8]) -> Result<Option<ControlLock>, String> {
+    const AF_UNIX: i32 = 1;
+    const SOCK_STREAM: i32 = 1;
+    const EADDRINUSE: i64 = 98;
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if fd < 0 {
+        return Err(format!("cannot open Wi-Fi control lock: {fd}"));
+    }
+    let mut addr = [0u8; 110];
+    addr[..2].copy_from_slice(&(AF_UNIX as u16).to_ne_bytes());
+    addr[3..3 + name.len()].copy_from_slice(name);
+    let result = syscall(syscall::BIND, fd as u64, addr.as_ptr() as u64, (3 + name.len()) as u64, 0, 0, 0) as i64;
+    if result == 0 {
+        return Ok(Some(ControlLock(fd)));
+    }
+    close(fd);
+    if result == -EADDRINUSE { Ok(None) } else { Err(format!("cannot bind Wi-Fi control lock: {result}")) }
+}
+
+fn lock_command() -> ControlLock {
+    let deadline = uptime().saturating_add(COMMAND_WAIT_US);
+    loop {
+        if let Some(lock) = try_lock(COMMAND_LOCK).unwrap_or_else(|e| fail(&e)) {
+            return lock;
+        }
+        if uptime() >= deadline {
+            fail("timed out waiting for the current Wi-Fi command");
+        }
+        sleep_ms(POLL_MS);
+    }
+}
+
 fn read_status() -> Result<Status, String> {
     let fd = open(DEVICE, open_flags::O_RDONLY);
+    if fd == -2 {
+        return Err(format!("{DEVICE}: device missing"));
+    }
     if fd < 0 {
-        return Err(format!("{DEVICE}: open failed ({fd}) — no wifi backend in this kernel?"));
+        return Err(format!("{DEVICE}: open failed ({fd})"));
     }
     let mut text = Vec::with_capacity(4096);
     let mut buf = [0u8; 1024];
@@ -80,7 +135,9 @@ fn read_status() -> Result<Status, String> {
         text.extend_from_slice(&buf[..n as usize]);
     }
     close(fd);
-    Status::parse(&text).ok_or_else(|| String::from("unreadable status from the device"))
+    Status::parse(&text)
+        .filter(|status| status.iface == iface())
+        .ok_or_else(|| String::from("unreadable status or unexpected interface from the device"))
 }
 
 fn send(c: &Command) -> Result<(), String> {
@@ -92,34 +149,52 @@ fn send(c: &Command) -> Result<(), String> {
     }
     let r = write(fd, &line[..n]);
     close(fd);
-    if r < 0 { Err(format!("{DEVICE}: command refused ({r})")) } else { Ok(()) }
+    if r == n as isize {
+        Ok(())
+    } else if r == -16 {
+        Err(format!("{DEVICE}: another Wi-Fi command is in progress"))
+    } else {
+        Err(format!("{DEVICE}: command write returned {r}, expected {n}"))
+    }
 }
 
-/// Scan and wait (up to ~10 s) for the result.
+/// Scan and wait for the result, including firmware cancellation on timeout.
 fn scan() -> Result<Status, String> {
     let before = read_status()?.scans;
     send(&Command::Scan { iface: iface() })?;
-    for _ in 0..100 {
+    let deadline = uptime().saturating_add(SCAN_WAIT_US);
+    while uptime() < deadline {
         let s = read_status()?;
-        if s.scans != before {
-            return Ok(s);
+        if s.scans != before && s.command_pending != Some(true) {
+            return if s.scan_result == Some(ScanResult::Failed) {
+                Err(String::from("driver did not complete the scan"))
+            } else {
+                Ok(s)
+            };
         }
-        sleep_ms(100);
+        sleep_ms(POLL_MS);
     }
-    Err(String::from("scan did not complete within 10 s"))
+    Err(String::from("scan did not complete within 18 s"))
 }
 
 /// Join and wait (up to ~90 s) until connected or failed. A real radio retries
 /// a join that times out (the rtw89 station: three whole attempts, each up to
 /// ~25 s on a bad channel), so the wait covers all of them.
-fn join(n: &Network) -> Result<Status, String> {
+fn join(n: &Network, mut submitted: impl FnMut(Option<u32>)) -> Result<Status, String> {
+    let generation = read_status()?.connects.map(|n| n.wrapping_add(1));
     send(&Command::Connect { iface: iface(), ssid: n.ssid, psk: n.psk, bssid: n.bssid })?;
-    for _ in 0..900 {
+    submitted(generation);
+
+    let deadline = uptime().saturating_add(JOIN_WAIT_US);
+    while uptime() < deadline {
         let s = read_status()?;
-        if s.ssid == n.ssid && matches!(s.link, Link::Connected | Link::Failed) {
+        if s.command_pending != Some(true) && s.connects == generation && s.ssid == n.ssid
+            && (s.link == Link::Failed
+                || (s.link == Link::Connected && n.bssid.is_none_or(|bssid| s.bssid == bssid)))
+        {
             return Ok(s);
         }
-        sleep_ms(100);
+        sleep_ms(POLL_MS);
     }
     Err(String::from("no answer from the driver within 90 s"))
 }
@@ -245,13 +320,37 @@ fn echo_restore(saved: Option<[u8; 36]>) {
 
 // ---------------------------------------------------------------- commands
 
+fn ipv4_status() {
+    // Akuma presents the smoltcp interface as eth0 even when it uses Wi-Fi.
+    const SIOCGIFADDR: u64 = 0x8915;
+    let fd = socket(2, 2, 0); // AF_INET, SOCK_DGRAM
+    if fd < 0 {
+        out("IPv4: address unavailable\n");
+        return;
+    }
+    let mut ifreq = [0u8; 40];
+    ifreq[..4].copy_from_slice(b"eth0");
+    let ret = syscall(libakuma::syscall::IOCTL, fd as u64, SIOCGIFADDR, ifreq.as_mut_ptr() as u64, 0, 0, 0);
+    close(fd);
+    let [a, b, c, d] = [ifreq[20], ifreq[21], ifreq[22], ifreq[23]];
+    if ret != 0 {
+        out("IPv4: address unavailable\n");
+    } else if [a, b, c, d] == [0; 4] {
+        out("IPv4: no address configured\n");
+    } else if [a, b] == [169, 254] {
+        out(&format!("IPv4: {a}.{b}.{c}.{d} (link-local)\n"));
+    } else {
+        out(&format!("IPv4: {a}.{b}.{c}.{d}\n"));
+    }
+}
+
 fn print_status(s: &Status) {
     let name = printable_ssid(&s.ssid);
     let line = match s.link {
         Link::NoRadio => format!("{}: no radio\n", s.iface.as_str()),
         Link::Down => format!("{}: down (radio {})\n", s.iface.as_str(), s.radio),
         Link::Scanning => format!("{}: scanning\n", s.iface.as_str()),
-        Link::Associating => format!("{}: joining {name}\n", s.iface.as_str()),
+        Link::Associating => format!("{}: joining {name} (association or authentication)\n", s.iface.as_str()),
         Link::Connected => format!(
             "{}: connected to {name} ({}), chan {}, {} dBm, {} (radio {})\n",
             s.iface.as_str(),
@@ -261,9 +360,15 @@ fn print_status(s: &Status) {
             s.security.name(),
             s.radio
         ),
-        Link::Failed => format!("{}: joining {name} failed: {}\n", s.iface.as_str(), s.error.name()),
+        Link::Failed => {
+            let retry = if s.retry_pending == Some(true) { " (driver will retry)" } else { "" };
+            format!("{}: joining {name} failed: {}{retry}\n", s.iface.as_str(), s.error.name())
+        }
     };
     out(&line);
+    if s.link == Link::Connected && matches!(s.radio, "mt7925" | "rtw89") {
+        ipv4_status();
+    }
 }
 
 fn mac(m: &[u8; 6]) -> String {
@@ -273,7 +378,17 @@ fn mac(m: &[u8; 6]) -> String {
 }
 
 fn cmd_scan() {
+    let _lock = lock_command();
     let s = scan().unwrap_or_else(|e| fail(&e));
+    if s.scan_result == Some(ScanResult::Cached)
+        || (s.scan_result.is_none() && s.radio == "mt7925" && s.link == Link::Connected)
+    {
+        out("Using cached results while associated.\n");
+    } else if s.scan_result == Some(ScanResult::Fresh) {
+        out("Fresh scan completed.\n");
+    } else if s.scan_result == Some(ScanResult::Unverified) {
+        out("Scan results available. Firmware completion could not be verified.\n");
+    }
     let known = known();
     out("   signal chan security  bssid              ssid\n");
     let mut rows: Vec<_> = s.results().to_vec();
@@ -402,6 +517,7 @@ fn cmd_add_interactive() {
 }
 
 fn cmd_connect() {
+    let _lock = lock_command();
     let n = match arg(2) {
         Some(name) => load(name),
         None => {
@@ -412,8 +528,11 @@ fn cmd_connect() {
         }
     };
     out(&format!("joining {} ({})\n", n.name, printable_ssid(&n.ssid)));
-    let s = join(&n).unwrap_or_else(|e| fail(&e));
+    let s = join(&n, |_| {}).unwrap_or_else(|e| fail(&e));
     print_status(&s);
+    if s.link == Link::Connected || s.retry_pending == Some(true) {
+        resume_auto();
+    }
     if s.link != Link::Connected {
         exit(1);
     }
@@ -424,76 +543,110 @@ fn cmd_forget() {
     if !valid_name(name) {
         fail("network names are 1-64 of [A-Za-z0-9._-], not starting with a dot");
     }
+    let _lock = lock_command();
     let path = format!("{CONFIG_DIR}/{name}");
-    // A file that no longer parses must still be removable: `forget` used to
-    // `load` it first and stop at the parse error, so the only way to drop a
-    // broken file was `rm`. Disconnect only when it parses and is the link.
+    // A malformed profile can still be removed.
     let text = read_file(&path).unwrap_or_else(|| fail(&format!("no such network: {path}")));
+    if unlink(&path) < 0 {
+        fail(&format!("cannot remove {path}"));
+    }
     if let Ok(n) = parse_config(name, &text)
         && let Ok(s) = read_status()
-        && s.link == Link::Connected
         && s.ssid == n.ssid
+        && (s.link == Link::Connected || s.retry_pending == Some(true))
+        && n.bssid.is_none_or(|pin| s.bssid == pin || s.bssid == [0; 6])
     {
-        let _ = send(&Command::Disconnect { iface: iface() });
-    }
-    if unlink(&format!("{CONFIG_DIR}/{name}")) < 0 {
-        fail(&format!("cannot remove {CONFIG_DIR}/{name}"));
+        disconnect_link().unwrap_or_else(|e| fail(&e));
     }
     out(&format!("forgot {name}\n"));
 }
 
-/// The herd service: join the best known network in range and keep it joined.
-/// Polls every 5 s; after a failed join, waits longer (up to a minute). The
-/// policy is `wifi::auto_step` (host-tested against the lossy simulated
-/// radio); this is the loop around it.
+fn offline() -> bool {
+    libakuma::fs::exists(OFFLINE)
+}
+
+fn resume_auto() {
+    let result = unlink(OFFLINE);
+    if result != 0 && result != -2 {
+        fail(&format!("cannot remove {OFFLINE}: {result}"));
+    }
+}
+
+fn disconnect() {
+    let _lock = lock_command();
+    if !mkdir_p(CONFIG_DIR) {
+        fail("cannot create the Wi-Fi configuration directory");
+    }
+    let fd = open(OFFLINE, open_flags::O_WRONLY | open_flags::O_CREAT);
+    if fd < 0 {
+        fail(&format!("cannot set offline mode: {fd}"));
+    }
+    close(fd);
+
+    disconnect_link().unwrap_or_else(|e| fail(&format!("auto-join paused; {e}")));
+    out("disconnected; automatic joins paused\n");
+}
+
+fn disconnect_link() -> Result<(), String> {
+    let generation = read_status()?.disconnects.map(|n| n.wrapping_add(1));
+    send(&Command::Disconnect { iface: iface() })?;
+    let deadline = uptime().saturating_add(JOIN_WAIT_US);
+    while uptime() < deadline {
+        let s = read_status()?;
+        if s.command_pending != Some(true) && s.link == Link::Down && s.disconnects == generation {
+            return Ok(());
+        }
+        sleep_ms(POLL_MS);
+    }
+    Err(String::from("driver did not confirm disconnect within 90 s"))
+}
+
+fn auto_join(profiles: &mut AutoProfiles) -> Result<bool, String> {
+    let mut known = known();
+    profiles.retain_eligible(uptime(), &mut known);
+    if known.is_empty() {
+        return Ok(false);
+    }
+    let s = scan()?;
+    let Some((n, bss)) = choose(&known, s.results()) else {
+        return Err(String::from("no eligible known network in range"));
+    };
+
+    let band = if bss.chan <= 14 { "2.4 GHz" } else { "5 GHz" };
+    out(&format!(
+        "wifi: joining {} ({}) from scan candidate channel {} ({band})\n",
+        n.name, printable_ssid(&n.ssid), bss.chan
+    ));
+    let result = join(n, |generation| profiles.submitted(n.clone(), generation))?;
+    print_status(&result);
+    Ok(profiles.observe(uptime(), &result) != AutoStep::Join)
+}
+
+fn auto_poll(profiles: &mut AutoProfiles) -> Result<bool, String> {
+    let Some(_lock) = try_lock(COMMAND_LOCK)? else { return Ok(true) };
+    if offline() {
+        return Ok(true);
+    }
+    let s = read_status()?;
+    match profiles.observe(uptime(), &s) {
+        AutoStep::Keep | AutoStep::Wait => Ok(true),
+        AutoStep::NoRadio => Err(String::from("no radio")),
+        AutoStep::Join => auto_join(profiles),
+    }
+}
+
+/// Let the driver finish any retry it owns before choosing another profile.
 fn cmd_auto() -> ! {
-    out("wifi: auto — keeping the best known network joined\n");
-    let mut backoff_s = 5u64;
+    let _owner = try_lock(AUTO_LOCK).unwrap_or_else(|e| fail(&e))
+        .unwrap_or_else(|| fail("wifi auto is already running"));
+    out("wifi: auto enabled; use wifi disconnect to pause it\n");
+    let mut backoff_s = 5;
+    let mut profiles = AutoProfiles::default();
     loop {
-        let joined = match read_status() {
-            Err(e) => {
-                out(&format!("wifi: {e}\n"));
-                false
-            }
-            Ok(s) => match auto_step(s.link) {
-                AutoStep::Keep => true,
-                AutoStep::NoRadio => {
-                    out("wifi: no radio\n");
-                    false
-                }
-                // The kernel is joining (or rejoining a dropped link) on its
-                // own; a scan or connect now would only restart it.
-                AutoStep::Wait => true,
-                AutoStep::Join => match scan() {
-                    Err(e) => {
-                        out(&format!("wifi: {e}\n"));
-                        false
-                    }
-                    Ok(s) => {
-                        let known = known();
-                        match choose(&known, s.results()) {
-                            None => {
-                                out("wifi: no known network in range\n");
-                                false
-                            }
-                            Some((n, _)) => {
-                                out(&format!("wifi: joining {} ({})\n", n.name, printable_ssid(&n.ssid)));
-                                match join(n) {
-                                    Ok(st) => {
-                                        print_status(&st);
-                                        st.link == Link::Connected
-                                    }
-                                    Err(e) => {
-                                        out(&format!("wifi: {e}\n"));
-                                        false
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-            },
-        };
+        let joined = auto_poll(&mut profiles).unwrap_or_else(|e| {
+            out(&format!("wifi: {e}\n"));
+            false
+        });
         backoff_s = auto_backoff(backoff_s, joined);
         sleep_ms(backoff_s * 1000);
     }
@@ -505,16 +658,23 @@ pub extern "C" fn main() {
         usage();
     }
     match arg(1).unwrap_or("") {
-        "status" => print_status(&read_status().unwrap_or_else(|e| fail(&e))),
+        "status" => {
+            if offline() {
+                out("Automatic joins paused.\n");
+            }
+            print_status(&read_status().unwrap_or_else(|e| fail(&e)));
+        }
         "scan" => cmd_scan(),
         "list" => cmd_list(),
         "add" if arg(2) == Some("-i") => cmd_add_interactive(),
         "add" => cmd_add(false),
         "add-open" => cmd_add(true),
         "connect" => cmd_connect(),
-        "disconnect" => {
-            send(&Command::Disconnect { iface: iface() }).unwrap_or_else(|e| fail(&e));
-            out("disconnected\n");
+        "disconnect" => disconnect(),
+        "resume" => {
+            let _lock = lock_command();
+            resume_auto();
+            out("automatic joins enabled\n");
         }
         "forget" => cmd_forget(),
         "auto" => cmd_auto(),

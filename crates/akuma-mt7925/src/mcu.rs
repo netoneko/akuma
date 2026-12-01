@@ -171,6 +171,40 @@ pub fn parse_event(buf: &[u8]) -> Option<Event> {
     Some(Event { eid: buf[36], seq: buf[37], option: buf[38], ext_eid: buf[40] })
 }
 
+/// The MT7925 sends unsolicited UNI messages as MCU packets, rather than
+/// the normal 802.11 frames that also arrive on the event ring.
+#[must_use]
+pub fn unsolicited_event(buf: &[u8]) -> Option<Event> {
+    const RX_EVENT: u32 = 7;
+    const NORMAL_MCU_FRAME: u32 = 1;
+    const UNSOLICITED: u8 = 1 << 2;
+    let word = u32::from_le_bytes(*buf.first_chunk()?);
+    if word >> 27 != RX_EVENT || (word >> 16) & 0xf == NORMAL_MCU_FRAME {
+        return None;
+    }
+    parse_event(buf).filter(|event| event.option & UNSOLICITED != 0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeaconLoss {
+    pub bss_index: u8,
+    pub reason: u8,
+}
+
+/// Decode the station index and raw reason from `mt7925_uni_beacon_loss_event`.
+#[must_use]
+pub fn beacon_loss(buf: &[u8]) -> Option<BeaconLoss> {
+    const BSS_BEACON_LOSS: u8 = 0x0c;
+    let event = unsolicited_event(buf)?;
+    if event.eid != BSS_BEACON_LOSS {
+        return None;
+    }
+    let payload = buf.get(EVT_HDR..)?;
+    let &[bss_index, _, _, _, _, _, len_lo, len_hi, reason, _, _, _] = payload.first_chunk()?;
+    let len = usize::from(u16::from_le_bytes([len_lo, len_hi]));
+    (len >= 8 && len <= payload.len() - 4).then_some(BeaconLoss { bss_index, reason })
+}
+
 /// `mt7925_mcu_parse_response`'s status for `PATCH_SEM_CONTROL` and
 /// `PATCH_FINISH_REQ`: the byte at `sizeof(rxd) - 4`.
 #[must_use]

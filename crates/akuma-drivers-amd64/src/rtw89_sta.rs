@@ -45,7 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use akuma_ieee80211::{beacon, ccmp};
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_rtw89::{rx, script, tx};
-use akuma_wifi::cmd::Command;
+use akuma_wifi::cmd::{Command, CommandSlot};
 use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_net::queued::FRAME_MAX;
@@ -116,7 +116,7 @@ static ADOPTED: AtomicBool = AtomicBool::new(false);
 /// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
 const TX_PER_LAP: usize = akuma_net::queued::SLOTS;
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
-static REQUEST: Spinlock<Option<Command>> = Spinlock::new(None);
+static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Signature of the access points the last scan printed (see `scan`).
 static LAST_SCAN_SIG: AtomicU32 = AtomicU32::new(0);
@@ -176,6 +176,9 @@ pub fn adopt(card: Card, backoff: bool) {
     if let Some(iface) = IfName::new(b"wlan0") {
         let mut s = Status::no_radio(iface);
         s.radio = "rtw89";
+        s.connects = Some(0);
+        s.disconnects = Some(0);
+        s.retry_pending = Some(false);
         *STATUS.lock() = Some(s);
     }
     crate::wifi::register_rtw89();
@@ -203,30 +206,25 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    STATUS.lock().as_ref()?.write(out)
+    let status = {
+        let request = REQUEST.lock();
+        let mut status = (*STATUS.lock())?;
+        status.command_pending = Some(request.is_busy());
+        status
+    };
+    status.write(out)
 }
 
-/// A command from `/dev/wifi0`. The newest pending one wins; the status shows
-/// it taken at once, so a reader polling for the outcome never sees the state
-/// from before it.
-pub fn request(c: &Command) {
-    if let Some(s) = STATUS.lock().as_mut() {
-        match c {
-            Command::Scan { .. } => {}
-            Command::Connect { ssid, .. } => {
-                s.link = Link::Associating;
-                s.ssid = *ssid;
-                s.bssid = [0; 6];
-                s.error = JoinError::None;
-            }
-            Command::Disconnect { .. } => {}
-        }
+/// Queue a command for the station daemon.
+pub fn request(c: Command) -> bool {
+    if !REQUEST.lock().submit(c) {
+        return false;
     }
-    *REQUEST.lock() = Some(*c);
     let slot = SLOT.load(Ordering::Acquire);
     if slot != usize::MAX {
         akuma_kernel_amd64::drivers::services::sched::wake(slot);
     }
+    true
 }
 
 /// The stack queued a frame: end the daemon's nap now rather than at its
@@ -290,12 +288,13 @@ extern "C" fn daemon() -> ! {
         st.stats.laps += 1;
         st.stats.max_gap_us = st.stats.max_gap_us.max(now - last_lap);
         last_lap = now;
-        let req = REQUEST.lock().take();
+        let req = REQUEST.lock().begin();
         match req {
             Some(Command::Scan { .. }) => st.scan(&mut card),
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
                 st.wanted = Some(Wanted { ssid, psk, bssid, chan: 0 });
                 st.backoff_ms = REJOIN_FIRST_MS;
+                with_status(|s| s.start_connect(ssid));
                 st.join_wanted(&mut card);
             }
             Some(Command::Disconnect { .. }) => st.disconnect(),
@@ -308,6 +307,9 @@ extern "C" fn daemon() -> ! {
                     st.join_wanted(&mut card);
                 }
             }
+        }
+        if req.is_some() {
+            REQUEST.lock().finish();
         }
         // Joined, the daemon is the link's poll loop: a short nap keeps
         // receive latency at a couple of milliseconds.
@@ -511,7 +513,9 @@ impl Station {
     /// link, so it listens there only.
     fn sweep(&mut self, card: &mut Card, target: Option<(&Ssid, Option<Bssid>)>) {
         if !self.ready && !self.start(card, true) {
-            with_status(|s| s.scans += 1);
+            if target.is_none() {
+                with_status(|s| s.scans = s.scans.wrapping_add(1));
+            }
             return;
         }
         let was = STATUS.lock().as_ref().map_or(Link::Down, |s| s.link);
@@ -606,7 +610,9 @@ impl Station {
         with_status(|s| {
             s.bss = found;
             s.nbss = n;
-            s.scans += 1;
+            if target.is_none() {
+                s.scans = s.scans.wrapping_add(1);
+            }
             if s.link == Link::Scanning {
                 s.link = was;
             }
@@ -658,6 +664,7 @@ impl Station {
                 }
                 with_status(|s| {
                     s.link = Link::Failed;
+                    s.retry_pending = Some(matches!(e, JoinError::Timeout | JoinError::NotFound));
                     s.error = e;
                     s.bssid = [0; 6];
                     s.chan = 0;
@@ -891,6 +898,7 @@ impl Station {
                     self.peer = Some(peer);
                     with_status(|s| {
                         s.link = Link::Connected;
+                        s.retry_pending = Some(false);
                         s.error = JoinError::None;
                     });
                     return Ok(());
@@ -919,15 +927,7 @@ impl Station {
         if self.peer.take().is_some() {
             say("disconnected");
         }
-        with_status(|s| {
-            s.link = Link::Down;
-            s.ssid = Ssid::EMPTY;
-            s.bssid = [0; 6];
-            s.chan = 0;
-            s.signal = 0;
-            s.security = Security::Open;
-            s.error = JoinError::None;
-        });
+        with_status(Status::finish_disconnect);
     }
 
     /// Between requests: drain the RX ring; while joined, answer group
