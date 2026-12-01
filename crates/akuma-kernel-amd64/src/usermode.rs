@@ -1026,9 +1026,16 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
         return akuma_syscalls_glue_amd64::write(fd, buf, len);
     }
     // An unbound 1 or 2, or a bound `Stdout`/`Stderr`: the console, full stop.
-    if len > MAX_WRITE {
-        return EFAULT;
-    }
+    //
+    // A write past `MAX_WRITE` is a **short write**, not `EFAULT` — the clamp
+    // `fd::MAX_IO` already gives files, and what `write(2)` promises: the
+    // caller gets the count back and loops for the rest. Refusing it froze
+    // herdr on yoga7 (2026-12-01 19:07): a full repaint of a 1920x1200
+    // truecolor tab is more than 64 KiB in one `write`, every present failed
+    // `Bad address`, and since the frame never landed each retry was the same
+    // full frame, so the panel kept its last good frame until the client was
+    // killed. Repro: `dd if=/dev/zero bs=65537 count=1` at the console shell.
+    let len = len.min(MAX_WRITE);
     // Fault-safe since 2026-09-05: a bad `buf` is EFAULT, not a halt. Chunked
     // through a stack buffer so the copy is one `rep movsb` per 256 bytes rather
     // than a recovered fault per byte, and so nothing here allocates.
