@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1711
-- **Docs contributing at least one fix:** 509
+- **Total distinct fixes counted:** 1722
+- **Docs contributing at least one fix:** 510
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 263 | 15.4% | 45 |
+| Syscall / ABI Compatibility Audits | 263 | 15.3% | 45 |
 | Memory & Virtual Memory | 206 | 12.0% | 74 |
-| Scheduler & Process Management | 161 | 9.4% | 55 |
-| SMP & Locking | 142 | 8.3% | 61 |
+| Scheduler & Process Management | 161 | 9.3% | 55 |
+| SMP & Locking | 142 | 8.2% | 61 |
 | Networking | 106 | 6.2% | 40 |
-| Userspace Apps & Libraries | 59 | 3.4% | 25 |
+| Userspace Apps & Libraries | 66 | 3.8% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.7% | 15 |
+| Toolchain & Self-Hosting | 97 | 5.6% | 15 |
 | SSH | 56 | 3.3% | 23 |
-| VFS & Filesystem | 150 | 8.8% | 49 |
-| Boot & Drivers | 154 | 9.0% | 30 |
+| VFS & Filesystem | 150 | 8.7% | 49 |
+| Boot & Drivers | 158 | 9.2% | 30 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
 | Misc / Cross-cutting | 98 | 5.7% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1711** | **100.0%** | **509** |
+| **Total** | **1722** | **100.0%** | **510** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1473,7 +1473,17 @@ aren't recorded anywhere else.)
 ### docs/archive/AMD64_SOCKET_WAIT_STARVATION.md
 - the main amd64 kernel's socket wait halted without yielding while another thread was READY, and ring 0 is not preempted there: with more waiting threads than cores (loopback echo client, server and reader) the peer a waiter needed never ran until an unrelated timeout, so `tcp_loopback` stalled for 20 s in about 1 boot in 8; `SocketWait::yield_before_relax` now yields when `runnable_exists()`
 
-## Userspace Apps & Libraries (59 fixes, 25 docs)
+## Userspace Apps & Libraries (66 fixes, 26 docs)
+
+### docs/archive/AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW.md
+(The review's proposals, landed on `yoga7-power-wifi`, merged 2026-12-01 as `94563890`. Host-tested; not yet checked on the yoga's panel.)
+- yoga7 GRUB entries 6 and 7 passed herd an explicit `--service` list without `powersave.conf`, so the enabled `powersaved` never ran on the wifi boots; both entries list it, and the new default entry 0 runs herd with no arguments, so p5's `/etc/herd/enabled` decides
+- `powersaved` read `/dev/power` through a helper that sized its buffer from `st_size`, which a character device reports as 0, so it never saw the snapshot; one bounded `read_fd` of the device
+- `powersaved`'s dim write opened `/dev/power` with create/truncate flags and reported success after a failed or short `write_fd`; it opens the existing node write-only and requires the full line written
+- repeated `stage=` arguments each cleared the staircase, so only the last stage survived, an invalid list silently fell back to the defaults, and `after_ms=` could push the first step past the second; the whole list is validated (distinct times, non-increasing brightness, `after_ms=` before the second step and not combined with custom stages) and a bad one exits 2
+- a missing or malformed `idle_ms` in the power snapshot counted as fresh input and undimmed the panel; the lap now reports the error once and leaves the dim alone until a valid sample
+- `wifi auto` answered every `failed` with a new scan and connect, resetting the MT7925's own retry backoff, and a profile that failed authentication won every later selection; it waits while the driver reports `retry_pending=yes` and cools a terminally failed profile for 60 s so another can win
+- `wifi disconnect` printed success on submission and the next `wifi auto` lap rejoined; it waits for the driver's confirmation and leaves a pause (kept across service restarts and reboots on p5) that `wifi resume` or a successful `wifi connect` clears
 
 ### docs/archive/DOOM.md
 - SIGSEGV in `R_Init` — `strncpy` stub off-by-one corrupted an adjacent struct field
@@ -2114,7 +2124,7 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (154 fixes, 30 docs)
+## Boot & Drivers (158 fixes, 30 docs)
 
 ### docs/archive/YOGA_WIFI_ALL_CORES.md
 - `akuma-net-nic`'s `FrameQueues` only ever `try_lock`ed a side (safe on one core), so on all 12 yoga7 cores every collision between the MT7925 daemon and netpoll silently dropped a frame; `brief()` now retries up to `BRIEF_TRIES` before dropping and `[mt7925] link:` reports `rxq/txq dropped` (6 of 68 721 over an hour)
@@ -2122,6 +2132,10 @@ aren't recorded anywhere else.)
 
 ### docs/archive/AKUMA_WIFI_MT7925.md
 - the MT7925 station installed the group key on the interface's own WTBL entry with MUAR 0 instead of 0x0e, so the card never decrypted broadcasts: unicast ssh worked while ARP went unanswered and clients saw `no route to host`; `join::key` addresses that entry with 0x0e as mt76 does (§ 13)
+- a link lost without a deauthentication (an AP power cut) was never noticed, leaving `connected` stale and DHCP on the dead link; the station enables the firmware beacon filter once the keys are installed and runs the link-loss path (rejoin, DHCP reset) on the BSS 0 beacon-loss event (§ Beacon loss and command completion; unverified on the metal)
+- the MCU reply wait dropped an unsolicited event whose header sequence matched the pending command, and accepted any generic UNI result as the reply; unsolicited events are kept, and a reply must match the event type and command ID
+- `/dev/wifi0` kept one pending command and a later write silently replaced it, so a `connect` could be lost under a `scan`; one command slot is held until the daemon publishes the outcome, a second write gets `EBUSY`, and more than one command in a write is `EINVAL`
+- a scan completion arriving after a timed-out sweep could be taken as the next sweep's, so stale results were shown as fresh; a timeout sends the firmware's scan cancellation, and results are labelled `fresh`, `cached` or `unverified` (`scan_result=` in the status)
 
 ### docs/archive/AMD64_BOOT_EPOCH.md
 - The main amd64 kernel ignored the supplied `epoch=`; it now seeds the wall clock before init and permits SNTP correction.
@@ -2906,3 +2920,5 @@ Also scanned 2026-11-22 (the ecosystem demo's agent trials, `demo-trial-run`): c
 Also scanned 2026-11-23 (`investigate-codex-code-mode-host`): counted GATE_AND_HOOK_TAKE_EVERY_CORE (Toolchain & Self-Hosting, 3: gate pinning, wpa dev opt-level, KVM for the Denver JVM gate); counted CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, 1: the `getrandom` zero-length `EFAULT`). The doc's main subject, the HTTP/2 keep-alive loss of code-mode sessions on the main kernel, is open and uncounted. `6fc768ca` (copy for the bootstrap page) is not a fix.
 
 Also scanned 2026-12-01 (`kiosk-rs-fb`: kiosk-rs on `/dev/fb0` through wgpu, `/dev/input/kbd0`, fb0 regions and the herdr pointer, kami retired, yoga7 wifi on all cores, the Rust line counter). Counted above: NETLINK_POLL_SPIN (Syscall / ABI, 1), KIOSK_HERDR_POINTER (Boot & Drivers, 5) and YOGA_WIFI_ALL_CORES (Boot & Drivers, 2; the daemon stall and the AP's silence after a rejoin are open and uncounted). No counted fix: KIOSK_RS_WGPU_FRAMEBUFFER (a feature; its open items are flaky connectivity and ASCII art), AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (a review; it proposes changes and makes none), KAMI and KAMI_HANDOFF_ROUND4/5 (kami's README and handoffs, moved into the archive when kami was removed). The kiosk's frame pacing (`f2e91c62`: the fake vblank timed from frame start, 42 -> 61 fps; the raster pool's spin) and `cc30fdc8`'s damage-only presents are performance work in the kiosk-rs and akuma-cli-wgpu submodules, recorded in `proposals/KIOSK_SPEEDUPS.md`, and not counted.
+
+Also scanned 2026-12-01 (`yoga7-power-wifi`, merged into main as `94563890`: MT7925 beacon loss, the wifi command slot and reconnect policy, powersaved's device I/O). Counted above: AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (Userspace Apps & Libraries, 7; its proposals landed, so the "no counted fix" in the paragraph above is superseded) and AKUMA_WIFI_MT7925 (Boot & Drivers, 4). The station's reconnect backoff and alternate-BSSID retries are a new policy, not a fix, and are not counted. The merge's one conflict (`mt7925_sta.rs`, main's deauth-before-rejoin and heartbeat over the branch's command slot) introduced no fix of its own.

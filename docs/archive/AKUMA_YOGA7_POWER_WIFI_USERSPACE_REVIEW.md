@@ -2,6 +2,8 @@
 
 2026-11-30 · Source reviewed at `542292c1` · Scope is awake operation on the Lenovo Yoga Slim 7 14AGP11. Suspend is out of scope.
 
+Status 2026-12-01: the proposals landed on `yoga7-power-wifi` and were merged into main as `94563890` (counted in `BUG_FIX_LIST.md`). Host-tested; the metal checks below are open (`proposals/FUTURE_WORK.md` Y6).
+
 Start with the everyday boot entry and the two control loops. Entry 7 currently omits `powersaved`. When the daemon does run, it can report a successful dim write that the device refused. Wi-Fi already supports WPA2-PSK, DHCP and SSH on this machine, but automatic recovery needs clearer ownership between `wifi auto` and the MT7925 driver. The first driver priorities are truthful link-loss reporting and confirming that backlight changes reach the panel. [Yoga 7 boot configuration](../../overlays/yoga7/grub.cfg) · [MT7925 metal results](AKUMA_WIFI_MT7925.md#13-w3w5-on-the-metal-ssh-over-the-mt7925-2026-11-29)
 
 ## Powersaved
