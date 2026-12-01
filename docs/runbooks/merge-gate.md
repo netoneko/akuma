@@ -13,6 +13,12 @@ kernels that share its crates, and no build sees a behaviour change.
 |---|---|---|
 | prep | `gateprobe` | the probe (static musl, std only) passes on the host Linux first |
 | static | `check_*.py` ratchets, `host-tests` | the budgets, and the extracted crates' tests (per crate; AArch64-only crates skipped on an x86 host) |
+
+**`host-tests` is the slowest job and needs a big timeout.** It took 1063 s on an idle box (2026-12-01) and more than
+1500 s with the builds beside it, so its limit is 5400 s; set `GATE_HOST_TESTS_TIMEOUT=<seconds>` to change it.
+`timed out` with no `FAILED` line in `$GATE_DIR/logs/static_host-tests.log` means slow, not broken. Rerun it alone with
+`scripts/gate.py --only host-tests`, and raise the limit if the suite has grown again. Never lower it to fit the 15-minute
+budget. Speeding up the slow tests is `proposals/FUTURE_WORK.md` G3.
 | build | the 16 steps of `scripts/premerge_build.sh --emit-steps` | every kernel x architecture x feature set builds `--release` |
 | boot | `akuma-amd64-selftests-smp1/2` | the in-kernel boot suite: `Akuma/amd64 self-test: N passed, 0 failed` |
 | boot | `<kernel>-amd64-gateprobe` (akuma, taoxichuan, shanghai, denver) | one `GATE <capability> PASS/FAIL` line per capability, below |

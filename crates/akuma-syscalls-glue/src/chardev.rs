@@ -54,11 +54,13 @@ pub const fn is_chardev(d: &FileDescriptor) -> bool {
     matches!(
         d,
         FileDescriptor::DevFb
+            | FileDescriptor::DevFbView
             | FileDescriptor::DevWifi
             | FileDescriptor::DevPower
             | FileDescriptor::DevKvm(_)
             | FileDescriptor::DevTun
             | FileDescriptor::DevMouse
+            | FileDescriptor::DevKbd
     )
 }
 

@@ -251,6 +251,33 @@ pub mod kind {
     pub const WHEEL: u8 = 3;
     /// The pointer stroke ended; the next move starts a new one.
     pub const LIFT: u8 = 4;
+    /// The console's pointer is at `(x, y)` inside the `/dev/fb0` owner's region.
+    ///
+    /// Relative to the region's corner: an absolute position, not finger
+    /// travel. Sent instead of `MOVE` while a console program (herdr) has mouse
+    /// reporting on and the pointer is over the region ([`crate::route`]).
+    pub const ABS: u8 = 5;
+    /// The console's pointer left the owner's region: hide the cursor until the
+    /// next [`ABS`].
+    pub const LEAVE: u8 = 6;
+}
+
+/// A [`kind::LEAVE`] record.
+#[must_use]
+pub const fn encode_leave() -> [u8; EVENT_BYTES] {
+    let mut r = [0u8; EVENT_BYTES];
+    r[0] = kind::LEAVE;
+    r
+}
+
+/// An [`kind::ABS`] record.
+#[must_use]
+pub fn encode_abs(x: u16, y: u16) -> [u8; EVENT_BYTES] {
+    let mut r = [0u8; EVENT_BYTES];
+    r[0] = kind::ABS;
+    r[4..6].copy_from_slice(&x.to_le_bytes());
+    r[6..8].copy_from_slice(&y.to_le_bytes());
+    r
 }
 
 /// Encode one event as an [`EVENT_BYTES`] record, the wire format of
@@ -261,6 +288,7 @@ pub mod kind {
 /// | `MOVE` | 0 | 0 | x, u16 LE (panel px) | y, u16 LE |
 /// | `BUTTON` | 0 left, 1 right, 2 middle | 1 down, 0 up | 0 | 0 |
 /// | `WHEEL` | 0 | 0 | dx, i16 LE | dy, i16 LE |
+/// | `ABS` ([`encode_abs`]) | 0 | 0 | x, u16 LE (region px) | y, u16 LE |
 ///
 /// Byte 3 is reserved zero. Values saturate at the field width.
 #[must_use]
@@ -305,6 +333,12 @@ pub enum Ctl {
     /// `tap`, `tap=1`, `tap off`, ...: tap-to-click (and with it double-tap
     /// = double click); `None` toggles.
     Tap(Option<bool>),
+    /// `inject move X Y` (pad coordinates, as a finger reports them),
+    /// `inject lift`, `inject button left|right|middle down|up`,
+    /// `inject wheel DY`: an event pushed into the pad's own queue, so it takes
+    /// the path a finger's does (console bridge, region routing, `mouse0`). For
+    /// testing the pointer with nobody at the pad.
+    Inject(PointerEvent),
 }
 
 /// Parse one line of the control language: `natural`/`tap` (toggle), or
@@ -330,8 +364,39 @@ pub fn parse_ctl(line: &[u8]) -> Option<Ctl> {
     match key {
         b"natural" => on_off(val).map(Ctl::Natural),
         b"tap" => on_off(val).map(Ctl::Tap),
+        b"inject" => parse_inject(val).map(Ctl::Inject),
         _ => None,
     }
+}
+
+fn parse_inject(val: &[u8]) -> Option<PointerEvent> {
+    let mut w = val.split(u8::is_ascii_whitespace).filter(|s| !s.is_empty());
+    let num = |s: Option<&[u8]>| -> Option<i32> { core::str::from_utf8(s?).ok()?.parse().ok() };
+    let ev = match w.next()? {
+        b"move" => {
+            let x = u32::try_from(num(w.next())?).ok()?;
+            let y = u32::try_from(num(w.next())?).ok()?;
+            PointerEvent::Move { x, y }
+        }
+        b"lift" => PointerEvent::Lift,
+        b"button" => {
+            let button = match w.next()? {
+                b"left" => Button::Left,
+                b"right" => Button::Right,
+                b"middle" => Button::Middle,
+                _ => return None,
+            };
+            let down = match w.next()? {
+                b"down" => true,
+                b"up" => false,
+                _ => return None,
+            };
+            PointerEvent::Button { button, down }
+        }
+        b"wheel" => PointerEvent::Wheel { dx: 0, dy: num(w.next())? },
+        _ => return None,
+    };
+    w.next().is_none().then_some(ev)
 }
 
 #[cfg(test)]
@@ -346,6 +411,21 @@ mod ctl_tests {
         assert_eq!(parse_ctl(b"natural 0"), Some(Ctl::Natural(Some(false))));
         assert_eq!(parse_ctl(b"  natural = off "), Some(Ctl::Natural(Some(false))));
         assert_eq!(parse_ctl(b"natural=yes"), Some(Ctl::Natural(Some(true))));
+    }
+
+    #[test]
+    fn inject_lines() {
+        assert_eq!(parse_ctl(b"inject move 10 20"), Some(Ctl::Inject(PointerEvent::Move { x: 10, y: 20 })));
+        assert_eq!(parse_ctl(b"inject lift"), Some(Ctl::Inject(PointerEvent::Lift)));
+        assert_eq!(
+            parse_ctl(b"inject button right down"),
+            Some(Ctl::Inject(PointerEvent::Button { button: Button::Right, down: true }))
+        );
+        assert_eq!(parse_ctl(b"inject wheel -2"), Some(Ctl::Inject(PointerEvent::Wheel { dx: 0, dy: -2 })));
+        assert_eq!(parse_ctl(b"inject move -1 2"), None);
+        assert_eq!(parse_ctl(b"inject move 1"), None);
+        assert_eq!(parse_ctl(b"inject lift now"), None);
+        assert_eq!(parse_ctl(b"inject button thumb up"), None);
     }
 
     #[test]

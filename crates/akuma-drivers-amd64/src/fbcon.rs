@@ -56,7 +56,13 @@ struct Framebuffer {
     /// `None` until the heap exists (and for a mode it cannot mirror), in which
     /// case draws go straight to the scanout as they always did.
     back: Option<Back>,
+    /// A `/dev/fb0` owner's region (`akuma_fbdev::region`): the console neither
+    /// draws nor presents inside it. Ignored once [`CRASHED`]: a fatal dump draws
+    /// everywhere.
+    hole: Option<Rect>,
 }
+
+use akuma_fbdev::region::Rect;
 
 /// A cached full-screen copy of the pixels plus, per row, the span (in pixels,
 /// half-open) that changed since the last [`Framebuffer::flush`].
@@ -145,6 +151,7 @@ impl Framebuffer {
             format,
             bytes_per_pixel: format.bytes_per_pixel(),
             back: None,
+            hole: None,
         })
     }
 }
@@ -181,34 +188,23 @@ impl Surface for Framebuffer {
             return;
         }
         let px = self.format.encode(color);
-        let n = x1 - x;
-        if let Some(b) = self.back.as_mut() {
-            for row in y..y1 {
-                let at = row * b.stride + x;
-                b.pix[at..at + n].fill(px);
-                b.mark(row, x, x1);
-            }
-            return;
-        }
+        let hole = self.live_hole();
         for row in y..y1 {
-            // x < x1 <= width and row < y1 <= height, so the span lies inside
-            // `pitch * height` bytes; the window refuses it otherwise.
-            let off = row * self.pitch + x * 4;
-            if n <= 8 {
-                for i in 0..n {
-                    let _ = self.win.try_write::<u32>(off + i * 4, px);
+            // Outside an owner's region only: one span, or two around it.
+            let spans = hole.map_or([(x, x1), (x1, x1)], |h| h.spans_outside(row, x, x1));
+            for (s0, s1) in spans {
+                if s0 < s1 {
+                    self.fill_span(row, s0, s1, px);
                 }
-            } else {
-                // `rep stosd` (`MmioWindow::fill32`): the string instruction's
-                // start-up costs more than a few stores, but on a write-combining
-                // mapping it is what makes a long span leave as full-line bursts.
-                let _ = self.win.fill32(off, n, px);
             }
         }
     }
 
     fn put(&mut self, x: usize, y: usize, color: Rgb) {
         if x >= self.width || y >= self.height || FB_MUTED.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if self.live_hole().is_some_and(|h| h.contains(x, y)) {
             return;
         }
         let px = self.format.encode(color);
@@ -253,7 +249,39 @@ impl Framebuffer {
     /// copied to the scanout (one `rep movsd` each) and marked clean, then the WC
     /// buffers are drained. A flush with nothing changed is a scan of the dirty
     /// arrays and the `sfence`.
+    /// The owner's region, unless a crash took the whole screen back.
+    fn live_hole(&self) -> Option<Rect> {
+        if CRASHED.load(core::sync::atomic::Ordering::Relaxed) { None } else { self.hole }
+    }
+
+    /// One row's span `[x0, x1)` of a 32 bpp fill, into the back buffer or the
+    /// scanout. The caller clipped it to the surface and out of the hole.
+    #[allow(clippy::cast_ptr_alignment)]
+    fn fill_span(&mut self, row: usize, x0: usize, x1: usize, px: u32) {
+        let n = x1 - x0;
+        if let Some(b) = self.back.as_mut() {
+            let at = row * b.stride + x0;
+            b.pix[at..at + n].fill(px);
+            b.mark(row, x0, x1);
+            return;
+        }
+        // x0 < x1 <= width and row < height, so the span lies inside
+        // `pitch * height` bytes; the window refuses it otherwise.
+        let off = row * self.pitch + x0 * 4;
+        if n <= 8 {
+            for i in 0..n {
+                let _ = self.win.try_write::<u32>(off + i * 4, px);
+            }
+        } else {
+            // `rep stosd` (`MmioWindow::fill32`): the string instruction's
+            // start-up costs more than a few stores, but on a write-combining
+            // mapping it is what makes a long span leave as full-line bursts.
+            let _ = self.win.fill32(off, n, px);
+        }
+    }
+
     fn flush(&mut self) {
+        let hole = self.live_hole();
         if let Some(b) = self.back.as_mut() {
             for y in 0..self.height {
                 let (lo, hi) = (b.dlo[y] as usize, b.dhi[y] as usize);
@@ -261,8 +289,14 @@ impl Framebuffer {
                     continue;
                 }
                 let at = y * b.stride;
-                // In range by construction: marked spans lie inside the row.
-                let _ = self.win.copy32_from(y * self.pitch + lo * 4, &b.pix[at + lo..at + hi]);
+                // Never over an owner's region: the program's pixels are there.
+                let spans = hole.map_or([(lo, hi), (hi, hi)], |h| h.spans_outside(y, lo, hi));
+                for (s0, s1) in spans {
+                    if s0 < s1 {
+                        // In range by construction: marked spans lie inside the row.
+                        let _ = self.win.copy32_from(y * self.pitch + s0 * 4, &b.pix[at + s0..at + s1]);
+                    }
+                }
                 b.dlo[y] = u32::MAX;
                 b.dhi[y] = 0;
             }
@@ -421,9 +455,75 @@ pub fn fb_mute() {
 /// Blocking `lock`: called from `close`/exit and from the console pump, never
 /// from an interrupt or fault path (that is [`fb_force_unmute`]).
 pub fn fb_unmute_and_repaint() {
+    publish_region(None);
     FB_MUTED.store(false, core::sync::atomic::Ordering::Release);
     let mut g = CONSOLE.lock();
     if let Some(c) = g.as_mut() {
+        c.0.surface_mut().hole = None;
+        c.0.repaint();
+        c.0.surface_mut().flush();
+    }
+}
+
+/// The owner's region for the pointer router (`touchpad::console_bridge`), which
+/// runs with the pad lock held and must not take the console's: `(x << 32 | y,
+/// w << 32 | h)`, `w == 0` for none.
+static REGION_XY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static REGION_WH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn publish_region(region: Option<Rect>) {
+    use core::sync::atomic::Ordering::Release;
+    let (xy, wh) = region.map_or((0, 0), |r| (u64::from(r.x) << 32 | u64::from(r.y), u64::from(r.w) << 32 | u64::from(r.h)));
+    REGION_WH.store(0, Release);
+    REGION_XY.store(xy, Release);
+    REGION_WH.store(wh, Release);
+}
+
+/// Pixels `x0..x0 + out.len()` of row `y` as the panel shows them, read from the
+/// scanout itself (not the console's back buffer: an owner draws straight to the
+/// scanout). Write-combining memory reads uncached, so this is slow — a
+/// screenshot's cost, never a draw path's. `false` off the screen or with no
+/// console. One console-lock hold per call.
+pub fn fb_read_span(y: usize, x0: usize, out: &mut [u32]) -> bool {
+    let mut g = CONSOLE.lock();
+    let Some(c) = g.as_mut() else { return false };
+    let fb = c.0.surface_mut();
+    if fb.bytes_per_pixel != 4 || y >= fb.height || x0.checked_add(out.len()).is_none_or(|e| e > fb.width) {
+        return false;
+    }
+    for (i, px) in out.iter_mut().enumerate() {
+        let Some(v) = fb.win.try_read::<u32>(y * fb.pitch + (x0 + i) * 4) else { return false };
+        *px = v;
+    }
+    true
+}
+
+/// The `/dev/fb0` owner's region, if it claimed one.
+pub fn fb_region() -> Option<Rect> {
+    use core::sync::atomic::Ordering::Acquire;
+    let wh = REGION_WH.load(Acquire);
+    let xy = REGION_XY.load(Acquire);
+    let (w, h) = ((wh >> 32) as u32, wh as u32);
+    (w != 0 && h != 0).then_some(Rect { x: (xy >> 32) as u32, y: xy as u32, w, h })
+}
+
+/// A `/dev/fb0` owner narrowed (`Some`) or widened (`None`) its claim
+/// (`akuma_fbdev::region`): with a region the console draws again everywhere
+/// outside it, repainted from its grid; without one it is muted, as after `open`.
+/// Blocking `lock`, like [`fb_unmute_and_repaint`]: an ioctl, never an interrupt path.
+pub fn fb_set_region(region: Option<Rect>) {
+    publish_region(region);
+    let Some(r) = region else {
+        fb_mute();
+        if let Some(c) = CONSOLE.lock().as_mut() {
+            c.0.surface_mut().hole = None;
+        }
+        return;
+    };
+    let mut g = CONSOLE.lock();
+    if let Some(c) = g.as_mut() {
+        c.0.surface_mut().hole = Some(r);
+        FB_MUTED.store(false, core::sync::atomic::Ordering::Release);
         c.0.repaint();
         c.0.surface_mut().flush();
     }
@@ -585,8 +685,8 @@ pub fn cursor_idle() -> Option<(u16, u16)> {
 }
 
 /// TSC cycles and bytes the framebuffer console has spent on output since the
-/// last quiet moment: what a TUI's frames cost the screen (`kami tui` scrolling
-/// felt slow with the program itself taking 3 ms a frame).
+/// last quiet moment: what a TUI's frames cost the screen (a full-screen TUI
+/// scrolled slowly with the program itself taking 3 ms a frame).
 static BURST_CYCLES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static BURST_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -621,6 +721,13 @@ fn report_burst() {
 /// that moment — the first version used `try_lock`, lost that race on the box, and
 /// silently did nothing.
 #[must_use]
+/// The console's text grid in pixels, for `AKUMA_FBIO_SET_REGION_CELLS`.
+pub fn fb_text_grid() -> Option<akuma_fbdev::region::TextGrid> {
+    let g = CONSOLE.lock();
+    let (origin_x, origin_y, cell_w, cell_h, cols, rows) = g.as_ref()?.0.text_grid();
+    Some(akuma_fbdev::region::TextGrid { origin_x, origin_y, cell_w, cell_h, cols, rows })
+}
+
 pub fn fb_grid() -> Option<(u16, u16)> {
     let g = CONSOLE.lock();
     let c = &g.as_ref()?.0;
@@ -909,6 +1016,10 @@ pub static DISPLAY: akuma_kernel_amd64::drivers::Display = akuma_kernel_amd64::d
     mirror_byte,
     mute: fb_mute,
     unmute_and_repaint: fb_unmute_and_repaint,
+    set_region: fb_set_region,
+    text_grid: fb_text_grid,
+    region: fb_region,
+    read_span: fb_read_span,
     set_dim: fb_set_dim,
     force_unmute: fb_force_unmute,
     cursor_idle,

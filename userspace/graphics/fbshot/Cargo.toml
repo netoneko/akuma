@@ -1,0 +1,9 @@
+[package]
+name = "fbshot"
+version = "0.1.0"
+edition = "2024"
+description = "Screenshot tool for the Akuma framebuffer"
+
+[dependencies]
+libc = "=0.2.191"
+png = "0.18"

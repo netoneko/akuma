@@ -196,7 +196,7 @@ in `kill:`, and the five together named two defects on the same path:
   negative word, so `-9` became `exit_group(0xf7)`: `the status is a SIGKILL
   death: got 0xf7 want 0xfffffffffffffff7`. The same misread turns a
   SIGTERMed group into exit **241** — the number kami's daemon logged as
-  "chromium exited: exit status: 241" (recorded in `userspace/kami/README.md`
+  "chromium exited: exit status: 241" (recorded in `KAMI.md`
   as unexplained) and the number `AKUMA_AMD64_STALE_GROUP_EXIT_STATUS_241.md`
   chased to a different, also real, cause. The sign is tested first now.
 - The fifth was the test's own expectation: Linux keeps a zombie in its
@@ -228,7 +228,7 @@ amd64 `gettid()` is the task slot — a number space disjoint from pids — so
 the first fixed run most likely killed the bystander or the probe itself,
 which then waited forever on its pipe). The probe skips that mode when the
 main thread's `gettid()` is not its `getpid()`; the tid/pid namespace is an
-open item in `docs/handoff-kernel-chromium-support.md` and stays open.
+open item in `KAMI_HANDOFF_ROUND4.md` and stays open.
 
 Allocations on the new paths: none. `sys_kill`'s group walk is a stack array;
 `wake_group`'s scan writes nothing but `None` into existing rows.
@@ -239,7 +239,7 @@ Allocations on the new paths: none. `sys_kill`'s group walk is a stack array;
 |---|---|
 | `cargo test -p akuma-exec -p akuma-threading` (host) | 93 + 28 passed, 0 failed (4 new `kill_target_tests`) |
 | `cargo clippy -p akuma-exec -p akuma-threading -- -D warnings` | clean |
-| `cargo clippy -p akuma-amd64 --target x86_64-unknown-none --release -- -D warnings` | 34 errors, **all pre-existing** (`hda.rs`, `kbd.rs`, `rtw89_sta.rs`, `splash.rs`, `smp.rs`, `fd.rs`, `idt.rs`, `mm.rs`, `power.rs`, `usermode.rs:5983/6256` — the debt `docs/handoff-kernel-chromium-support.md` lists); none in the changed code |
+| `cargo clippy -p akuma-amd64 --target x86_64-unknown-none --release -- -D warnings` | 34 errors, **all pre-existing** (`hda.rs`, `kbd.rs`, `rtw89_sta.rs`, `splash.rs`, `smp.rs`, `fd.rs`, `idt.rs`, `mm.rs`, `power.rs`, `usermode.rs:5983/6256` — the debt `KAMI_HANDOFF_ROUND4.md` lists); none in the changed code |
 | `cargo check --release` (AArch64 kernel; the shared crate changed) | clean |
 | standard image boot, Firecracker, 2 and 4 vCPUs | see the verification table below |
 | `killtree`, 8 vCPUs, 40 rounds / 4 vCPUs, 12 rounds | below |
@@ -319,4 +319,4 @@ that computes.
   §8 — `wake_group`'s unchecked `request_thread_kill`, recorded there as open.
 - [`AMD64_SMOLTCP_STALE_HANDLE_KILL9_WEDGE.md`](AMD64_SMOLTCP_STALE_HANDLE_KILL9_WEDGE.md)
   — the earlier `kill -9` wedge, a different cause on a single-threaded victim.
-- `userspace/kami/README.md` § "Chromium on Akuma can wedge the kernel".
+- `KAMI.md` § "Chromium on Akuma can wedge the kernel".

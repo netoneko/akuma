@@ -186,6 +186,8 @@ pub fn install_shared_sinks() {
         // poller rings a bell when a record lands — the readiness re-checks at
         // the blocking-poll tick, like the console hook above.
         dev_mouse_has_events: crate::drivers::pointer_has_events,
+        // The key node (`/dev/input/kbd0`), the same shape as the pointer's.
+        dev_kbd_has_events: crate::drivers::key_events_pending,
         // The fifth: the tap node's gateway queue (`/dev/net/tun`), a relaxed flag the pump refreshes.
         dev_tun_has_frame: crate::drivers::hypervisor_tun_has_frame,
     });

@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1703
-- **Docs contributing at least one fix:** 506
+- **Total distinct fixes counted:** 1711
+- **Docs contributing at least one fix:** 509
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 262 | 15.4% | 44 |
-| Memory & Virtual Memory | 206 | 12.1% | 74 |
-| Scheduler & Process Management | 161 | 9.5% | 55 |
+| Syscall / ABI Compatibility Audits | 263 | 15.4% | 45 |
+| Memory & Virtual Memory | 206 | 12.0% | 74 |
+| Scheduler & Process Management | 161 | 9.4% | 55 |
 | SMP & Locking | 142 | 8.3% | 61 |
 | Networking | 106 | 6.2% | 40 |
-| Userspace Apps & Libraries | 59 | 3.5% | 25 |
+| Userspace Apps & Libraries | 59 | 3.4% | 25 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.7% | 15 |
 | SSH | 56 | 3.3% | 23 |
 | VFS & Filesystem | 150 | 8.8% | 49 |
-| Boot & Drivers | 147 | 8.6% | 28 |
+| Boot & Drivers | 154 | 9.0% | 30 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
-| Misc / Cross-cutting | 98 | 5.8% | 28 |
+| Misc / Cross-cutting | 98 | 5.7% | 28 |
 | Console & Terminal | 63 | 3.7% | 22 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1703** | **100.0%** | **506** |
+| **Total** | **1711** | **100.0%** | **509** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (262 fixes, 44 docs)
+## Syscall / ABI Compatibility Audits (263 fixes, 45 docs)
 
 ### docs/archive/TOKIO_KERNEL_GATES_RERUN.md
 - `read_user_cstr` prefaulted a page-aligned string start on aarch64 only (`9cc41207`); on the tokio kernels, whose ring-0 fault handler fills only zero pages, `open` of a lazily mapped `.rodata` path returned `EFAULT` and tokioprobe's DNS lookup failed with `Invalid flags`; the prefault runs on every architecture again (found through Taoxichuan)
@@ -329,6 +329,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 
 ### docs/archive/AMD64_UNSAFE_REDUCTION_TRAP_MSR.md
 - `arch_prctl(ARCH_SET_FS | ARCH_SET_GS, addr)` wrote the MSR with whatever the program passed, and a non-canonical address raised `#GP` in ring 0, which halted the machine; it is `EPERM` now (as in Linux) via the canonical-checked `set_fs_base`/`set_user_gs_base`, and the context-switch restore skips a non-canonical stored value
+
+### docs/archive/NETLINK_POLL_SPIN.md
+- `FileDescriptor::NetlinkRoute` had no readiness arm and fell into `Unmodelled`, so Chromium's idle network-change netlink socket polled readable forever while `recv` returned `EAGAIN`, ~63 000 calls/s, one core on yoga7; `FdState::Netlink` is readable only while an acknowledgement is queued.
 
 ### docs/archive/EPOLL_ONESHOT_AND_NESTED_SPIN.md
 - `EPOLLONESHOT` was masked off as a registration bit and never acted on, so Bun's one-shot writability poll on stdout/stderr (always writable here) returned the same event forever and `claude` spun (318 M syscalls in 72 s), starving its UI of keyboard input; `InterestList` disarms a one-shot entry once it reports, until `EPOLL_CTL_MOD` or a re-ADD
@@ -2111,7 +2114,11 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (147 fixes, 28 docs)
+## Boot & Drivers (154 fixes, 30 docs)
+
+### docs/archive/YOGA_WIFI_ALL_CORES.md
+- `akuma-net-nic`'s `FrameQueues` only ever `try_lock`ed a side (safe on one core), so on all 12 yoga7 cores every collision between the MT7925 daemon and netpoll silently dropped a frame; `brief()` now retries up to `BRIEF_TRIES` before dropping and `[mt7925] link:` reports `rxq/txq dropped` (6 of 68 721 over an hour)
+- the MT7925 station never deauthenticated: `disconnect` left the AP to time it out and a `connect` while joined started a new join over the live association; it now sends `sta::deauth` (reason 3, new in `akuma-ieee80211`) before a rejoin and on disconnect
 
 ### docs/archive/AKUMA_WIFI_MT7925.md
 - the MT7925 station installed the group key on the interface's own WTBL entry with MUAR 0 instead of 0x0e, so the card never decrypted broadcasts: unicast ssh worked while ARP went unanswered and clients saw `no route to host`; `join::key` addresses that entry with 0x0e as mt76 does (§ 13)
@@ -2317,6 +2324,13 @@ aren't recorded anywhere else.)
 
 ### docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md
 - The multiboot2 path applied the `idlesleep` policy only inside `start_secondaries`' closure, which the full-suite boot never runs; both entries apply the command-line policies
+
+### docs/archive/KIOSK_HERDR_POINTER.md
+- the kiosk applied `mouse0`'s absolute finger position as the pointer position, so each new stroke dragged the pointer back; `akuma_touchpad::stroke` makes it relative (anchor per stroke, gain 3/2), shared with the console bridge
+- in a herdr pane the kiosk got no pointer because the console bridge drained the pad into herdr's mouse reports; `akuma_touchpad::route` sends events over the fb0 owner's region to `mouse0` as `ABS` records
+- the herdr launcher split a pane in a restored, hidden tab and the kiosk drew over the visible one; `Region::Hidden` plus a `tab.get` poll, and the launcher fills the rightmost pane of the tab on screen
+- a `mouse0` read also popped the pad queue the console bridge pops, so the kiosk won the race and saw raw finger motion meant for herdr; while the bridge runs `mouse0` returns only routed records
+- the kiosk kept drawing its cursor after the pointer left its pane, beside the console's marker; the router sends a `LEAVE` record and the kiosk hides its cursor
 
 ## Signals & Exceptions (51 fixes, 21 docs)
 
@@ -2890,3 +2904,5 @@ Also scanned 2026-11-20 (`ecosystem-demo-stage1`, 39 commits: the box-0 policy f
 Also scanned 2026-11-22 (the ecosystem demo's agent trials, `demo-trial-run`): counted TOKIO_EXEC_LEADER_SLOT_REUSE (Scheduler & Process Management, 1). AKUMA_ECOSYSTEM_DEMO_AGENT_TRIAL is a findings write-up and AKUMA_ECOSYSTEM_DEMO's stage-3 section a status note: no counted fix. The trial's rig changes (`ECO_HEADROOM_MB`, the apk relock, `agents.py`, `rework.py`, `judge.py`, `scalarun.py`) are not fixes.
 
 Also scanned 2026-11-23 (`investigate-codex-code-mode-host`): counted GATE_AND_HOOK_TAKE_EVERY_CORE (Toolchain & Self-Hosting, 3: gate pinning, wpa dev opt-level, KVM for the Denver JVM gate); counted CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, 1: the `getrandom` zero-length `EFAULT`). The doc's main subject, the HTTP/2 keep-alive loss of code-mode sessions on the main kernel, is open and uncounted. `6fc768ca` (copy for the bootstrap page) is not a fix.
+
+Also scanned 2026-12-01 (`kiosk-rs-fb`: kiosk-rs on `/dev/fb0` through wgpu, `/dev/input/kbd0`, fb0 regions and the herdr pointer, kami retired, yoga7 wifi on all cores, the Rust line counter). Counted above: NETLINK_POLL_SPIN (Syscall / ABI, 1), KIOSK_HERDR_POINTER (Boot & Drivers, 5) and YOGA_WIFI_ALL_CORES (Boot & Drivers, 2; the daemon stall and the AP's silence after a rejoin are open and uncounted). No counted fix: KIOSK_RS_WGPU_FRAMEBUFFER (a feature; its open items are flaky connectivity and ASCII art), AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (a review; it proposes changes and makes none), KAMI and KAMI_HANDOFF_ROUND4/5 (kami's README and handoffs, moved into the archive when kami was removed). The kiosk's frame pacing (`f2e91c62`: the fake vblank timed from frame start, 42 -> 61 fps; the raster pool's spin) and `cc30fdc8`'s damage-only presents are performance work in the kiosk-rs and akuma-cli-wgpu submodules, recorded in `proposals/KIOSK_SPEEDUPS.md`, and not counted.

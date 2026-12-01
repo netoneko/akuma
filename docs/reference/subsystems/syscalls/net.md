@@ -102,7 +102,7 @@ record per iovec rather than one per call.
 
 Unix sockets can pass file descriptors in `sendmsg`'s ancillary data. This
 was added for Chromium, whose IPC passed 628 descriptors while loading one
-Wikipedia page (`userspace/kami/README.md`).
+Wikipedia page ([record](../../../archive/KAMI.md)).
 
 - **Wire format.** `akuma_net_unix::scm` holds the LP64 `cmsghdr` layout,
   `CMSG_LEN`/`CMSG_SPACE`, parsing (skipping other control types, `EINVAL`

@@ -306,9 +306,13 @@ def make_jobs(no_build, with_jvm=False):
                 pk += ["-p", c]
         # One cargo invocation, so shared crates are compiled once; failures name the test binary.
         run(["cargo", "test", "--target", host, "--no-fail-fast"] + pk, log,
-            env={"CARGO_TARGET_DIR": os.path.join(GATE, "target", "host")}, timeout=1500)
+            env={"CARGO_TARGET_DIR": os.path.join(GATE, "target", "host")}, timeout=HOST_TESTS_TIMEOUT)
 
-    add("static:host-tests", "repo", "host-tests", "build", host_tests, timeout=1600)
+    # The host suite outgrew 1500 s (2026-12-01: it timed out with no failure, and a rerun alone took longer
+    # than that too). Generous by default; `GATE_HOST_TESTS_TIMEOUT=<s>` overrides. Which tests are slow:
+    # proposals/FUTURE_WORK.md G3.
+    HOST_TESTS_TIMEOUT = int(os.environ.get("GATE_HOST_TESTS_TIMEOUT", "5400"))
+    add("static:host-tests", "repo", "host-tests", "build", host_tests, timeout=HOST_TESTS_TIMEOUT + 100)
 
     # builds
     built = {}

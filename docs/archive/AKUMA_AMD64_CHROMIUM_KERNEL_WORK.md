@@ -3,7 +3,7 @@
 `userspace/kami` runs headless Chromium and blits its screencast onto
 `/dev/fb0`. It ran first on the trashcan's Ubuntu, in an Alpine container
 (Alpine's `chromium` 142, musl). An `strace -f` of one page load there gave the
-list of kernel features Chromium leans on (`userspace/kami/README.md` § "What
+list of kernel features Chromium leans on (`KAMI.md` § "What
 Chromium asks of the kernel"). This records what that list found missing or
 wrong in the amd64 kernel, what was fixed, and what Chromium itself hit when it
 first ran on Akuma under Firecracker.
@@ -613,7 +613,7 @@ Not a kernel fix; what the session found, with the evidence.
   an empty frame" entry above too, but that earlier run was not repeated with
   these flags, so it is not established.
   The browser still dies on some cold starts (SIGSEGV, or a SIGTRAP with no
-  GPU errors): about one in four, cause not found. `userspace/kami/README.md`
+  GPU errors): about one in four, cause not found. `KAMI.md`
   has the measured flag A/B.
 - **Why kami "hung".** It blocked inside each CDP call and, blocked, read no
   keys and drew nothing, so a Chromium that did not answer (a `Page.navigate`
@@ -699,7 +699,7 @@ belongs beside them. It is now the `Slab:` line of `/proc/meminfo`
 (`akuma_alloc::stats().allocated`, live kernel-heap bytes), which
 `scripts/utils/amd64_ring3_check.py` reads before and after its workload.
 
-Background: `userspace/kami/README.md` (the Ubuntu measurements and the
+Background: `KAMI.md` (the Ubuntu measurements and the
 `strace` summary), `docs/reference/subsystems/syscalls/net.md`,
 `docs/reference/subsystems/amd64-shared-write-mmap.md`.
 
@@ -792,7 +792,7 @@ the `syscalls` stub a dead process leaves behind. So ENOENT means "the child
 is gone", i.e. a churn of short-lived zygote children, not a missing file. The
 file is still worth having (a live renderer's write now succeeds), and the line
 is still non-fatal; what it points at is children dying right after fork, which
-is the thing to chase (see the Tumblr entry in `userspace/kami/README.md`).
+is the thing to chase (see the Tumblr entry in `KAMI.md`).
 
 ## Fixes 29-30 (2026-10-09): `mprotect` stranded every page a `PROT_NONE` had hidden
 
@@ -864,7 +864,7 @@ Re-verified the same evening by a second session against the same boot:
 timestamp-based and produced one false FAIL from cross-core skew; fixed in
 `scroll_try.py`), 0 `[sig!]`/`[Fault]`. Transient `[BKL] stuck` lines (tags
 501/502/11/35, all resolved) appeared during cold starts at `smp=8`; see
-`userspace/kami/README.md` § "Stable on local files". Not yet run under
+`KAMI.md` § "Stable on local files". Not yet run under
 Firecracker (both Firecracker hosts were booted into Akuma).
 
 The probe's negative control is the pre-fix kernel binary (hash `b584646b…`),
@@ -1072,24 +1072,24 @@ not shown to be what unblocks Tumblr**; 7 open items below. Plus 31-34
 | ~~per-core clocks differ by up to ~1 s~~ — **fixed 10-09 as Fix 32**, verified on the metal (APs +1.013 s) | Fixes 32-34 above |
 | a `MAP_SHARED` write is invisible to `pread` until `munmap`; `FALLOC_FL_KEEP_SIZE` is `EOPNOTSUPP` | "Still open" above |
 | 256-row process table panics when full | "Still open" above |
-| wifi TX path drops 43 % of packets, ~65 KB/s ceiling | Fix 25 above; `userspace/kami/README.md` § "Tumblr: why scrolling stopped" (outside) |
+| wifi TX path drops 43 % of packets, ~65 KB/s ceiling | Fix 25 above; `KAMI.md` § "Tumblr: why scrolling stopped" (outside) |
 | ~1 in 4 Chromium cold starts die (SIGSEGV/SIGTRAP), cause unknown | "kami on ryzen, 2026-10-09" above |
 | ~~**sshd corrupts a large stdout stream, non-deterministically**~~ — **root-caused 10-09 night, fix in tree (Fix 36)**: not sshd and not the socket path. Glue's stdout `write` applied ONLCR (`\n` -> `\r\n`) whenever the session's stdin was still open, without asking whether the channel is a terminal; for an ssh *exec* session that races the client's stdin EOF, so writes before sshd processed it were translated and later ones were not. Measured on boot 90: `dd bs=1M count=2` over `ssh host cmd` returned 2 098 525 bytes (+1373) in 2 of 3 runs with identical hashes; every newline of the first 1 MiB write had a `\r` inserted, none of the second. Now only `is_terminal()` channels translate (the read path already tested that). **Verified boot 91: 6/6 transfers intact** | closed |
 | ~~**A renderer stops answering CDP on the third document load**~~ — **fixed 2026-10-09 (Fixes 29-30)**: the renderer was dead, killed by an inaccessible page under an RW region | closed |
 | **Killing a hung Chromium tree wedges the box's userspace for minutes**: after that hang, `kami --kill; killall chromium` did not return for 90 s+, `ssh` commands hung for ~4 min (recovered by itself, same boot), and the second time for 15+ min (ping and the ssh port still answered, high latency, no command ran). The known class (`[BKL] stuck ... tag=501` after `kill -9` of a Chromium tree, see "kami on ryzen" above); this kernel carries the 2026-10-09 native SIGKILL path, which did not cure it for a *hung* tree | 2026-10-09; needs a reboot to recover |
-| **Tumblr loads nothing on the 2026-10-09 kernel** (**fixed 10-09 night: a `TimeTicks` CHECK in `HttpNetworkTransaction` tripped by cross-core clock skew; Fix 32; tumblr loads on the metal, boot 90**): navigation commits, one first frame, then no frames and no load event; `Network service crashed or was terminated, restarting service` ~3 s after the page starts (crashpad's `ptrace: Function not implemented` + a `tgkill` flood follow), and the restarted service logs `CreatePlatformSocket() failed: Address family not supported by protocol (97)`. A local `file://` page renders and scrolls fine (121 ms key->frame). Not yet separated into: this kernel (it also carries the AF_UNIX-park and kill-path commits of 2026-10-09 that the earlier, working kernel lacked), the new renderer-cap flags, or a flaky network service | `userspace/kami/README.md` § "Tumblr: why scrolling stopped" |
+| **Tumblr loads nothing on the 2026-10-09 kernel** (**fixed 10-09 night: a `TimeTicks` CHECK in `HttpNetworkTransaction` tripped by cross-core clock skew; Fix 32; tumblr loads on the metal, boot 90**): navigation commits, one first frame, then no frames and no load event; `Network service crashed or was terminated, restarting service` ~3 s after the page starts (crashpad's `ptrace: Function not implemented` + a `tgkill` flood follow), and the restarted service logs `CreatePlatformSocket() failed: Address family not supported by protocol (97)`. A local `file://` page renders and scrolls fine (121 ms key->frame). Not yet separated into: this kernel (it also carries the AF_UNIX-park and kill-path commits of 2026-10-09 that the earlier, working kernel lacked), the new renderer-cap flags, or a flaky network service | `KAMI.md` § "Tumblr: why scrolling stopped" |
 | missing rows/files list (`sendfile`, `inotify_init`, `/proc/cpuinfo`, ...) | "Still open: what Chromium hits" above |
-| ~~**Timed futex waits overshoot by a full 10 ms tick**~~ — **fixed 10-09 as Fix 34, verified on the metal: 13 us** — (`FUTEX_WAIT_BITSET` abs 1 ms -> 10.0 ms median, 16 ms -> 26.3 ms; Linux +0.12 ms): every `pthread_cond_timedwait` in Chromium's frame pipeline pays it, which is most of kami's 120-160 ms key->frame against Linux's 72 ms on the same CPU | `userspace/kami/README.md` § "Frame latency: where the 120 ms goes"; probes `userspace/forktest/c_stress/{wakelat,timerlat}.c` |
+| ~~**Timed futex waits overshoot by a full 10 ms tick**~~ — **fixed 10-09 as Fix 34, verified on the metal: 13 us** — (`FUTEX_WAIT_BITSET` abs 1 ms -> 10.0 ms median, 16 ms -> 26.3 ms; Linux +0.12 ms): every `pthread_cond_timedwait` in Chromium's frame pipeline pays it, which is most of kami's 120-160 ms key->frame against Linux's 72 ms on the same CPU | `KAMI.md` § "Frame latency: where the 120 ms goes"; probes `userspace/forktest/c_stress/{wakelat,timerlat}.c` |
 | **A fault signal's handler frame can be declined** (**fixed 10-09 as Fix 33**, exec kept the per-thread altstack; reproduced and verified fixed on the metal with `altstackexec`): `[signal] sig 5 declined: frame write to 0x100002e38 failed` on the metal — the alternate stack the kernel resolved for the thread lay in a read-only file mapping, so crashpad never ran and the process died on the trap. If that can happen to a `SIGSEGV` V8 or WebAssembly handles on purpose, it is a browser death | metal klog boot 88, 2026-10-09; `crates/akuma-kernel-amd64/src/signal.rs` frame placement, `akuma_threading::get_sigaltstack` |
 | `[unregister] pid=N stale tid=T now owned by pid=N+1` / `[TRAMP-MISMATCH]` for every short-lived process in a fork+exec loop (25 lines for 24 `tr`/`cut` runs) — thread-slot ownership lags process exit | Firecracker runs 2026-10-09 (`run-net.sh`) |
 | "exit status 191" from a browser process 4 s after tumblr committed on the metal; meaning not established (neither a Chromium result code nor a kernel status encoding anyone found) | metal `/tmp/kami.log` 2026-10-09 21:03 |
 | ~~**`akuma-ext2` host test `rewrite_truncate_rename_and_concurrent_append_keep_files_apart` fails intermittently**~~ — **test isolation, fixed 10-09**: the captured `e2fsck` said inode 16 and blocks 379-479 (a 100 KiB file + its indirect block: the old `/tmp/big`) were allocated but unreferenced, i.e. a **deferred** free — the inode pin table is keyed on the inode number alone (by design) and a parallel pin test held 16. The test now takes `pin_test_serial()` like the pin tests; 0 failures in 20 full-suite runs (was 1 in ~10) | closed |
 | **A pty session's output is CR-translated twice** (`ssh -tt host "printf 'a\nb\n'"` -> `a\r\r\nb\r\r\n`, boot 91): glue's stdout write cooks a terminal channel per its termios, and `userspace/sshd` `cook_output` cooks again unconditionally for a pty (its comment assumes nothing in the kernel does). The kernel copy honours termios (raw-mode programs turn `OPOST` off), so sshd's should go; not changed yet because sshd is the only way into the metal box | 2026-10-09 night |
 | ~~**The 12-minute-idle browser's death at navigation**~~ — **not reproduced on the fixed kernel** (boot 90): Chromium idle 742 s, then tumblr: committed in 0.8 s, `loadEventFired` 3.1 s, 416 KB frame, no crash or fault. Plausibly another `TimeTicks` CHECK under the 1 s skew (Fix 32); not proven | 2026-10-09 night |
-| **The metal's tumblr deaths did not reproduce under Firecracker** in six runs (4/8 vCPUs, kami itself, a netem-throttled lossy tap), on both the 256- and 1024-descriptor kernels | `userspace/kami/README.md` § "Tumblr under Firecracker" |
+| **The metal's tumblr deaths did not reproduce under Firecracker** in six runs (4/8 vCPUs, kami itself, a netem-throttled lossy tap), on both the 256- and 1024-descriptor kernels | `KAMI.md` § "Tumblr under Firecracker" |
 
 **Written outside this directory** (so the score is not lost): the tumblr
-measurements and the renderer-cap flags are in `userspace/kami/README.md`
+measurements and the renderer-cap flags are in `KAMI.md`
 § "Tumblr: why scrolling stopped"; the remaining kernel work is laid out in
-`docs/handoff-kernel-chromium-support.md`; the symptom rows are in
+`KAMI_HANDOFF_ROUND4.md`; the symptom rows are in
 `docs/README.md`.

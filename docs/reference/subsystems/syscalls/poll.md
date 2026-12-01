@@ -93,7 +93,7 @@ that it is *written down* — see `exceptfds` below.
 
 | gate | what it covers | how to run |
 |---|---|---|
-| crate host tests | the readiness map, the interest list, `epoll_ctl`'s errno set, the `EPOLLET` decision, both marshallings — 48 tests, milliseconds, no VM | `cargo test -p akuma-syscalls-poll --target $(rustc -vV \| grep '^host:' \| cut -d' ' -f2)` |
+| crate host tests | the readiness map, the interest list, `epoll_ctl`'s errno set, the `EPOLLET` decision, both marshallings — 50 tests, milliseconds, no VM | `cargo test -p akuma-syscalls-poll --target $(rustc -vV \| grep '^host:' \| cut -d' ' -f2)` |
 | `epollops` | the same questions asked of a live kernel, op by op: ET re-arm on a drained read and on a blocked write, the pipe EOF edge, `epoll_ctl`'s errno set, a zero timeout being non-blocking, level-triggered repetition, `poll(2)`'s unrequested `POLLHUP`, `select(2)` overwriting `exceptfds` and counting bits, the TCP group, and a nested epoll | `scripts/epoll_suite.py --port 2322` |
 | the same binary on Linux | proves the probe itself is right — every `FAIL` in the guest should be a `PASS` there, and every `DIVERGE` too | `scripts/epoll_suite.py --linux` |
 | boot suite | `test_epoll_eintr_when_signal_pending`, `epoll_edge_rearm_symmetry`, `epoll_pipe_eof_edge_after_partial_drain`, `run_pselect6_*` | any `cargo run --release` without `no-tests` |
@@ -202,7 +202,11 @@ table keyed by an internal `epoll_id` (not by fd) — an `EpollFd(id)`
    directly instead of waiting for the next poll tick. Fd types with no
    real readiness model (e.g. a plain file) fall through to the catch-all
    arm and are reported ready for whatever was requested — always-ready,
-   not polled.
+   not polled. **Only a fd whose reads never return `EAGAIN` may fall there.** A
+   kind that can be idle needs its own `FdState`, or a level-triggered waiter spins
+   on "ready" plus `EAGAIN`. That happened with a nested epoll, the tap device and
+   the netlink stub (`FdState::Netlink`, readable while an ack is queued:
+   [`archive/NETLINK_POLL_SPIN.md`](../../../archive/NETLINK_POLL_SPIN.md)).
 3. `EPOLLET` (edge-triggered) bookkeeping lives in this file — `last_ready`
    per interest-list entry tracks what was already reported, so an
    edge-triggered fd only re-fires on **new** bits since the last report — but

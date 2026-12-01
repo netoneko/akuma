@@ -34,7 +34,7 @@
 //! never a key. `/dev/wifi0` reports the real SSID and BSSID: that is its job,
 //! and it is `0600`.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_ieee80211::{beacon, ccmp, fnv1a};
@@ -53,7 +53,7 @@ use spinning_top::Spinlock;
 use crate::wifi::LINK;
 use akuma_kernel_amd64::drivers::services::serial;
 
-pub(crate) type Card = akuma_mt7925::bringup::Card<crate::mt7925::Regs, crate::mt7925::Statics>;
+pub type Card = akuma_mt7925::bringup::Card<crate::mt7925::Regs, crate::mt7925::Statics>;
 
 /// How long a scan may take before this gives up on `SCAN_DONE`.
 const SCAN_MS: u64 = 8000;
@@ -71,6 +71,8 @@ const REJOIN_FIRST_MS: u64 = 1000;
 const REJOIN_MAX_MS: u64 = 30_000;
 const IDLE_MS: u64 = 50;
 const POLL_MS: u64 = 2;
+/// How long a deauthentication is given to leave the card before a rejoin.
+const LEAVE_US: u64 = 20_000;
 /// Buffers drained from a ring per look.
 const DRAIN: usize = 64;
 /// TX status ids: authentication, association, EAPOL.
@@ -87,6 +89,14 @@ static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
 static REQUEST: Spinlock<Option<Command>> = Spinlock::new(None);
 static STOP: AtomicBool = AtomicBool::new(false);
 static SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The daemon's heartbeat: laps of its loop, and when the last one began.
+/// A `/dev/wifi0` request that finds it a second stale says so in the log
+/// (the yoga7's first all-cores boot lost its daemon after a failed join and
+/// nothing recorded where: [`check_heartbeat`]).
+static LAPS: AtomicU64 = AtomicU64::new(0);
+static LAST_LAP_US: AtomicU64 = AtomicU64::new(0);
+/// A heartbeat older than this, when a request arrives, is reported.
+const STALE_US: u64 = 1_000_000;
 /// Received normal frames the decoder refused (bad FCS, a decrypt failure,
 /// a translated header), for the link report.
 static RX_REFUSED: AtomicU32 = AtomicU32::new(0);
@@ -172,7 +182,11 @@ pub fn spawn() {
     if !ADOPTED.load(Ordering::Acquire) {
         return;
     }
-    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon(daemon) {
+    // Pinned to the boot core, where it ran on every `nosmp` boot. Free to
+    // migrate, the yoga7's first all-cores boot lost it after a failed join
+    // (no lap for tens of seconds while the rest of the kernel ran): until
+    // `check_heartbeat` says why, keep it where it is known to work.
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on(daemon, 0) {
         Some(slot) => SLOT.store(slot, Ordering::Release),
         None => say("no task slot for the station daemon"),
     }
@@ -195,6 +209,24 @@ pub fn request(c: &Command) {
     }
     *REQUEST.lock() = Some(*c);
     wake_daemon();
+    check_heartbeat();
+}
+
+/// Report a daemon that has not started a lap for [`STALE_US`]: how long,
+/// how many laps it ran, and whether the scheduler has it parked (a lost
+/// wakeup) or not (stuck running, or runnable and never picked).
+fn check_heartbeat() {
+    let slot = SLOT.load(Ordering::Acquire);
+    let last = LAST_LAP_US.load(Ordering::Acquire);
+    let now = now_us();
+    if slot == usize::MAX || last == 0 || now < last + STALE_US {
+        return;
+    }
+    serial::puts("[mt7925] daemon stalled: last lap ");
+    serial::put_dec((now - last) / 1000);
+    serial::puts(" ms ago, laps ");
+    serial::put_dec(LAPS.load(Ordering::Relaxed));
+    serial::puts(if akuma_kernel_amd64::drivers::services::sched::is_blocked(slot) { ", parked\n" } else { ", not parked\n" });
 }
 
 fn wake_daemon() {
@@ -413,6 +445,8 @@ extern "C" fn daemon() -> ! {
     with_status(|s| s.link = Link::Down);
     say("station daemon running");
     loop {
+        LAPS.fetch_add(1, Ordering::Relaxed);
+        LAST_LAP_US.store(now_us(), Ordering::Release);
         if stopped() {
             park_forever();
         }
@@ -420,11 +454,18 @@ extern "C" fn daemon() -> ! {
         match req {
             Some(Command::Scan { .. }) => st.scan(card),
             Some(Command::Connect { ssid, psk, bssid, .. }) => {
+                // Joined already: leave first, or the access point still
+                // holds the old association and ignores the new
+                // authentication (yoga7: "auth: tx acked, no answer" x3).
+                st.leave(card);
                 st.wanted = Some(Wanted { ssid, psk, bssid });
                 st.backoff_ms = REJOIN_FIRST_MS;
                 st.join_wanted(card);
             }
-            Some(Command::Disconnect { .. }) => st.disconnect(),
+            Some(Command::Disconnect { .. }) => {
+                st.leave(card);
+                st.disconnect();
+            }
             None => {
                 st.idle(card);
                 if st.peer.is_none() && st.wanted.is_some() && now_us() >= st.retry_at {
@@ -706,7 +747,7 @@ impl Station {
     /// Authentication and association on the granted channel; the AID. The
     /// records for an associated station follow before the channel is given
     /// back.
-    fn associate(&mut self, card: &mut Card, ssid: &Ssid, ap: &Ap, dtim: u8) -> Result<u16, JoinError> {
+    fn associate(&self, card: &mut Card, ssid: &Ssid, ap: &Ap, dtim: u8) -> Result<u16, JoinError> {
         let mac = self.mac;
         let band = ap.band();
         let rate = Some(band.basic_rates_idx());
@@ -855,8 +896,29 @@ impl Station {
         });
     }
 
-    /// Forget the association. No deauthentication goes out: the access
-    /// point times the station out.
+    /// Tell the access point the station is going (a deauthentication,
+    /// [`sta::REASON_LEAVING`]) and forget the association. Nothing when not
+    /// joined.
+    fn leave(&mut self, card: &mut Card) {
+        let Some(peer) = self.peer.take() else { return };
+        let mut f = [0u8; akuma_ieee80211::frame::HDR_LEN + 2];
+        if let Some(n) = sta::deauth(&mut f, &peer.ap.bssid, &self.mac, sta::REASON_LEAVING) {
+            let d = Txd { wcid: join::AP_WCID, fixed_rate: Some(peer.ap.band().basic_rates_idx()), protect: false, pid: None };
+            if card.send_frame(&f[..n], &d).is_ok() {
+                // Let it go out before the next join resets the records.
+                let t0 = now_us();
+                while now_us() < t0 + LEAVE_US {
+                    drain(card, |_| {});
+                    nap(POLL_MS);
+                }
+                say("deauthenticated from the access point");
+            }
+        }
+        LINK.flush_transmit();
+        LINK.link_changed();
+    }
+
+    /// Forget the association ([`Station::leave`] has told the access point).
     fn disconnect(&mut self) {
         self.wanted = None;
         LINK.flush_transmit();
@@ -987,15 +1049,13 @@ impl Station {
                     }
                 }
             }
-            Some(Ok(Action::Rekey { len, gtk })) => {
-                if send_eapol(card, peer, &mac, &out[..len]).is_ok() {
-                    let mut b = [0u8; 96];
-                    if let Some(n) = join::key(&mut b, &peer.ap.bssid, Key::Group { keyid: gtk.idx }, &gtk.key)
-                        && Self::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n]).is_ok()
-                    {
-                        peer.replay.group_rekeyed();
-                        say_dec("eapol: group rekey, key id", u64::from(gtk.idx));
-                    }
+            Some(Ok(Action::Rekey { len, gtk })) if send_eapol(card, peer, &mac, &out[..len]).is_ok() => {
+                let mut b = [0u8; 96];
+                if let Some(n) = join::key(&mut b, &peer.ap.bssid, Key::Group { keyid: gtk.idx }, &gtk.key)
+                    && Self::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n]).is_ok()
+                {
+                    peer.replay.group_rekeyed();
+                    say_dec("eapol: group rekey, key id", u64::from(gtk.idx));
                 }
             }
             _ => {}
@@ -1080,5 +1140,9 @@ fn link_report(card: &Card, s: &LinkStats) {
     n(" tx failed ", s.tx_failed);
     n(" tokens held ", card.tx_in_flight());
     n(" freed ", card.tx_freed);
+    n(" rxq dropped ", LINK.rx_dropped.load(Ordering::Relaxed));
+    n(" txq dropped ", LINK.tx_dropped.load(Ordering::Relaxed));
+    serial::puts(" laps ");
+    serial::put_dec(LAPS.load(Ordering::Relaxed));
     serial::puts("\n");
 }

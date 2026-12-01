@@ -1974,6 +1974,8 @@ struct Kbd {
     /// Bytes requested per report (the endpoint's `wMaxPacketSize`, at most 64).
     report_len: u32,
     decoder: BootKeyboardDecoder,
+    /// The `/dev/input/kbd0` half of the same reports (`crate::keys`).
+    edges: akuma_keys::hid::BootDiff,
     /// Reports delivered, for the first few lines of diagnostics.
     reports: u32,
     /// Recoveries attempted; at [`KBD_MAX_RECOVERIES`] the endpoint is left dead
@@ -2151,6 +2153,7 @@ impl Xhci {
                 && let Some(report) = BootReport::parse(&raw)
             {
                 k.decoder.feed(&report, |c| KEYS.lock().push(c));
+                k.edges.feed(report.modifiers, &report.keys, crate::keys::push);
                 if k.decoder.press_seq() != k.press_seen {
                     k.press_seen = k.decoder.press_seq();
                     k.held_at = tsc();
@@ -2201,6 +2204,7 @@ pub fn init_keyboard() -> Result<(), &'static str> {
         match kbd_try_port(x, p) {
             Ok(()) => {
                 KBD_UP.store(true, Ordering::Release);
+                crate::keys::mark_up();
                 serial::puts("  [xhci] keyboard up on port ");
                 serial::put_dec(u64::from(p));
                 serial::puts("\n");
@@ -2258,6 +2262,7 @@ fn kbd_try_port(x: &mut Xhci, port: u8) -> Result<(), &'static str> {
         int_dci: 0,
         report_len: 8,
         decoder: BootKeyboardDecoder::new(),
+        edges: akuma_keys::hid::BootDiff::new(),
         reports: 0,
         recoveries: 0,
         press_seen: 0,

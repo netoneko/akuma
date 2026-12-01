@@ -60,7 +60,8 @@ pub type PipeId = usize;
 // The machine-wide ceiling is glue's (`akuma_syscalls_glue::pipe::MAX_PIPES`)
 // since 2026-11-12: it applies to both kernels. Its history (64 -> 256 for a
 // `cargo build -j8`, 256 -> 2048 for Chromium's renderer `socketpair`s) is in
-// `git log -p` of this file and in `userspace/kami/README.md`.
+// `git log -p` of this file and in `docs/archive/KAMI.md` (the retired headless-Chromium
+// viewer).
 
 /// The wake effect this kernel registers with the shared table.
 ///

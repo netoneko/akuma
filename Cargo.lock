@@ -204,6 +204,7 @@ dependencies = [
  "akuma-ieee80211",
  "akuma-irq-lock",
  "akuma-kernel-amd64",
+ "akuma-keys",
  "akuma-kvm-amd64",
  "akuma-mt7925",
  "akuma-multiboot2",
@@ -737,6 +738,10 @@ dependencies = [
  "akuma-user-walk",
  "akuma-vfs",
 ]
+
+[[package]]
+name = "akuma-keys"
+version = "0.1.0"
 
 [[package]]
 name = "akuma-kvm-abi"

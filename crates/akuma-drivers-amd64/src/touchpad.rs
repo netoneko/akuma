@@ -41,7 +41,8 @@ use akuma_i2c_hid::{
     encode_command, encode_reset, encode_set_power, is_reset_ack, opcode,
 };
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
-use akuma_touchpad::ptp::{Ctl, EVENT_BYTES, PtpDecoder, PtpLayout, encode, parse_ctl};
+use akuma_touchpad::ptp::{Ctl, EVENT_BYTES, PtpDecoder, PtpLayout, encode, encode_leave, parse_ctl};
+use akuma_touchpad::route::{Region, Routed, Router};
 use akuma_touchpad::tty::{Grid, MAX_REPORT, MouseEncoder, Tracking};
 use akuma_touchpad::{Clickpad, Config};
 use spinning_top::Spinlock;
@@ -92,6 +93,37 @@ struct Pad {
     /// mouse reports a console program asked for ([`console_bridge`]).
     mouse: MouseEncoder,
     bridge_on: bool,
+    /// Which events the bridge hands to the `/dev/fb0` owner's region instead
+    /// ([`akuma_touchpad::route`]), and those records, waiting for `mouse0`.
+    router: Router,
+    fwd: [[u8; EVENT_BYTES]; FWD],
+    fwd_head: usize,
+    fwd_len: usize,
+}
+
+/// Records routed to the region that `mouse0` has not read yet; the oldest is
+/// dropped when a reader falls this far behind.
+const FWD: usize = 64;
+
+impl Pad {
+    fn fwd_push(&mut self, rec: [u8; EVENT_BYTES]) {
+        if self.fwd_len == FWD {
+            self.fwd_head = (self.fwd_head + 1) % FWD;
+            self.fwd_len -= 1;
+        }
+        self.fwd[(self.fwd_head + self.fwd_len) % FWD] = rec;
+        self.fwd_len += 1;
+    }
+
+    fn fwd_pop(&mut self) -> Option<[u8; EVENT_BYTES]> {
+        if self.fwd_len == 0 {
+            return None;
+        }
+        let rec = self.fwd[self.fwd_head];
+        self.fwd_head = (self.fwd_head + 1) % FWD;
+        self.fwd_len -= 1;
+        Some(rec)
+    }
 }
 
 #[derive(Default)]
@@ -481,6 +513,10 @@ fn bring_up(mmio: u64, addrs: &[u8], regs: [u16; 2]) -> Option<Pad> {
         st: Stats { dumps: 6, ..Stats::default() },
         mouse: MouseEncoder::new(),
         bridge_on: false,
+        router: Router::default(),
+        fwd: [[0; EVENT_BYTES]; FWD],
+        fwd_head: 0,
+        fwd_len: 0,
     })
 }
 
@@ -735,7 +771,7 @@ pub fn has_events() -> bool {
         return false;
     }
     let _irq = akuma_primitives::irq::IrqGuard::new();
-    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.pad.pending()))
+    PAD.try_lock().is_some_and(|g| g.as_ref().is_some_and(|p| p.fwd_len > 0 || (!p.bridge_on && p.pad.pending())))
 }
 
 /// `read(fd)` on `/dev/input/mouse0`: whole 8-byte records
@@ -758,7 +794,17 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
         let Some(p) = g.as_mut() else {
             return errno::ENODEV;
         };
+        // While the console bridge runs it owns the pad's queue and hands this
+        // node only what it routed here; a reader popping the queue too would
+        // race it for every event and see raw finger motion meant for herdr.
         while n < want
+            && let Some(rec) = p.fwd_pop()
+        {
+            out[n * EVENT_BYTES..(n + 1) * EVENT_BYTES].copy_from_slice(&rec);
+            n += 1;
+        }
+        while n < want
+            && !p.bridge_on
             && let Some(ev) = p.pad.pop()
         {
             out[n * EVENT_BYTES..(n + 1) * EVENT_BYTES].copy_from_slice(&encode(&ev));
@@ -826,10 +872,25 @@ pub fn console_bridge(out: &mut [u8]) -> usize {
         let (cx, cy) = grid.center();
         p.mouse.warp(cx, cy, &grid);
     }
+    // A `/dev/fb0` owner's region (the kiosk in a herdr pane) takes the
+    // pointer while it is over the region.
+    let region = display::fb_region().map(|r| Region {
+        x: r.x.cast_signed(),
+        y: r.y.cast_signed(),
+        w: r.w.cast_signed(),
+        h: r.h.cast_signed(),
+    });
     let mut n = 0;
     while out.len() - n >= BRIDGE_ROOM {
         let Some(ev) = p.pad.pop() else { break };
-        n += p.mouse.feed(&ev, mode, sgr, &grid, &mut out[n..]);
+        match p.router.route(&mut p.mouse, &ev, region, mode, sgr, &grid, &mut out[n..]) {
+            Routed::Console(k) => n += k,
+            Routed::Region(rec) => p.fwd_push(rec),
+            Routed::Nothing => {}
+        }
+        if p.router.take_leave() {
+            p.fwd_push(encode_leave());
+        }
     }
     let (col, row) = p.mouse.cell();
     display::fb_set_pointer(Some((row.saturating_sub(1) as usize, col.saturating_sub(1) as usize)));
@@ -837,7 +898,8 @@ pub fn console_bridge(out: &mut [u8]) -> usize {
 }
 
 /// `write(fd)` on `/dev/input/mouse0`: control lines (`natural`, `natural=0|1`,
-/// `tap`, `tap=0|1`). Every line is parsed before any applies, so a batch with
+/// `tap`, `tap=0|1`, `inject ...` for a synthetic pointer event). Every line is
+/// parsed before any applies, so a batch with
 /// a bad line changes nothing (`/dev/power`'s rule).
 pub fn dev_write(buf: u64, len: usize) -> u64 {
     if len == 0 {
@@ -875,6 +937,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                 TAP.store(on, Ordering::Relaxed);
                 serial::puts(if on { "  [touchpad] tap-to-click on\n" } else { "  [touchpad] tap-to-click off\n" });
             }
+            Ctl::Inject(ev) => p.pad.inject(ev),
         }
     }
     len as u64

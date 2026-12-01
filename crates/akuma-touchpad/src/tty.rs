@@ -92,31 +92,26 @@ pub struct MouseEncoder {
     held: u8,
     pos: (u32, u32),
     reported: (u32, u32),
-    /// Where the finger was at the previous `Move` of this stroke, in pad
-    /// pixels. `None` after a `Lift`: the next `Move` only anchors.
-    anchor: Option<(i32, i32)>,
+    /// The stroke's anchor and gain ([`crate::stroke`]).
+    stroke: Stroke,
     /// The pointer, in panel pixels. `None` until first needed, then starts at
     /// the middle of the grid.
     px: Option<(i32, i32)>,
-    /// Pointer travel per unit of finger travel, as `num / den`.
-    gain: (i32, i32),
 }
 
-/// Default gain: 3/2 — a full swipe across the pad crosses one and a half
-/// screens' width... of *pad-sized* travel; in practice a comfortable
-/// two-thirds-of-a-pad swipe spans the screen.
-pub const DEFAULT_GAIN: (i32, i32) = (3, 2);
+pub use crate::stroke::DEFAULT_GAIN;
+use crate::stroke::Stroke;
 
 impl MouseEncoder {
     #[must_use]
     pub const fn new() -> Self {
-        Self { held: 0, pos: (1, 1), reported: (0, 0), anchor: None, px: None, gain: DEFAULT_GAIN }
+        Self { held: 0, pos: (1, 1), reported: (0, 0), stroke: Stroke::new(), px: None }
     }
 
     /// As [`MouseEncoder::new`] with a chosen gain (`num / den`).
     #[must_use]
     pub const fn with_gain(num: i32, den: i32) -> Self {
-        Self { gain: (num, if den == 0 { 1 } else { den }), ..Self::new() }
+        Self { stroke: Stroke::with_gain(num, den), ..Self::new() }
     }
 
     /// Put the pointer at panel pixel `(x, y)` (clamped to the grid on the
@@ -124,7 +119,13 @@ impl MouseEncoder {
     pub fn warp(&mut self, x: i32, y: i32, grid: &Grid) {
         self.px = Some((x, y));
         self.pos = grid.cell(x.max(0) as u32, y.max(0) as u32);
-        self.anchor = None;
+        self.stroke.lift();
+    }
+
+    /// The pointer in panel pixels, once placed.
+    #[must_use]
+    pub const fn px(&self) -> Option<(i32, i32)> {
+        self.px
     }
 
     /// Has the pointer been given a position yet (by [`MouseEncoder::warp`] or motion)?
@@ -144,7 +145,7 @@ impl MouseEncoder {
     pub fn reset(&mut self) {
         self.held = 0;
         self.reported = (0, 0);
-        self.anchor = None;
+        self.stroke.lift();
     }
 
     fn button_code(b: Button) -> u8 {
@@ -175,21 +176,19 @@ impl MouseEncoder {
         let mut n = 0;
         match *ev {
             PointerEvent::Lift => {
-                self.anchor = None;
+                self.stroke.lift();
                 return 0;
             }
             PointerEvent::Move { x, y } => {
                 // Relative: the first move of a stroke only anchors, so a
                 // finger landing somewhere else on the pad moves nothing.
-                let (fx, fy) = (x.cast_signed(), y.cast_signed());
-                let Some((ax, ay)) = self.anchor.replace((fx, fy)) else {
+                let Some((dx, dy)) = self.stroke.moved(x, y) else {
                     return 0;
                 };
-                let (gn, gd) = self.gain;
                 let (cx, cy) = self.px.unwrap_or_else(|| grid.center());
                 let (x0, y0, x1, y1) = grid.bounds();
-                let nx = (cx + (fx - ax) * gn / gd).clamp(x0, x1);
-                let ny = (cy + (fy - ay) * gn / gd).clamp(y0, y1);
+                let nx = (cx + dx).clamp(x0, x1);
+                let ny = (cy + dy).clamp(y0, y1);
                 self.px = Some((nx, ny));
                 let cell = grid.cell(nx as u32, ny as u32);
                 self.pos = cell;

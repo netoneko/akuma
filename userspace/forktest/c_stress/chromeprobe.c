@@ -1,6 +1,7 @@
 /*
  * chromeprobe: the kernel features Chromium's multi-process mode leans on,
- * as measured by `userspace/kami/probe/cdp.py strace` on one page load.
+ * as measured by kami's `cdp.py strace` probe on one page load
+ * (docs/archive/KAMI.md; the tool is retired).
  *
  *   SCM_RIGHTS   628 messages over AF_UNIX SOCK_SEQPACKET + SOCK_STREAM pairs
  *   MAP_SHARED   621 shared mappings of /tmp files passed between processes

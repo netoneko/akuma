@@ -33,10 +33,12 @@ fn open(path: &str, flags: u32) -> Option<u64> {
     //   path resolves in the box's own filesystem like any other name;
     // * the nodes that *control* the machine (the hypervisor, power, the radio,
     //   a tap into the hypervisor's network) are the host root's, `EACCES` to
-    //   any other uid. The screen and the pointer stay open to host users.
+    //   any other uid, and so is the key node (`/dev/input/kbd0`), which is every
+    //   keystroke typed on the machine. The screen and the pointer stay open to host users.
     //
     // There was no check here at all (`SECURITY_AUDIT_2026_11_16.md` H2).
-    let control = matches!(path, "/dev/wifi0" | "/dev/power" | "/dev/kvm0" | "/dev/kvm" | "/dev/net/tun");
+    let control =
+        matches!(path, "/dev/wifi0" | "/dev/power" | "/dev/kvm0" | "/dev/kvm" | "/dev/net/tun" | "/dev/input/kbd0");
     if control || matches!(path, "/dev/fb0" | "/dev/input/mouse0") {
         if akuma_exec::process::current_process_shared().is_some_and(|p| p.box_id != 0) {
             return None;
@@ -73,6 +75,8 @@ fn open_control(root: akuma_primitives::HostRoot, path: &str, flags: u32) -> Opt
         "/dev/kvm" if crate::drivers::hypervisor_api_enabled() => crate::drivers::hypervisor_api_open(flags),
         // The tap for a userspace VMM's NIC, behind the hypervisor's gateway.
         "/dev/net/tun" if crate::drivers::hypervisor_present() => crate::drivers::hypervisor_tun_open(flags),
+        // Key events (`drivers::KeyEvents`), when a keyboard came up.
+        "/dev/input/kbd0" => open_kbd(root, flags),
         _ => return None,
     })
 }
@@ -92,6 +96,16 @@ fn install(desc: FileDescriptor, flags: u32) -> u64 {
 fn open_framebuffer(flags: u32) -> u64 {
     if crate::fbdev::geometry().is_none() {
         return errno::ENOENT;
+    }
+    // O_RDONLY: an observer (a screenshot), which owns nothing. Only with the
+    // `fbshot` feature (privacy: off by default) and only for the host root;
+    // without the feature an O_RDONLY open takes the screen as it always did.
+    #[cfg(feature = "fbshot")]
+    if flags & open_flags::O_ACCMODE == open_flags::O_RDONLY {
+        if akuma_exec::process::host_root().is_none() {
+            return errno::EACCES;
+        }
+        return install(FileDescriptor::DevFbView, flags);
     }
     let Some(proc) = akuma_exec::process::current_process_shared() else {
         return errno::ESRCH;
@@ -128,6 +142,13 @@ fn open_mouse(flags: u32) -> u64 {
     install(FileDescriptor::DevMouse, flags)
 }
 
+fn open_kbd(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
+    if !crate::drivers::key_events_present() {
+        return errno::ENOENT;
+    }
+    install(FileDescriptor::DevKbd, flags)
+}
+
 fn read(fd: u32, d: &FileDescriptor, buf: u64, len: usize) -> Option<u64> {
     Some(match d {
         // This descriptor's snapshot of the driver state.
@@ -141,6 +162,8 @@ fn read(fd: u32, d: &FileDescriptor, buf: u64, len: usize) -> Option<u64> {
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_read(buf, len),
         // Whole 8-byte pointer records, or `EAGAIN`.
         FileDescriptor::DevMouse => crate::drivers::pointer_dev_read(buf, len),
+        // Whole 8-byte key records, or `EAGAIN`.
+        FileDescriptor::DevKbd => crate::drivers::key_events_dev_read(buf, len),
         // The guest's console stream: `EAGAIN` while quiet, 0 once it ended.
         FileDescriptor::DevKvm(0) => crate::drivers::hypervisor_ctl_read(buf, len),
         // The kernel's idle/dim facts, fresh per read.
@@ -174,6 +197,7 @@ fn ioctl(fd: u32, d: &FileDescriptor, req: u32, arg: u64) -> Option<u64> {
         FileDescriptor::DevKvm(id) if *id > 0 => crate::drivers::hypervisor_api_ioctl(u64::from(fd), *id, req, arg),
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_ioctl(req, arg),
         FileDescriptor::DevFb => crate::fbdev::ioctl(req, arg),
+        FileDescriptor::DevFbView => crate::fbdev::observe_ioctl(req, arg),
         _ => return None,
     })
 }
@@ -196,12 +220,14 @@ fn fstat(d: &FileDescriptor) -> Option<Result<Stat, akuma_primitives::errno::Err
         FileDescriptor::DevWifi => chr(19, 0o600, 10, 0xF2),
         // Linux's mousedev (13, 32), readable by all.
         FileDescriptor::DevMouse => chr(21, 0o644, 13, 32),
+        // Linux's first evdev node (13, 64); root-only, it is every keystroke.
+        FileDescriptor::DevKbd => chr(23, 0o600, 13, 64),
         // A misc character device (10, 244), root-only: the next free minor.
         FileDescriptor::DevKvm(0) => chr(22, 0o600, 10, 0xF4),
         // A misc character device (10, 243), beside wifi0's.
         FileDescriptor::DevPower => chr(20, 0o600, 10, 0xF3),
         // An fbdev node (29, 0), size 0: the size is `FBIOGET_FSCREENINFO`'s business.
-        FileDescriptor::DevFb => chr(17, 0o660, 29, 0),
+        FileDescriptor::DevFb | FileDescriptor::DevFbView => chr(17, 0o660, 29, 0),
         _ => return None,
     }))
 }

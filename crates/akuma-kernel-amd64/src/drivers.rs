@@ -201,6 +201,14 @@ pub struct Display {
     pub mute: fn(),
     /// Resume drawing and repaint the grid.
     pub unmute_and_repaint: fn(),
+    /// A `/dev/fb0` owner's region: draw outside it (`Some`), or nowhere (`None`).
+    pub set_region: fn(Option<akuma_fbdev::region::Rect>),
+    /// The console's text grid in pixels (origin, cell size, cols, rows).
+    pub text_grid: fn() -> Option<akuma_fbdev::region::TextGrid>,
+    /// The owner's region, if it claimed one (for the pointer router).
+    pub region: fn() -> Option<akuma_fbdev::region::Rect>,
+    /// Pixels of row `y` from `x0` as the panel shows them (a screenshot).
+    pub read_span: fn(y: usize, x0: usize, out: &mut [u32]) -> bool,
     /// Backlight-style dimming, percent.
     pub set_dim: fn(u8),
     /// Draw again whatever muted it: the crash path.
@@ -271,6 +279,27 @@ pub fn fb_unmute_and_repaint() {
     if let Some(d) = DISPLAY.get() {
         (d.unmute_and_repaint)();
     }
+}
+
+pub fn fb_set_region(region: Option<akuma_fbdev::region::Rect>) {
+    if let Some(d) = DISPLAY.get() {
+        (d.set_region)(region);
+    }
+}
+
+#[must_use]
+pub fn fb_read_span(y: usize, x0: usize, out: &mut [u32]) -> bool {
+    DISPLAY.get().is_some_and(|d| (d.read_span)(y, x0, out))
+}
+
+#[must_use]
+pub fn fb_region() -> Option<akuma_fbdev::region::Rect> {
+    DISPLAY.get().and_then(|d| (d.region)())
+}
+
+#[must_use]
+pub fn fb_text_grid() -> Option<akuma_fbdev::region::TextGrid> {
+    DISPLAY.get().and_then(|d| (d.text_grid)())
 }
 
 pub fn fb_set_dim(pct: u8) {
@@ -801,6 +830,44 @@ pub fn nvme_guest_write(offset: u64, data: &[u8]) -> Result<(), &'static str> {
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.guest_write)(offset, data))
 }
 
+/// Key events: `/dev/input/kbd0`.
+///
+/// Every press and release from the i8042 and USB keyboards as evdev codes (`akuma-keys`). The
+/// console's byte stream is the other half of the same keys. Registered by whichever keyboard
+/// driver is built; the first registration wins.
+#[derive(Clone, Copy)]
+pub struct KeyEvents {
+    /// A keyboard came up: `/dev/input/kbd0` exists.
+    pub present: fn() -> bool,
+    /// A `/dev/input/kbd0` read would not block.
+    pub pending: fn() -> bool,
+    /// `read(2)` on `/dev/input/kbd0`: whole records, or `EAGAIN`.
+    pub dev_read: fn(buf: u64, len: usize) -> u64,
+}
+
+static KEY_EVENTS: Registered<KeyEvents> = Registered::new("no key-event driver registered");
+
+/// Install the key-event source. Idempotent by `Registered`'s contract.
+pub fn register_key_events(driver: KeyEvents) {
+    KEY_EVENTS.register(driver);
+}
+
+#[must_use]
+pub fn key_events_present() -> bool {
+    KEY_EVENTS.get().is_some_and(|d| (d.present)())
+}
+
+#[must_use]
+pub fn key_events_pending() -> bool {
+    KEY_EVENTS.get().is_some_and(|d| (d.pending)())
+}
+
+/// `ENODEV` without a driver; `open` refuses the node while [`key_events_present`] is false.
+#[must_use]
+pub fn key_events_dev_read(buf: u64, len: usize) -> u64 {
+    KEY_EVENTS.get().map_or(crate::fd::errno::ENODEV, |d| (d.dev_read)(buf, len))
+}
+
 /// Keyboard: the i8042 (PS/2, or the firmware's USB legacy emulation of one), one of the
 /// console's three input sources (`input`).
 #[derive(Clone, Copy)]
@@ -853,7 +920,7 @@ pub mod services {
     /// The framebuffer console's pointer cell and `/dev/fb0`'s geometry (the touchpad
     /// maps motion onto the screen).
     pub mod display {
-        pub use crate::drivers::{fb_mouse, fb_set_pointer};
+        pub use crate::drivers::{fb_mouse, fb_region, fb_set_pointer};
         pub use crate::fbdev::geometry;
     }
     /// Reading a firmware file off the root filesystem.
@@ -931,7 +998,7 @@ pub mod services {
     pub mod sched {
         pub use crate::sched::{
             affinity_of, allow_tick, block_until_deadline, fpu_restore_live, fpu_save_live,
-            halted_tsc, repin_current, reserve_cores, spawn_daemon, spawn_daemon_on, unpin_current,
+            halted_tsc, is_blocked, repin_current, reserve_cores, spawn_daemon, spawn_daemon_on, unpin_current,
             wake, yield_now, FxArea,
         };
     }

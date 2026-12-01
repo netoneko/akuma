@@ -25,6 +25,7 @@ default-members = [
     "crates/akuma-hid",
     "crates/akuma-i2c-hid",
     "crates/akuma-touchpad",
+    "crates/akuma-keys",
     "crates/akuma-cow",
     "crates/akuma-procfs",
     "crates/akuma-user-space",
@@ -296,6 +297,8 @@ default = [
     "akuma-kernel-amd64/default",
     "all-drivers",
     "console",
+    # amd64 desktop images (ryzen, yoga7): screenshots. Not in `headless`/`server`.
+    "fbshot",
 ]
 no-tests = [
     "akuma-exceptions/no-tests", "akuma-exec/no-tests", "akuma-syscalls-glue/no-tests", "akuma-kernel-core/no-tests", "akuma-kernel-glue/no-tests", "akuma-kernel-tests-aarch64/no-tests",
@@ -456,6 +459,11 @@ nvme = ["akuma-drivers-amd64/nvme"]
 # `mount -t vfat` (EFI System Partition editing): amd64 only, off by default, on for ryzen.
 # Pair it with `nvme` (in `headless`/`all-drivers`) for `/dev/nvme0n1pN` sources.
 vfat = ["akuma-kernel-amd64/vfat"]
+# Screenshots of the whole framebuffer (`/dev/fb0` `O_RDONLY` + `AKUMA_FBIO_READ_SCREEN`, host
+# root only; `userspace/graphics/fbshot`). amd64 only: on in `default` (the desktop image: ryzen,
+# yoga7), off in `headless`/`server` and in the machine half's own default, for privacy: without
+# it no program can read what is on the screen.
+fbshot = ["akuma-kernel-amd64/fbshot"]
 touchpad = ["akuma-drivers-amd64/touchpad"]
 wifi = ["akuma-drivers-amd64/wifi"]
 rtw89 = ["akuma-drivers-amd64/rtw89"]

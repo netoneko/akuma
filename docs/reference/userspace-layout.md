@@ -65,6 +65,15 @@ the pattern to copy.
 - **C probes on the Mac:** `x86_64-linux-musl-gcc` is installed beside the aarch64 one; `memprobe/c/build.sh` and `ext2probe/c/build.sh` build both architectures (x86_64 into `x86_64/`); `futexprobe` and `epollprobe` scripts are aarch64-only today.
 - **C probes on the Akuma box itself:** `gcc` (Alpine 15.2.0, native x86_64 musl), `tcc` and `make` are installed. `. /etc/akuma-dev.env; gcc -static -O2 -o X X.c` works (a 151 KB static probe compiled and ran 2026-10-27). **Without the env file `gcc` fails with `cannot execute 'cc1'`.** `linux-headers` (7.0.0-r1) was installed on the box 2026-10-27 at the owner's request, ahead of the cargo work and possibly git; `/usr/include/linux/futex.h` and `fb.h` exist. A fresh box needs `apk add linux-headers` once (with `. /etc/akuma-dev.env` sourced).
 
+### `userspace/devtools/` — host tools
+
+Not a workspace member and not shipped: its own Cargo workspace of programs that run on the
+development host. Build with `--manifest-path userspace/devtools/Cargo.toml --target <host triple>`
+(without `--target`, `userspace/.cargo/config.toml` selects musl). Today it holds `akuma-cloc`
+(`cloc/`), the Rust port of `scripts/cloc_akuma.py` — see
+[`../../userspace/devtools/README.md`](../../userspace/devtools/README.md) and
+[`crate-safety.md`](crate-safety.md) § "Not enforceable, and why".
+
 ### `userspace/amd64/` — a different world
 
 Not in the table above and not a workspace member. `userspace/amd64/<name>/<name>.rs`

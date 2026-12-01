@@ -319,4 +319,4 @@ Catalogued with evidence (pre-consolidation) in
 - `Cargo.toml` `[profile.*]` blocks, each with inline commentary on what distinguishes it.
 - `archive/LINE_COUNT_ANALYSIS.md` — the line-count half of the same investigation
   (2026-08-07): why lines and bytes disagree about what the kernel is spending.
-- `scripts/symbol_sizes.py` — per-subsystem byte attribution; `scripts/cloc_akuma.py` — production-vs-test line counts.
+- `scripts/symbol_sizes.py` — per-subsystem byte attribution; `scripts/cloc_akuma.py` (or its fast Rust port `userspace/devtools/cloc`, `akuma-cloc`) — production-vs-test line counts.

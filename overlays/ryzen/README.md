@@ -132,12 +132,12 @@ passes, capped at 256 MiB); `klog-N.dmesg` is still the last ring snapshot.
 
 **Building the kernel inside Akuma on ryzen (2026-10-09, boot 89).** p3's
 clone (`/src/github.com/netoneko/akuma`) has its own uncommitted work, so build
-in a worktree: from the Mac, `git bundle create k.bundle <box-HEAD>..kami`,
+in a worktree: from the Mac, `git bundle create k.bundle <box-HEAD>..<branch>`,
 pipe it in over ssh, then on the box `git fetch /root/k.bundle
-kami:refs/remotes/litter/kami`, `git worktree add --detach /src/kami-wt
-litter/kami`, and **copy `crates/akuma-fbcon/vendor/spleen/*` in from the main
+<branch>:refs/remotes/litter/<branch>`, `git worktree add --detach /src/wt
+litter/<branch>`, and **copy `crates/akuma-fbcon/vendor/spleen/*` in from the main
 checkout** (a submodule; a worktree gets it empty, and `akuma-fbcon`'s build
-script panics). `AKUMA_SRC=/src/kami-wt kbuild -j 4 --features no-tests`: 29 s
+script panics). `AKUMA_SRC=/src/wt kbuild -j 4 --features no-tests`: 29 s
 and 27 s incremental against `/root/ktarget` at `smp=8`. `uname` then shows a stale
 revision (`crates/akuma-kernel-amd64/build.rs` does not rerun when the worktree's HEAD moves; a
 kernel built in a *Mac* worktree stamps the main checkout's HEAD the same way);

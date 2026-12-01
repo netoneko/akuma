@@ -80,6 +80,21 @@ pub fn auth_request(out: &mut [u8], bssid: &Addr, sta: &Addr) -> Option<usize> {
     Some(f.len())
 }
 
+/// Reason 3: the station is leaving (deauthenticating) the network.
+pub const REASON_LEAVING: u16 = 3;
+
+/// A deauthentication from `sta` to the access point, with `reason` (normally [`REASON_LEAVING`]).
+///
+/// Sent before a station rejoins or lets go, so the access point drops the old
+/// association instead of holding it until it times the station out. `None` if
+/// `out` is too small.
+pub fn deauth(out: &mut [u8], bssid: &Addr, sta: &Addr, reason: u16) -> Option<usize> {
+    let f = out.get_mut(..HDR_LEN + 2)?;
+    mgmt_hdr(f, mgmt::DEAUTH, bssid, sta);
+    f[HDR_LEN..].copy_from_slice(&reason.to_le_bytes());
+    Some(f.len())
+}
+
 /// An association request: capability, listen interval, the SSID, then
 /// `tail` (normally [`ASSOC_TAIL_2G`]).
 pub fn assoc_request(out: &mut [u8], bssid: &Addr, sta: &Addr, ssid: &[u8], tail: &[u8]) -> Option<usize> {
@@ -521,6 +536,18 @@ mod tests {
         f[0] = 0xc8;
         f[1] = 0x02;
         assert!(Data::parse(&f[..30], true).is_none());
+    }
+
+    #[test]
+    fn deauth_round_trips() {
+        const STA: Addr = [2, 0, 0, 0, 0, 1];
+        let mut f = [0u8; 26];
+        assert_eq!(deauth(&mut f, &AP, &STA, REASON_LEAVING), Some(26));
+        assert_eq!(&f[..2], &[0xc0, 0x00]);
+        let g = Goodbye::parse(&f).unwrap();
+        assert!(g.deauth);
+        assert_eq!((g.from, g.to, g.reason), (STA, AP, REASON_LEAVING));
+        assert_eq!(deauth(&mut [0u8; 25], &AP, &STA, 3), None);
     }
 
     #[test]

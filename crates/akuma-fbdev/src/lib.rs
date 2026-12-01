@@ -27,6 +27,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod region;
+
 use akuma_syscalls_linux::fb::{
     FB_ACCEL_NONE, FB_ACTIVATE_NOW, FB_TYPE_PACKED_PIXELS, FB_VISUAL_TRUECOLOR, FB_VMODE_NONINTERLACED,
     FbBitfield, FbFixScreeninfo, FbVarScreeninfo,

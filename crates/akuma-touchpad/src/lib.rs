@@ -43,6 +43,8 @@
 #![forbid(unsafe_code)]
 
 pub mod ptp;
+pub mod route;
+pub mod stroke;
 pub mod tty;
 #[cfg(test)]
 mod tests;
@@ -425,6 +427,11 @@ impl Clickpad {
     #[must_use]
     pub fn dropped_moves(&self) -> u32 {
         self.dropped_moves
+    }
+
+    /// Queue an event as if the pad had decided it (`mouse0`'s `inject` line).
+    pub fn inject(&mut self, ev: PointerEvent) {
+        self.push(ev);
     }
 
     fn push(&mut self, ev: PointerEvent) {

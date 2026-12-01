@@ -810,9 +810,18 @@ it would mean removing the crate's reason to exist.
 **Counts are generated, not grepped** (2026-08-30):
 
 ```bash
-python3 scripts/cloc_akuma.py src crates      # "Unsafe by crate" section
-python3 scripts/cloc_akuma.py --self-test     # before trusting a surprising number
+HOST=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --release --manifest-path userspace/devtools/Cargo.toml --target $HOST
+userspace/devtools/target/$HOST/release/akuma-cloc src crates   # "Unsafe by crate" section, in seconds
+userspace/devtools/target/$HOST/release/akuma-cloc --self-test  # before trusting a surprising number
+python3 scripts/cloc_akuma.py src crates      # the reference implementation (minutes); what the gate's ratchets run
+python3 scripts/cloc_akuma.py --self-test
 ```
+
+`akuma-cloc` (`userspace/devtools/cloc`) is the Rust port of `cloc_akuma.py`: same arguments, same `--json`
+(identical field for field over `src crates taoxichuan/src`, 2026-12-01), about 50x faster. Everything below that
+names `cloc_akuma.py` applies to both; a change to the counting rules goes into both, and the budget scripts keep
+the Python one until `userspace/devtools/README.md` says otherwise.
 
 **Pass exactly `src crates`, and no narrower path alongside them.** Until
 2026-08-31 the walker appended every file under every root argument with no

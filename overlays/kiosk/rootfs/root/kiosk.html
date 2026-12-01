@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>kiosk test</title>
+<style>
+body { margin: 0; font: 20px sans-serif; background: #fdf6e3; color: #222; }
+.bar { height: 60px; background: linear-gradient(90deg, #d33682, #268bd2, #2aa198, #859900); }
+#b { position: fixed; left: 200px; top: 300px; width: 400px; height: 150px; font-size: 32px; }
+#l { position: fixed; left: 200px; top: 500px; font-size: 32px; }
+#s { position: fixed; left: 200px; top: 600px; font-size: 32px; }
+#log { position: fixed; left: 700px; top: 300px; font: 28px monospace; white-space: pre; }
+#t { font: 40px monospace; }
+</style></head>
+<body>
+<div class="bar"></div>
+<h1>Chromium under kiosk</h1>
+<p>Rendered by Chromium in software, a Wayland client of kiosk, composited through wgpu onto /dev/fb0.</p>
+<p id="t">0</p>
+<!-- Fixed targets for KIOSK_CTL's scripted clicks (overlays/kiosk/rootfs/etc/kiosk.ctl). -->
+<button id="b">click me</button>
+<a id="l" href="#linked">a link</a>
+<select id="s"><option>first</option><option>second</option><option>third</option></select>
+<div id="log">clicks: 0</div>
+<script>
+let n = 0, clicks = 0, lines = [];
+setInterval(() => { document.getElementById('t').textContent = ++n; }, 500);
+const log = s => { lines.push(s); lines = lines.slice(-8); document.getElementById('log').textContent = 'clicks: ' + clicks + '\n' + lines.join('\n'); };
+document.getElementById('b').onclick = e => { clicks++; document.getElementById('b').style.background = ['#dc322f', '#859900', '#268bd2'][clicks % 3]; log('click ' + e.clientX + ',' + e.clientY); };
+document.addEventListener('pointerdown', e => log('down ' + e.button + ' ' + e.clientX + ',' + e.clientY));
+document.addEventListener('contextmenu', e => log('contextmenu ' + e.clientX + ',' + e.clientY));
+window.addEventListener('hashchange', () => log('navigated ' + location.hash));
+document.getElementById('s').onchange = e => log('select ' + e.target.value);
+document.addEventListener('wheel', e => log('wheel ' + e.deltaY));
+</script>
+</body></html>

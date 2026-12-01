@@ -1,0 +1,15 @@
+[package]
+name = "smithay-wgpu-renderer"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "A Smithay renderer over wgpu: wl_shm import, textured quads, solid fills, damage-clipped"
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "custom", "wgsl"] }
+smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend"] }
+tracing = "0.1"
+
+[dev-dependencies]
+# The backend the tests draw through: Akuma's CPU wgpu (its RAM sink, no panel).
+akuma-cli-wgpu = { path = "../akuma-cli-wgpu" }

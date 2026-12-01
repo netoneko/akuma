@@ -221,6 +221,7 @@ fn no_state_ever_reports_a_registration_only_bit() {
         FdState::Tap { has_frame: true },
         FdState::Pty { can_read: true, can_write: true, hup: true },
         FdState::Epoll { pending: true },
+        FdState::Netlink { pending: true },
         FdState::Unmodelled,
     ];
     for s in states {
@@ -662,6 +663,19 @@ fn scan_entry_leaves_level_triggered_entries_stateless_and_ignores_unknown_fds()
     assert!(list.scan_entry(99, EPOLLIN).is_none());
 }
 
+
+// ── a NETLINK_ROUTE stub socket ────────────────────────────────────────────
+
+/// The spin this state exists to end: an idle netlink socket answered "ready"
+/// (the `Unmodelled` default), its `recv` answered `EAGAIN`, and Chromium's
+/// browser process looped on the pair at ~63 000 calls/s.
+#[test]
+fn an_idle_netlink_socket_is_writable_but_not_readable() {
+    assert_eq!(readiness(FdState::Netlink { pending: false }, EPOLLIN), 0);
+    assert_eq!(readiness(FdState::Netlink { pending: false }, EPOLLIN | EPOLLOUT), EPOLLOUT);
+    assert_eq!(readiness(FdState::Netlink { pending: true }, EPOLLIN | EPOLLOUT), EPOLLIN | EPOLLOUT);
+    assert_eq!(readiness(FdState::Netlink { pending: true }, EPOLLOUT), EPOLLOUT);
+}
 
 // ── an epoll fd registered inside another epoll ───────────────────────────
 
