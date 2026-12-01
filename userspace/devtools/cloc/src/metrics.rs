@@ -467,11 +467,9 @@ pub fn scan_world(
             b',' => close_unbraced(&mut spans, &mut test, line, depth, pdepth, true),
             b';' => {
                 unsafe_pending = false;
-                if spans
-                    .last()
-                    .is_some_and(|s| !s.brace && s.depth == depth && s.pdepth == pdepth)
+                if let Some(sp) =
+                    spans.pop_if(|s| !s.brace && s.depth == depth && s.pdepth == pdepth)
                 {
-                    let sp = spans.pop().unwrap();
                     mark(&mut test, sp.start, line);
                 }
             }
@@ -548,92 +546,6 @@ pub fn scan_world(
     (out, live, live_unsafe)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn closed_world_excludes_disabled_features_and_keeps_live_lines() {
-        let src = "#[cfg(feature = \"enabled\")]\nfn live() { unsafe { f() } }\n#[cfg(feature = \"disabled\")]\nfn dead() { unsafe { f() } }\n";
-        let mut world = World::new();
-        world.insert(("feature".into(), Some("enabled".into())));
-        let (m, live, uns) = scan_world(src, Path::new("test.rs"), true, Some(&world), false);
-        assert_eq!(m.code, 2);
-        assert_eq!(m.test_code, 2);
-        assert_eq!(m.unsafe_sites, 1);
-        assert_eq!(live, [1, 2].into_iter().collect());
-        assert_eq!(uns, [2].into_iter().collect());
-    }
-    #[test]
-    fn non_rust_comments_and_chars() {
-        let (m, live) = scan_other_world(
-            "#include <x>\n/* comment\n\n*/\nchar x = '\"'; // tail\n",
-            Path::new("f.c"),
-            false,
-        );
-        assert_eq!((m.code, m.comment, m.blank), (2, 3, 0));
-        assert_eq!(live, [1, 5].into_iter().collect());
-    }
-    #[test]
-    fn closed_world_matches_python_for_macro_metavariables() {
-        let source = "macro_rules! x {\n (\n if #[cfg( $($i_meta:tt)+ )] { $( $i_tokens:tt )* }\n ) => {\n #[cfg(all(\n $( $($yes)+ , )?\n not(any( $( $($no)+ ),* ))\n ))]\n $crate::foo! { @group $( $tokens )* }\n };\n}\n";
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-        let py = std::process::Command::new("python3").arg("-c").arg("import json,runpy,sys;m=runpy.run_path(sys.argv[1]);live=set();m['count_text'](sys.argv[2],'probe.rs',m['RUST'],m['CfgWorld'](set()),filename_tests=False,live=live);print(json.dumps(sorted(live)))").arg(script).arg(source).output().unwrap();
-        assert!(py.status.success());
-        let expected: Vec<usize> = serde_json::from_slice(&py.stdout).unwrap();
-        let (_, actual, _) = scan_world(
-            source,
-            Path::new("probe.rs"),
-            true,
-            Some(&World::new()),
-            false,
-        );
-        assert_eq!(actual.into_iter().collect::<Vec<_>>(), expected);
-    }
-    #[test]
-    fn matches_python_safety_fixtures() {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-        let output = std::process::Command::new("python3").arg("-c").arg(r#"import json,runpy,sys
-m=runpy.run_path(sys.argv[1]); out=[]
-for case in m['UNSAFE_CASES']+m['COPY_MUT_CASES']:
- name,src,*_=case; c=m['count_text'](src,'probe.rs',m['RUST'],True)
- out.append([name,src,{k:getattr(c,k) for k in ('blank','comment','code','test_blank','test_comment','test_code','unsafe_sites','test_unsafe_sites','unsafe_code','test_unsafe_code','copy_sites','test_copy_sites','mut_sites','test_mut_sites')}])
-print(json.dumps(out))"#).arg(script).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let cases: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        for case in cases.as_array().unwrap() {
-            let name = case[0].as_str().unwrap();
-            let source = case[1].as_str().unwrap();
-            let expected = &case[2];
-            let actual = scan(source, Path::new("probe.rs"), true);
-            for (field, got) in [
-                ("blank", actual.blank),
-                ("comment", actual.comment),
-                ("code", actual.code),
-                ("test_blank", actual.test_blank),
-                ("test_comment", actual.test_comment),
-                ("test_code", actual.test_code),
-                ("unsafe_sites", actual.unsafe_sites),
-                ("test_unsafe_sites", actual.test_unsafe_sites),
-                ("unsafe_code", actual.unsafe_code),
-                ("test_unsafe_code", actual.test_unsafe_code),
-                ("copy_sites", actual.copy_sites),
-                ("test_copy_sites", actual.test_copy_sites),
-                ("mut_sites", actual.mut_sites),
-                ("test_mut_sites", actual.test_mut_sites),
-            ] {
-                assert_eq!(
-                    got as u64,
-                    expected[field].as_u64().unwrap(),
-                    "{name}: {field}"
-                );
-            }
-        }
-    }
-}
 
 pub fn language(path: &Path, all: bool) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?;
@@ -784,5 +696,92 @@ pub fn scan_any(text: &str, path: &Path, kernel_gate: bool) -> Metrics {
         scan(text, path, kernel_gate)
     } else {
         scan_other(text, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn closed_world_excludes_disabled_features_and_keeps_live_lines() {
+        let src = "#[cfg(feature = \"enabled\")]\nfn live() { unsafe { f() } }\n#[cfg(feature = \"disabled\")]\nfn dead() { unsafe { f() } }\n";
+        let mut world = World::new();
+        world.insert(("feature".into(), Some("enabled".into())));
+        let (m, live, uns) = scan_world(src, Path::new("test.rs"), true, Some(&world), false);
+        assert_eq!(m.code, 2);
+        assert_eq!(m.test_code, 2);
+        assert_eq!(m.unsafe_sites, 1);
+        assert_eq!(live, [1, 2].into_iter().collect());
+        assert_eq!(uns, [2].into_iter().collect());
+    }
+    #[test]
+    fn non_rust_comments_and_chars() {
+        let (m, live) = scan_other_world(
+            "#include <x>\n/* comment\n\n*/\nchar x = '\"'; // tail\n",
+            Path::new("f.c"),
+            false,
+        );
+        assert_eq!((m.code, m.comment, m.blank), (2, 3, 0));
+        assert_eq!(live, [1, 5].into_iter().collect());
+    }
+    #[test]
+    fn closed_world_matches_python_for_macro_metavariables() {
+        let source = "macro_rules! x {\n (\n if #[cfg( $($i_meta:tt)+ )] { $( $i_tokens:tt )* }\n ) => {\n #[cfg(all(\n $( $($yes)+ , )?\n not(any( $( $($no)+ ),* ))\n ))]\n $crate::foo! { @group $( $tokens )* }\n };\n}\n";
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
+        let py = std::process::Command::new("python3").arg("-c").arg("import json,runpy,sys;m=runpy.run_path(sys.argv[1]);live=set();m['count_text'](sys.argv[2],'probe.rs',m['RUST'],m['CfgWorld'](set()),filename_tests=False,live=live);print(json.dumps(sorted(live)))").arg(script).arg(source).output().unwrap();
+        assert!(py.status.success());
+        let expected: Vec<usize> = serde_json::from_slice(&py.stdout).unwrap();
+        let (_, actual, _) = scan_world(
+            source,
+            Path::new("probe.rs"),
+            true,
+            Some(&World::new()),
+            false,
+        );
+        assert_eq!(actual.into_iter().collect::<Vec<_>>(), expected);
+    }
+    #[test]
+    fn matches_python_safety_fixtures() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
+        let output = std::process::Command::new("python3").arg("-c").arg(r#"import json,runpy,sys
+m=runpy.run_path(sys.argv[1]); out=[]
+for case in m['UNSAFE_CASES']+m['COPY_MUT_CASES']:
+ name,src,*_=case; c=m['count_text'](src,'probe.rs',m['RUST'],True)
+ out.append([name,src,{k:getattr(c,k) for k in ('blank','comment','code','test_blank','test_comment','test_code','unsafe_sites','test_unsafe_sites','unsafe_code','test_unsafe_code','copy_sites','test_copy_sites','mut_sites','test_mut_sites')}])
+print(json.dumps(out))"#).arg(script).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cases: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        for case in cases.as_array().unwrap() {
+            let name = case[0].as_str().unwrap();
+            let source = case[1].as_str().unwrap();
+            let expected = &case[2];
+            let actual = scan(source, Path::new("probe.rs"), true);
+            for (field, got) in [
+                ("blank", actual.blank),
+                ("comment", actual.comment),
+                ("code", actual.code),
+                ("test_blank", actual.test_blank),
+                ("test_comment", actual.test_comment),
+                ("test_code", actual.test_code),
+                ("unsafe_sites", actual.unsafe_sites),
+                ("test_unsafe_sites", actual.test_unsafe_sites),
+                ("unsafe_code", actual.unsafe_code),
+                ("test_unsafe_code", actual.test_unsafe_code),
+                ("copy_sites", actual.copy_sites),
+                ("test_copy_sites", actual.test_copy_sites),
+                ("mut_sites", actual.mut_sites),
+                ("test_mut_sites", actual.test_mut_sites),
+            ] {
+                assert_eq!(
+                    got as u64,
+                    expected[field].as_u64().unwrap(),
+                    "{name}: {field}"
+                );
+            }
+        }
     }
 }

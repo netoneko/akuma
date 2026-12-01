@@ -160,9 +160,9 @@ fn audit(
                     let bucket = *bucket;
                     let value = (|| -> Result<_, String> {
                         let text =
-                            String::from_utf8_lossy(&fs::read(&path).map_err(|e| e.to_string())?)
+                            String::from_utf8_lossy(&fs::read(path).map_err(|e| e.to_string())?)
                                 .into_owned();
-                        let (whole, whole_lines) = metrics::scan_linux(&text, &path);
+                        let (whole, whole_lines) = metrics::scan_linux(&text, path);
                         let mut lines = None;
                         let mut live = whole.code;
                         if bucket == "image" {
@@ -225,7 +225,7 @@ fn audit(
                                 }
                             }
                             lines = Some(if let Some(live_text) = live_text {
-                                let (m, set) = metrics::scan_linux(&live_text, &path);
+                                let (m, set) = metrics::scan_linux(&live_text, path);
                                 live = m.code;
                                 set
                             } else {

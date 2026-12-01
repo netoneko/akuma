@@ -122,30 +122,6 @@ pub fn is_test_gate(attr: &str, kernel_gate: bool) -> bool {
     let e = parse(&ts, &mut 0);
     eval(&e, true, kernel_gate) != Some(false) && eval(&e, false, kernel_gate) == Some(false)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn worlds() {
-        for s in [
-            "test",
-            "bench",
-            "cfg(test)",
-            "cfg(all(test, feature = \"x\"))",
-            "cfg(not(feature = \"no-tests\"))",
-        ] {
-            assert!(is_test_gate(s, true), "{s}");
-        }
-        for s in [
-            "cfg(not(test))",
-            "cfg(any(test, feature = \"x\"))",
-            "cfg(feature = \"x\")",
-        ] {
-            assert!(!is_test_gate(s, true), "{s}");
-        }
-        assert!(!is_test_gate("cfg(not(feature = \"no-tests\"))", false));
-    }
-}
 
 pub type World = std::collections::BTreeSet<(String, Option<String>)>;
 fn eval_closed(e: &Expr, world: &World) -> Option<bool> {
@@ -180,4 +156,29 @@ pub fn is_excluded(attr: &str, world: &World) -> bool {
         return false;
     }
     eval_closed(&parse(&ts, &mut 0), world) == Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn worlds() {
+        for s in [
+            "test",
+            "bench",
+            "cfg(test)",
+            "cfg(all(test, feature = \"x\"))",
+            "cfg(not(feature = \"no-tests\"))",
+        ] {
+            assert!(is_test_gate(s, true), "{s}");
+        }
+        for s in [
+            "cfg(not(test))",
+            "cfg(any(test, feature = \"x\"))",
+            "cfg(feature = \"x\")",
+        ] {
+            assert!(!is_test_gate(s, true), "{s}");
+        }
+        assert!(!is_test_gate("cfg(not(feature = \"no-tests\"))", false));
+    }
 }
