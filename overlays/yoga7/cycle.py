@@ -7,7 +7,7 @@
    by md5; this tree's grub.cfg too, re-embedding grubx64.efi when it changed;
 2. copy this overlay's rootfs/ onto p5 (unmounted again before the boot), with
    `--delay` written to /etc/yoga7/autoreboot.delay;
-3. `arm.sh <entry>` (default 3, the unattended entry: Akuma resets itself
+3. `arm.sh <entry>` (default 4, the unattended entry: Akuma resets itself
    after the delay and the one-shot puts Pop back);
 4. wait for Pop to answer ssh again, mount p5 read-only, and print the newest
    boot's klog lines matching RE (default `\\[mt7925`).
@@ -119,7 +119,7 @@ def show(pattern):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("entry", nargs="?", default="3")
+    ap.add_argument("entry", nargs="?", default="4")
     ap.add_argument("--grep", default=r"\[mt7925|panic|PANIC|fault")
     ap.add_argument("--kernel", default=os.path.join(ROOT, "target/x86_64-unknown-none/release/akuma"))
     ap.add_argument("--delay", type=int, default=0)

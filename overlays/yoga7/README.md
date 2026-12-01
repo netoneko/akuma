@@ -13,8 +13,8 @@ when p5 holds no ext2. herd runs `klog` from p5, so each boot's kernel log is in
 | `install-p5.sh` | root on yoga7: copies `root.img`'s files into p5. Refuses unless p5's start, length and PARTUUID are the ones measured 2026-11-28, it is unmounted ext2, and empty (`FORCE=1` copies over an existing tree). Keeps the user's filesystem: no mkfs, dd or resize |
 | `rootfs/` | layered onto `root.img` by `build.sh`: `klog` and `powersave` (powersaved, the backlight dim) enabled |
 | `arm.sh [n]` | root on yoga7: boot GRUB entry `n` (default 0) once, then Pop again on any reset |
-| `grub.cfg` | 9: **herdr + kiosk** (kiosk in herdr's right pane, `herdr-kiosk.conf`); 8: **kiosk** (`kiosk.conf` instead of the console: Chromium on the panel, `autoreboot`; `docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md`); 0: wifi W1 on p5 (`mt7925`, `nosmp fbverbose`, klog); 1: plain, p5; 2: wifi W1, RAM root; 3: **unattended** (console, klog, `autoreboot`: resets to Pop after `/etc/yoga7/autoreboot.delay` s, default 90); 4: the self-test kernel; 5: back to Pop; 6: **unattended wifi** (`mt7925wifi`, herd's `wifi auto` and sshd on 2222, `autoreboot`); 7: **everyday wifi**: splash, console, sshd, `wifi auto`, stays up |
-| `cycle.py [entry]` | workstation: one loop cycle — kernel and `grub.cfg` to the ESP (md5-checked), `rootfs/` onto p5, arm (default entry 3), wait for Pop, print the boot's `[mt7925]` lines from p5. `--wait`, `--show` resume a cycle. First run 2026-11-28: boot 3, Pop back ~30 s after the reset |
+| `grub.cfg` | 0: **default**: the everyday boot, all cores, herd with no arguments (it runs p5's `/etc/herd/enabled`: console, klog, sshd on 2222, `wifi auto`, powersaved), stays up; 1: wifi W1 on p5 (`mt7925`, `nosmp fbverbose`, klog); 2: plain, p5; 3: wifi W1, RAM root; 4: **unattended** (console, klog, `autoreboot`: resets to Pop after `/etc/yoga7/autoreboot.delay` s, default 90); 5: the self-test kernel; 6: back to Pop; 7: **unattended wifi** (`mt7925wifi`, herd's `wifi auto` and sshd on 2222, `autoreboot`); 8: **everyday wifi**: splash, console, sshd, `wifi auto`, stays up, one core; 9: **kiosk** (`kiosk.conf` instead of the console: Chromium on the panel, `autoreboot`; `docs/archive/KIOSK_RS_WGPU_FRAMEBUFFER.md`); 10: **herdr + kiosk** (kiosk in herdr's right pane, `herdr-kiosk.conf`); 11: entry 10 attended; 12: entry 11 on one core |
+| `cycle.py [entry]` | workstation: one loop cycle — kernel and `grub.cfg` to the ESP (md5-checked), `rootfs/` onto p5, arm (default entry 4), wait for Pop, print the boot's `[mt7925]` lines from p5. `--wait`, `--show` resume a cycle. First run 2026-11-28: boot 3, Pop back ~30 s after the reset |
 | `w0-trace.sh` | wifi stage W0: records Linux's `mt7925e` loading the MT7925 (`sh w0-trace.sh`, mmiotrace) and joining (`JOIN=1`, mt76 tracepoints + command probes). Detaches itself, puts the network back on every exit path, and redacts keys and network names. `--check` changes nothing. Results: `docs/archive/AKUMA_WIFI_MT7925.md` § 8 |
 
 W1 on the metal (the install is the user's step):
@@ -22,17 +22,17 @@ W1 on the metal (the install is the user's step):
 ```bash
 FW_DIR=~/.akuma/yoga7-w0/fw sh overlays/yoga7/build.sh      # workstation, ~/akuma-yoga7/out
 # copy ~/akuma-yoga7/out and overlays/yoga7/*.sh, grub.cfg to yoga7, then as root there:
-OUT=/root/akuma-yoga7/out sh install-p5.sh && OUT=/root/akuma-yoga7/out sh install.sh && sh arm.sh 0
+OUT=/root/akuma-yoga7/out sh install-p5.sh && OUT=/root/akuma-yoga7/out sh install.sh && sh arm.sh 1
 ```
 
 Expect `[mt7925] fw ready: rev 0x79250000, patch <build>, ram <build>` and `[mt7925] mac ..` on the
 panel and in p5's `/var/log/ryzen/klog-*.all`, then `card handed back to its firmware`. A failure line names the stage
 (`docs/archive/AKUMA_WIFI_MT7925.md` § 10).
 
-Over wifi (entry 6), from the workstation:
+Over wifi (entry 7), from the workstation:
 
 ```bash
-python3 overlays/yoga7/cycle.py 6 --delay 420     # boot it; ~40 s after Pop goes, Akuma is joined
+python3 overlays/yoga7/cycle.py 7 --delay 420     # boot it; ~40 s after Pop goes, Akuma is joined
 ssh -p 2222 root@192.168.1.183                     # Akuma's sshd, over the MT7925
 ```
 

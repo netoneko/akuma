@@ -1,8 +1,8 @@
 #!/bin/sh
 # Boot Akuma once, then come back to Pop — run as root on yoga7, after install.sh.
 #
-#   sh arm.sh          # menu entry 0 (wifi W1)
-#   sh arm.sh 2        # any other entry of grub.cfg, by index, for this boot only
+#   sh arm.sh          # menu entry 0 (the default: all cores, herd defaults)
+#   sh arm.sh 4        # any other entry of grub.cfg, by index, for this boot only
 #
 # Two one-shots stacked: systemd-boot's (`bootctl set-oneshot`) picks Akuma
 # over Pop, GRUB's (`next_entry` in /EFI/akuma/grubenv) picks the menu entry.
