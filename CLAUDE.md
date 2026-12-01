@@ -117,7 +117,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   work it measures and once made an 8 KB copy measure as 0 ns.
   **107 of the 146 carry `#![forbid(unsafe_code)]`** (2026-11-16; 329 production `unsafe` sites
   tree-wide) — which crates, and why the other 39 cannot, is `docs/reference/crate-safety.md` (regenerate its numbers
-  with `python3 scripts/cloc_akuma.py src crates`, never increment them by hand).
+  with the line counter, never increment them by hand — see **Line counts** below).
   **`src/syscall/` carries the ban too** (2026-08-31), as a module attribute in
   its `mod.rs` — the first one outside `crates/`, and the reason the crate tally
   and the ban tally differ. It went 17 `unsafe` blocks to 0: the genuinely-unsafe
@@ -494,6 +494,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   power the box off. The call functions are `#[must_use]` — dropping a PSCI
   return is how a failed `CPU_ON` goes unnoticed.
 - `userspace/` — ELF binaries (musl libc); current member list + one-liners: `docs/reference/userspace-layout.md`
+- `userspace/devtools/` — host-only developer tools, its own Cargo workspace (not shipped in Akuma): `akuma-cloc`
 - `docs/` — Documentation (see below)
 - `scripts/` — Build and debug helpers
 - `overlays/devbox/` — Devbox distro rootfs + `run.sh` / `run-smoltcp.sh`
@@ -744,6 +745,24 @@ cd userspace && HOST=$(rustc -vV | grep '^host:' | cut -d' ' -f2)
 cargo test -p sshd --lib --no-default-features --target $HOST   # wire.rs
 cargo test -p box  --lib --no-default-features --target $HOST   # boxlib: json, oci, paths, spec
 ```
+
+### Line counts
+
+Production/test/`unsafe` line counts come from the line counter, in two implementations with the same `--json`:
+
+```bash
+HOST=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --release --manifest-path userspace/devtools/Cargo.toml --target $HOST   # once
+userspace/devtools/target/$HOST/release/akuma-cloc src crates    # seconds: use this for every number you quote
+python3 scripts/cloc_akuma.py src crates                          # minutes: the reference, still what the gate runs
+```
+
+`userspace/devtools/cloc` (`akuma-cloc`) is the Rust port of `scripts/cloc_akuma.py` — same flags (`--json`,
+`--by-file`, `--rev`, `--vs`, `--audit`, `--self-test`, ...), ~50x faster. Its `--json` over `src crates taoxichuan/src`
+matched the Python one field for field on 2026-12-01; the text report differs only in layout. The `--target $HOST` is
+required (Cargo would otherwise pick up `userspace/.cargo/config.toml`'s musl target). **The safety ratchets
+(`check_unsafe_budget.py`, `check_budgets.py`, `scripts/gate.py`) still run the Python script** — do not switch them
+until `userspace/devtools/README.md` says the newer modes are validated; a change to the lexer's rules goes into both.
 
 Acceptance playbooks live in `acceptance/` — run them end-to-end for
 integration coverage. `scripts/` has targeted harnesses too
