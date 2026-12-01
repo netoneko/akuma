@@ -283,6 +283,36 @@ pub static WRITE_CPU: [AtomicU64; 32] = [const { AtomicU64::new(u64::MAX) }; 32]
 /// an output line.
 const MAX_WRITE: u64 = 64 * 1024;
 
+/// One console `write` at a time, across the whole call — what the BKL used to
+/// give the console arm of [`sys_write`] implicitly, now that its output runs
+/// with the BKL dropped.
+///
+/// Taken **only inside a dropped-BKL window**, so a waiter never holds the BKL
+/// and the holder re-taking the BKL for its next user copy cannot invert
+/// against it. A waiter spins: holds are bounded by `MAX_WRITE` bytes of
+/// output, and the BKL is free meanwhile, so the rest of the machine runs.
+static CONSOLE_WRITER: AtomicBool = AtomicBool::new(false);
+
+struct ConsoleWriter;
+
+impl ConsoleWriter {
+    fn acquire() -> Self {
+        while CONSOLE_WRITER
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for ConsoleWriter {
+    fn drop(&mut self) {
+        CONSOLE_WRITER.store(false, Ordering::Release);
+    }
+}
+
 /// Leave ring 3 from an exception handler because signal `sig`'s default
 /// action says to, as if the program had called `exit_group(-sig)`.
 ///
@@ -1046,13 +1076,34 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
     // everything else on the console channel (the shell and what it runs) is
     // shown. When no shell is running nothing is quiet and both paths are the
     // same, so `init=/bin/sh` still prints.
+    //
+    // **The output runs with the BKL dropped.** Each byte is a `dmesg` push, a
+    // framebuffer glyph (and a scroll at a line end), and on a machine with a
+    // UART a spin on the transmit register — ~17 s for 64 KiB at QEMU's serial
+    // pace, and on yoga7 every herdr frame. Under the BKL that was the whole
+    // machine's kernel entry queued behind one write: the `[bkls>]` storms on
+    // yoga7, `[BKL] stuck owner=<writer>` on a KVM guest. Nothing on the output
+    // path needs it: `serial::LOCK`, `KLOG`, the splash's `LINES` and fbcon's
+    // `CONSOLE` are each their own lock. The user copy stays BKL-held (as
+    // before), so the window is opened per chunk around the output alone.
+    //
+    // What the BKL *did* give is a whole `write` reaching the screen unbroken by
+    // another console writer — two TUIs' escape sequences spliced mid-sequence
+    // garble both. [`ConsoleWriter`] keeps that: one writer at a time across the
+    // whole call, taken only inside a dropped window (never while holding the
+    // BKL, so it cannot invert against it).
     let to_tv = current_pid() != 1;
     let mut chunk = [0u8; 256];
     let mut done = 0u64;
+    let mut writer: Option<ConsoleWriter> = None;
     while done < len {
         let n = ((len - done) as usize).min(chunk.len());
         if !crate::uaccess::read_bytes(buf + done, &mut chunk[..n]) {
             return if done == 0 { EFAULT } else { done };
+        }
+        akuma_bkl::bkl::dropped_window_open();
+        if writer.is_none() {
+            writer = Some(ConsoleWriter::acquire());
         }
         for &byte in &chunk[..n] {
             if to_tv {
@@ -1061,8 +1112,10 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
                 serial::putb(byte);
             }
         }
+        akuma_bkl::bkl::dropped_window_close();
         done += n as u64;
     }
+    drop(writer);
     let n = WRITE_SEQ_LEN.fetch_add(1, Ordering::Relaxed) as usize;
     if let Some(slot) = WRITE_SEQ.get(n) {
         slot.store(crate::sched::current_task() as u64, Ordering::Relaxed);
