@@ -729,7 +729,11 @@ motivated the rule are in `docs/archive/ALLOC_PRINT_AUDIT.md`.
 
 ## Testing
 
-Host unit tests (crates only):
+Host unit tests (crates only). **The whole suite takes ~18 minutes even on an idle machine, and longer under load.
+Always give it a generous timeout:** run it with `run_in_background` (or the Bash tool's 600000 ms maximum for a
+single crate), and never treat a timeout with no `FAILED` line as a failure. The gate's limit is
+`GATE_HOST_TESTS_TIMEOUT` (default 5400 s, `docs/runbooks/merge-gate.md`). Raise any limit that is hit; don't trim tests
+to fit it. Which tests are slow: `proposals/FUTURE_WORK.md` G3.
 ```bash
 cargo test --target $(rustc -vV | grep '^host:' | cut -d' ' -f2)
 # akuma-ssh-crypto lives under userspace/ (its only consumer is userspace/sshd):
