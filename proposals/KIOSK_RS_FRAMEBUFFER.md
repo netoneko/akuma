@@ -8,11 +8,10 @@ hardware acceleration, modesetting and a general desktop are separate projects.
 
 ## Why
 
-[`kami`](../docs/archive/KAMI.md) already runs headless Chromium and presents
-CDP screencast PNGs on `/dev/fb0`. A Wayland compositor would let Chromium use
-its normal window and input path and avoid the screencast PNG round trip. It is
-not yet known whether it improves latency or stability on Akuma. Keep Kami as a
-working baseline and compare on the same hardware and browser build.
+[`kami`](../docs/archive/KAMI.md) (retired 2026-11-30, code deleted) ran headless
+Chromium and presented CDP screencast PNGs on `/dev/fb0`. A Wayland compositor
+lets Chromium use its normal window and input path and avoids the screencast PNG
+round trip. Kami was the baseline this was written against; kiosk replaced it.
 
 kiosk-rs provides a one-application fullscreen policy, xdg-shell surfaces and
 popups; its upstream display and input stack is designed for Linux DRM/KMS, not
