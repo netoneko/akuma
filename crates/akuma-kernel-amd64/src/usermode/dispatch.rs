@@ -713,6 +713,23 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         Syscall::IoSubmit => to_glue(call, [a1, a2, a3, 0, 0, 0]),
         Syscall::IoCancel => to_glue(call, [a1, a2, a3, 0, 0, 0]),
         Syscall::IoGetevents => to_glue(call, [a1, a2, a3, a4, a5, 0]),
+        // The xattr family (x86_64 188-199): glue's one range arm, which
+        // answers `EOPNOTSUPP`, as on AArch64. Was `ENOSYS` (no rows), and
+        // CPython's `shutil.copystat` lets `ENOSYS` from `listxattr` escape:
+        // `shutil.copy2`, `copytree` and so every `pip` sdist build failed
+        // with "Function not implemented" (PYTHON_PIP_XATTR_ENOSYS.md).
+        Syscall::Setxattr
+        | Syscall::Lsetxattr
+        | Syscall::Fsetxattr
+        | Syscall::Getxattr
+        | Syscall::Lgetxattr
+        | Syscall::Fgetxattr
+        | Syscall::Listxattr
+        | Syscall::Llistxattr
+        | Syscall::Flistxattr
+        | Syscall::Removexattr
+        | Syscall::Lremovexattr
+        | Syscall::Fremovexattr => to_glue(call, [a1, a2, a3, a4, a5, 0]),
         _ => return None,
     })
 }
