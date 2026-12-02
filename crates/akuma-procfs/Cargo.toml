@@ -18,3 +18,6 @@ akuma-primitives = { path = "../akuma-primitives" }
 # kernel's actual stream shape rather than a copy of it. Test-only — the crate
 # itself still knows nothing beyond `akuma-primitives`.
 akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }
+
+[features]
+slow-tests = []  # un-ignores the tests that take 25 s+ (proposals/FUTURE_WORK.md G3)

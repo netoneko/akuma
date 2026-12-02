@@ -433,6 +433,7 @@ mod tests {
     /// *scheduler* is out of scope for any test-and-set-shaped lock; what
     /// this proves is that the protocol itself never holds the door shut.)
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~43 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn writer_admission_is_always_regained() {
         let g = explore(Config { n: N });
         for i in 0..g.states.len() {

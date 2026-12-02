@@ -81,6 +81,7 @@ fn workout(fs: &Vfat<FileDev>) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~64 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn fsck_accepts_what_we_write() {
     if !have("fsck.vfat") {
         eprintln!("skip: fsck.vfat not installed");

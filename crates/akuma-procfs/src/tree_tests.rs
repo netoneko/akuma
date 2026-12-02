@@ -356,6 +356,7 @@ fn health_is_always_there() {
 /// retained logs — each walked from every viewer. A tiny LCG keeps this
 /// deterministic and dependency-free.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~42 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn random_process_tables_walk_clean() {
     let mut seed: u64 = 0x5eed_1234;
     let mut next = move |n: u64| {

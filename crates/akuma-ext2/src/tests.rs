@@ -3055,6 +3055,7 @@ fn fsck_style_check(dev: &UsbLatencyDevice) -> Result<(), alloc::string::String>
 /// Oracles: the same mount's view after each round, a fresh mount's view (the
 /// disk's truth), and `e2fsck -fn` on the final image.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~72 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn pinned_unlink_deferred_free_and_concurrent_rewrite_keep_blocks_apart() {
     extern crate std;
     use std::sync::Barrier;

@@ -8,6 +8,7 @@ description = "Ext2 filesystem implementation for no_std kernels"
 workspace = true
 
 [features]
+slow-tests = []  # un-ignores the tests that take 25 s+ (proposals/FUTURE_WORK.md G3)
 # Read-only access to clean, internal-journal ext3 filesystems.
 ext3 = []
 ext4 = ["ext3"]

@@ -75,6 +75,7 @@ fn random_status(rng: &mut Rng) -> Status {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~82 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn every_status_round_trips_through_4k() {
     let mut rng = Rng(0x0123_4567_89ab_cdef);
     let mut buf = [0u8; 4096];
@@ -117,6 +118,7 @@ fn status_parser_survives_random_text() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~32 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn command_parser_survives_random_lines_and_round_trips() {
     let mut rng = Rng(0xabad_1dea_0000_0001);
     let words: [&[u8]; 14] = [
@@ -190,6 +192,7 @@ fn hex_decoders_survive_anything() {
 /// The simulated radio takes any sequence of commands without complaint and
 /// its status always fits a snapshot.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~29 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn simulated_radio_survives_any_command_sequence() {
     let mut rng = Rng(77);
     let mut radio = SimRadio::new(wlan0());

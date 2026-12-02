@@ -304,6 +304,10 @@ def make_jobs(no_build, with_jvm=False):
         for c in crates:
             if c not in skip:
                 pk += ["-p", c]
+                # The gate runs the slow tests the pre-commit hook leaves ignored (FUTURE_WORK.md G3).
+                with open(os.path.join(REPO, "crates", c, "Cargo.toml")) as f:
+                    if re.search(r"^slow-tests\s*=", f.read(), re.M):
+                        pk += ["--features", f"{c}/slow-tests"]
         # One cargo invocation, so shared crates are compiled once; failures name the test binary.
         run(["cargo", "test", "--target", host, "--no-fail-fast"] + pk, log,
             env={"CARGO_TARGET_DIR": os.path.join(GATE, "target", "host")}, timeout=HOST_TESTS_TIMEOUT)

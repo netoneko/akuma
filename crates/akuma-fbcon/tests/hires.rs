@@ -106,6 +106,7 @@ fn console_with(text: &str, w: usize, h: usize) -> Mem {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~117 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn the_console_draws_cjk_with_partial_coverage_not_a_bitmap() {
     let bg = Rgb::new(0x08, 0x0C, 0x14);
     for (w, h) in [(1920, 1080), (3840, 2160)] {
@@ -118,6 +119,7 @@ fn the_console_draws_cjk_with_partial_coverage_not_a_bitmap() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~28 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn greek_is_drawn_from_the_smooth_table() {
     let bg = Rgb::new(0x08, 0x0C, 0x14);
     let s = console_with("αβγ", 1920, 1080);

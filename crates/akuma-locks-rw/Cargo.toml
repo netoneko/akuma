@@ -14,3 +14,6 @@ akuma-primitives = { path = "../akuma-primitives" }
 # `Registered` — the one upward wire, the 10k-spin backstop kicker, degrading to
 # a plain spin when unregistered (§4.5).
 akuma-not-even-once = { path = "../akuma-not-even-once" }
+
+[features]
+slow-tests = []  # un-ignores the tests that take 25 s+ (proposals/FUTURE_WORK.md G3)

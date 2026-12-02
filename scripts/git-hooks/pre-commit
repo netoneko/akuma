@@ -12,6 +12,30 @@ fi
 
 HOST_TARGET="$(rustc -vV | grep '^host:' | cut -d' ' -f2)"
 
+# Which crates to lint and test (proposals/FUTURE_WORK.md G1, G3). By default only the crates
+# the staged change touches and their dependents (scripts/hook_affected_crates.py), and the
+# tests marked slow (`slow-tests` feature, see below) stay ignored. FULL_HOOK=1 runs every
+# crate with its slow tests: do that before merging to main. scripts/gate.py runs them too.
+if [ -n "$FULL_HOOK" ]; then
+    SELECTED=ALL
+else
+    SELECTED="$(python3 scripts/hook_affected_crates.py)" || SELECTED=ALL
+fi
+selected() {
+    [ "$SELECTED" = ALL ] && return 0
+    printf '%s\n' "$SELECTED" | grep -qx "$1"
+}
+# `--features <crate>/slow-tests` for a crate that declares it, under FULL_HOOK only.
+slow_features() {
+    [ -n "$FULL_HOOK" ] && grep -q '^slow-tests *=' "crates/$1/Cargo.toml" 2>/dev/null \
+        && echo "--features $1/slow-tests"
+}
+if [ "$SELECTED" = ALL ]; then
+    echo "pre-commit: checking every crate${FULL_HOOK:+, slow tests included}"
+else
+    echo "pre-commit: checking $(printf '%s\n' "$SELECTED" | grep -c .) affected crate(s); FULL_HOOK=1 checks all"
+fi
+
 # Console-print rule (CLAUDE.md § "Kernel conventions", docs/reference/subsystems/
 # console.md § "Printing rules"): no heap allocation on any path that ends at the
 # console. Two cheap, high-confidence greps for the two worst violation shapes;
@@ -48,6 +72,7 @@ for crate in crates/*/; do
     # The amd64 machine half is x86_64-only by design (a `compile_error!` on any
     # other arch); it is linted below for its own target instead.
     case "$name" in akuma-kernel-amd64) continue ;; esac
+    selected "$name" || continue
     echo "clippy: $name"
     # akuma-psci is `smc`/`hvc` assembly end to end: it only assembles for AArch64, so on an
     # x86_64 host it is linted for the kernel's own target instead.
@@ -92,15 +117,19 @@ echo "tests"
 for crate in crates/*/; do
     name="$(basename "$crate")"
     case "$name" in akuma-kernel-amd64) continue ;; esac
+    selected "$name" || continue
     case "$HOST_TARGET" in
         aarch64-*) ;;
         *) case "$name" in akuma-kernel-glue|akuma-boot-amd64) continue ;; esac ;;
     esac
-    cargo test -p "$name" --target "$HOST_TARGET" || exit 1
+    # shellcheck disable=SC2046  # empty or one "--features x" pair
+    cargo test -p "$name" --target "$HOST_TARGET" $(slow_features "$name") || exit 1
 done
 
 # akuma-ssh-crypto moved to userspace/ (its only consumer is userspace/sshd), so
 # the crates/*/ loop above no longer reaches it.
-echo "clippy+tests: akuma-ssh-crypto (userspace)"
-(cd userspace && cargo clippy -p akuma-ssh-crypto --target "$HOST_TARGET" -- -D warnings) || exit 1
-(cd userspace && cargo test -p akuma-ssh-crypto --target "$HOST_TARGET") || exit 1
+if [ "$SELECTED" = ALL ] || git diff --cached --name-only | grep -q '^userspace/'; then
+    echo "clippy+tests: akuma-ssh-crypto (userspace)"
+    (cd userspace && cargo clippy -p akuma-ssh-crypto --target "$HOST_TARGET" -- -D warnings) || exit 1
+    (cd userspace && cargo test -p akuma-ssh-crypto --target "$HOST_TARGET") || exit 1
+fi
