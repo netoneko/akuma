@@ -94,12 +94,20 @@ Verified: this installed flask 3.1.3, werkzeug 3.1.9, jinja2 3.1.6, click
 8.5.1, itsdangerous 2.2.0, blinker 1.9.0 and markupsafe 3.0.4. markupsafe was
 built as a pure-Python wheel (no C speedups).
 
-## Not done
+## Fixed (2026-12-02)
 
-The kernel fix above is not implemented or tested here; this doc records the
-diagnosis. The amd64 syscall numbers come from the Linux x86_64 table, not
-from a run on Akuma. The `ENOSYS` result for `listxattr` was observed on the
-failing machine; the other eleven calls are assumed to behave the same
-because the amd64 glue has no arm for them.
+- `akuma-syscalls-linux::nr` names all twelve asm-generic numbers (5-16), not
+  just the two range ends.
+- `akuma-syscalls-abi` has twelve rows, x86_64 188-199 against asm-generic
+  5-16, pinned by `the_xattr_rows_carry_both_numbers`.
+- The amd64 dispatcher sends the twelve to glue (`to_glue`), whose existing
+  `SETXATTR..=FREMOVEXATTR` arm answers `-EOPNOTSUPP`. One implementation for
+  both kernels, no new body.
+
+Checked under KVM (headless amd64, `-M microvm,rtc=on`): a static musl probe
+issuing raw `syscall` 188-199 got `-95` for all twelve (before: no row, so
+`ENOSYS`). CPython's `_copyxattr` treats `EOPNOTSUPP` as "no xattrs", so the
+`sitecustomize` workaround above is no longer needed on a kernel with this fix.
+Not yet re-run: the actual `pip install flask` on metal.
 
 Related: [Linux compatibility issues](LINUX_COMPATIBILITY_ISSUES.md).

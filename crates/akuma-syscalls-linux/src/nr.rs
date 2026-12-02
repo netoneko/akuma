@@ -312,6 +312,16 @@ pub const IO_GETEVENTS: u64 = 4;
 /// 5-16) — all twelve are matched as one inclusive range,
 /// `SETXATTR..=FREMOVEXATTR`, since they share one `EOPNOTSUPP` body.
 pub const SETXATTR: u64 = 5;
+pub const LSETXATTR: u64 = 6;
+pub const FSETXATTR: u64 = 7;
+pub const GETXATTR: u64 = 8;
+pub const LGETXATTR: u64 = 9;
+pub const FGETXATTR: u64 = 10;
+pub const LISTXATTR: u64 = 11;
+pub const LLISTXATTR: u64 = 12;
+pub const FLISTXATTR: u64 = 13;
+pub const REMOVEXATTR: u64 = 14;
+pub const LREMOVEXATTR: u64 = 15;
 pub const FREMOVEXATTR: u64 = 16;
 pub const SCHED_SETPARAM: u64 = 118;
 pub const SCHED_SETSCHEDULER: u64 = 119;
