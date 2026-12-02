@@ -2086,6 +2086,8 @@ pub(super) fn sys_prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64)
     const PR_CAPBSET_DROP: i32 = 24;
     const PR_CAP_AMBIENT: i32 = 47;
     const PR_SET_PTRACER: i32 = 42;
+    const PR_GET_KEEPCAPS: i32 = 7;
+    const PR_SET_KEEPCAPS: i32 = 8;
 
     if let Some(result) = crate::seccomp::prctl(option, arg2, arg3, arg4, arg5) {
         return result;
@@ -2178,6 +2180,21 @@ pub(super) fn sys_prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64)
             // Accept but ignore - allows process to be traced by specific PID
             0
         }
+        // `PR_SET_KEEPCAPS` / `PR_GET_KEEPCAPS`. Real, not accepted-and-ignored:
+        // util-linux `setpriv` sets it, then changes the uid *before* the gid,
+        // and the kept capability is what lets `setresgid`/`setgroups` through
+        // afterwards. Ignoring it failed `redis:alpine`'s entrypoint with exit
+        // 127 at `setresgid` (`akuma_isolation::creds`, DEVBOX_ISSUES Issue 15).
+        PR_SET_KEEPCAPS => {
+            if arg2 > 1 {
+                return EINVAL;
+            }
+            if let Some(p) = akuma_exec::process::current_process_shared() {
+                p.creds.update(|c| c.set_keep_caps(arg2 == 1));
+            }
+            0
+        }
+        PR_GET_KEEPCAPS => u64::from(akuma_exec::process::current_creds().keep_caps()),
         _ => {
             if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
                 akuma_primitives::tprint!(128, "[prctl] unsupported option={} arg2={:#x} arg3={:#x} arg4={:#x} arg5={:#x}\n",
