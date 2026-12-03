@@ -155,6 +155,13 @@ wrappers kept for callers outside the normal async SSH input path.
 
 ## Framebuffer console: font and pointer (amd64)
 
+- **Resets.** RIS (`ESC c`) restores every mode a program can switch on and die holding:
+  mouse reporting and SGR mouse, synchronized output (`2026`), the alternate screen, scroll
+  region, pen, autowrap, cursor, saved cursor; it keeps only the console's own settings
+  (margin `9001`, smoothing `9002`). DECSTR (`CSI ! p`) is the same minus the clear and the
+  mouse/sync/alt modes. **A new private mode must be added to `Console::full_reset`**, or
+  `reset` cannot undo it (`crates/akuma-fbcon/tests/reset.rs`,
+  [`archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md`](../../archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md)).
 - **Font.** `Console::choose_font` picks the baked IBM Plex Mono cut by screen
   height: 12x24 by default, **11x22 for scale-1 screens at least
   `FONT_22_MIN_HEIGHT` (1000) pixels tall** (2026-10-16, 10 % smaller — the

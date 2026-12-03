@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1722
-- **Docs contributing at least one fix:** 510
+- **Total distinct fixes counted:** 1728
+- **Docs contributing at least one fix:** 514
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 263 | 15.3% | 45 |
-| Memory & Virtual Memory | 206 | 12.0% | 74 |
+| Syscall / ABI Compatibility Audits | 264 | 15.3% | 46 |
+| Memory & Virtual Memory | 206 | 11.9% | 74 |
 | Scheduler & Process Management | 161 | 9.3% | 55 |
 | SMP & Locking | 142 | 8.2% | 61 |
-| Networking | 106 | 6.2% | 40 |
+| Networking | 106 | 6.1% | 40 |
 | Userspace Apps & Libraries | 66 | 3.8% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.6% | 15 |
-| SSH | 56 | 3.3% | 23 |
+| SSH | 56 | 3.2% | 23 |
 | VFS & Filesystem | 150 | 8.7% | 49 |
-| Boot & Drivers | 158 | 9.2% | 30 |
+| Boot & Drivers | 160 | 9.3% | 31 |
 | Signals & Exceptions | 51 | 3.0% | 21 |
 | Misc / Cross-cutting | 98 | 5.7% | 28 |
-| Console & Terminal | 63 | 3.7% | 22 |
+| Console & Terminal | 66 | 3.8% | 24 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1722** | **100.0%** | **510** |
+| **Total** | **1728** | **100.0%** | **514** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (263 fixes, 45 docs)
+## Syscall / ABI Compatibility Audits (264 fixes, 46 docs)
+
+### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
+- amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
 
 ### docs/archive/TOKIO_KERNEL_GATES_RERUN.md
 - `read_user_cstr` prefaulted a page-aligned string start on aarch64 only (`9cc41207`); on the tokio kernels, whose ring-0 fault handler fills only zero pages, `open` of a lazily mapped `.rodata` path returned `EFAULT` and tokioprobe's DNS lookup failed with `Invalid flags`; the prefault runs on every architecture again (found through Taoxichuan)
@@ -2124,7 +2127,11 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (158 fixes, 30 docs)
+## Boot & Drivers (160 fixes, 31 docs)
+
+### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
+- AP bring-up waited a raw 1 000 000 LAPIC counts after INIT, 16 ms on QEMU but 667 ms per core on the yoga7's 24 MHz APIC (7.3 s of a 12-core boot); the waits are now 10 ms in the PIT-calibrated unit (`akuma_lapic_amd64::delay_us`)
+- with no CMOS RTC (QEMU `microvm` without `rtc=on`) the status register floats to `0xFF` and `akuma_cmos_rtc::read` polled UIP a million times, each a VM exit: over a minute of a KVM boot; `0xFF` is now `Error::Absent` after one read
 
 ### docs/archive/YOGA_WIFI_ALL_CORES.md
 - `akuma-net-nic`'s `FrameQueues` only ever `try_lock`ed a side (safe on one core), so on all 12 yoga7 cores every collision between the MT7925 daemon and netpoll silently dropped a frame; `brief()` now retries up to `BRIEF_TRIES` before dropping and `[mt7925] link:` reports `rxq/txq dropped` (6 of 68 721 over an hour)
@@ -2621,7 +2628,14 @@ aren't recorded anywhere else.)
 - `Process::auxv` (`procfs-diag`) was assigned through the shared `&Process` that `with_process` hands out, so the tokio kernels' init and exec retention did not compile; it is a `Spinlock<Option<..>>` with its clone, init and two readers updated
 - glue's no-smoltcp `sendto`/`recvfrom` unwrapped the `UserAddr` and passed the `u64` to `unix_send_user`/`unix_recv_user`, which take the typed address, so the rump devbox build did not compile; found by the first run of `scripts/premerge_build.sh`
 
-## Console & Terminal (63 fixes, 22 docs)
+## Console & Terminal (66 fixes, 24 docs)
+
+### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
+- the framebuffer console's RIS (`ESC c`) left mouse reporting, SGR mouse, synchronized output and the saved cursor set, and DECSTR (`CSI ! p`) was dropped, so `reset` after a crashed TUI left the touchpad typing reports into the shell; RIS now clears every program mode and DECSTR is a soft reset
+
+### docs/archive/YOGA7_ALPINE_PURGE_AND_HELIX_VIM.md
+- a console `write` past 64 KiB failed `EFAULT` instead of being a short write, so herdr's full repaint of a 1920x1200 truecolor tab failed every present and the panel froze on the last good frame
+- the console arm of `sys_write` drew with the BKL held, so another core's shell stalled 18 s behind a 64 KiB console write; output now runs with the BKL dropped per 256-byte chunk and a `CONSOLE_WRITER` lock keeps one `write` unbroken
 
 ### docs/archive/VEC_AUDIT.md
 - `crates/akuma-terminal`'s canonical-mode `canon_buffer` grew one byte per keystroke with no cap and was drained only by a line terminator, so a peer writing to a tty in canonical mode and never sending `\n` grew kernel heap without limit. Capped at `MAX_CANON = 4095` (Linux N_TTY's own ceiling), dropping — and deliberately not echoing — input beyond it, while the `\n`/VEOF paths stay uncapped so a full line can always still be terminated
