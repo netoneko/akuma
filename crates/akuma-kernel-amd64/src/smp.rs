@@ -417,11 +417,15 @@ use akuma_boot_amd64::ap::{self, AP_MB_CR3, AP_MB_ENTRY, AP_MB_INDEX, AP_MB_STAC
 /// takes while idle. Same size as a scheduler task's.
 const AP_STACK_SIZE: usize = 32 * 1024;
 
-/// LAPIC timer counts to wait after INIT and after a STARTUP that did not
-/// take. The architectural minimums are 10 ms and 200 µs; this is ~16 ms on
-/// QEMU's 1 GHz APIC clock at divide-by-16, and only shorter on a part whose
-/// clock is faster. Bring-up is serial and this is paid once per core.
-const AP_INIT_DELAY: u32 = 1_000_000;
+/// Microseconds to wait after INIT: the architectural minimum (SDM §8.4.4.1).
+/// In the timer's calibrated unit (`lapic::delay_us`), not raw counts: the
+/// raw 1 000 000 this was until 2026-12-03 was ~16 ms on QEMU's 1 GHz APIC and
+/// 667 ms on the yoga7's 24 MHz one — 7.3 s of its boot across 11 cores.
+const AP_INIT_DELAY_US: u32 = 10_000;
+/// Microseconds to wait after a STARTUP that did not take (the minimum is 200).
+const AP_STARTUP_RETRY_US: u32 = 10_000;
+/// Raw counts for either wait if the PIT calibration failed: the old constant.
+const AP_DELAY_UNCALIBRATED: u32 = 1_000_000;
 
 /// Spins to wait for an AP to report in before the STARTUP is repeated.
 const AP_ONLINE_BUDGET: u64 = 200_000_000;
@@ -514,13 +518,13 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
         core::sync::atomic::fence(Ordering::SeqCst);
 
         lapic::send_init(id);
-        lapic::delay_counts(AP_INIT_DELAY);
+        lapic::delay_us(AP_INIT_DELAY_US, AP_DELAY_UNCALIBRATED);
         lapic::send_startup(id, AP_STARTUP_VECTOR);
         if !wait_online(idx) {
             // The second STARTUP the architecture asks for; most VMMs never
             // need it and real parts sometimes do.
             lapic::send_startup(id, AP_STARTUP_VECTOR);
-            lapic::delay_counts(AP_INIT_DELAY);
+            lapic::delay_us(AP_STARTUP_RETRY_US, AP_DELAY_UNCALIBRATED);
             if !wait_online(idx) {
                 serial::puts("  smp:  [FAIL] cpu ");
                 serial::put_dec(idx as u64);

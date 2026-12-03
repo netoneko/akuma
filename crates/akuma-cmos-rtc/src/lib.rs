@@ -113,6 +113,8 @@ pub const LATEST_YEAR: u16 = 2099;
 /// Why the clock was not read, or not written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// Status A reads `0xFF`: no chip answers at the ports (an open bus).
+    Absent,
     /// Status A never showed the update finished.
     UpdateNeverEnded,
     /// Two reads never agreed.
@@ -196,6 +198,13 @@ fn decode(r: &Raw) -> Result<DateTime, Error> {
 /// [`Error`] when the chip never finished updating, never read the same
 /// twice, or holds values that are not a date.
 pub fn read(c: &mut impl Cmos) -> Result<DateTime, Error> {
+    // A running chip's status A has divider bits `010`; `0xFF` is the open bus
+    // of a machine with no RTC (QEMU `microvm` without `rtc=on`). Polling it for
+    // UIP to clear would cost a million reads, each a VM exit under a hypervisor
+    // (over a minute of a KVM boot, measured 2026-12-03).
+    if c.read(reg::STATUS_A) == 0xFF {
+        return Err(Error::Absent);
+    }
     let mut waited = 0;
     while c.read(reg::STATUS_A) & UIP != 0 {
         waited += 1;
@@ -445,6 +454,22 @@ mod tests {
         let mut c = Chip::bcd(26, 1, 1, 0, 0, 0);
         c.uip_reads = u32::MAX;
         assert_eq!(read(&mut c), Err(Error::UpdateNeverEnded));
+    }
+
+    /// No chip: every port reads `0xFF`. One read of status A says so.
+    #[test]
+    fn an_open_bus_is_absent_not_updating() {
+        struct Open(u32);
+        impl Cmos for Open {
+            fn read(&mut self, _: u8) -> u8 {
+                self.0 += 1;
+                0xFF
+            }
+            fn write(&mut self, _: u8, _: u8) {}
+        }
+        let mut c = Open(0);
+        assert_eq!(read(&mut c), Err(Error::Absent));
+        assert_eq!(c.0, 1);
     }
 
     #[test]

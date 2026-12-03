@@ -259,6 +259,37 @@ pub fn delay_counts(counts: u32) {
     write_reg(REG_TIMER_INIT, 0);
 }
 
+/// Busy-wait about `us` microseconds on this core's timer.
+///
+/// In the units the PIT calibration measured. Before [`calibrate`] has
+/// succeeded there is no unit, and it waits `uncalibrated` raw counts instead.
+/// Borrows the timer as [`delay_counts`] does.
+///
+/// Prefer this to a raw count: the timer's input clock is the machine's, not a
+/// constant. QEMU's APIC runs at 1 GHz; the yoga7's at 24 MHz, where the
+/// 1 000 000 counts the AP bring-up used to wait came to 667 ms per core and
+/// 7.3 s of a 12-core boot.
+pub fn delay_us(us: u32, uncalibrated: u32) {
+    delay_counts(counts_for_us(calibrated_count(), us, uncalibrated));
+}
+
+/// The count [`delay_us`] loads: `us` scaled by `per_tick` counts per
+/// [`US_PER_TICK_TARGET`], at least 1, or `uncalibrated` when `per_tick` is 0.
+#[must_use]
+pub const fn counts_for_us(per_tick: u32, us: u32, uncalibrated: u32) -> u32 {
+    if per_tick == 0 {
+        return uncalibrated;
+    }
+    let c = per_tick as u64 * us as u64 / US_PER_TICK_TARGET as u64;
+    if c == 0 {
+        1
+    } else if c > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        c as u32
+    }
+}
+
 /// The timer's current count — the one-shot bookkeeping the amd64 kernel does
 /// per core ("does the periodic tick serve the deadline as soon?") reads this.
 #[must_use]
@@ -531,6 +562,18 @@ mod tests {
         assert_eq!(TIMER_VECTOR, 32);
         assert_eq!(SPURIOUS_VECTOR, 0xFF);
         assert_eq!(US_PER_TICK_TARGET, 10_000);
+    }
+
+    /// `counts_for_us`: the yoga7's 24 MHz APIC (15003 counts per 10 ms at
+    /// divide-16) waits 15003 counts for 10 ms, not the 1 000 000 (667 ms) the
+    /// bring-up used to; uncalibrated, the fallback; never 0, never wrapped.
+    #[test]
+    fn counts_for_us_scales_by_the_calibration() {
+        assert_eq!(counts_for_us(15_003, 10_000, 7), 15_003);
+        assert_eq!(counts_for_us(15_003, 200, 7), 300);
+        assert_eq!(counts_for_us(0, 10_000, 1_000_000), 1_000_000);
+        assert_eq!(counts_for_us(15_003, 0, 7), 1);
+        assert_eq!(counts_for_us(u32::MAX, u32::MAX, 7), u32::MAX);
     }
 
     /// `APIC_BASE_MASK` keeps only the page's physical base: the global-enable

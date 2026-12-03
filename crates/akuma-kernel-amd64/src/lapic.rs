@@ -52,7 +52,7 @@ use akuma_lapic_amd64 as timer;
 // (`boot.rs`, `clock.rs`, `console.rs`, `exec_runtime.rs`, `idt.rs`,
 // `net.rs`, `smp.rs`) compile unchanged against these names.
 pub use akuma_lapic_amd64::{
-    apic_id, calibrated_count, delay_counts, eoi, is_calibrated, pit_wait_us,
+    apic_id, calibrated_count, delay_us, eoi, is_calibrated, pit_wait_us,
     ready, start_timer, stop_timer, ticks, timer_running, tsc_hz,
     tsc_uptime_us, TIMER_VECTOR, US_PER_TICK_TARGET,
 };
