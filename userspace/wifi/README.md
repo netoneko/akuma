@@ -22,10 +22,18 @@ supplicant: the kernel does the WPA2 handshake. How the pieces fit:
 | `wifi auto` | the herd service. Waits for driver retries and scans only when an eligible profile exists. A terminal authentication or security failure cools down the submitted profile for 60 s so another profile can win. Editing its settings makes it eligible again |
 
 "Best" means `autoconnect = true`, in range, joinable (an open network with no
-key, or WPA2 with one), then highest `priority`, then strongest signal. The scan candidate in the
+key, or WPA2 with one), then highest `priority`, then 5 GHz (for a network with
+`prefer_5ghz` on), then strongest signal. The scan candidate in the
 manager log ranks the profile. MT7925 chooses a WPA2 BSSID itself, preferring
 5 GHz, then signal, and tries alternate BSSIDs after timeouts. A configured
-`bssid` stays authoritative. Check `wifi status` for the actual channel and
+`bssid` stays authoritative.
+
+**`prefer_5ghz = true|false`** in `/etc/wifi/<name>` (default **true**; the file
+carries the line only when false) is the band switch. On, the kernel joins the
+SSID's 5 GHz access point over a stronger 2.4 GHz one, and when its scan saw the
+SSID only on 2.4 GHz it scans up to twice more before settling (a 5 GHz DFS
+channel is scanned passively, and one sweep can miss its beacon). Off
+(`connect ... band=any`), signal alone decides. rtw89 ignores it. Check `wifi status` for the actual channel and
 IPv4 address. A local ping or a new SSH connection checks reachability
 separately.
 

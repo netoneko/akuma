@@ -89,7 +89,8 @@ From `/var/log/ryzen/klog-*.all` (the live `dmesg` ring was full of herdr's scre
   leased on that association.
 - The tar of nine boot logs (~3 MB) over the link timed out at 190 s.
 
-Next step: put netpoll's own counters (smoltcp polls, frames produced, last poll time) in
+The 2.4 GHz join itself: `YOGA7_WIFI_PREFER_5GHZ.md` (the scan missed the 5 GHz AP; joins now prefer
+5 GHz and look again). Next step for the stall: put netpoll's own counters (smoltcp polls, frames produced, last poll time) in
 the `[mt7925] link:` report, so a flat `tx` says whether netpoll stopped polling or the
 sockets stopped producing.
 

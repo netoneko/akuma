@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1728
-- **Docs contributing at least one fix:** 514
+- **Total distinct fixes counted:** 1729
+- **Docs contributing at least one fix:** 515
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -23,18 +23,18 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 206 | 11.9% | 74 |
 | Scheduler & Process Management | 161 | 9.3% | 55 |
 | SMP & Locking | 142 | 8.2% | 61 |
-| Networking | 106 | 6.1% | 40 |
+| Networking | 107 | 6.2% | 41 |
 | Userspace Apps & Libraries | 66 | 3.8% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.6% | 15 |
 | SSH | 56 | 3.2% | 23 |
 | VFS & Filesystem | 150 | 8.7% | 49 |
 | Boot & Drivers | 160 | 9.3% | 31 |
-| Signals & Exceptions | 51 | 3.0% | 21 |
+| Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 98 | 5.7% | 28 |
 | Console & Terminal | 66 | 3.8% | 24 |
 | Containers | 79 | 4.6% | 15 |
-| **Total** | **1728** | **100.0%** | **514** |
+| **Total** | **1729** | **100.0%** | **515** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1287,7 +1287,10 @@ aren't recorded anywhere else.)
 ### docs/archive/TYPE_SAFETY_DEFECTS_2026_11_17.md
 - xHCI `KEYS` deadlocked one core (unmasked reader preempted onto the pump spinning on the masked producer's lock); now an `IrqSpinlock`
 
-## Networking (106 fixes, 40 docs)
+## Networking (107 fixes, 41 docs)
+
+### docs/archive/YOGA7_WIFI_PREFER_5GHZ.md
+- yoga7 joined its home network on 2.4 GHz (ch 11), where the link stopped transmitting, because the join's one scan missed the 5 GHz AP on DFS ch 56; nothing looked again while a 2.4 GHz candidate existed. Fixed by a per-network `prefer_5ghz` switch (default on, `connect ... band=any` turns it off) and `Reconnect::wants_5ghz_rescan`, which rescans up to twice before settling for 2.4 GHz
 
 ### docs/archive/AKUMA_WASM_RUNTIME_SEAM_AND_PORTS.md
 - Local ports came from two counters in `akuma-net` (plus a third in the wasm kernel), and `smoltcp_net::init` seeded only the one used by the in-kernel `tcp_connect`, so DNS, `bind(0)`, `connect` and UDP sends always started at 49152 despite the comment claiming otherwise, and the two counters could hand one port to two sockets. Fixed by one public `socket::alloc_ephemeral_port` that `init` seeds through `seed_ephemeral_port`

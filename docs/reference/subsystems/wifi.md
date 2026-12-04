@@ -52,9 +52,13 @@ so a bad line applies nothing.
 
 ```
 scan <if>
-connect <if> <ssid-hex> <psk-hex | -> [<bssid aa:bb:cc:dd:ee:ff>]
+connect <if> <ssid-hex> <psk-hex | -> [<bssid aa:bb:cc:dd:ee:ff>] [band=any | band=5ghz]
 disconnect <if>
 ```
+
+`band=` is the band preference among the SSID's access points; absent means
+`band=5ghz`, so the tool writes only `band=any` (a profile's
+`prefer_5ghz = false`). The two optional words come in either order.
 
 The interface is `wlan0`. SSIDs are hex because an SSID is up to 32 arbitrary
 bytes. The key is the 32-byte WPA2 **PSK**, never the passphrase, so the
@@ -64,7 +68,7 @@ kernel never runs PBKDF2. `-` joins an open network.
 |---|---|
 | unknown verb | `EOPNOTSUPP` |
 | an interface other than `wlan0` | `ENODEV` |
-| missing/extra argument, bad hex, a key that is not 64 hex digits, bad BSSID | `EINVAL` |
+| missing/extra argument, bad hex, a key that is not 64 hex digits, bad BSSID, a `band=` other than `any`/`5ghz` | `EINVAL` |
 | more than 512 bytes or more than one command in a `write` | `EINVAL` |
 | a real radio already has an explicit command queued or running | `EBUSY` |
 
@@ -142,7 +146,7 @@ scripts: [`../../archive/AKUMA_WIFI_MT7925.md`](../../archive/AKUMA_WIFI_MT7925.
 |---|---|---|
 | the sequence | `crates/akuma-mt7925` (`forbid(unsafe_code)`, host-tested) | the chip-address remap, WFDMA rings, ROM patch + RAM code download, MCU framing, the NIC capability query (`tests/sim_chip.rs` replays Linux's probe of this card); `mac_init` and the station interface (`scan`); the join's UNI records (`join`); frames out through TX ring 0 (`tx`) |
 | the hardware | `crates/akuma-drivers-amd64/src/mt7925.rs` | finds `14c3:7925`, D0, maps the 2 MiB BAR0, bus mastering on the root port, `.bss` DMA memory below 4 GiB, streams `/lib/firmware/mediatek/mt7925/*.bin`, logs `[mt7925]` lines |
-| the station | `crates/akuma-drivers-amd64/src/mt7925_sta.rs` | `/dev/wifi0`'s radio: passive scan of 39 channels, then `BSS_INFO`/`STA_REC` → `ROC` → auth → assoc → records → 4-way handshake → message 4 freed → keys. WPA2-PSK only. A **legacy** station (802.11a/g rates, 20 MHz, WMM). The card's own MAC. Prefers the strongest 5 GHz BSS of the wanted network |
+| the station | `crates/akuma-drivers-amd64/src/mt7925_sta.rs` | `/dev/wifi0`'s radio: passive scan of 39 channels, then `BSS_INFO`/`STA_REC` → `ROC` → auth → assoc → records → 4-way handshake → message 4 freed → keys. WPA2-PSK only. A **legacy** station (802.11a/g rates, 20 MHz, WMM). The card's own MAC. Prefers the strongest 5 GHz BSS of the wanted network, and rescans up to `RESCANS_FOR_5GHZ` (2) times when it saw the network only on 2.4 GHz, unless the connect said `band=any` (`akuma_mt7925::station`; [archive](../../archive/YOGA7_WIFI_PREFER_5GHZ.md)) |
 | the boot tokens | multiboot2 path, after the root mount | `mt7925`: bring-up, one scan, report, card shut down (`overlays/yoga7` entry 3). `mt7925wifi`: kept as the station (entry 6) |
 
 Polled: the host interrupt stays off, and waits read the rings.
