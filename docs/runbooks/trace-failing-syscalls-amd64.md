@@ -20,7 +20,7 @@ Every syscall that returns `-4095..=-1` prints **one** line, written with a
 single `tprint!` so SMP cannot shred it:
 
 ```
-[T7.04] [sc!] pid=28 task=11 nr=262 a1=0xb a2=0x104e9855 a3=0x7fffffffe060 -> -2 "self/task/"
+[T7.04] [sc!] pid=28 task=11 nr=262 a1=0xb a2=0x104e9855 a3=0x7fffffffe060 a4=0x0 -> -2 "self/task/"
 ```
 
 - `nr` is the **x86_64** number, and the errno after `->` is **decimal**.
@@ -28,6 +28,9 @@ single `tprint!` so SMP cannot shred it:
   `crates/akuma-kernel-amd64/src/usermode.rs`: `open`, `stat`, `execve`, `mkdir`, `unlink`,
   `symlink`, `readlink`, every `*at`, `rename*`, `statx`, …). For an `*at`
   call the dirfd is `a1`.
+- **Without `strace_err`** the first 64 memory refusals of a boot print the same line anyway:
+  `mmap`/`mprotect`/`mremap` (`nr=9`/`10`/`25`) answering `-12`, and `brk` (`nr=12`) returning a
+  break below the one asked for. A healthy boot has none; grep any klog for `nr=9 ` / `nr=12 `.
 - `EAGAIN`, `EINTR` and `ETIMEDOUT` are left out; a polling program returns
   them all day. **That hides a `clone` refused at the thread ceiling**, which
   is also `EAGAIN` (Fix 19 of the Chromium work: the GPU process `CHECK`ed on
@@ -38,7 +41,7 @@ single `tprint!` so SMP cannot shred it:
 ## 2. Summarise
 
 ```sh
-grep -a '\[sc!\]' akuma.log | sed -E 's/^\[T[0-9.]+\] //; s/ a1=0x[0-9a-f]+ a2=0x[0-9a-f]+ a3=0x[0-9a-f]+//' \
+grep -a '\[sc!\]' akuma.log | sed -E 's/^\[T[0-9.]+\] //; s/ a1=0x[0-9a-f]+ a2=0x[0-9a-f]+ a3=0x[0-9a-f]+ a4=0x[0-9a-f]+//' \
   | awk '{$2=""; $3=""; print}' | sort | uniq -c | sort -rn | head -50
 ```
 

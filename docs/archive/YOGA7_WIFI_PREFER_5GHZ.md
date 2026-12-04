@@ -12,6 +12,21 @@ station joined the same network on **ch 56 (5 GHz)** and worked. Earlier boots s
 2.4 GHz associations carry climbing `replayed` counts and twice ended without a DHCP lease, while 5 GHz
 associations behave.
 
+**Boot 30 (2026-12-04, kernel `4e04e738`)** repeated it. The join took Onyxia on ch 1
+(`62:d8:a4:8f:83:59`, the 2.4 GHz radio of the router whose 5 GHz radio is `…:83:61` on ch 56).
+DHCP leased, then `clock: could not resolve pool.ntp.org` ran for minutes while tx and rx both
+moved (192 tx, 221 delivered in the first minute). Then DHCP dropped and the user reconnected by
+hand. Not a kernel regression: across boots 15-30, the join's channel predicts the outcome.
+
+| join channel | boots | DNS / SNTP |
+|---|---|---|
+| 36, 44, 56 (5 GHz) | 15, 17, 19, 20, 24, 25, 28 | fine |
+| 11 | 16, 18, 29 | resolved; 29 stalled later |
+| 1, 4, 5 | 21, 26, 27, 30 | `could not resolve` for minutes (21: never synced) |
+
+The router's 2.4 GHz radio moved from ch 11 (2026-12-02/03) to ch 1 (2026-12-04), which is why
+this boot looked worse than the last.
+
 ## Cause
 
 `akuma_mt7925::station::Reconnect::select_ap` already ranked 5 GHz above signal, so it never preferred
@@ -53,7 +68,7 @@ A per-network band switch, on by default, carried from the profile file to the k
 
 ## Open
 
-- Why a 2.4 GHz association stops transmitting while still receiving: the station queued nothing, so
+- Why a 2.4 GHz association, worst on ch 1-5, carries frames but not DNS, or stops transmitting: the station queued nothing, so
   netpoll or the sockets above it stopped producing. The next step is still netpoll counters in the
   `[mt7925] link:` report.
 - No roaming: a station already joined on 2.4 GHz stays there until the link drops.
