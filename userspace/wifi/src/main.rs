@@ -182,7 +182,7 @@ fn scan() -> Result<Status, String> {
 /// ~25 s on a bad channel), so the wait covers all of them.
 fn join(n: &Network, mut submitted: impl FnMut(Option<u32>)) -> Result<Status, String> {
     let generation = read_status()?.connects.map(|n| n.wrapping_add(1));
-    send(&Command::Connect { iface: iface(), ssid: n.ssid, psk: n.psk, bssid: n.bssid })?;
+    send(&Command::Connect { iface: iface(), ssid: n.ssid, psk: n.psk, bssid: n.bssid, prefer_5ghz: n.prefer_5ghz })?;
     submitted(generation);
 
     let deadline = uptime().saturating_add(JOIN_WAIT_US);
@@ -459,7 +459,7 @@ fn store(name: &str, ssid: Ssid, psk: Option<[u8; 32]>) {
     let old = read_file(&path).and_then(|t| parse_config(name, &t).ok());
     let verb = if old.is_some() { "updated" } else { "added" };
     let kind = if psk.is_some() { "psk" } else { "open" };
-    let fresh = Network { name: String::from(name), ssid, psk, priority: 0, autoconnect: true, bssid: None };
+    let fresh = Network { name: String::from(name), ssid, psk, priority: 0, autoconnect: true, bssid: None, prefer_5ghz: true };
     save(&replacing(fresh, old.as_ref()));
     out(&format!("{verb} {name} ({path}, {kind})\n"));
 }

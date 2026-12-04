@@ -39,6 +39,11 @@ pub struct Network {
     pub priority: i32,
     pub autoconnect: bool,
     pub bssid: Option<Bssid>,
+    /// `prefer_5ghz = true|false`, default true: join the SSID's 5 GHz access
+    /// point over a stronger 2.4 GHz one (the kernel ranks and rescans; this
+    /// file only carries it), and between known networks of equal priority
+    /// take the one seen on 5 GHz. Written to the file only when false.
+    pub prefer_5ghz: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +59,7 @@ pub enum ConfigError {
     TwoKeys,
     BadPriority,
     BadAutoconnect,
+    BadPrefer5ghz,
     BadBssid,
     UnknownKey,
 }
@@ -72,6 +78,14 @@ pub fn valid_passphrase(p: &[u8]) -> bool {
     (8..=63).contains(&p.len()) && p.iter().all(|c| (0x20..=0x7e).contains(c))
 }
 
+fn parse_bool(v: &str) -> Option<bool> {
+    match v {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 /// Parse `/etc/wifi/<name>`: `key = value` lines, `#` comments. A
 /// `passphrase` is turned into the PSK here and not kept.
 pub fn parse_config(name: &str, text: &str) -> Result<Network, ConfigError> {
@@ -85,6 +99,7 @@ pub fn parse_config(name: &str, text: &str) -> Result<Network, ConfigError> {
         priority: 0,
         autoconnect: true,
         bssid: None,
+        prefer_5ghz: true,
     };
     for raw in text.lines() {
         let line = raw.trim();
@@ -122,13 +137,8 @@ pub fn parse_config(name: &str, text: &str) -> Result<Network, ConfigError> {
                 passphrase = Some(v);
             }
             "priority" => net.priority = v.parse().map_err(|_| ConfigError::BadPriority)?,
-            "autoconnect" => {
-                net.autoconnect = match v {
-                    "true" | "yes" | "1" => true,
-                    "false" | "no" | "0" => false,
-                    _ => return Err(ConfigError::BadAutoconnect),
-                }
-            }
+            "autoconnect" => net.autoconnect = parse_bool(v).ok_or(ConfigError::BadAutoconnect)?,
+            "prefer_5ghz" => net.prefer_5ghz = parse_bool(v).ok_or(ConfigError::BadPrefer5ghz)?,
             "bssid" => net.bssid = Some(hex::decode_mac(v.as_bytes()).ok_or(ConfigError::BadBssid)?),
             _ => return Err(ConfigError::UnknownKey),
         }
@@ -176,6 +186,9 @@ impl Network {
         s.push_str("\nautoconnect = ");
         s.push_str(if self.autoconnect { "true" } else { "false" });
         s.push('\n');
+        if !self.prefer_5ghz {
+            s.push_str("prefer_5ghz = false\n");
+        }
         if let Some(b) = self.bssid {
             let mut m = [0u8; 17];
             if hex::encode_mac(&b, &mut m).is_some() {
@@ -210,6 +223,7 @@ pub fn replacing(new: Network, old: Option<&Network>) -> Network {
         Some(o) => Network {
             priority: o.priority,
             autoconnect: o.autoconnect,
+            prefer_5ghz: o.prefer_5ghz,
             bssid: if o.ssid == new.ssid { o.bssid } else { None },
             ..new
         },
@@ -233,7 +247,8 @@ pub fn scan_mark(known: &[Network], b: &Bss) -> char {
 }
 
 /// Which known network to join: `autoconnect`, in the scan, joinable; then
-/// highest `priority`, then strongest signal.
+/// highest `priority`, then 5 GHz for a network that prefers it, then
+/// strongest signal.
 #[must_use]
 pub fn choose<'a>(known: &'a [Network], scan: &[Bss]) -> Option<(&'a Network, Bss)> {
     let mut best: Option<(&Network, Bss)> = None;
@@ -241,7 +256,10 @@ pub fn choose<'a>(known: &'a [Network], scan: &[Bss]) -> Option<(&'a Network, Bs
         for b in scan.iter().filter(|b| n.can_join(b)) {
             let better = match &best {
                 None => true,
-                Some((bn, bb)) => (n.priority, b.signal) > (bn.priority, bb.signal),
+                Some((bn, bb)) => {
+                    let key = |n: &Network, b: &Bss| (n.priority, n.prefer_5ghz && b.chan > 14, b.signal);
+                    key(n, b) > key(bn, bb)
+                }
             };
             if better {
                 best = Some((n, *b));

@@ -150,6 +150,7 @@ fn command_parser_survives_random_lines_and_round_trips() {
                         ssid: random_name(&mut rng),
                         psk: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
                         bssid: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
+                        prefer_5ghz: rng.below(2) == 0,
                     },
                 };
                 let n = cmd::write(&c, &mut line).unwrap();
@@ -206,6 +207,7 @@ fn simulated_radio_survives_any_command_sequence() {
                 ssid: if rng.below(2) == 0 { Ssid::new(b"akuma-sim-wpa2").unwrap() } else { random_ssid(&mut rng) },
                 psk: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
                 bssid: (rng.below(3) == 0).then(|| core::array::from_fn(|_| rng.byte())),
+                prefer_5ghz: rng.below(2) == 0,
             },
         };
         radio.apply(&c);
@@ -218,7 +220,7 @@ fn simulated_radio_survives_any_command_sequence() {
 /// line the parser cannot read back (two blanks, which it skips).
 #[test]
 fn empty_ssid_has_no_spelling() {
-    let c = Command::Connect { iface: wlan0(), ssid: Ssid::EMPTY, psk: None, bssid: None };
+    let c = Command::Connect { iface: wlan0(), ssid: Ssid::EMPTY, psk: None, bssid: None, prefer_5ghz: true };
     assert_eq!(cmd::write(&c, &mut [0u8; 256]), None);
     // The parser skips the blank word, so `-` is read as the SSID.
     assert_eq!(cmd::parse(b"connect wlan0  -\n"), Err(cmd::CmdError::BadSsid));
