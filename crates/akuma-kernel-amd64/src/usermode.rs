@@ -213,6 +213,33 @@ fn trace_cstr(ptr: u64, buf: &mut [u8; 256]) -> &str {
     core::str::from_utf8(&buf[..n]).unwrap_or("")
 }
 
+/// How many memory refusals this boot has logged; see [`memory_refusal_logged`].
+static MEMORY_REFUSAL_LOGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Memory refusals logged per boot with no `strace_err`.
+const MEMORY_REFUSAL_LOG_CAP: u32 = 64;
+
+/// Whether this call is a refused memory request that gets an `[sc!]` line even
+/// without `strace_err`, for the first [`MEMORY_REFUSAL_LOG_CAP`] of a boot:
+/// `mmap`/`mprotect`/`mremap` answering `ENOMEM`, or `brk` declining to move
+/// (it reports that by returning the old break, below the one asked for).
+///
+/// Added 2026-12-04: helix on yoga7 aborted with `memory allocation of 296
+/// bytes failed` and `tree-sitter failed to allocate 320 bytes` fourteen times
+/// in one boot with 14 GB free, and nothing in the kernel log named the call
+/// that refused (`docs/archive/YOGA7_HX_ALLOC_FAILURES.md`). A healthy boot has
+/// none of these, hence no flag.
+fn memory_refusal_logged(nr: u64, a1: u64, r: u64) -> bool {
+    const ENOMEM: u64 = 0u64.wrapping_sub(12);
+    let refused = match nr {
+        // mmap, mprotect, mremap
+        9 | 10 | 25 => r == ENOMEM,
+        // brk: `brk(0)` is a query; a refused move returns the old break.
+        12 => a1 != 0 && r < a1,
+        _ => false,
+    };
+    refused && MEMORY_REFUSAL_LOGS.fetch_add(1, Ordering::Relaxed) < MEMORY_REFUSAL_LOG_CAP
+}
+
 /// The `[sc!]` line for a failed syscall — see [`SYSCALL_TRACE_ERRORS`] — or
 /// for any call of a number named by `strace_nr=` ([`SYSCALL_TRACE_NRS`]).
 /// A successful `readlink`/`readlinkat` also shows the target it returned.
@@ -245,7 +272,7 @@ fn trace_error(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, r: u64) {
     let (sign, val) = if failed { ("-", r.wrapping_neg()) } else { ("", r) };
     akuma_primitives::tprint!(
         1024,
-        "[sc!] pid={pid} task={task} nr={nr} a1=0x{a1:x} a2=0x{a2:x} a3=0x{a3:x} -> {sign}{val}{}{s1}{}{}{s2}{}{}{target}{}\n",
+        "[sc!] pid={pid} task={task} nr={nr} a1=0x{a1:x} a2=0x{a2:x} a3=0x{a3:x} a4=0x{a4:x} -> {sign}{val}{}{s1}{}{}{s2}{}{}{target}{}\n",
         if p1.is_some() { " \"" } else { "" },
         if p1.is_some() { "\"" } else { "" },
         if p2.is_some() { " -> \"" } else { "" },
@@ -627,6 +654,7 @@ extern "C" fn syscall_handler(
         && SYSCALL_TRACE_ERRORS.load(Ordering::Relaxed)
         && !matches!(r.wrapping_neg(), 4 | 11 | 110))
         || trace_nr_selected(nr)
+        || memory_refusal_logged(nr, a1, r)
     {
         trace_error(nr, a1, a2, a3, a4, r);
     }
