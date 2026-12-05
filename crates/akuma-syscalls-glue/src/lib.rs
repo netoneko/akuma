@@ -1358,7 +1358,7 @@ impl core::fmt::Display for MmapFlagsFmt {
 ///
 /// Deliberately small, and it stayed small because each candidate was *resolved*
 /// before a hook was written for it — `crate::audio` turned out to be a
-/// re-export of `akuma_virtio::audio`, `crate::fs` and `crate::pmm` moved into
+/// re-export of the audio driver, `crate::fs` and `crate::pmm` moved into
 /// the crates that own what they wrap, and `crate::config` became a crate of
 /// `const`s. What is left is genuinely binary-local: the rump sysproxy (whose
 /// state lives in `src/rump_proxy.rs`), the wall clock (which needs the binary's

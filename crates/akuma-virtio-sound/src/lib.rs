@@ -16,6 +16,23 @@
 //! public API degrades to "not available" stubs so the syscall layer compiles
 //! and `/dev/dsp` simply does not open.
 
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+pub use akuma_primitives::safe_print;
+#[cfg(all(feature = "sound", not(feature = "platform-firecracker")))]
+mod hal;
+#[cfg(all(feature = "sound", not(feature = "platform-firecracker")))]
+pub mod transport;
+macro_rules! impl_display {
+    ($ty:ty { $($variant:ident => $msg:literal),+ $(,)? }) => {
+        impl core::fmt::Display for $ty {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(match self { $(Self::$variant => $msg,)+ })
+            }
+        }
+    };
+}
+
 // ============================================================================
 // Audio error (shared by both feature states)
 // ============================================================================
@@ -79,7 +96,7 @@ mod imp {
     use crate::transport::SteppedMmioTransport;
 
     use crate::hal::VirtioHal;
-    use crate::probe;
+    use akuma_virtio::probe;
 
 
 

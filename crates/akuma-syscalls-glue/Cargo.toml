@@ -5,6 +5,7 @@ edition = "2024"
 description = "The Linux syscall dispatcher and its per-family implementations"
 
 [dependencies]
+akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-pod = { path = "../akuma-pod" }
 akuma-bkl = { path = "../akuma-bkl" }
 akuma-config = { path = "../akuma-config" }
@@ -54,6 +55,7 @@ smoltcp = { version = "0.12.0", default-features = false, features = ["proto-ipv
 log = { version = "0.4", default-features = false }
 
 [features]
+sound = ["dep:akuma-virtio-sound"]
 ext3-qemu-write-test = ["akuma-vfs-glue/ext3-qemu-write-test"]
 # `default` exists so a bare `cargo build -p akuma-syscalls-glue` (and the
 # pre-commit hook's per-crate clippy) compiles a configuration that a real kernel

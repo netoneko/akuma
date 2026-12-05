@@ -18,7 +18,7 @@ apart entirely by feature set, not profile.
 
 | Target | Profile | Build command | Networking | Purpose |
 |---|---|---|---|---|
-| **release** (default) | `release` | `cargo build --release` / `cargo run --release` | smoltcp (native) + userspace `/bin/sshd`; rump not compiled in (`--features rump` makes it available per box) | Day-to-day development image. Full `default` feature set: sound, real shared-kernel SMP (`smp-shared`), `linux-extra-syscalls` (every `sc-*` family). No in-kernel TLS/shell/editor — those were deleted 2026-08-10, see [below](#there-is-no-built-in-ssh-server). |
+| **release** (default) | `release` | `cargo build --release` / `cargo run --release` | smoltcp (native) + userspace `/bin/sshd`; rump not compiled in (`--features rump` makes it available per box) | Day-to-day development image. Full `default` feature set: real shared-kernel SMP (`smp-shared`), `linux-extra-syscalls` (every `sc-*` family). No in-kernel TLS/shell/editor — those were deleted 2026-08-10, see [below](#there-is-no-built-in-ssh-server). |
 | **extreme-size** | `extreme-size` (inherits `release`) | `cargo build --profile extreme-size [--no-default-features --features …]` | whatever the feature set selects | **Codegen only**: `opt-level = "z"`, fat LTO, `codegen-units = 1`, stripped. Builds the same kernel as `--release` for a given feature set, just smaller. The 4 MB-floor `extreme` feature behind it was removed 2026-11-11 ([`../archive/EXTREME_SIZE_BUILD.md`](../archive/EXTREME_SIZE_BUILD.md)). |
 | **devbox** | `release` | `scripts/build_devbox.sh` / `overlays/devbox/run.sh` | **rump only** (no smoltcp) | *(deferred — see `devbox-smoltcp`.)* Rump-stack workstation image: NetBSD rump as box 0's default stack. `--no-default-features`, so smoltcp is compiled out. |
 | **devbox-smoltcp** (default devbox) | `release` | `scripts/build_devbox_smoltcp.sh` / `overlays/devbox/run-smoltcp.sh` | smoltcp (native) + userspace `/bin/sshd` | The **default** "develop inside Akuma" image (2026-07-19). Native smoltcp stack for box 0 + real shared-kernel SMP (`SMP=N`). Keeps the default feature set layered on top (`+= no-tests`, no `--no-default-features`). rump_server work is deferred. |
@@ -184,7 +184,7 @@ extreme vs release) and two open defects it surfaced:
 ## Feature deltas vs. default `release`
 
 `release` builds with cargo's normal default feature resolution (shared-kernel
-SMP and its BKL carve-outs are unconditional, not a feature): `smoltcp`, `sound`,
+SMP and its BKL carve-outs are unconditional, not a feature): `smoltcp`,
 `linux-extra-syscalls` (the seven `sc-*` families) and `sc-reboot`. The ext2
 block cache is not a feature: it is on in every build (the `fs-cache` feature
 was folded in 2026-11-11).
@@ -251,11 +251,14 @@ left out takes its probe with it and the class reads as absent.
 
 | Image | Build | What it is |
 |---|---|---|
-| **default** (bare metal) | `cargo build -p akuma --target x86_64-unknown-none --release` | Every driver (`all-drivers`: `backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`) and the boot suite. The image for a machine that is used (HP box, ryzen). |
+| **default** (bare metal) | `cargo build -p akuma --target x86_64-unknown-none --release` | Every driver (`all-drivers`: `backlight`, `ec`, `fbcon`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`) and the boot suite. The image for a machine that is used (HP box, ryzen). |
+| **vm-guest** (KVM/Firecracker) | `... --no-default-features --features vm-guest` | Serial console and virtio, without NVMe, USB/xHCI, or i8042 physical drivers. |
 | **headless** (bare-metal test box) | `... --no-default-features --features headless`; boot under TCG with `NO_DEFAULT_FEATURES=1 FEATURES=headless sh amd64/run.sh` | The machine half's defaults, the boot suite, and only the storage and keyboard drivers (`storage-and-input`: `nvme`, `xhci`, `i8042`). No framebuffer console (the console is the serial port, GRUB's framebuffer is not touched), no splash, no `/dev/fb0`, no sound, no touchpad, no Wi-Fi (`/dev/wifi0`, the rtw89 and mt7925 cards), no hypervisor (`/dev/kvm0`, `/dev/kvm`, `/dev/net/tun`), and none of their crates linked. For a test box with a serial line (trashcan, an Intel CPU: the hypervisor is AMD SVM only). |
 | **server** (reached over ssh) | `... --no-default-features --features server` | `headless` without the interactive console (the `console` feature) and without the keyboard drivers: storage only (`storage`: `nvme`, `xhci`). The serial line carries the kernel log and init's stdout/stderr, and nothing reads it: no console pump task, no USB keyboard enumeration, init's stdin is EOF, and 301's `SPAWN_FLAG_CONSOLE` (herd's `console = true`) is `ENODEV`. For a machine whose console is ssh. |
 | **no-tests** | `--features no-tests` (combines with `headless` or `server`) | Drops the boot suite (`akuma-kernel-tests-amd64` is not linked). |
 | **vfat** | `--features vfat` (combines with any of the above; **on for ryzen**) | `mount -t vfat` (`/dev/nvme0n1pN` through the NVMe driver's auxiliary window, `/dev/vdX` whole disk) so the EFI System Partition can be edited from Akuma. Links `akuma-vfat`; without it `mount -t vfat` is `ENODEV`. amd64 only (the AArch64 kernel does not have it). [`vfat.md`](subsystems/vfat.md) |
+
+`sound` is opt-in (`--features sound`); without it `/dev/dsp` and `/dev/audio` are not exposed.
 
 `headless` keeps what a test box needs: the storage and keyboard drivers by feature
 (`storage-and-input`: NVMe, xHCI, which is both the USB keyboard and USB storage, and the i8042),

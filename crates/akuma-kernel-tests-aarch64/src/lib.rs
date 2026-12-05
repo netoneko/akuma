@@ -59,7 +59,8 @@ pub use akuma_kernel_glue::{
     MemoryLayout,
 };
 #[cfg(kernel_tests)]
-pub(crate) use akuma_virtio::audio;
+#[cfg(feature = "sound")]
+pub(crate) use akuma_virtio_sound as audio;
 #[cfg(kernel_tests)]
 pub(crate) use akuma_virtio::rng;
 #[cfg(kernel_tests)]

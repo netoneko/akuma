@@ -31,6 +31,7 @@
     "crates/akuma-hid",
     "crates/akuma-i2c-hid",
     "crates/akuma-ieee80211",
+    "crates/akuma-irq-lock",
     "crates/akuma-isolation",
     "crates/akuma-jvm-kernel",
     "crates/akuma-kacho",
@@ -131,7 +132,7 @@
     "crates/akuma-kernel-wasm": 17,
     "crates/akuma-locks-rw-cell": 4,
     "crates/akuma-mmu-raw": 11,
-    "crates/akuma-net-nic": 9,
+    "crates/akuma-net-nic": 8,
     "crates/akuma-not-even-once": 5,
     "crates/akuma-pagetable": 11,
     "crates/akuma-percpu-gdt-amd64": 2,
@@ -154,6 +155,7 @@
     "crates/akuma-user-access": 18,
     "crates/akuma-usermode-amd64": 3,
     "crates/akuma-vectors-aarch64": 4,
-    "crates/akuma-virtio": 15
+    "crates/akuma-virtio": 5,
+    "crates/akuma-virtio-sound": 9
   }
 }

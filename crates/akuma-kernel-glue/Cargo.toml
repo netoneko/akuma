@@ -5,6 +5,7 @@ edition = "2024"
 description = "The unsafe half of the bin crate: boot assembly, secondary-core bring-up, the UART console, the platform/machine description, the rump sysproxy client, and the kernel_main/async-main orchestration that ties every other crate together. Depends on akuma-kernel-core; src/ keeps only the crate-root-mandatory items (global allocator, alloc-error handler, panic handler, the _start entry stub) plus the boot self-test suite."
 
 [dependencies]
+akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-alloc = { path = "../akuma-alloc" }
 akuma-bkl = { path = "../akuma-bkl" }
 # Not used directly by any module here, only needed for the
@@ -71,8 +72,8 @@ bkl-smp = [
 net-profile = ["akuma-net/net-profile", "akuma-kernel-core/net-profile"]
 bkl-profile = ["akuma-kernel-core/bkl-profile"]
 smoltcp = ["akuma-net/smoltcp", "akuma-syscalls-glue/smoltcp", "akuma-kernel-core/smoltcp"]
-sound = ["akuma-virtio/sound"]
-platform-firecracker = ["akuma-config/platform-firecracker", "akuma-entry/platform-firecracker", "akuma-kernel-core/platform-firecracker", "akuma-virtio/platform-firecracker"]
+sound = ["dep:akuma-virtio-sound", "akuma-virtio-sound/sound"]
+platform-firecracker = ["akuma-config/platform-firecracker", "akuma-entry/platform-firecracker", "akuma-kernel-core/platform-firecracker", "akuma-virtio-sound?/platform-firecracker"]
 rump = ["akuma-net/rump", "dep:akuma-rump", "akuma-syscalls-glue/rump"]
 rump-default = ["rump"]
 sc-eventfd = ["akuma-syscalls-glue/sc-eventfd"]

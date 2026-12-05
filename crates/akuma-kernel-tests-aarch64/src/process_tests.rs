@@ -433,6 +433,7 @@ pub fn run_all_tests() {
     test_dev_zero();
 
     // virtio-sound output path (skips cleanly when no device is on the bus).
+    #[cfg(feature = "sound")]
     test_virtio_sound_output();
 
     // Linux-compliance: failing syscalls return specific errnos (not -EPERM)
@@ -9210,6 +9211,7 @@ fn test_rump_tap() {
 /// set_params→prepare→start→pcm_xfer→stop end to end. When no device is on the
 /// bus (SOUND=none default, or feature off), it skips and passes, so the default
 /// boot suite is unaffected.
+#[cfg(feature = "sound")]
 fn test_virtio_sound_output() {
     if !crate::audio::is_available() {
         console::print("[Test] virtio-sound SKIPPED (no device)\n");

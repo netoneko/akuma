@@ -981,7 +981,7 @@ pub fn init(selftest: bool) {
     dump_state(&mut h, "after init");
 
     *HDA.lock() = Some(h);
-    akuma_virtio::audio::hda_backend::register(akuma_virtio::audio::hda_backend::Ops {
+    akuma_virtio_sound::hda_backend::register(akuma_virtio_sound::hda_backend::Ops {
         write: dsp_write,
         stop: dsp_stop,
         set_rate: dsp_set_rate,
@@ -1020,7 +1020,7 @@ fn tone(ms: u32) {
 }
 
 // ---------------------------------------------------------------------------
-// /dev/dsp backend (registered into `akuma_virtio::audio::hda_backend`)
+// /dev/dsp backend (registered into `akuma_virtio_sound::hda_backend`)
 // ---------------------------------------------------------------------------
 
 fn dsp_write(data: &[u8]) -> usize {

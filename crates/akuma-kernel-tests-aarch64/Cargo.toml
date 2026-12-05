@@ -21,13 +21,14 @@ sc-containers = []
 sc-epoll = []
 sc-pidfd = []
 net-profile = []
-sound = []
+sound = ["dep:akuma-virtio-sound"]
 platform-firecracker = []
 
 # Kernel-only, like the suite. Every spec is copied from the root manifest **exactly**,
 # default features included: a dependency named here with more features than the root
 # names would turn them on for the whole kernel through feature unification.
 [target.'cfg(all(target_arch = "aarch64", target_os = "none"))'.dependencies]
+akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-alloc = { path = "../akuma-alloc" }
 akuma-cpu = { path = "../akuma-cpu" }
 akuma-entry = { path = "../akuma-entry" }

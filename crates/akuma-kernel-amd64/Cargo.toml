@@ -11,6 +11,7 @@ links = "akuma_kernel_amd64"
 workspace = true
 
 [features]
+sound = ["dep:akuma-virtio-sound"]
 ext3 = ["akuma-ext2/ext3", "akuma-vfs-glue/ext3"]
 ext4 = ["ext3", "akuma-ext2/ext4", "akuma-vfs-glue/ext4"]
 ext3-qemu-write-test = ["ext3", "akuma-vfs-glue/ext3-qemu-write-test", "akuma-syscalls-glue/ext3-qemu-write-test"]
@@ -186,6 +187,7 @@ sc-private-ns = ["sc-containers", "akuma-syscalls-glue/sc-private-ns", "akuma-vf
 no-tests = ["akuma-kernel-core/no-tests", "akuma-exec/no-tests", "akuma-syscalls-glue/no-tests"]
 
 [dependencies]
+akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-pod = { path = "../akuma-pod" }
 # Stage A of the amd64 bring-up: the kernel's own memory management, running on
 # x86_64. Both of these already built for `x86_64-unknown-none` before this
