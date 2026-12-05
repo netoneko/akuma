@@ -18,9 +18,9 @@ use std::process::Command;
 // would just be wrong for whichever arch didn't get that revision, and staying
 // pinned to a revision this URL can 404 on is exactly what just happened.
 const MUSL_DEV_URL_AARCH64: &str =
-    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/aarch64/musl-dev-1.2.6-r2.apk";
+    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/aarch64/musl-dev-1.2.6-r7.apk";
 const MUSL_DEV_URL_X86_64: &str =
-    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/musl-dev-1.2.6-r2.apk";
+    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/musl-dev-1.2.6-r7.apk";
 
 fn download_if_missing(url: &str, dest: &Path) {
     if dest.exists() {
