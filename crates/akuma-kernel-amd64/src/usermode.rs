@@ -220,19 +220,32 @@ const MEMORY_REFUSAL_LOG_CAP: u32 = 64;
 
 /// Whether this call is a refused memory request that gets an `[sc!]` line even
 /// without `strace_err`, for the first [`MEMORY_REFUSAL_LOG_CAP`] of a boot:
-/// `mmap`/`mprotect`/`mremap` answering `ENOMEM`, or `brk` declining to move
-/// (it reports that by returning the old break, below the one asked for).
+/// `mmap`/`mprotect`/`mremap` failing **with any errno**, or `brk` declining to
+/// move (it reports that by returning the old break, below the one asked for).
+///
+/// One expected failure is left out: `mremap` growing in place without
+/// `MREMAP_MAYMOVE` answers `ENOMEM` when the next page is taken, as on Linux.
+/// Bun (Claude Code) probes its stack that way page by page, and in yoga7 boot
+/// 34 those probes took 61 of the 64 lines.
+///
+/// ENOMEM-only until 2026-12-06: in that boot `hx meow.py` died at startup
+/// with `memory allocation of 131072 bytes failed` (a size musl's malloc serves
+/// with `mmap`) and nothing was logged, so the refusal was another errno.
 ///
 /// Added 2026-12-04: helix on yoga7 aborted with `memory allocation of 296
 /// bytes failed` and `tree-sitter failed to allocate 320 bytes` fourteen times
 /// in one boot with 14 GB free, and nothing in the kernel log named the call
 /// that refused (`docs/archive/YOGA7_HX_ALLOC_FAILURES.md`). A healthy boot has
 /// none of these, hence no flag.
-fn memory_refusal_logged(nr: u64, a1: u64, r: u64) -> bool {
+fn memory_refusal_logged(nr: u64, a1: u64, a4: u64, r: u64) -> bool {
     const ENOMEM: u64 = 0u64.wrapping_sub(12);
+    const MREMAP_MAYMOVE: u64 = 1;
+    let failed = r >= 0u64.wrapping_sub(4095);
     let refused = match nr {
+        // mremap growing in place, refused because the next page is taken: expected.
+        25 if r == ENOMEM && a4 & MREMAP_MAYMOVE == 0 => false,
         // mmap, mprotect, mremap
-        9 | 10 | 25 => r == ENOMEM,
+        9 | 10 | 25 => failed,
         // brk: `brk(0)` is a query; a refused move returns the old break.
         12 => a1 != 0 && r < a1,
         _ => false,
@@ -654,7 +667,7 @@ extern "C" fn syscall_handler(
         && SYSCALL_TRACE_ERRORS.load(Ordering::Relaxed)
         && !matches!(r.wrapping_neg(), 4 | 11 | 110))
         || trace_nr_selected(nr)
-        || memory_refusal_logged(nr, a1, r)
+        || memory_refusal_logged(nr, a1, a4, r)
     {
         trace_error(nr, a1, a2, a3, a4, r);
     }
