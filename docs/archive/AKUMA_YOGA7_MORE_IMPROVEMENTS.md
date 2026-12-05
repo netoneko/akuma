@@ -74,7 +74,7 @@ Pop: the service's own log `/var/log/herd/backlight-cap.log` holds
 `[yoga7] backlight-cap: 100% -> 60%` once per boot, and `herd-N.log` shows the oneshot
 exiting 0.
 
-## 3. Copy / paste / cut, and Super+C / Super+V / Super+X — open
+## 3. Copy / paste / cut, and Super+C / Super+V / Super+X — kernel half done, userland open
 
 **What herdr offers.** No copy, paste or cut keybindings. Copy is mouse selection
 (`copy_on_select = true`, the default) or copy mode (`keys.copy_mode`); herdr sends the
@@ -96,21 +96,41 @@ it arrives as a bracketed paste. Cut has no meaning in a terminal. `keys.remote_
 So Super+C/V/X cannot be added in herdr's config: the key never arrives, and herdr has no
 copy/paste action to bind it to.
 
-**Proposed design (not started).** A console clipboard in the kernel, so it works for herdr,
-hx and the shell alike:
+**Decision (2026-12-05): the clipboard stays in userland; the kernel only reports Super.** A
+kernel clipboard (OSC 52 stored in `akuma-fbcon`, Super+V injected by the console pump) was
+drafted and dropped as excessive: the console's job is to deliver the key, and what Super+V
+means is the program's.
 
-1. `akuma-fbcon` stores an OSC 52 `c` selection (base64-decoded, a fixed-size buffer: no
-   allocation on the console path, per `console.md` § "Printing rules"); answer OSC 52 `?`
-   queries from it.
-2. The keyboard drivers (i8042 and the xHCI keymap, which must stay byte-identical) track Super
-   as a modifier and hand Super+V to the console, which injects the buffer into the terminal's
-   input as a bracketed paste (`ESC [200~ … ESC [201~`) when the program enabled mode 2004,
-   raw otherwise.
-3. Super+C: copy the current selection. The console owns no selection today (herdr does, and
-   copies via OSC 52 on its own), so Super+C either sends a key the foreground program can bind
-   (e.g. a CSI-u encoding) or is a no-op under herdr. Super+X can only be another copy.
-4. Verify: in herdr, select text in one pane, Super+V in another pastes it; `hx` and the bare
-   shell likewise; a host test in `akuma-fbcon` for OSC 52 round trip and the size cap.
+**Done: Super+key reaches the program.** Both keyboards send a key held with Super as
+`CSI <key> ; <1 + mods> u` (fixterms, and the base form of the kitty keyboard protocol, which
+crossterm decodes as a `SUPER` modifier). The key is the **unshifted** codepoint, and Shift,
+Alt and Ctrl go in the modifier bits:
+
+| keys | bytes |
+|---|---|
+| Super+V | `ESC [118;9u` |
+| Super+Shift+C | `ESC [99;10u` |
+| Super+Ctrl+C | `ESC [99;13u` |
+| Super+Enter | `ESC [13;9u` |
+
+- `akuma_keys::csiu`: the one encoder, used by both keyboards so they stay byte-identical.
+- `akuma-usb` `BootKeyboardDecoder::emit_key`: either GUI bit selects it. Super+V used to
+  arrive as a plain `v`. Test: `crates/akuma-usb/tests/super_keys.rs`.
+- i8042 (`crates/akuma-drivers-amd64/src/kbd.rs`): `E0 5B`/`E0 5C` set `MOD_SUPER`. They used
+  to be dropped, so Super+C arrived as a plain `c`.
+- Navigation keys (arrows, Home, ...) keep their plain sequences with Super held. Super alone
+  sends nothing. `/dev/input/kbd0` is unchanged: the kiosk still sees `KEY_LEFTMETA`.
+
+**Open (userland).**
+
+1. Does herdr bind `super+v` from a CSI-u key? herdr is not in this tree. Check its key syntax
+   against `ESC [118;9u` on the console.
+2. Where the copied text lives. herdr copies with OSC 52, which `akuma-fbcon` still drops
+   (only `OSC 10`/`11` are answered), and herdr has no paste action of its own. Either
+   herdr pastes its own selection on a binding, or a small userland clipboard (a program
+   that owns the text, plus a paste command bound to Super+V) does.
+3. Verify on yoga7: `cat -v` on the console shows `^[[118;9u` for Super+V on the built-in
+   (i8042) keyboard and on a USB keyboard.
 
 ## Background
 

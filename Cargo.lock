@@ -1533,6 +1533,9 @@ dependencies = [
 [[package]]
 name = "akuma-usb"
 version = "0.1.0"
+dependencies = [
+ "akuma-keys",
+]
 
 [[package]]
 name = "akuma-usb-storage"
