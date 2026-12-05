@@ -20,7 +20,7 @@ its AST and spans may help with structural analysis, but a parse-only approach
 is not a drop-in replacement for a counter that must classify comments, macro
 contents and incomplete input.
 
-Before adopting either, run the Python self-test corpus and a file-by-file
+Before adopting either, run the checked-in self-test corpus and a file-by-file
 comparison over the repository, inspect differences (especially cfg-gated
 fields, macros, nested comments and inline assembly), and benchmark on the same
 checkout. Differences must be deliberate and documented, not silently absorbed

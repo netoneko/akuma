@@ -6,12 +6,12 @@ mark code worth a second look in review:
 
   * `copy` - calls that copy their receiver: `.clone()`, `.cloned()`, `.to_vec()`,
     `.to_owned()`, `.to_string()`, and this tree's whole-`FileDescriptor` copiers
-    `get_fd(` / `table_get(` (`COPY_METHODS` / `FD_COPIERS` in `cloc_akuma.py`).
+    `get_fd(` / `table_get(` (`COPY_METHODS` / `FD_COPIERS` in `akuma-cloc`).
     `.clone()` alone undercounts: the costliest copies an audit found were
     `.cloned()` of a whole fd on the syscall path, not `.clone()`.
   * `mut` - `mut` keywords (`let mut`, `&mut`, `mut self`, `static mut`).
 
-Both are counted by `scripts/cloc_akuma.py`'s lexer in production code only - not
+Both are counted by `scripts/akuma-cloc`'s lexer in production code only - not
 in comments, strings, `#[cfg(test)]` items or test files - per component (`src`,
 `amd64`, `taoxichuan`, `crates/<name>`). Budgets: `docs/reference/copy-budget.json`
 and `docs/reference/mut-budget.json`. Background:
@@ -35,7 +35,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATHS = ["src", "crates", os.path.join("taoxichuan", "src")]
-#: measure -> (JSON field from `cloc_akuma.py --json`, budget file, what it counts)
+#: measure -> (JSON field from `akuma-cloc --json`, budget file, what it counts)
 MEASURES = {
     "copy": ("copy_sites", os.path.join(ROOT, "docs", "reference", "copy-budget.json"), "copying calls"),
     "mut": ("mut_sites", os.path.join(ROOT, "docs", "reference", "mut-budget.json"), "`mut` keywords"),
@@ -44,14 +44,14 @@ MEASURES = {
 
 def measure():
     """`{component: {measure: production sites}}` for the tree."""
-    # `scripts/gate.py` runs the (minutes-long, single-core) lexer once and hands both ratchets the JSON.
+    # `scripts/gate.py` runs the counter once and hands both ratchets the JSON.
     cached = os.environ.get("CLOC_JSON")
     if cached and os.path.exists(cached):
         with open(cached) as fh:
             out = fh.read()
     else:
         out = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "scripts", "cloc_akuma.py"), "--json", *PATHS],
+            [os.path.join(ROOT, "scripts", "akuma-cloc"), "--json", *PATHS],
             capture_output=True, text=True, cwd=ROOT, check=True,
         ).stdout
     comps = json.loads(out)["by_component"]

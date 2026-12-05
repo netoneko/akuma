@@ -48,7 +48,12 @@ impl Agg {
     }
 }
 fn component(path: &Path) -> String {
-    let s = path.to_string_lossy();
+    let root = std::env::current_dir().unwrap_or_default();
+    let relative = path.strip_prefix(&root).unwrap_or(path);
+    let s = relative
+        .strip_prefix(".")
+        .unwrap_or(relative)
+        .to_string_lossy();
     let parts: Vec<_> = s.split(std::path::MAIN_SEPARATOR).collect();
     if parts.len() > 2 {
         parts[..2].join(std::path::MAIN_SEPARATOR_STR)
@@ -56,7 +61,7 @@ fn component(path: &Path) -> String {
         parts[0].to_string()
     }
 }
-fn linked(pkg: &str, manifest: &str, triple: &str) -> BTreeSet<String> {
+fn linked(pkg: &str, manifest: &str, triple: &str) -> (BTreeSet<String>, bool) {
     let mut result = BTreeSet::new();
     let Ok(output) = Command::new("cargo")
         .args([
@@ -73,10 +78,10 @@ fn linked(pkg: &str, manifest: &str, triple: &str) -> BTreeSet<String> {
         ])
         .output()
     else {
-        return linked_fallback(manifest);
+        return (linked_fallback(manifest), false);
     };
     if !output.status.success() {
-        return linked_fallback(manifest);
+        return (linked_fallback(manifest), false);
     }
     let root = std::env::current_dir().unwrap_or_default();
     let own = root.join(manifest).parent().unwrap_or(&root).to_path_buf();
@@ -95,7 +100,7 @@ fn linked(pkg: &str, manifest: &str, triple: &str) -> BTreeSet<String> {
             }
         }
     }
-    result
+    (result, true)
 }
 fn linked_fallback(manifest: &str) -> BTreeSet<String> {
     let re = regex::Regex::new(r#"path\s*=\s*"([^"]+)""#).unwrap();
@@ -166,14 +171,14 @@ pub fn json_report(paths: &[PathBuf], rows: &[(PathBuf, Metrics)]) -> Value {
     let needs_graph = arches.keys().any(|c| {
         c != "src" && !c.starts_with("src/") && c != "taoxichuan" && !c.starts_with("taoxichuan/")
     });
-    let (a64, x64) = if needs_graph {
+    let ((a64, arm_resolved), (x64, x86_resolved)) = if needs_graph {
         std::thread::scope(|scope| {
             let a64 = scope.spawn(|| linked("akuma", "Cargo.toml", "aarch64-unknown-none"));
             let x64 = linked("akuma", "Cargo.toml", "x86_64-unknown-none");
             (a64.join().unwrap(), x64)
         })
     } else {
-        (BTreeSet::new(), BTreeSet::new())
+        ((BTreeSet::new(), false), (BTreeSet::new(), false))
     };
     let graph = !a64.is_empty() || !x64.is_empty();
     let mut buckets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -197,6 +202,36 @@ pub fn json_report(paths: &[PathBuf], rows: &[(PathBuf, Metrics)]) -> Value {
         };
         buckets.entry(bucket).or_default().push(c);
     }
+    let driver_components: BTreeSet<_> = include_str!("../driver-components.txt").lines().collect();
+    let mut driver_groups: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for component in comps
+        .keys()
+        .filter(|c| driver_components.contains(c.as_str()))
+    {
+        let group = if arm_resolved && x86_resolved {
+            match (a64.contains(component), x64.contains(component)) {
+                (true, true) => "shared crates",
+                (true, false) => "aarch64-only crates",
+                (false, true) => "amd64-only crates",
+                (false, false) => "outside default kernels",
+            }
+        } else {
+            "unresolved architecture"
+        };
+        driver_groups.entry(group).or_default().push(component);
+    }
+    let drivers: BTreeMap<_, _> = driver_groups
+        .into_iter()
+        .map(|(group, members)| {
+            let mut agg = Agg::default();
+            for component in &members {
+                agg.merge(&comps[*component]);
+            }
+            let mut row = agg.json();
+            row["components"] = json!(members);
+            (group, row)
+        })
+        .collect();
     let mut platforms = BTreeMap::new();
     for (name, members) in buckets {
         let mut agg = Agg::default();
@@ -209,7 +244,7 @@ pub fn json_report(paths: &[PathBuf], rows: &[(PathBuf, Metrics)]) -> Value {
     }
     let components: BTreeMap<_, _> = comps.iter().map(|(k, v)| (k, v.json())).collect();
     let languages: BTreeMap<_, _> = langs.iter().map(|(k, v)| (*k, v.json())).collect();
-    json!({"paths":paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),"total":total.json(),"by_language":languages,"by_component":components,"by_platform":platforms,"by_file":files})
+    json!({"paths":paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),"total":total.json(),"by_language":languages,"by_component":components,"by_driver_platform":drivers,"by_platform":platforms,"by_file":files})
 }
 
 pub fn print_delta(
@@ -450,6 +485,22 @@ pub fn print_text(paths: &[PathBuf], rows: &[(PathBuf, Metrics)], by_file: bool,
         pct(prod.saturating_sub(uns) as u64, prod as u64)
     );
     println!("unsafe sites ........... {} across crates/ ({sites} production, {test_sites} test), {leaked} inside enforced crates",sites+test_sites);
+    let candidates: Vec<_> = aggregated
+        .iter()
+        .filter(|(name, a)| {
+            name.starts_with("crates/")
+                && a.m.code > 0
+                && a.m.unsafe_sites == 0
+                && !a.m.forbids_unsafe
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !candidates.is_empty() {
+        println!(
+            "Production forbid candidates in scanned files: {}",
+            candidates.join(", ")
+        );
+    }
     if leaked > 0 {
         println!("  !! non-zero inside a `forbid(unsafe_code)` crate — check the counter");
     }
@@ -523,7 +574,7 @@ pub fn print_text(paths: &[PathBuf], rows: &[(PathBuf, Metrics)], by_file: bool,
         }
     }
     if report["by_platform"].get("taoxichuan bin").is_some() {
-        let linked = linked("taoxichuan", "taoxichuan/Cargo.toml", "x86_64-unknown-none");
+        let (linked, _) = linked("taoxichuan", "taoxichuan/Cargo.toml", "x86_64-unknown-none");
         let mut sum = Agg::default();
         let mut found = BTreeSet::new();
         for (path, m) in rows {
@@ -558,6 +609,27 @@ pub fn print_text(paths: &[PathBuf], rows: &[(PathBuf, Metrics)], by_file: bool,
         }
     }
     println!("Shared crates are counted in both footprints.");
+    if let Some(drivers) = report["by_driver_platform"]
+        .as_object()
+        .filter(|d| !d.is_empty())
+    {
+        println!("\nDriver crates by platform (subset)\n{rule}");
+        println!(
+            "{:<22}{:>8}{:>12}{:>12}{:>12}{:>12}",
+            "Bucket", "files", "prod code", "test code", "prod sites", "test sites"
+        );
+        for (name, row) in drivers {
+            println!(
+                "{:<22}{:>8}{:>12}{:>12}{:>12}{:>12}",
+                name,
+                num(row, "files"),
+                num(row, "prod_code"),
+                num(row, "test_code"),
+                num(row, "unsafe_sites"),
+                num(row, "test_unsafe_sites")
+            );
+        }
+    }
     if top > 0 {
         let mut files: Vec<_> = rows.iter().collect();
         files.sort_by_key(|(p, m)| (std::cmp::Reverse(m.code + m.test_code), p.clone()));

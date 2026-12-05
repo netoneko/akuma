@@ -151,7 +151,7 @@ an amd64 image that leaves anything out uses `--no-default-features` (`headless`
 | `FEATURES=a,b` | Extra cargo features for `amd64/run.sh` — `FEATURES=no-tests sh amd64/run.sh`. Without it that feature could only be compiled, never booted, and a configuration nobody boots is one that rots. | `amd64/run.sh` |
 | `NO_DEFAULT_FEATURES=1` | Adds `--no-default-features` to `amd64/run.sh`'s build, for a smaller driver set: `NO_DEFAULT_FEATURES=1 FEATURES=headless sh amd64/run.sh`. | `amd64/run.sh` |
 
-`no-tests` is also what makes `scripts/cloc_akuma.py` able to tell this target's
+`no-tests` is also what makes `scripts/akuma-cloc` able to tell this target's
 kernel code from its test code: the script files an item under *tests* exactly
 when its `cfg` cannot hold in a `no-tests` world. Before the feature existed
 `crates/akuma-kernel-amd64/src` measured **0.0% test** against ~3 300 lines of boot suite.

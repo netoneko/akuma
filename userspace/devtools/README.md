@@ -13,12 +13,21 @@ userspace/devtools/target/"$host"/release/akuma-cloc src crates
 The Rust counter supports JSON, Rust and other source languages, test and
 unsafe metrics, revision comparisons, kernel and Linux audits, and external
 and ELF reports. It walks files in parallel and deduplicates overlapping paths.
-The Python script (`scripts/cloc_akuma.py`) remains the reference while the
-newer audit and report modes are being validated; do not switch safety-budget
-gates to this tool yet. The default report already agrees: on 2026-12-01
-`akuma-cloc --json src crates taoxichuan/src` matched the Python `--json` field
-for field (3.5 s against 3 min 5 s), and the text report differs only in layout.
-A change to the counting rules goes into both implementations.
+Run `scripts/akuma-cloc` from the repository root to build and run the host counter.
+The safety ratchets use the same launcher. JSON includes `by_driver_platform`,
+a subset of `by_component` aggregated over the dedicated device, controller,
+bus and transport crates listed in [driver-components.txt](cloc/driver-components.txt).
+Add newly extracted driver crates there. Generic memory and protocol libraries
+and device glue embedded in mixed kernel crates are outside this category.
+Driver rows use each default-feature kernel's Cargo dependency graph. Drivers
+outside both graphs appear separately. Failed graph resolution produces an
+unresolved row. Shared counts
+are included once. These are whole-crate source counts. Use `--audit` for
+target- and feature-filtered compiled source.
+
+The text report lists production crates with code in the scan, zero production
+unsafe sites, and no detected crate-level forbid. Scan the full crate and
+compile its supported targets before promoting a candidate.
 
 Tests: `cargo test --release --manifest-path userspace/devtools/Cargo.toml --target "$host"`,
 plus `akuma-cloc --self-test` (the lexer cases in `cloc/src/self_test_cases.json`).

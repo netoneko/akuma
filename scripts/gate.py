@@ -269,14 +269,13 @@ def make_jobs(no_build, with_jvm=False):
     add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=700)
 
     # static
-    # `check_unsafe_budget` and `check_budgets` both need `cloc_akuma.py --json` over the whole tree (minutes, one
-    # core): run it once and give both the file, instead of each lexing the tree on its own.
+    # Both budget checks consume the same production counts.
     CLOC_JSON = os.path.join(GATE, "cloc.json")
 
     def cloc_once():
         log = logpath("prep:cloc")
         with open(CLOC_JSON + ".tmp", "wb") as out:
-            out.write(subprocess.run([sys.executable, "scripts/cloc_akuma.py", "--json", "src", "crates",
+            out.write(subprocess.run(["scripts/akuma-cloc", "--json", "src", "crates",
                                       os.path.join("taoxichuan", "src")], cwd=REPO, capture_output=True, check=True).stdout)
         os.replace(CLOC_JSON + ".tmp", CLOC_JSON)
         open(log, "ab").write(b"cloc.json written\n")

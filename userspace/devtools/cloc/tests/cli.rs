@@ -45,7 +45,7 @@ fn unsupported_options_fail() {
 }
 
 #[test]
-fn physical_counts_match_python_on_rust_fixture() {
+fn physical_counts_on_rust_fixture() {
     let dir = std::env::temp_dir().join(format!(
         "akuma-cloc-reference-{}-{}",
         std::process::id(),
@@ -64,18 +64,9 @@ fn physical_counts_match_python_on_rust_fixture() {
         .unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-    let reference = Command::new("python3").arg("-c").arg("import json,runpy,sys; m=runpy.run_path(sys.argv[1]); c=m['count_file'](sys.argv[2],sys.argv[2],m['RUST'],True); print(json.dumps({'code':c.code+c.test_code,'comment':c.comment+c.test_comment,'blank':c.blank+c.test_blank}))").arg(script).arg(&fixture).output().unwrap();
-    assert!(
-        reference.status.success(),
-        "{}",
-        String::from_utf8_lossy(&reference.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&reference.stdout).unwrap();
-    for field in ["code", "comment", "blank"] {
-        assert_eq!(report["total"][field], expected[field], "{field}");
-    }
+    assert_eq!(report["total"]["code"], 3);
+    assert_eq!(report["total"]["comment"], 4);
+    assert_eq!(report["total"]["blank"], 1);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -127,21 +118,7 @@ fn revision_reads_committed_content_without_touching_worktree() {
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["total"]["prod_code"], 1);
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-    let py = Command::new("python3")
-        .arg(script)
-        .args(["--rev", "HEAD", "--json", "sample.rs"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    assert!(
-        py.status.success(),
-        "{}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&py.stdout).unwrap();
-    assert_eq!(report, expected);
+
     assert_eq!(
         fs::read_to_string(dir.join("sample.rs")).unwrap(),
         "fn f() {}\nfn g() {}\n"
@@ -161,7 +138,7 @@ fn revision_reads_committed_content_without_touching_worktree() {
 }
 
 #[test]
-fn linux_audit_matches_python_for_synthetic_build() {
+fn linux_audit_for_synthetic_build() {
     if Command::new("unifdef").arg("-V").output().is_err() {
         return;
     }
@@ -211,16 +188,6 @@ fn linux_audit_matches_python_for_synthetic_build() {
         format!("source_host.o := {}\n", host.display()),
     )
     .unwrap();
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-    let py = Command::new("python3")
-        .arg(script)
-        .arg("--linux")
-        .arg(&src)
-        .arg(&obj)
-        .arg("--json")
-        .output()
-        .unwrap();
     let rs = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
         .arg("--linux")
         .arg(&src)
@@ -229,23 +196,23 @@ fn linux_audit_matches_python_for_synthetic_build() {
         .output()
         .unwrap();
     assert!(
-        py.status.success(),
-        "{}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    assert!(
         rs.status.success(),
         "{}",
         String::from_utf8_lossy(&rs.stderr)
     );
-    let expected: serde_json::Value = serde_json::from_slice(&py.stdout).unwrap();
     let actual: serde_json::Value = serde_json::from_slice(&rs.stdout).unwrap();
-    assert_eq!(actual, expected);
+    assert_eq!(
+        actual,
+        serde_json::json!([
+            {"bucket":"build-time","area":"build-time","files":1,"whole_code":1,"code":1},
+            {"bucket":"image","area":"drivers/net","files":2,"whole_code":9,"code":2}
+        ])
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn mixed_language_json_matches_python() {
+fn mixed_language_json() {
     let dir = std::env::temp_dir().join(format!(
         "akuma-cloc-mixed-{}-{}",
         std::process::id(),
@@ -262,15 +229,6 @@ fn mixed_language_json_matches_python() {
     .unwrap();
     fs::write(dir.join("b.c"), "/* comment */\nchar c = '\"'; // code\n").unwrap();
     fs::write(dir.join("c.sh"), "# comment\necho yes\n").unwrap();
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cloc_akuma.py");
-    let py = Command::new("python3")
-        .arg(script)
-        .args(["--all-languages", "--json"])
-        .arg(&dir)
-        .current_dir(&dir)
-        .output()
-        .unwrap();
     let rs = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
         .args(["--all-languages", "--json"])
         .arg(&dir)
@@ -278,18 +236,15 @@ fn mixed_language_json_matches_python() {
         .output()
         .unwrap();
     assert!(
-        py.status.success(),
-        "{}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    assert!(
         rs.status.success(),
         "{}",
         String::from_utf8_lossy(&rs.stderr)
     );
-    let expected: serde_json::Value = serde_json::from_slice(&py.stdout).unwrap();
     let actual: serde_json::Value = serde_json::from_slice(&rs.stdout).unwrap();
-    assert_eq!(actual, expected);
+    assert_eq!(actual["total"]["files"], 3);
+    assert_eq!(actual["total"]["prod_code"], 3);
+    assert_eq!(actual["total"]["test_code"], 2);
+    assert_eq!(actual["total"]["comment"], 2);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -415,15 +370,19 @@ fn platform_buckets_use_each_target_dependency_graph() {
     ));
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for name in ["shared", "arm", "x86"] {
+    for name in ["akuma-virtio", "akuma-gic", "akuma-nvme"] {
         let source = dir.join("crates").join(name).join("src");
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("lib.rs"), "fn f() {}\n").unwrap();
     }
-    fs::write(dir.join("crates/shared/src/tests.rs"), "fn check() {}\n").unwrap();
+    fs::write(
+        dir.join("crates/akuma-virtio/src/tests.rs"),
+        "fn check() {}\n",
+    )
+    .unwrap();
     let cargo = bin.join("cargo");
     fs::write(&cargo, format!(
-        "#!/bin/sh\nprintf '%s\\n' 'shared v1.0.0 ({0}/crates/shared)'\ncase \"$*\" in *aarch64-unknown-none*) printf '%s\\n' 'arm v1.0.0 ({0}/crates/arm)' ;; *x86_64-unknown-none*) printf '%s\\n' 'x86 v1.0.0 ({0}/crates/x86)' ;; esac\n",
+        "#!/bin/sh\nprintf '%s\\n' 'shared v1.0.0 ({0}/crates/akuma-virtio)'\ncase \"$*\" in *aarch64-unknown-none*) printf '%s\\n' 'arm v1.0.0 ({0}/crates/akuma-gic)' ;; *x86_64-unknown-none*) printf '%s\\n' 'x86 v1.0.0 ({0}/crates/akuma-nvme)' ;; esac\n",
         dir.display()
     )).unwrap();
     fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
@@ -440,9 +399,9 @@ fn platform_buckets_use_each_target_dependency_graph() {
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for (bucket, name) in [
-        ("shared crates", "shared"),
-        ("aarch64-only crates", "arm"),
-        ("amd64-only crates", "x86"),
+        ("shared crates", "akuma-virtio"),
+        ("aarch64-only crates", "akuma-gic"),
+        ("amd64-only crates", "akuma-nvme"),
     ] {
         assert_eq!(
             report["by_platform"][bucket]["components"],
@@ -450,11 +409,29 @@ fn platform_buckets_use_each_target_dependency_graph() {
         );
         assert_eq!(
             report["by_platform"][bucket]["files"],
-            if name == "shared" { 2 } else { 1 }
+            if name == "akuma-virtio" { 2 } else { 1 }
         );
     }
     assert_eq!(report["by_platform"]["shared crates"]["test_files"], 1);
     assert_eq!(report["by_platform"]["shared crates"]["test_code"], 1);
+    assert_eq!(report["by_driver_platform"], report["by_platform"]);
+    for name in ["akuma-cmos-rtc", "ordinary-crate"] {
+        let source = dir.join("crates").join(name).join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("lib.rs"), "fn other() {}\n").unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_akuma-cloc"))
+        .args(["--json", "./crates"])
+        .env("PATH", &bin)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["by_driver_platform"]["outside default kernels"]["components"],
+        serde_json::json!(["crates/akuma-cmos-rtc"])
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

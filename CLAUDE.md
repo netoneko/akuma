@@ -752,21 +752,9 @@ cargo test -p box  --lib --no-default-features --target $HOST   # boxlib: json, 
 
 ### Line counts
 
-Production/test/`unsafe` line counts come from the line counter, in two implementations with the same `--json`:
-
-```bash
-HOST=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --release --manifest-path userspace/devtools/Cargo.toml --target $HOST   # once
-userspace/devtools/target/$HOST/release/akuma-cloc src crates    # seconds: use this for every number you quote
-python3 scripts/cloc_akuma.py src crates                          # minutes: the reference, still what the gate runs
-```
-
-`userspace/devtools/cloc` (`akuma-cloc`) is the Rust port of `scripts/cloc_akuma.py` — same flags (`--json`,
-`--by-file`, `--rev`, `--vs`, `--audit`, `--self-test`, ...), ~50x faster. Its `--json` over `src crates taoxichuan/src`
-matched the Python one field for field on 2026-12-01; the text report differs only in layout. The `--target $HOST` is
-required (Cargo would otherwise pick up `userspace/.cargo/config.toml`'s musl target). **The safety ratchets
-(`check_unsafe_budget.py`, `check_budgets.py`, `scripts/gate.py`) still run the Python script** — do not switch them
-until `userspace/devtools/README.md` says the newer modes are validated; a change to the lexer's rules goes into both.
+Use `scripts/akuma-cloc src crates` for production, test and unsafe counts. The launcher
+builds the Rust host tool with the locked dependencies. The safety ratchets use its
+`--json` report. See `userspace/devtools/README.md` for architecture attribution.
 
 Acceptance playbooks live in `acceptance/` — run them end-to-end for
 integration coverage. `scripts/` has targeted harnesses too

@@ -9,7 +9,7 @@ The budget is `docs/reference/unsafe-budget.json`: for every component
 (`src`, `amd64`, `crates/<name>`) the number of production `unsafe` *sites* it is
 allowed, and the list of components that carry `#![forbid(unsafe_code)]`.
 Sites, not lines: sites measure blast radius, lines measure volume
-(`scripts/cloc_akuma.py` counts both, with a lexer that is right about
+(`scripts/akuma-cloc` counts both, with a lexer that is right about
 attributes, raw strings and `unsafe fn` bodies where `grep -c unsafe` is not).
 
 A change fails the gate if
@@ -39,14 +39,14 @@ PATHS = ["src", "crates", os.path.join("taoxichuan", "src")]
 
 def measure():
     """`{component: (production unsafe sites, forbids unsafe)}` for the tree."""
-    # `scripts/gate.py` runs the (minutes-long, single-core) lexer once and hands both ratchets the JSON.
+    # `scripts/gate.py` runs the counter once and hands both ratchets the JSON.
     cached = os.environ.get("CLOC_JSON")
     if cached and os.path.exists(cached):
         with open(cached) as fh:
             out = fh.read()
     else:
         out = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "scripts", "cloc_akuma.py"), "--json", *PATHS],
+            [os.path.join(ROOT, "scripts", "akuma-cloc"), "--json", *PATHS],
             capture_output=True, text=True, cwd=ROOT, check=True,
         ).stdout
     comps = json.loads(out)["by_component"]

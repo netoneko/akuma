@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+host=$(rustc -vV | sed -n 's/^host: //p')
+exec cargo run --quiet --locked --release --target "$host" \
+    --manifest-path "$repo/userspace/devtools/Cargo.toml" --bin akuma-cloc -- "$@"

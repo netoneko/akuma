@@ -2,7 +2,7 @@
 """Attribute a kernel image's bytes to subsystems, by ELF symbol size.
 
 Answers "what is subsystem X actually costing us in .text/.rodata?" — the
-question `scripts/cloc_akuma.py` cannot answer, because line counts say nothing
+question `scripts/akuma-cloc` cannot answer, because line counts say nothing
 about code size (a 30 KB precomputed table is one line of Rust).
 
 The size/extreme-size profiles set `strip = "symbols"`, so build with symbols

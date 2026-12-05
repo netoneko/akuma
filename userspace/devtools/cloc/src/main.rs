@@ -320,11 +320,7 @@ fn run() -> Result<(), String> {
             "--rev" => rev = Some(args.next().ok_or("--rev needs a revision")?),
             "--vs" => vs = Some(args.next().ok_or("--vs needs a revision")?),
             "--no-kernel-test-gate" => kernel_gate = false,
-            a if a.starts_with('-') => {
-                return Err(format!(
-                    "unsupported option {a}; use scripts/cloc_akuma.py for the full report"
-                ))
-            }
+            a if a.starts_with('-') => return Err(format!("unsupported option {a}; see --help")),
             _ => paths.push(PathBuf::from(arg)),
         }
     }
