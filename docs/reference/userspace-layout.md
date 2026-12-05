@@ -34,6 +34,7 @@ the pattern to copy.
 | `herd` | Process supervisor — background services, auto-restart, config in `/etc/herd/` |
 | `klogd` | Kernel-log daemon (amd64/ryzen): the `syslog(2)` ring to `/var/log/ryzen/klog-N.{dmesg,all}` every 2 s, atomic-rename so a hang leaves the last complete copy. Replaced the `klog.sh` busybox loop — the first of the "binaries, not scripts" conversions |
 | `powersaved` | Power-saving daemon (amd64): `/proc/power`'s `idle_ms=` once a second, the idle-dim staircase written to `/dev/power` as `dim=<pct>`; a keystroke restores 100 %. Pure policy host-tested in the `--lib` half. [`../../userspace/powersaved/README.md`](../../userspace/powersaved/README.md) |
+| `copypaste` | `wl-copy`, `wl-paste`, `herdr-paste` (amd64): a file-backed userland clipboard for the console, which has no compositor. herdr and hx use it through `WAYLAND_DISPLAY=akuma-console`, and Super+V in herdr pastes. [`../../userspace/copypaste/README.md`](../../userspace/copypaste/README.md) |
 | `wifi` | Wifi manager (amd64): known networks in `/etc/wifi/<network>`, the kernel's `/dev/wifi0`, `wifi auto` as a herd service. No supplicant — the kernel does WPA2. [`../userspace/wifi.md`](../userspace/wifi.md) |
 | `box` | Container manager: `box run` (Docker images on an overlay root), `box pull`, `box build` (Dockerfiles; `commit`/`save`/`tag`/`rmi`), `box open/close/ps/inspect` |
 | `meow` | AI coding assistant — LLM chat client with filesystem/network tool calling |
@@ -70,7 +71,7 @@ the pattern to copy.
 Not a workspace member and not shipped: its own Cargo workspace of programs that run on the
 development host. Build with `--manifest-path userspace/devtools/Cargo.toml --target <host triple>`
 (without `--target`, `userspace/.cargo/config.toml` selects musl). Today it holds `akuma-cloc`
-(`cloc/`), the Rust port of `scripts/cloc_akuma.py` — see
+(`cloc/`), the Rust line counter — see
 [`../../userspace/devtools/README.md`](../../userspace/devtools/README.md) and
 [`crate-safety.md`](crate-safety.md) § "Not enforceable, and why".
 

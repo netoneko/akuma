@@ -74,7 +74,7 @@ Pop: the service's own log `/var/log/herd/backlight-cap.log` holds
 `[yoga7] backlight-cap: 100% -> 60%` once per boot, and `herd-N.log` shows the oneshot
 exiting 0.
 
-## 3. Copy / paste / cut, and Super+C / Super+V / Super+X — kernel half done, userland open
+## 3. Copy / paste / cut, and Super+C / Super+V / Super+X — done, untried on metal
 
 **What herdr offers.** No copy, paste or cut keybindings. Copy is mouse selection
 (`copy_on_select = true`, the default) or copy mode (`keys.copy_mode`); herdr sends the
@@ -121,16 +121,33 @@ Alt and Ctrl go in the modifier bits:
 - Navigation keys (arrows, Home, ...) keep their plain sequences with Super held. Super alone
   sends nothing. `/dev/input/kbd0` is unchanged: the kiosk still sees `KEY_LEFTMETA`.
 
-**Open (userland).**
+**Done: the clipboard, in userland** (`userspace/copypaste/`). herdr's source (upstream
+`herdrdev/herdr` 0.9.5, read for this) settles what it does:
 
-1. Does herdr bind `super+v` from a CSI-u key? herdr is not in this tree. Check its key syntax
-   against `ESC [118;9u` on the console.
-2. Where the copied text lives. herdr copies with OSC 52, which `akuma-fbcon` still drops
-   (only `OSC 10`/`11` are answered), and herdr has no paste action of its own. Either
-   herdr pastes its own selection on a binding, or a small userland clipboard (a program
-   that owns the text, plus a paste command bound to Super+V) does.
-3. Verify on yoga7: `cat -v` on the console shows `^[[118;9u` for Super+V on the built-in
-   (i8042) keyboard and on a USB keyboard.
+- Copy runs `wl-copy` when `WAYLAND_DISPLAY` is set (`xclip`/`xsel` with `DISPLAY`),
+  and otherwise writes OSC 52. Over ssh it always writes OSC 52.
+- There is **no paste action**. Of its 50 `KeybindAction`s none pastes. Its only clipboard
+  read is Ctrl+V into its own text fields, through `wl-paste`. A pane gets a paste only from
+  the outer terminal.
+- It decodes kitty `CSI <key>;<mods> u` reports, and its keys accept `super+`. So Super+V
+  from the kernel reaches it as Super+V.
+
+So Akuma ships `wl-copy`/`wl-paste` that keep the text in a file
+(`$XDG_RUNTIME_DIR/akuma-clipboard`, mode 600). The console service sets
+`WAYLAND_DISPLAY=akuma-console`, a socket that does not exist, so herdr and hx use them.
+herdr's config binds `super+v` to `herdr-paste`, which runs
+`herdr pane send-text $HERDR_ACTIVE_PANE_ID <clipboard>`. No herdr fork is needed. A
+kernel-side OSC 52 store was drafted and dropped: the console only reports the key.
+
+**Open.**
+
+1. The paste is not bracketed: `send-text` cannot see the pane's mode 2004, so a multi-line
+   paste into a shell runs line by line. A `paste` action in a herdr fork, using its own
+   `Pane::try_send_paste`, would bracket it.
+2. Super+C/X: copy is herdr's `copy_on_select`, so they stay unbound.
+3. Not tried on metal yet. Verify on yoga7: `cat -v` on the console shows `^[[118;9u` for
+   Super+V on the built-in and on a USB keyboard; `echo hi | wl-copy; wl-paste` prints `hi`;
+   in herdr, select text with the mouse, then Super+V in another pane types it.
 
 ## Background
 

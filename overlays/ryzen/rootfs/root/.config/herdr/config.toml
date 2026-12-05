@@ -26,3 +26,13 @@ key = "prefix+alt+c"
 type = "shell"
 command = "/usr/local/bin/herdr-new-group tab focus"
 description = "new tab, 2 panes"
+
+# Paste. herdr copies a selection with wl-copy (WAYLAND_DISPLAY is set on the
+# console; on Akuma it is userspace/copypaste's) but has no paste action: a
+# desktop terminal pastes for it. Super+V types the clipboard into the focused
+# pane instead (the kernel reports Super+V as CSI 118;9u).
+[[keys.command]]
+key = "super+v"
+type = "shell"
+command = "/bin/herdr-paste"
+description = "paste the clipboard"
