@@ -163,6 +163,17 @@ impl Transport {
         self.w(reg::STATUS, s | status::FAILED);
     }
 
+    /// A handle that acknowledges this slot's interrupt, for IRQ context.
+    ///
+    /// `Copy` and lock-free, so a driver can record it before the device moves
+    /// behind a lock the IRQ path must not take. It reaches only the two
+    /// interrupt registers of this slot's window, which the transport already
+    /// validated.
+    #[must_use]
+    pub const fn interrupt_ack(&self) -> InterruptAck {
+        InterruptAck { win: self.win }
+    }
+
     /// Tell the device queue `q` has new buffers.
     pub fn notify(&self, q: u16) {
         self.w(reg::QUEUE_NOTIFY, u32::from(q));
@@ -185,6 +196,24 @@ impl Transport {
             if self.r(reg::CONFIG_GENERATION) == g {
                 return u64::from(hi) << 32 | u64::from(lo);
             }
+        }
+    }
+}
+
+/// Acknowledges one virtio-mmio slot's interrupt: read `InterruptStatus`, write
+/// it back to `InterruptACK`, all the spec asks to de-assert a level-triggered
+/// line. Made by [`Transport::interrupt_ack`].
+#[derive(Clone, Copy, Debug)]
+pub struct InterruptAck {
+    win: MmioWindow,
+}
+
+impl InterruptAck {
+    /// Acknowledge whatever is pending.
+    pub fn ack(&self) {
+        let pending = self.win.read::<u32>(reg::INTERRUPT_STATUS);
+        if pending != 0 {
+            self.win.write::<u32>(reg::INTERRUPT_ACK, pending);
         }
     }
 }

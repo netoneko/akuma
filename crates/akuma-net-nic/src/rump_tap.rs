@@ -19,14 +19,28 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use spinning_top::Spinlock;
-use akuma_virtio::net::NetRaw;
-use akuma_rump::{NicError, RawNic, TapNic};
+use akuma_virtio::net::{NetRaw, RxInFlight, RxNotDone};
+use crate::frames::FrameArena;
+use akuma_rump::{FRAME_BUF, NicError, RawNic, TapNic};
 
-/// The real raw NIC: a virtio-net device driven without buffer management.
-/// Wraps the `unsafe` `NetRaw` calls in the safe [`RawNic`] trait so the
-/// `akuma-rump` orchestration (and its host tests) need no virtio knowledge.
+/// The tap's receive buffer: the device writes here, never into a caller's
+/// buffer. One slot, posted at a time.
+static TAP_RX: FrameArena<1, FRAME_BUF> = FrameArena::new();
+
+/// The real raw NIC: a virtio-net device behind the safe [`RawNic`] trait, so
+/// the `akuma-rump` orchestration (and its host tests) need no virtio
+/// knowledge.
+///
+/// The trait passes a `&mut [u8]` to `receive_begin`, and a safe function
+/// cannot hand a caller's buffer to DMA (it could be freed under the device).
+/// So the device receives into [`TAP_RX`], held by `akuma-virtio`'s
+/// `RxInFlight` until completion, and `receive_complete` copies the result
+/// into the caller's buffer at the same offsets. One copy of at most
+/// [`FRAME_BUF`] bytes per frame; the tap path copies the frame out to
+/// userspace anyway.
 struct VirtioRawNic {
     inner: NetRaw,
+    rx: Option<RxInFlight<1, FRAME_BUF>>,
 }
 
 impl VirtioRawNic {
@@ -36,14 +50,37 @@ impl VirtioRawNic {
 }
 
 impl RawNic for VirtioRawNic {
-    fn receive_begin(&mut self, buf: &mut [u8]) -> Result<u16, NicError> {
-        unsafe { self.inner.receive_begin(buf) }.map_err(|_| NicError)
+    fn receive_begin(&mut self, _buf: &mut [u8]) -> Result<u16, NicError> {
+        if self.rx.is_some() {
+            return Err(NicError);
+        }
+        let lease = TAP_RX.lease(0).ok_or(NicError)?;
+        let rx = self.inner.receive_begin(lease).map_err(|_| NicError)?;
+        let token = rx.token();
+        self.rx = Some(rx);
+        Ok(token)
     }
     fn poll_receive(&mut self) -> bool {
         self.inner.poll_receive().is_some()
     }
     fn receive_complete(&mut self, token: u16, buf: &mut [u8]) -> Result<(usize, usize), NicError> {
-        unsafe { self.inner.receive_complete(token, buf) }.map_err(|_| NicError)
+        let rx = self.rx.take().ok_or(NicError)?;
+        if rx.token() != token {
+            self.rx = Some(rx);
+            return Err(NicError);
+        }
+        let done = match self.inner.receive_complete(rx) {
+            Ok(done) => done,
+            Err(RxNotDone::InFlight(_, rx)) => {
+                self.rx = Some(rx);
+                return Err(NicError);
+            }
+            Err(RxNotDone::Bad(..)) => return Err(NicError),
+        };
+        let end = done.header_len + done.frame_len;
+        let dst = buf.get_mut(..end).ok_or(NicError)?;
+        dst.copy_from_slice(&done.lease[..end]);
+        Ok((done.header_len, done.frame_len))
     }
     fn send(&mut self, frame: &[u8]) -> Result<(), NicError> {
         self.inner.send(frame).map_err(|_| NicError)
@@ -78,7 +115,7 @@ pub fn init_at(addr: usize) -> Result<[u8; 6], &'static str> {
         .ok_or("tap: not a virtio-mmio slot, or transport init failed")?;
     let inner = NetRaw::new(transport).map_err(|_| "tap: virtio-net init failed")?;
 
-    let nic = VirtioRawNic { inner };
+    let nic = VirtioRawNic { inner, rx: None };
     let mac = nic.mac();
     *TAP.lock() = Some(TapNic::new(nic));
     READY.store(true, Ordering::Release);

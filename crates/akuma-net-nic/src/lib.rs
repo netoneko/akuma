@@ -3,31 +3,32 @@
 //!
 //! # What this crate is for
 //!
-//! It is where **all** of networking's `unsafe` lives. Split out of `akuma-net`
-//! on 2026-08-30 so its three siblings — `akuma-net-sockets`,
-//! `akuma-net-smoltcp` and `akuma-net-unix` — can each carry
-//! `#![forbid(unsafe_code)]`. Making the question "is Akuma's networking sound?"
-//! a ~1,750-line question instead of a 6,400-line one is the entire point; see
-//! `docs/archive/AKUMA_NET_SPLIT.md` §5.1c.
+//! The NIC side of networking, split out of `akuma-net` on 2026-08-30 to hold
+//! all of networking's `unsafe` in one place (`docs/archive/AKUMA_NET_SPLIT.md`
+//! §5.1c). Since 2026-12-05 it holds none and carries
+//! `#![forbid(unsafe_code)]`: each obligation moved to the crate that owns the
+//! fact (`docs/archive/AKUMA_NET_NIC_FORBID.md`).
 //!
-//! # The one obligation
+//! # The one obligation, and where it is discharged
 //!
-//! Everything unsafe here is the same contract, stated once in [`nic`]:
+//! > A buffer handed to the device is owned by it — written by DMA — until the
+//! > matching completion. It must stay allocated, at a fixed address, and
+//! > untouched by the driver for that whole window.
 //!
-//! > A buffer handed to `receive_begin`/`transmit_begin` is owned by the device
-//! > — written by DMA, or read by it — until the matching completion for that
-//! > token. It must stay allocated, at a fixed address, and untouched by the
-//! > driver for that whole window.
-//!
-//! [`frames`] discharges it by owning the storage ([`frames::FrameArena`], in
-//! BSS) and handing out [`frames::FrameLease`] guards, so the safe entry points
-//! in [`nic`] take an arena slot rather than a caller's buffer.
+//! `akuma-virtio`'s receive takes a `'static` [`frames::FrameLease`] (a slot of
+//! a BSS [`frames::FrameArena`]) and holds it in an opaque `RxInFlight` until
+//! completion; dropped early, the slot leaks rather than being reused under
+//! the device. [`nic`] and the rump tap use that. A received frame travels to
+//! smoltcp as the slot's lease itself, or as a copy in a scratch buffer the
+//! receive token borrows beside the transmit token's borrow of the device — so
+//! no token is built from a raw pointer. The NIC interrupt is acknowledged
+//! through `akuma_virtio::mmio::InterruptAck`.
 //!
 //! # Why smoltcp is here
 //!
-//! Because the `Device` impls are, and they are here because otherwise their
-//! five `RxToken`-construction `unsafe` sites would be stranded in
-//! `akuma-net-smoltcp` and that crate could not be safe.
+//! Because the `Device` impls are: their tokens are built from this crate's
+//! frame types, which is what made the old `RxToken`-construction `unsafe`
+//! sites removable here.
 //!
 //! The first draft kept this crate smoltcp-free so a future rump backend could
 //! share it. That was protecting a consumer that does not exist: the device
@@ -36,6 +37,7 @@
 //! wants these buffers, split [`frames`] out then — it has no smoltcp in it.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
@@ -59,8 +61,8 @@ pub mod queued;
 #[cfg(feature = "rump")]
 pub mod rump_tap;
 
-/// The Realtek RTL8169/8168 glue — `unsafe` MMIO + DMA behind the `rtl8169`
-/// feature. Off for every target but amd64 bare metal.
+/// The Realtek RTL8169/8168 glue — MMIO + DMA (through `akuma-dma` and
+/// `MmioWindow`) behind the `rtl8169` feature. Off for every target but amd64 bare metal.
 #[cfg(feature = "rtl8169")]
 pub mod rtl8169;
 

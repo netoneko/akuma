@@ -48,6 +48,7 @@ const RING_LEN: usize = 16;
 
 /// Bytes per frame buffer. `RX_BUF_SIZE` (2048) holds a full frame plus FCS.
 const BUF_LEN: usize = RX_BUF_SIZE as usize;
+const _: () = assert!(crate::device::RX_SCRATCH >= BUF_LEN);
 
 /// Words in one descriptor: `[cmdstat, vlan, buf_lo, buf_hi]` (the field order
 /// of [`Desc`]).
@@ -414,10 +415,9 @@ pub struct Rtl8169Device {
     /// and escalate independently — attribution between arms has already cost a
     /// session's worth of uncertainty once.
     silent_kicks: u32,
-    /// The copy-out receive path's target, handed up to smoltcp as an
-    /// `RxToken`. smoltcp may build a reply through a `TxToken` **while that
-    /// token is live**, so the transmit path stages in `tx_scratch` instead.
-    rx_scratch: [u8; BUF_LEN],
+    /// The transmit staging buffer. Received frames are copied into the
+    /// caller's scratch instead (`take_rx_frame`): smoltcp may build a reply
+    /// through a `TxToken` **while the `RxToken` is live**.
     tx_scratch: [u8; BUF_LEN],
     /// Wall clock of the last lap that reclaimed a transmit descriptor or
     /// found the transmit ring uncongested — the progress that disarms the
@@ -479,7 +479,6 @@ impl Rtl8169Device {
             rx_seen: false,
             blind_kicks: 0,
             silent_kicks: 0,
-            rx_scratch: [0; BUF_LEN],
             tx_scratch: [0; BUF_LEN],
             tx_last_progress_us: None,
             tx_stalled_laps: 0,
@@ -628,7 +627,7 @@ impl Rtl8169Device {
         caps
     }
 
-    pub(crate) fn take_rx_frame(&mut self) -> Option<(*mut u8, usize)> {
+    pub(crate) fn take_rx_frame<'s>(&mut self, scratch: &'s mut [u8]) -> Option<crate::device::RxFrame<'s>> {
         // Reap finished transmits each poll lap — the only place they get
         // harvested on a request/response workload. The count is also the
         // transmit stall watch's progress signal: any reclaim says the wire
@@ -813,7 +812,7 @@ impl Rtl8169Device {
             }
         }
 
-        let Some(n) = self.nic.receive(&mut self.rx_scratch) else {
+        let Some(n) = self.nic.receive(scratch) else {
             self.idle_laps = self.idle_laps.saturating_add(1);
             // Wall-clock first, lap count only as the pre-clock fallback. The
             // two must not both be able to fire, or a bring-up spin would kick
@@ -966,11 +965,9 @@ impl Rtl8169Device {
         // flat zero on the only target that has this chip — the exact number
         // the bring-up needed.
         C.rx_frames_received.fetch_add(1, Ordering::Relaxed);
-        // The pointer's provenance is `rx_scratch` (a field), not `self`
-        // broadly — the borrow checker cannot see that through
-        // `from_raw_parts`, which is why the virtio path hands back a raw
-        // pointer too. The caller uses it and drops it before the next call.
-        Some((self.rx_scratch.as_mut_ptr(), n))
+        // In the caller's scratch, not a field: the frame borrows that, so the
+        // stack's tx token can borrow this device beside it.
+        Some(crate::device::RxFrame::Scratch(&scratch[..n]))
     }
 
     pub(crate) fn emit_frame<R>(

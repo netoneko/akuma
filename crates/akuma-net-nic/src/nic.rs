@@ -1,51 +1,17 @@
-//! The virtio-net device, and the one place its `unsafe` API is called.
+//! The virtio-net device the smoltcp path binds.
 //!
-//! # The obligation
+//! The device owns a receive buffer from `receive_begin` until the matching
+//! completion. That obligation is discharged in `akuma-virtio` itself
+//! (`akuma_virtio::net`, 2026-12-05): a receive takes a `'static` arena
+//! [`FrameLease`](crate::frames::FrameLease), holds it in an opaque `RxInFlight` while the device may
+//! write, and gives it back only at completion — so this file, like the rest
+//! of the crate, has no `unsafe`. It used to call two `unsafe fn`s here.
 //!
-//! `akuma_virtio::net::NetRaw` (in-tree since 2026-11-01; it was `virtio-drivers`'
-//! `VirtIONetRaw`, whose contract it kept) splits receive and transmit into
-//! begin/complete pairs so the caller can keep several buffers in flight. Those
-//! four calls are `unsafe fn` for one reason, and it is the same reason each
-//! time:
-//!
-//! > The buffer handed to `receive_begin` / `transmit_begin` is **owned by the
-//! > device** — written by DMA, or read by it — from that call until the
-//! > matching `receive_complete` / `transmit_complete` for the same token. It
-//! > must stay allocated, at a fixed address, and untouched by the driver for
-//! > that whole window, and the completing call must be given the *same* buffer.
-//!
-//! No wrapper can discharge that on the caller's behalf while the caller
-//! supplies the buffer: a safe signature taking `&mut [u8]` would accept a stack
-//! temporary and let it die under the device.
-//!
-//! # How it is discharged here
-//!
-//! By not letting the caller supply the buffer. The safe entry points below
-//! take a [`FrameArena`] slot instead, and the two halves of the obligation
-//! become type-level facts:
-//!
-//! | obligation | discharged by |
-//! |---|---|
-//! | stays allocated, fixed address | the arena is a `static` in BSS |
-//! | untouched by the driver until completion | the [`FrameLease`] the NIC holds for the device's whole ownership window |
-//! | same buffer at completion | the lease *is* the buffer; completion consumes it |
-//!
-//! So `post_rx`/`complete_rx` have safe signatures
-//! that are not lies, and the raw `unsafe` calls appear exactly once each, in
-//! this file. Everything else in the crate calls them safely.
-//!
-//! There is deliberately no entry point taking a caller's `&mut [u8]`: one
-//! (`post_rx_raw`/`complete_rx_raw`) existed with no caller, and a method of
-//! that shape is the seam drawn in the wrong place. A new user of the device
-//! gets an arena slot, or extends the arena.
-//!
-//! # Attribution
-//!
-//! The shape is `rump_tap.rs`'s, which has wrapped the same calls in
-//! `akuma_rump::RawNic` since the rump port so the orchestration and its host
-//! tests need no virtio knowledge. This applies it to the smoltcp path.
+//! There is deliberately no entry point taking a caller's `&mut [u8]`: a new
+//! user of the device gets an arena slot, or extends the arena.
 
-use crate::frames::{FrameArena, FrameLease};
+use crate::frames::FrameArena;
+use akuma_virtio::net::{RxDone, RxInFlight, RxNotDone};
 use akuma_virtio::net::NetRaw;
 
 /// The virtio-net device this crate binds. `16` is the virtqueue depth.
@@ -85,52 +51,32 @@ impl Nic {
 
     /// Post arena slot `slot` to the device to receive into.
     ///
-    /// Returns the device token and the lease that must be kept until
-    /// [`Self::complete_rx`] — dropping it early releases the slot for reuse
-    /// while the device is still writing to it, which is why it is
-    /// `#[must_use]`.
-    ///
     /// `None` if the slot is out of range, already borrowed, or the virtqueue
-    /// is full.
-    #[must_use]
+    /// is full. Dropping the returned receive before [`Self::complete_rx`]
+    /// leaks the slot rather than freeing it under the device.
     pub fn post_rx<const S: usize, const L: usize>(
         &mut self,
         arena: &'static FrameArena<S, L>,
         slot: usize,
-    ) -> Option<(u16, FrameLease<'static, S, L>)> {
-        let mut lease = arena.lease(slot)?;
-        // SAFETY: the buffer is a slot of a `static` arena, so it is allocated
-        // for the program's life at a fixed address; `lease` is returned to the
-        // caller and holds the slot's exclusive borrow for the device's whole
-        // ownership window; and `complete_rx` takes that same lease back, so
-        // the completing call cannot be given a different buffer.
-        match unsafe { self.inner.receive_begin(&mut lease) } {
-            Ok(token) => Some((token, lease)),
-            Err(_) => None,
-        }
+    ) -> Option<RxInFlight<S, L>> {
+        self.inner.receive_begin(arena.lease(slot)?).ok()
     }
 
     /// Complete a receive started with `post_rx`.
     ///
-    /// Consumes the lease — the device's ownership window ends here — and
-    /// returns `(header_len, packet_len)`; the frame is
-    /// `slot[header_len .. header_len + packet_len]`.
-    ///
-    /// The length pair is validated against the slot before it is returned. A
-    /// malformed device response claiming a frame longer than the buffer would
-    /// otherwise have smoltcp parse memory past the slot; see the EL1 `EC=0x25`
-    /// entry in `docs/runbooks/debug-network.md`.
+    /// `Ok` gives the buffer back with the frame at
+    /// `lease[header_len .. header_len + frame_len]` (bounds checked against
+    /// the slot by `akuma-virtio`). `Err(Some(rx))` is a receive the device
+    /// still owns — keep it and try again; `Err(None)` is a completion with a
+    /// length the slot cannot hold, the buffer already released.
     pub fn complete_rx<const S: usize, const L: usize>(
         &mut self,
-        token: u16,
-        mut lease: FrameLease<'static, S, L>,
-    ) -> Option<(usize, usize)> {
-        // SAFETY: same buffer as the matching `post_rx` — the lease is the
-        // proof — and this ends the window the lease was held for.
-        let (hdr_len, pkt_len) = unsafe { self.inner.receive_complete(token, &mut lease) }.ok()?;
-        if hdr_len.saturating_add(pkt_len) > lease.len() {
-            return None;
+        rx: RxInFlight<S, L>,
+    ) -> Result<RxDone<S, L>, Option<RxInFlight<S, L>>> {
+        match self.inner.receive_complete(rx) {
+            Ok(done) => Ok(done),
+            Err(RxNotDone::InFlight(_, rx)) => Err(Some(rx)),
+            Err(RxNotDone::Bad(..)) => Err(None),
         }
-        Some((hdr_len, pkt_len))
     }
 }

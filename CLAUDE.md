@@ -366,15 +366,16 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   plus the AF_INET socket table and DNS; it holds **no `unsafe`**.
   `akuma-net-nic` is the device — DMA frame arenas (`frames`), the virtio-net
   wrapper (`nic`), `nicstat`, the NIC MMIO doorbell
-  (`irq`), the rump tap, and smoltcp's two `Device` impls. **Every `unsafe` line
-  in networking is in it**, behind one stated DMA contract at the top of
-  `nic.rs`: a buffer handed to `receive_begin`/`transmit_begin` is owned by the
-  device until the matching completion. `frames` discharges that by owning the
-  storage and handing out `FrameLease` guards, so `nic`'s safe entry points take
-  an arena slot rather than a caller's buffer — if you find yourself adding a
-  method that takes `&mut [u8]`, that is the seam being drawn in the wrong place.
-  The `Device` impls live here *because* of those five `RxToken` sites; keeping
-  the crate smoltcp-free would strand them in `akuma-net` and cost it its ban.
+  (`irq`), the rump tap, and smoltcp's two `Device` impls. **It forbids `unsafe`
+  since 2026-12-05** (it held all 8 of networking's sites;
+  `docs/archive/AKUMA_NET_NIC_FORBID.md`). The DMA contract — the device owns a
+  receive buffer until completion — is discharged in `akuma-virtio`: `NetRaw::receive_begin`
+  takes a `'static` `FrameLease` and holds it in an opaque `RxInFlight` that leaks
+  the slot if dropped early, so no entry point takes a caller's `&mut [u8]` for DMA;
+  if you find yourself adding one, that is the seam drawn in the wrong place. A
+  received frame reaches smoltcp as the slot's lease or as a copy in
+  `LoopbackAwareDevice`'s own scratch, borrowed disjointly from the `TxToken`'s
+  borrow of the device: **never build a token from a raw pointer**.
   Since 2026-09-05 `LoopbackAwareDevice` wraps an **`ExternalDevice` enum**
   (`Virtio` / `Rtl8169` / `Absent`) rather than a hard-wired `VirtioSmoltcpDevice`
   — the seam for the amd64 bare-metal target, which has no virtio-net (its NIC

@@ -227,7 +227,6 @@ pub fn ring_deferred() {
 #[cfg(feature = "smoltcp")]
 pub struct QueuedDevice {
     q: &'static FrameQueues,
-    rx_scratch: [u8; FRAME_MAX],
     tx_scratch: [u8; FRAME_MAX],
 }
 
@@ -235,7 +234,7 @@ pub struct QueuedDevice {
 impl QueuedDevice {
     #[must_use]
     pub const fn new(q: &'static FrameQueues) -> Self {
-        Self { q, rx_scratch: [0; FRAME_MAX], tx_scratch: [0; FRAME_MAX] }
+        Self { q, tx_scratch: [0; FRAME_MAX] }
     }
 
     #[must_use]
@@ -255,11 +254,10 @@ impl QueuedDevice {
         caps
     }
 
-    /// The next received frame, in this device's scratch: valid until the
-    /// next call.
-    pub(crate) fn take_rx_frame(&mut self) -> Option<(*mut u8, usize)> {
-        let n = brief(&self.q.rx)?.pop(&mut self.rx_scratch)?;
-        Some((self.rx_scratch.as_mut_ptr(), n))
+    /// The next received frame, copied into the caller's `scratch`.
+    pub(crate) fn take_rx_frame<'s>(&self, scratch: &'s mut [u8]) -> Option<crate::device::RxFrame<'s>> {
+        let n = brief(&self.q.rx)?.pop(scratch)?;
+        Some(crate::device::RxFrame::Scratch(&scratch[..n]))
     }
 
     pub(crate) fn emit_frame<R>(
@@ -294,19 +292,19 @@ mod tests {
     fn frames_cross_in_order_and_a_full_queue_drops() {
         let q: &'static FrameQueues = Box::leak(Box::new(FrameQueues::new()));
         let mut dev = QueuedDevice::new(q);
-        assert!(dev.take_rx_frame().is_none());
+        let mut scratch = [0u8; crate::device::RX_SCRATCH];
+        assert!(dev.take_rx_frame(&mut scratch).is_none());
         for i in 0..SLOTS {
             assert!(q.deliver(&[i as u8; 60]));
         }
         assert!(!q.deliver(&[0xff; 60]), "a full queue refuses");
         assert_eq!(q.rx_dropped.load(Ordering::Relaxed), 1);
         for i in 0..SLOTS {
-            let (p, n) = dev.take_rx_frame().unwrap();
-            // SAFETY: the scratch the device just filled, `n` bytes long.
-            let f = unsafe { core::slice::from_raw_parts(p, n) };
-            assert_eq!((n, f[0]), (60, i as u8));
+            let frame = dev.take_rx_frame(&mut scratch).unwrap();
+            let f = frame.bytes();
+            assert_eq!((f.len(), f[0]), (60, i as u8));
         }
-        assert!(dev.take_rx_frame().is_none());
+        assert!(dev.take_rx_frame(&mut scratch).is_none());
 
         dev.emit_frame(100, |b| b.fill(7), |_| false);
         dev.emit_frame(10, |b| b.fill(8), |_| true); // diverted: never queued
