@@ -27,6 +27,15 @@ unresolved row. Shared counts
 are included once. These are whole-crate source counts. Use `--audit` for
 target- and feature-filtered compiled source.
 
+`--audit [KERNEL ...]` builds each kernel with `cargo check` and counts every
+source line rustc read for it. KERNEL is `akuma` (both architectures),
+`akuma-amd64`, `akuma-aarch64`, `taoxichuan` (or one arch), or `wasm`
+(`akuma-wasm`: `akuma-kernel-wasm` for `wasm64-unknown-unknown` with
+`-Zbuild-std=core,alloc`, as unkernel builds it). With no KERNEL it runs
+`taoxichuan`, `akuma-amd64` and `akuma-wasm`. For wasm, "kernel" means both
+`akuma-kernel-wasm` and `akuma-kernel-wasm-core`, and the build-std sysroot
+crates are left out, as the other kernels' precompiled `core` is.
+
 The text report lists production crates with code in the scan, zero production
 unsafe sites, and no detected crate-level forbid. Scan the full crate and
 compile its supported targets before promoting a candidate.

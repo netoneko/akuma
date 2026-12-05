@@ -10,6 +10,7 @@ struct ResultSet {
     manifest: &'static str,
     pkg: &'static str,
     triple: &'static str,
+    features: &'static str,
     rows: Vec<Value>,
     lines: LineMap,
 }
@@ -63,19 +64,30 @@ fn dependencies(path: &Path) -> Vec<PathBuf> {
         .map(|s| PathBuf::from(s.replace('\0', " ")))
         .collect()
 }
+/// The wasm64 kernel is two crates: the kernel itself (`-core`, target-neutral) and its machine (`akuma-kernel-wasm`,
+/// kwemu and the JavaScript host). Both count as "kernel".
+const WASM_KERNEL_DIRS: &[&str] = &["crates/akuma-kernel-wasm", "crates/akuma-kernel-wasm-core"];
+
 fn kernel(name: &str) -> Result<ResultSet, String> {
-    let (manifest, pkg, triple) = match name {
-        "taoxichuan-amd64" => ("taoxichuan/Cargo.toml", "taoxichuan", "x86_64-unknown-none"),
-        "taoxichuan-aarch64" => (
-            "taoxichuan/Cargo.toml",
-            "taoxichuan",
-            "aarch64-unknown-none",
+    // (manifest, package, triple, features, extra cargo flags, directories whose crates are the kernel; empty: the
+    // manifest's own)
+    let (manifest, pkg, triple, features, extra, kernel_dirs): (_, _, _, _, &[&str], &[&str]) = match name {
+        "taoxichuan-amd64" => ("taoxichuan/Cargo.toml", "taoxichuan", "x86_64-unknown-none", "no-tests", &[], &[]),
+        "taoxichuan-aarch64" => ("taoxichuan/Cargo.toml", "taoxichuan", "aarch64-unknown-none", "no-tests", &[], &[]),
+        "akuma-amd64" => ("Cargo.toml", "akuma", "x86_64-unknown-none", "no-tests", &[], &[]),
+        "akuma-aarch64" => ("Cargo.toml", "akuma", "aarch64-unknown-none", "no-tests", &[], &[]),
+        // As unkernel's poc/akuma/build.sh builds it; its tests are host-only (`tests/`), so there is no gate feature.
+        "akuma-wasm" => (
+            "Cargo.toml",
+            "akuma-kernel-wasm",
+            "wasm64-unknown-unknown",
+            "",
+            &["-Zbuild-std=core,alloc"],
+            WASM_KERNEL_DIRS,
         ),
-        "akuma-amd64" => ("Cargo.toml", "akuma", "x86_64-unknown-none"),
-        "akuma-aarch64" => ("Cargo.toml", "akuma", "aarch64-unknown-none"),
         _ => return Err(format!("unknown kernel {name}")),
     };
-    let args = [
+    let mut args = vec![
         "check",
         "--release",
         "--manifest-path",
@@ -85,11 +97,13 @@ fn kernel(name: &str) -> Result<ResultSet, String> {
         "--target",
         triple,
         "--message-format=json",
-        "--features",
-        "no-tests",
     ];
+    if !features.is_empty() {
+        args.extend(["--features", features]);
+    }
+    args.extend(extra);
     let out = Command::new("cargo")
-        .args(args)
+        .args(&args)
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -126,8 +140,11 @@ fn kernel(name: &str) -> Result<ResultSet, String> {
     let hostcfg = target_cfg(None)?;
     let targetcfg = target_cfg(Some(triple))?;
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
-    let kernel_dir = fs::canonicalize(Path::new(manifest).parent().unwrap_or(Path::new(".")))
-        .unwrap_or(root.clone());
+    let kernel_dirs: Vec<PathBuf> = if kernel_dirs.is_empty() {
+        vec![fs::canonicalize(Path::new(manifest).parent().unwrap_or(Path::new("."))).unwrap_or(root.clone())]
+    } else {
+        kernel_dirs.iter().filter_map(|d| fs::canonicalize(d).ok()).collect()
+    };
     let mut rows = Vec::new();
     let mut lines = LineMap::new();
     let mut seen = HashSet::new();
@@ -169,12 +186,17 @@ fn kernel(name: &str) -> Result<ResultSet, String> {
         }
         let target = msg["target"]["name"].as_str().unwrap_or_default();
         let manifest_path = Path::new(msg["manifest_path"].as_str().unwrap_or(""));
+        // `-Zbuild-std` compiles core/alloc/compiler_builtins from the toolchain's rust-src; the other kernels link
+        // the same crates precompiled and do not count them, so neither does this.
+        if manifest_path.to_string_lossy().contains("/lib/rustlib/src/") {
+            continue;
+        }
         let parent = manifest_path
             .parent()
             .and_then(|p| fs::canonicalize(p).ok());
         let origin = if host {
             "build-time"
-        } else if parent.as_ref() == Some(&kernel_dir) {
+        } else if parent.as_ref().is_some_and(|p| kernel_dirs.contains(p)) {
             "kernel"
         } else if pid.starts_with("path+") {
             "workspace"
@@ -241,6 +263,7 @@ fn kernel(name: &str) -> Result<ResultSet, String> {
         manifest,
         pkg,
         triple,
+        features,
         rows,
         lines,
     })
@@ -272,7 +295,7 @@ fn split(a: &LineMap, b: &LineMap) -> BTreeMap<String, [usize; 4]> {
 }
 pub fn run(names: &[String], json_output: bool, top: usize) -> Result<(), String> {
     let requested = if names.is_empty() {
-        vec!["taoxichuan".into(), "akuma-amd64".into()]
+        vec!["taoxichuan".into(), "akuma-amd64".into(), "akuma-wasm".into()]
     } else {
         names.to_vec()
     };
@@ -285,6 +308,7 @@ pub fn run(names: &[String], json_output: bool, top: usize) -> Result<(), String
             "taoxichuan-aarch64" => &["taoxichuan-aarch64"],
             "akuma-amd64" => &["akuma-amd64"],
             "akuma-aarch64" => &["akuma-aarch64"],
+            "akuma-wasm" | "wasm" => &["akuma-wasm"],
             _ => return Err(format!("unknown audit target {n}")),
         };
         for name in names {
@@ -298,7 +322,7 @@ pub fn run(names: &[String], json_output: bool, top: usize) -> Result<(), String
     for &name in &expanded {
         match kernel(name) {
             Ok(result) => {
-                output.insert(name.into(),json!({"manifest":result.manifest,"package":result.pkg,"triple":result.triple,"features":"no-tests","default_features":true,"crates":result.rows}));
+                output.insert(name.into(),json!({"manifest":result.manifest,"package":result.pkg,"triple":result.triple,"features":result.features,"default_features":true,"crates":result.rows}));
                 results.insert(name, result);
             }
             Err(e) => {
@@ -351,7 +375,7 @@ fn print_text(
             );
             continue;
         };
-        println!("{rule}\n{name}: {} for {}, features [no-tests]\n{rule}\n  {:<26}{:>7}{:>7}{:>9}{:>9}{:>8}{:>7}{:>7}",result.pkg,result.triple,"","crates","files","whole","audit","unsafe","sites","asm");
+        println!("{rule}\n{name}: {} for {}, features [{}]\n{rule}\n  {:<26}{:>7}{:>7}{:>9}{:>9}{:>8}{:>7}{:>7}",result.pkg,result.triple,result.features,"","crates","files","whole","audit","unsafe","sites","asm");
         let show = |label: &str, subset: Vec<&Value>| {
             let mut sums = [0u64; 6];
             for row in &subset {
