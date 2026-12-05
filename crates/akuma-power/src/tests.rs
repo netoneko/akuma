@@ -224,3 +224,101 @@ fn backlight_fact_only_with_a_driver() {
     let n = crate::render::render_backlight(&mut out, Some(58));
     assert_eq!(&out[..n], b"backlight=58\n");
 }
+
+// ---- ecmm: the Yoga Slim 7 mirror -------------------------------------------
+
+/// The page read on the Yoga Slim 7 from Pop, 2026-12-05, on AC and charging
+/// (`ecmm` module docs): header `ENVS=0x100 ETBY=0x200`, the battery block at
+/// 0x240, `ADPT` at 0x1A3.
+fn yoga_page() -> [u8; crate::ecmm::WINDOW_LEN] {
+    let mut p = [0u8; crate::ecmm::WINDOW_LEN];
+    let hdr = hex("ec5a010000000000000000000000000000010002000300048000000000000000");
+    p[..hdr.len()].copy_from_slice(&hdr);
+    let bat = hex("00023119f2015c45783c581b581b5c1310053905d608581bbc02594000000400");
+    p[0x240..0x260].copy_from_slice(&bat);
+    p[0x1A3] = 0xC0;
+    p
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+/// What the kernel does: header, then the two reads the header points at.
+fn yoga_sample(p: &[u8]) -> Option<[u8; crate::ecmm::SAMPLE_LEN]> {
+    use crate::ecmm::{BLOCK_LEN as B, HEADER_LEN, SAMPLE_LEN, sections};
+    let (bat, adpt) = sections(p[..HEADER_LEN].try_into().unwrap())?;
+    let mut s = [0u8; SAMPLE_LEN];
+    s[..B].copy_from_slice(&p[bat..bat + B]);
+    s[B] = p[adpt];
+    Some(s)
+}
+
+#[test]
+fn ecmm_decodes_the_measured_page_as_linux_does() {
+    let s = yoga_sample(&yoga_page()).unwrap();
+    let r = crate::ecmm::decode(&s);
+    assert!(r.ac);
+    assert!(r.battery_present);
+    assert_eq!(r.state, State::Charging);
+    assert_eq!(r.remaining_mwh, 64_490); // ENERGY_NOW
+    assert_eq!(r.full_mwh, 70_000); // ENERGY_FULL
+    assert_eq!(r.design_mwh, 70_000); // ENERGY_FULL_DESIGN
+    assert_eq!(r.voltage_mv, 17_756); // VOLTAGE_NOW
+    assert_eq!(r.design_mv, 15_480); // VOLTAGE_MIN_DESIGN
+    assert_eq!(r.power_mw(), 23_739); // POWER_NOW
+    assert_eq!(r.percent(), 92); // CAPACITY
+    assert!(r.validate());
+    let mut out = [0u8; 512];
+    let n = crate::render::render_reading(&mut out, Source::Ec, &r, &s, None);
+    let t = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(t.contains("ac=1\n") && t.contains("percent=92\n") && t.contains("status=Charging\n"), "{t}");
+    assert!(t.contains("ec_raw=00023119"), "{t}");
+}
+
+#[test]
+fn ecmm_negative_current_is_discharging_magnitude() {
+    let mut s = yoga_sample(&yoga_page()).unwrap();
+    s[0x01] = 0b101; // discharging, critical
+    s[0x12..0x14].copy_from_slice(&(-1337i16).to_le_bytes());
+    s[crate::ecmm::BLOCK_LEN] = 0x40; // ADPT clear
+    let r = crate::ecmm::decode(&s);
+    assert!(!r.ac);
+    assert_eq!(r.state, State::Discharging);
+    assert_eq!(r.current_ma, 1337);
+    assert!(r.minutes().is_some());
+}
+
+#[test]
+fn ecmm_unfilled_header_is_not_followed() {
+    for fill in [0x00u8, 0xFF] {
+        assert!(yoga_sample(&[fill; crate::ecmm::WINDOW_LEN]).is_none(), "fill {fill:#x}");
+    }
+}
+
+#[test]
+fn ecmm_garbage_and_mah_units_are_refused() {
+    for fill in [0x00u8, 0xFF] {
+        assert!(!crate::ecmm::decode(&[fill; crate::ecmm::SAMPLE_LEN]).validate(), "fill {fill:#x}");
+    }
+    let mut s = yoga_sample(&yoga_page()).unwrap();
+    s[0] |= 0b10; // BAM0 = 1: mAh, never seen
+    assert!(!crate::ecmm::decode(&s).validate());
+}
+
+#[test]
+fn ecmm_region_is_found_in_the_real_declaration() {
+    // `OperationRegion (EMMT, SystemMemory, 0xFC7E0000, 0x1000)`
+    let d = decl(b"EMMT", 0, &[0x0C, 0x00, 0x00, 0x7E, 0xFC, 0x0B, 0x00, 0x10]);
+    assert_eq!(find_region(&d, crate::ecmm::REGION), Some(Region { space: 0, offset: 0xFC7E_0000, len: 0x1000 }));
+}
+
+/// Against a real table: `AKUMA_DSDT=/path/to/DSDT cargo test -p akuma-power --
+/// --ignored regions_real_table --nocapture`. The yoga7 DSDT gives no `ERAM`
+/// window (EmbeddedControl space) and `EMMT` at 0xFC7E0000.
+#[test]
+#[ignore = "needs AKUMA_DSDT"]
+fn regions_real_table() {
+    let t = std::fs::read(std::env::var("AKUMA_DSDT").unwrap()).unwrap();
+    std::println!("ERAM={:?} EMMT={:?}", find_region(&t[36..], b"ERAM"), find_region(&t[36..], crate::ecmm::REGION));
+}

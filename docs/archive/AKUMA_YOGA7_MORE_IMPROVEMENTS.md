@@ -1,9 +1,9 @@
 # yoga7: power in herdr's tab row, the backlight cap, console copy/paste (2026-12-05)
 
 Three questions asked on the yoga7 itself (kernel `c870e9e1`, everyday entry 0, herdr on the
-console). One answered, two open, both kernel work.
+console).
 
-## 1. herdr shows no power/AC status — open
+## 1. herdr shows no power/AC status — fixed
 
 **Symptom.** `/root/.config/herdr/config.toml` has the ryzen `tab_bar_right` (a `datetime` entry
 and a `command` entry running `/usr/local/bin/herdr-status` every 10 s). The date shows; the
@@ -27,28 +27,52 @@ output when there is no `percent=` line, and herdr hides an entry whose command 
 nothing. That is by design: the script was written for ryzen, whose EC decode is the only one
 `akuma-power` has, metal-verified against Linux there (`AKUMA_ACPI_POWER.md`).
 
-**Open.** A yoga7 power source. Lenovo's EC layout is not the HP field map, so `ecram=` alone
-would decode garbage. Steps:
+**Fix (2026-12-05).** The yoga7's DSDT does declare `ERAM`, but in **EmbeddedControl**
+space (`OperationRegion (ERAM, EmbeddedControl, Zero, 0xFF)`, reached through ports
+0x62/0x66), so the `SystemMemory` scan rightly skipped it. The battery fields are elsewhere:
+`EC0` lists a `Memory32Fixed` page at `0xFC7E0000` and declares it as
+`OperationRegion (EMMT, SystemMemory, 0xFC7E0000, 0x1000)`. The page starts with a header of
+`u16` section offsets (`ENVS` at +0x10, `ETBY` at +0x12), and `BAT1._BST`/`BIFX` and
+`ACAD._PSR` read their fields at `ETBY + 0x40..0x60` and `ENVS + 0xA3` bit 7. Field map:
+`crates/akuma-power/src/ecmm.rs`. Only the ACPI tables were used (dumped from Pop to
+`~/.akuma/yoga7-acpi/`, decompiled with `iasl`).
 
-1. In Pop: dump the ACPI tables (`overlays/ryzen/acpi-dump.sh` is the model) and find the EC
-   `OperationRegion` and the `_BST`/`_BIF`/`_PSR` fields it backs; record Linux's
-   `/sys/class/power_supply/*/uevent` alongside as ground truth.
-2. Add a yoga7 field map to `akuma-power` (host-tested against the dumped bytes) and a
-   selection rule in `crates/akuma-kernel-amd64/src/power.rs`.
-3. Verify: `/proc/power` on yoga7 shows `source=ec`, `percent=` matching Linux, `ac=` flipping
-   with the charger; herdr's tab row shows `NN% bat …`.
+Checked against Linux before any code: the page read through `/dev/mem` on Pop, beside
+`BAT1`'s uevent, on AC and charging. Header `ENVS=0x100 ETBY=0x200`. Remaining 6449 (×10 =
+64 490 mWh = `ENERGY_NOW`), 17 756 mV, 1337 mA × 17.756 V = 23 739 mW (= `POWER_NOW`),
+design and full 7000, gauge 92 %, `BST0`=2 (charging), `ADPT`=1, 4 cycles: every field
+matched.
 
-Optional interim: have `herdr-status` print `no batt` on `source=none`, so the entry reads as
-"unsupported" rather than silently absent.
+- `akuma_power::ecmm`: `sections(header)` (refuses an unfilled header of all `0x00` or all
+  `0xFF`) and `decode(sample)` into the same `Reading` the IdeaPad block gives: `_BST`
+  state bits, current in two's complement, `BFCB` when `ORRF`. A `BAM0=1` (mAh) pack
+  decodes with zero capacities, so `validate` refuses it rather than guessing a conversion.
+  Host tests use the measured page bytes. `regions_real_table` (ignored, `AKUMA_DSDT=`)
+  finds `EMMT` at 0xFC7E0000 and no `ERAM` window in the real DSDT.
+- `akuma_power::render::render_reading` renders a decoded `Reading` with a raw sample of any
+  length. `render` is now a wrapper over it.
+- `crates/akuma-kernel-amd64/src/power.rs`: when no `ERAM` window is found, the kernel scans
+  for `EMMT`, maps the page, and on each read takes the header and then the 33 bytes it
+  points at (`ec_raw=` is the battery block followed by the `ADPT` byte). The boot line
+  reads `[power] source=ec layout=ecmm window=0xfc7e0000`.
 
-## 2. Is the backlight cap applied? — yes, probably
+Still open: a **discharging** sample (the `_BST` convention says `BST0` bit 0 with a negative
+`BAC0`, which the decode handles but has not observed), and `ac=` flipping when the charger
+is pulled.
+
+**Verify.** On yoga7: `/proc/power` shows `source=ec`, `valid=1`, and a `percent=` and
+`energy_now_mwh=` within a step of Pop's `BAT1` uevent. herdr's tab row shows
+`NN% chg+ac …` (or `bat` off the charger).
+
+## 2. Is the backlight cap applied? — yes
 
 `/dev/power` reports `backlight=60`. `/etc/yoga7/backlight.cap` does not exist, so the cap is
 `backlight-cap.sh`'s default of 60, and `backlight-cap.conf` is in `/etc/herd/enabled`. The
-script's `[yoga7] backlight-cap: …` line could not be found to confirm it ran: the live
-`dmesg` ring was full of herdr's screen output (the same problem
-`YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md` notes). A manual set to 60 would read the same; the
-klog copy in `/var/log` is where to confirm.
+live `dmesg` ring was full of herdr's screen output (the problem
+`YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md` notes), so the confirmation came from p5, read from
+Pop: the service's own log `/var/log/herd/backlight-cap.log` holds
+`[yoga7] backlight-cap: 100% -> 60%` once per boot, and `herd-N.log` shows the oneshot
+exiting 0.
 
 ## 3. Copy / paste / cut, and Super+C / Super+V / Super+X — open
 
