@@ -18,7 +18,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `akuma-kernel-tests-aarch64`: it reaches the kernel only through `akuma_kernel_amd64::testing`
   (one re-export per item) and installs itself with `boot::register_self_tests` from the bin's
   `before_main`; a `no-tests` image does not link it. `akuma-drivers-amd64` is the amd64 driver
-  wiring, **one feature per driver** (`backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` is the bin's default,
+  wiring, **one feature per driver** (`backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` except opt-in `hda` is the bin's default,
   `headless` the lean test-box set — `docs/reference/build-profiles.md` § amd64 images): each
   driver registers a per-class table (`crates/akuma-kernel-amd64/src/drivers.rs`: backlight, platform events, display, sound, pointer, wireless,
   hypervisor, usb, nvme, keyboard) whose
@@ -633,12 +633,12 @@ clone over the network the first time it's fetched. `headless`
 compile check, a clippy pass or a Firecracker/TCG boot gate neither needs the
 submodule nor pays for cloning it.
 
-Use the plain default (every driver: `fbcon hda i8042 kvm nvme touchpad wifi
+Use the plain default (drivers: `fbcon i8042 kvm nvme touchpad wifi
 xhci`) only when the point of the build is to actually boot on real hardware —
 ryzen (the machine with the SVM hypervisor and a real GRUB framebuffer) or
 trashcan (the Intel test box with a serial line; it already builds `headless`
 in practice since it has no hypervisor and no framebuffer use). Table and full
-feature list: `docs/reference/build-profiles.md` § amd64 images.
+feature list: `docs/reference/build-profiles.md` § amd64 images. Audio is opt-in with `--features sound`.
 
 `server` is `headless` without the interactive console (the machine half's `console`
 feature: no pump task, no keyboard, init's stdin EOF, `SPAWN_FLAG_CONSOLE` = `ENODEV`) —

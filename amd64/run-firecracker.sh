@@ -104,7 +104,7 @@ KERNEL=target/x86_64-unknown-none/release/akuma
 
 SSH="ssh -o StrictHostKeyChecking=no -i $FC_KEY"
 
-cargo build -p akuma --target x86_64-unknown-none --release
+cargo build -p akuma --target x86_64-unknown-none --release --no-default-features --features vm-guest
 
 $SSH "$FC_HOST" "mkdir -p ~/$FC_DIR"
 if [ -n "$FC_RESTART" ]; then

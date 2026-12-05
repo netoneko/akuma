@@ -353,10 +353,15 @@ fn wall_clock_us() -> u64 {
 /// installed even though nothing will ever be mounted into it.
 pub fn init_vfs() {
     akuma_vfs_glue::set_hooks(akuma_vfs_glue::VfsGlueHooks {
-        // No sound device on either amd64 rig, so `/proc/audio` reports none.
+        // Audio nodes appear only after a sound backend has been registered.
         // Not a `not_wired!`-style panic: the hook's whole contract is to
         // answer a yes/no about hardware, and "no" is the true answer here.
-        audio_is_available: || false,
+        audio_is_available: {
+            #[cfg(feature = "sound")]
+            { akuma_virtio_sound::is_available }
+            #[cfg(not(feature = "sound"))]
+            { || false }
+        },
         // The crate's own front door, which is what the AArch64 binary passes
         // too (`crate::fs::exists` there *is* this function). The indirection
         // exists so `/proc` can probe paths without `akuma-vfs-glue` depending

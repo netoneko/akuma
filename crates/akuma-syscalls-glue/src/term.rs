@@ -46,9 +46,12 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
     #[cfg(feature = "rump")]
     const TUNSETIFF: u32 = 0x4004_54ca;
     // OSS audio ioctls for /dev/dsp (mirror crate::audio constants).
-    const SNDCTL_DSP_SPEED: u32 = akuma_virtio::audio::SNDCTL_DSP_SPEED;
-    const SNDCTL_DSP_SETFMT: u32 = akuma_virtio::audio::SNDCTL_DSP_SETFMT;
-    const SNDCTL_DSP_CHANNELS: u32 = akuma_virtio::audio::SNDCTL_DSP_CHANNELS;
+    #[cfg(feature = "sound")]
+    const SNDCTL_DSP_SPEED: u32 = akuma_virtio_sound::SNDCTL_DSP_SPEED;
+    #[cfg(feature = "sound")]
+    const SNDCTL_DSP_SETFMT: u32 = akuma_virtio_sound::SNDCTL_DSP_SETFMT;
+    #[cfg(feature = "sound")]
+    const SNDCTL_DSP_CHANNELS: u32 = akuma_virtio_sound::SNDCTL_DSP_CHANNELS;
     // Read-only network ioctls (mirror super::net constants) — `ifconfig`.
     #[cfg(feature = "smoltcp")]
     const SIOCGIFCONF: u32 = super::net::SIOCGIFCONF;
@@ -203,6 +206,7 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
                 None => return ENOMEM,
             }
         }
+        #[cfg(feature = "sound")]
         SNDCTL_DSP_SPEED | SNDCTL_DSP_SETFMT | SNDCTL_DSP_CHANNELS => {
             // OSS audio params on /dev/dsp. arg is *mut i32 (in/out): the desired
             // value in, the accepted value out (we accept what was requested).
@@ -214,9 +218,9 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
                 return EFAULT;
             }
             let res = match cmd {
-                SNDCTL_DSP_SPEED => akuma_virtio::audio::set_rate(val),
-                SNDCTL_DSP_SETFMT => akuma_virtio::audio::set_format_oss(val),
-                SNDCTL_DSP_CHANNELS => akuma_virtio::audio::set_channels(val),
+                SNDCTL_DSP_SPEED => akuma_virtio_sound::set_rate(val),
+                SNDCTL_DSP_SETFMT => akuma_virtio_sound::set_format_oss(val),
+                SNDCTL_DSP_CHANNELS => akuma_virtio_sound::set_channels(val),
                 _ => unreachable!(),
             };
             if res.is_err() {

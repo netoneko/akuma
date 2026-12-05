@@ -37,6 +37,7 @@ STEPS=(
   "akuma-aarch64-devbox|0|-p akuma --target $A64 --features no-tests"
   "akuma-aarch64-devbox-rump|0|-p akuma --target $A64 --no-default-features --features rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls"
   "akuma-amd64-headless|1|-p akuma --target $X64 --no-default-features --features headless"
+  "akuma-amd64-vm-guest|0|-p akuma --target $X64 --no-default-features --features vm-guest"
   "akuma-amd64-headless-no-tests|0|-p akuma --target $X64 --no-default-features --features headless,no-tests"
   "akuma-amd64-ryzen|1|-p akuma --target $X64 --features no-tests,vfat,ext4"
   "akuma-amd64-server|0|-p akuma --target $X64 --no-default-features --features server"

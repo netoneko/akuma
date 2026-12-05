@@ -8,7 +8,7 @@
 pub const AFMT_U8: i32 = 0x0000_0008;
 /// OSS `AFMT_S16_LE`.
 pub const AFMT_S16_LE: i32 = 0x0000_0010;
-/// The repo's `AFMT_S24_LE` (`akuma_virtio::audio`): 24-bit samples, **packed**
+/// The repo's `AFMT_S24_LE` (`akuma_virtio_sound`): 24-bit samples, **packed**
 /// to 3 bytes.
 pub const AFMT_S24_LE: i32 = 0x0001_0000;
 /// The repo's `AFMT_S32_LE`.

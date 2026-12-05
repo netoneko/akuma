@@ -89,11 +89,10 @@ pub use akuma_kernel_core::timer;
 #[cfg(target_os = "none")]
 pub use akuma_kernel_core::timer::GLOBAL_POLL_STEP;
 
-// akuma-virtio re-exports. `rng`/`audio` are ALSO re-exported separately at
-// `akuma-kernel-tests-aarch64`'s root, because `process_tests.rs` reaches them
-// as `crate::rng`/`crate::audio` from that crate — two independent bindings to
-// the same upstream crate, not a conflict.
-pub use akuma_virtio::{audio, block, rng};
+// Driver re-exports are also used by the AArch64 boot tests.
+pub use akuma_virtio::{block, rng};
+#[cfg(feature = "sound")]
+pub use akuma_virtio_sound as audio;
 
 // `boot`/`smp_shared` carry `global_asm!` blocks using GNU-as/ELF section
 // directives (`.section .text.boot`, `#[unsafe(link_section = ".data.boot")]`)
@@ -364,7 +363,10 @@ pub(crate) fn build_exec_runtime(
         pidfd_close: crate::syscall::pidfd::pidfd_close,
         #[cfg(not(feature = "sc-pidfd"))]
         pidfd_close: noop_u32,
-        dsp_close: akuma_virtio::audio::stop,
+        dsp_close: {
+            #[cfg(feature = "sound")] { akuma_virtio_sound::stop }
+            #[cfg(not(feature = "sound"))] { || {} }
+        },
         pty_clone_ref: crate::syscall::pty::pty_clone_ref,
         pty_close: crate::syscall::pty::pty_close,
         flock_release: crate::syscall::flock::flock_release,

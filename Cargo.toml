@@ -287,7 +287,6 @@ syscall-debug-info = [
 
 default = [
     "smoltcp",
-    "sound",
     "linux-extra-syscalls",
     # Linux reboot(2) -> PSCI SYSTEM_RESET/SYSTEM_OFF. In `default` since
     # 2026-08-25 — see the `sc-reboot` feature definition below for why it was
@@ -317,7 +316,7 @@ no-tests = [
 # The device *physical* addresses this sets are a bootstrap map only; the real
 # ones come from the FDT at runtime, because Firecracker's GIC redistributor base
 # depends on vCPU count. See docs/archive/FIRECRACKER_PORT.md.
-platform-firecracker = ["akuma-config/platform-firecracker", "akuma-virtio/platform-firecracker", "akuma-kernel-glue/platform-firecracker", "akuma-kernel-tests-aarch64/platform-firecracker"]
+platform-firecracker = ["akuma-config/platform-firecracker", "akuma-kernel-glue/platform-firecracker", "akuma-kernel-tests-aarch64/platform-firecracker"]
 
 # BKL-hold attribution (measurement builds only — never ship it). Enables the
 # per-tag BKL profiler in `akuma_exec::sync` for the whole boot and makes the
@@ -404,12 +403,8 @@ sc-reboot = ["dep:akuma-boot", "akuma-vfs-glue/sc-reboot", "akuma-syscalls-glue/
 # matching akuma-net feature.
 smoltcp = ["dep:smoltcp", "akuma-net/smoltcp", "akuma-syscalls-glue/smoltcp", "akuma-kernel-core/smoltcp", "akuma-kernel-glue/smoltcp", "akuma-kernel-tests-aarch64/smoltcp"]
 
-# virtio-sound output driver (src/audio.rs + /dev/dsp). Enabled by default;
-# dropped by the size/extreme profiles' `--no-default-features` builds. The one
-# thing that still compiles `virtio-drivers` (through `akuma-virtio/sound`): blk
-# and net are driven in-tree. Designed to be small/bounded enough to opt back
-# into `extreme` (4 MB) via `--features sound`.
-sound = ["akuma-virtio/sound", "akuma-kernel-glue/sound", "akuma-kernel-tests-aarch64/sound"]
+# Audio support and /dev/dsp are opt-in. This enables virtio-sound and HDA.
+sound = ["akuma-kernel-glue/sound", "akuma-kernel-tests-aarch64/sound", "akuma-syscalls-glue/sound", "akuma-kernel-amd64/sound", "akuma-drivers-amd64/hda"]
 
 # Use the legacy GICv2 MMIO interrupt-controller driver (src/gic.rs) instead of
 # the default GICv3 driver (src/gic_v3.rs). GICv2 works under QEMU TCG
@@ -452,7 +447,7 @@ all-drivers = ["akuma-drivers-amd64/all"]
 backlight = ["akuma-drivers-amd64/backlight"]
 ec = ["akuma-drivers-amd64/ec"]
 fbcon = ["akuma-drivers-amd64/fbcon"]
-hda = ["akuma-drivers-amd64/hda"]
+hda = ["sound"]
 i8042 = ["akuma-drivers-amd64/i8042"]
 kvm = ["akuma-drivers-amd64/kvm"]
 nvme = ["akuma-drivers-amd64/nvme"]
@@ -476,6 +471,9 @@ xhci = ["akuma-drivers-amd64/xhci"]
 # console, the GRUB-module ramdisk, virtio-blk and the NIC (RTL8169) are in the machine half.
 # `docs/reference/build-profiles.md` § amd64 images.
 headless = ["akuma-kernel-amd64/default", "akuma-drivers-amd64/storage-and-input", "console"]
+
+# Serial and virtio for virtual machines, without physical disk and keyboard drivers.
+vm-guest = ["akuma-kernel-amd64/default", "console", "smoltcp"]
 # `headless` without the interactive console or the keyboard drivers: storage only (NVMe, xHCI
 # for a USB root). For a machine reached over ssh whose serial line is a log: init's stdin is
 # EOF, and herd's `console = true` services fail with `ENODEV`.

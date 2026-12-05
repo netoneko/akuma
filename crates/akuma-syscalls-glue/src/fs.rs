@@ -1622,11 +1622,12 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
                     return EIO;
                 }
             }
+            #[cfg(feature = "sound")]
             akuma_exec::process::FileDescriptor::DevDsp => {
                 // Blocking PCM playback. The audio driver re-chunks into bounded
                 // periods internally; consumes the whole slice or errors.
                 let _drv_bkl = DriverBklGuard::new();
-                if let Ok(n) = akuma_virtio::audio::play(buf_slice) { n as u64 } else {
+                if let Ok(n) = akuma_virtio_sound::play(buf_slice) { n as u64 } else {
                     if total_written > 0 { return total_written as u64; }
                     return EIO;
                 }
@@ -2362,7 +2363,8 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // /dev/dsp — virtio-sound output. Only opens when a sound device was found at
     // boot (audio::is_available()); otherwise falls through to the normal path
     // (→ ENOENT), so the node simply doesn't exist when the feature is off.
-    if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio::audio::is_available() {
+    #[cfg(feature = "sound")]
+    if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio_sound::is_available() {
         if let Some(proc) = akuma_exec::process::current_process_shared() {
             let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::DevDsp);
             if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
@@ -2642,8 +2644,9 @@ pub fn sys_close(fd: u32) -> u64 {
                 akuma_exec::process::FileDescriptor::PidFd(pidfd_id) => {
                     super::pidfd::pidfd_close(pidfd_id);
                 }
+                #[cfg(feature = "sound")]
                 akuma_exec::process::FileDescriptor::DevDsp => {
-                    akuma_virtio::audio::stop();
+                    akuma_virtio_sound::stop();
                 }
                 akuma_exec::process::FileDescriptor::PtyMaster(n) => super::pty::pty_close(n, true),
                 akuma_exec::process::FileDescriptor::PtySlave(n) => super::pty::pty_close(n, false),
