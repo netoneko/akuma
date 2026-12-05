@@ -291,7 +291,7 @@ impl Process {
             (AT_EXECFN, 0),
         ];
         let need = stack::stack_block_len(argv, envp, aux.len());
-        let block = BLOCK.get();
+        let mut block = BLOCK.get();
         if need > block.len() {
             return Err("arguments do not fit the initial stack");
         }

@@ -31,7 +31,8 @@ use akuma_kernel_wasm_core::{kernel, net, rootfs, tty};
 /// Physical RAM the guest gets, in bytes.
 const RAM_BYTES: u64 = 256 << 20;
 
-static CPU: Global<Option<kw::Cpu>> = Global::new(None);
+/// The one CPU, lent to the kernel for the program's life.
+static CPU: akuma_kernel_wasm_core::mem::TakeOnce<Option<kw::Cpu>> = akuma_kernel_wasm_core::mem::TakeOnce::new(None);
 
 /// Where the host writes the ELF image, or 0 when `len` does not fit.
 #[unsafe(no_mangle)]
@@ -74,7 +75,8 @@ pub extern "C" fn akuma_start(image_len: usize, args_len: usize, argc: usize) ->
         akuma_kernel_wasm_core::host::print(format_args!("[akuma] kwemu ABI is not {}\n", kw::ABI_VERSION));
         return -2;
     };
-    let cpu = CPU.get().insert(cpu);
+    let Some(slot) = CPU.take() else { return -2 };
+    let cpu = slot.insert(cpu);
     akuma_kernel_wasm_core::start(cpu, image_len, args_len, argc)
 }
 

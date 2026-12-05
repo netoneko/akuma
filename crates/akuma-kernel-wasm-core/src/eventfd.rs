@@ -66,7 +66,8 @@ pub fn read(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
     if len < 8 {
         return neg_errno(EINVAL);
     }
-    match TABLE.get().read(usize::from(id)) {
+    let got = TABLE.get().read(usize::from(id));
+    match got {
         Some(Ok(v)) => {
             if !k.me().space.copy_out(gva(buf), &v.to_ne_bytes()) {
                 return neg_errno(EFAULT);
@@ -87,7 +88,8 @@ pub fn write(k: &mut Kernel, id: u8, buf: u64, len: u64) -> u64 {
     if v == u64::MAX {
         return neg_errno(EINVAL);
     }
-    match TABLE.get().write(usize::from(id), v) {
+    let put = TABLE.get().write(usize::from(id), v);
+    match put {
         Some(Ok(())) => {
             kernel::bump();
             8

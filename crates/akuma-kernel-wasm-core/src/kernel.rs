@@ -38,7 +38,8 @@ const SLICE: u64 = 2_000_000;
 const FAULT_LOOP: u32 = 8;
 const MAX_STRINGS: usize = 256;
 
-static TASKS: Global<[Process; NTASK]> = Global::new([Process::EMPTY; NTASK]);
+/// The process table: lent to the one [`Kernel`] for the program's life.
+static TASKS: crate::mem::TakeOnce<[Process; NTASK]> = crate::mem::TakeOnce::new([Process::EMPTY; NTASK]);
 static EXEC_BUF: Global<[u8; crate::ARGS_MAX]> = Global::new([0; crate::ARGS_MAX]);
 
 #[derive(Default)]
@@ -102,7 +103,8 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
         host::print(format_args!("[akuma] {msg}\n"));
         code
     }
-    let kern = Kernel { cpu, tasks: TASKS.get(), pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, slice_start: 0, stats: Stats::default(), t0: host::now_ns() };
+    let Some(tasks) = TASKS.take() else { return fail(-3, format_args!("the kernel was started twice")) };
+    let kern = Kernel { cpu, tasks, pipes: Pipes::new(), cur: 0, active: None, next_pid: 2, yield_now: false, slice_start: 0, stats: Stats::default(), t0: host::now_ns() };
 
     let mut strings: [&str; MAX_STRINGS] = [""; MAX_STRINGS];
     let mut n = 0;
@@ -133,7 +135,8 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
         init.pid = 1;
         init.ppid = 0;
         init.space = space;
-        let interp = match interp_for(image) {
+        let mut interp_buf = crate::interp_scratch();
+        let interp = match interp_for(image, &mut interp_buf[..]) {
             Ok(i) => i,
             Err(why) => {
                 host::print(format_args!("[akuma] cannot load the image: {why}\n"));
@@ -152,14 +155,14 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
     0
 }
 
-/// The machine, once [`start`] has booted it (for the host's input exports).
-pub fn get() -> Option<&'static mut Kernel> {
-    KERNEL.get().as_mut()
+/// Runs `f` on the machine, once [`start`] has booted it (for the host's input exports). `None` before then.
+pub fn with<R>(f: impl FnOnce(&mut Kernel) -> R) -> Option<R> {
+    KERNEL.get().as_mut().map(f)
 }
 
 /// One scheduling pass over the process table: each runnable process gets a slice.
 pub fn step() -> Step {
-    match KERNEL.get() {
+    match KERNEL.get().as_mut() {
         Some(k) => k.step(),
         None => Step::Done(-1),
     }
@@ -596,10 +599,12 @@ impl Kernel {
         if disk().kind(node) != Kind::File {
             return neg_errno(EACCES);
         }
-        let Some(image) = image_bytes(node, crate::image_scratch) else { return neg_errno(ENOEXEC) };
+        let mut image_buf = crate::image_scratch();
+        let Some(image) = image_bytes(node, &mut image_buf[..]) else { return neg_errno(ENOEXEC) };
 
         // The strings are copied out of the old image before it goes.
-        let mut scratch = EXEC_BUF.get().as_mut_slice();
+        let mut exec_buf = EXEC_BUF.get();
+        let mut scratch = exec_buf.as_mut_slice();
         // The scratch limit counts payload only. Reserve stack overhead for every slot.
         let mut budget = Budget::new(MAX_STRINGS, scratch.len(), scratch.len() + MAX_STRINGS * string_cost(0));
         let mut strings = [""; MAX_STRINGS];
@@ -631,7 +636,8 @@ impl Kernel {
         let (av, ev) = strings[..budget.strings()].split_at(argc);
 
         let Some(fresh) = UserAddressSpace::new() else { return neg_errno(ENOMEM) };
-        let interp = match interp_for(image) {
+        let mut interp_buf = crate::interp_scratch();
+        let interp = match interp_for(image, &mut interp_buf[..]) {
             Ok(i) => i,
             Err(why) => {
                 host::print(format_args!("[akuma] execve: {why}\n"));
@@ -669,7 +675,7 @@ impl Kernel {
 
 /// The interpreter a dynamically linked `image` names (`PT_INTERP`), read from the root filesystem: in place if it is still in
 /// the boot archive, else gathered into the interpreter scratch buffer. `None` for a static image.
-fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
+fn interp_for<'a>(image: &[u8], scratch: &'a mut [u8]) -> Result<Option<&'a [u8]>, &'static str> {
     let path = match akuma_elf_exec::interp_path(image) {
         Ok(Some(p)) => p,
         Ok(None) => return Ok(None),
@@ -680,17 +686,17 @@ fn interp_for(image: &[u8]) -> Result<Option<&'static [u8]>, &'static str> {
     if disk().kind(ino) != Kind::File {
         return Err("the interpreter is not a file");
     }
-    image_bytes(ino, crate::interp_scratch).map(Some).ok_or("the interpreter is too large")
+    image_bytes(ino, scratch).map(Some).ok_or("the interpreter is too large")
 }
 
 /// Borrow an unchanged archive member, or gather a guest-written executable into host scratch.
-fn image_bytes(ino: akuma_rootfs::Ino, buffer: fn() -> &'static mut [u8]) -> Option<&'static [u8]> {
-    let fs = disk();
+fn image_bytes(ino: akuma_rootfs::Ino, buffer: &mut [u8]) -> Option<&[u8]> {
+    let mut fs = disk();
     if let Some(bytes) = fs.contiguous(ino) {
         return Some(bytes);
     }
     let len = usize::try_from(fs.get(ino).size).ok()?;
-    let scratch = buffer().get_mut(..len)?;
+    let scratch = buffer.get_mut(..len)?;
     let got = fs.read(ino, 0, scratch);
     Some(&scratch[..got])
 }

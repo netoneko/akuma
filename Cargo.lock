@@ -741,6 +741,7 @@ dependencies = [
  "akuma-user-layout",
  "akuma-user-walk",
  "akuma-vfs",
+ "spinning_top 0.3.0",
 ]
 
 [[package]]

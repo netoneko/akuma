@@ -38,6 +38,8 @@ akuma-pod = { path = "../akuma-pod" }
 # /proc: the tree (what a path is, what a directory lists) and the stat/status/cmdline byte formats.
 akuma-procfs = { path = "../akuma-procfs" }
 akuma-primitives = { path = "../akuma-primitives" }
+# The checked cell behind `mem::Global` (a kernel static: one borrow at a time).
+spinning_top = "0.3"
 akuma-syscalls-linux = { path = "../akuma-syscalls-linux" }
 akuma-syscalls-net = { path = "../akuma-syscalls-net" }
 # The console as a terminal: the pty engine (line discipline, termios, VMIN/VTIME), host on the master side.

@@ -199,7 +199,7 @@ pub fn dispatch(k: &mut Kernel) {
         nr::TGKILL => k.kill(a[1], a[2]),
         _ => {
             // Once per number: a program that falls back (`cat` without `sendfile`) would otherwise fill the console.
-            let seen = UNIMPLEMENTED.get();
+            let mut seen = UNIMPLEMENTED.get();
             if n < 512 && seen[n as usize / 64] & (1 << (n % 64)) == 0 {
                 seen[n as usize / 64] |= 1 << (n % 64);
                 host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
@@ -448,7 +448,7 @@ static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
 fn syslog(p: &mut Process, action: u64, buf: u64, len: u64) -> u64 {
     use akuma_dmesg::Action;
     let Some(action) = Action::decode(action) else { return neg_errno(EINVAL) };
-    let klog = host::KLOG.get();
+    let mut klog = host::KLOG.get();
     match action {
         Action::ConsoleOff => *crate::process::TRACE.get() |= host::TRACE_QUIET,
         Action::ConsoleOn => *crate::process::TRACE.get() &= !host::TRACE_QUIET,
