@@ -37,6 +37,25 @@
 - **The interrupt acknowledge is a handle** (`akuma_virtio::mmio::InterruptAck`, `Copy`, made from the
   validated `Transport`'s `MmioWindow`), recorded once in a `OnceCopy` for the IRQ path.
 
+## Then akuma-virtio (3 -> 0, forbids)
+
+Its last three sites were all one claim: "slot `i` of the recorded virtio-mmio window is device memory".
+`probe.rs` formed `MmioReg::new(addr + 0x8)` from it, `Transport::at_slot` and the rng driver formed
+`MmioWindow::new(slot, len)`. That record was written by the safe `set_virtio_window(base_va, ..)`, so the
+claim rested on whoever called a safe function with an address.
+
+- `akuma_primitives::addr::set_virtio_window` takes an **`MmioWindow`**, the one the mapper produced
+  (`akuma_boot_amd64::paging::map_device_window`, whose `unsafe` makes the claim where the pages are mapped).
+  Both amd64 kernels map the whole slot array as one window. Mapping pages the per-device loop already mapped
+  rewrites the same leaves.
+- `addr::virtio_slot_window(i)` hands out a bounds-checked `sub()` of it. Its one `unsafe` rebuilds the window
+  from the record, which only `set_virtio_window` (from a window) writes, or which is AArch64's fixed
+  `DEV_VIRTIO_VA` span from `DEV_WINDOW_SPANS`. Off AArch64 the default length is 0, so an unconfigured
+  window yields no slot instead of an unmapped address. `clear_virtio_window` zeroes it too.
+- `probe`, `Transport::at_slot` and `rng` read through slot windows; `akuma-virtio` forbids `unsafe`.
+
+`akuma-primitives` went 11 -> 12, and the tree went 336 -> 334 sites, with 119 forbid crates.
+
 ## Verified
 
 Host tests for `akuma-net-nic` (default, and with `rtl8169,rump`), `akuma-virtio` and `akuma-net`, and

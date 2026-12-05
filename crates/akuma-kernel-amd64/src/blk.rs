@@ -43,7 +43,6 @@
 use akuma_selftest::Suite;
 
 use crate::paging;
-use crate::phys::DEVMAP_BASE;
 use crate::serial;
 
 
@@ -98,11 +97,15 @@ pub fn init(facts: &akuma_machine_facts::Facts) -> bool {
         serial::puts("  [blk] transports are not evenly spaced; using the first only\n");
     }
 
-    akuma_primitives::addr::set_virtio_window(
-        (DEVMAP_BASE + base) as usize,
-        stride as usize,
-        slots,
-    );
+    // The whole slot array as one window (its pages are the transports' own,
+    // mapped above; mapping them again writes the same leaves). Handing the
+    // registry the window, not an address, is what lets `akuma-virtio` read
+    // slot registers with no `unsafe` of its own.
+    let Some(window) = map_device(base, stride * slots as u64) else {
+        serial::puts("  [blk] could not map the virtio slot array\n");
+        return false;
+    };
+    akuma_primitives::addr::set_virtio_window(window, stride as usize, slots);
 
     serial::puts("  blk:  ");
     serial::put_dec(slots as u64);

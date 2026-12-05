@@ -49,17 +49,13 @@ impl Transport {
         if slot >= crate::probe::num_slots() {
             return None;
         }
-        let base = crate::probe::slot_addr(slot);
-        let len = akuma_primitives::addr::virtio_stride();
-        if base == 0 || len < reg::CONFIG + 8 {
+        // The slot's window, carved out of the one the kernel mapped
+        // (`akuma_primitives::addr::set_virtio_window`), so every register
+        // access below reaches only this slot's device.
+        let win = akuma_primitives::addr::virtio_slot_window(slot)?;
+        if win.len() < reg::CONFIG + 8 {
             return None;
         }
-        // SAFETY: `base` is slot `slot` of the virtio-mmio window the kernel
-        // mapped as device memory before any driver runs (`set_virtio_window`),
-        // `len` is the slot stride the same call recorded, and the base is page-
-        // or stride-aligned, so every naturally aligned register access inside it
-        // reaches only this slot's device.
-        let win = unsafe { MmioWindow::new(base, len) };
         let t = Self { win, slot };
         (reg::is_modern(t.r(reg::MAGIC_VALUE), t.r(reg::VERSION)) && t.device_id() != 0).then_some(t)
     }

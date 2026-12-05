@@ -54,6 +54,8 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::mmio::MmioWindow;
+
 /// Offset between a kernel RAM pointer and the physical address behind it.
 ///
 /// Zero on AArch64: the kernel map is the identity there, and every function
@@ -270,6 +272,16 @@ static VIRTIO_SLOTS: AtomicUsize = AtomicUsize::new(8);
 /// per probe and never per packet.
 static VIRTIO_BASE_VA: AtomicUsize = AtomicUsize::new(DEV_VIRTIO_VA);
 
+/// Bytes of the window at [`VIRTIO_BASE_VA`] known to be mapped as device memory.
+///
+/// On AArch64 that is the fixed [`DEV_VIRTIO_VA`] span, which every kernel's
+/// device map covers (it is in [`DEV_WINDOW_SPANS`], the table the mapper
+/// walks). Anywhere else it is 0 until a kernel hands [`set_virtio_window`] an
+/// [`MmioWindow`] — the mapper's own claim — so an unconfigured window yields no
+/// slot rather than an address nobody mapped.
+static VIRTIO_WINDOW_LEN: AtomicUsize =
+    AtomicUsize::new(if cfg!(target_arch = "aarch64") { DEV_VIRTIO_SIZE } else { 0 });
+
 /// Bytes between consecutive virtio-mmio slots.
 #[inline]
 #[must_use]
@@ -304,15 +316,23 @@ pub fn virtio_slot_va(i: usize) -> usize {
 /// Leaves the window base at [`DEV_VIRTIO_VA`]; a machine that places the array
 /// somewhere else calls [`set_virtio_window`] instead.
 pub fn set_virtio_geometry(stride: usize, slots: usize) {
-    set_virtio_window(DEV_VIRTIO_VA, stride, slots);
+    debug_assert!(stride > 0 && slots > 0, "degenerate virtio geometry");
+    debug_assert!(slots.saturating_mul(stride) <= DEV_VIRTIO_SIZE, "virtio slot array does not fit its VA reservation");
+    VIRTIO_STRIDE.store(stride, Ordering::Relaxed);
+    VIRTIO_SLOTS.store(slots.min(DEV_VIRTIO_SIZE / stride.max(1)), Ordering::Relaxed);
 }
 
-/// Install the machine's virtio-mmio window: where the slot array is, how far
+/// Install the machine's virtio-mmio window: the mapped slot array, how far
 /// apart the slots are, and how many there are.
 ///
-/// Call during early boot, before any driver probes. `slots * stride` must fit in
-/// [`DEV_VIRTIO_SIZE`], which is what the caller reserved VA for.
-pub fn set_virtio_window(base_va: usize, stride: usize, slots: usize) {
+/// Call during early boot, before any driver probes. Taking the [`MmioWindow`]
+/// the mapping produced (not a bare address) is what lets
+/// [`virtio_slot_window`] be safe: the "this is device memory" claim was made
+/// once, where the pages were mapped. A geometry that does not fit the window
+/// is clamped to the slots that do.
+pub fn set_virtio_window(window: MmioWindow, stride: usize, slots: usize) {
+    let base_va = window.base();
+    let slots = window.len().checked_div(stride).map_or(0, |n| slots.min(n));
     debug_assert!(stride > 0 && slots > 0, "degenerate virtio geometry");
     debug_assert!(base_va != 0, "virtio window at VA 0");
     debug_assert!(
@@ -320,8 +340,33 @@ pub fn set_virtio_window(base_va: usize, stride: usize, slots: usize) {
         "virtio slot array does not fit its VA reservation"
     );
     VIRTIO_BASE_VA.store(base_va, Ordering::Relaxed);
+    VIRTIO_WINDOW_LEN.store(window.len(), Ordering::Relaxed);
     VIRTIO_STRIDE.store(stride, Ordering::Relaxed);
     VIRTIO_SLOTS.store(slots, Ordering::Relaxed);
+}
+
+/// The register window of virtio-mmio slot `i`, or `None` past the last slot or
+/// outside the mapped window.
+///
+/// The one place a slot's address becomes an [`MmioWindow`]: drivers read their
+/// registers through this rather than forming `base + offset` themselves.
+#[must_use]
+pub fn virtio_slot_window(i: usize) -> Option<MmioWindow> {
+    if i >= virtio_slots() {
+        return None;
+    }
+    let len = VIRTIO_WINDOW_LEN.load(Ordering::Relaxed);
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: `(VIRTIO_BASE_VA, VIRTIO_WINDOW_LEN)` is either the base and length
+    // of an `MmioWindow` handed to `set_virtio_window` (whose constructor made
+    // this claim where the pages were mapped), or AArch64's fixed
+    // `DEV_VIRTIO_VA`/`DEV_VIRTIO_SIZE` span, which every kernel maps as device
+    // memory from `DEV_WINDOW_SPANS` before any driver runs. Both are written
+    // once during early boot, before the first probe reads them.
+    let whole = unsafe { MmioWindow::new(virtio_base_va(), len) };
+    whole.sub(i.checked_mul(virtio_stride())?, virtio_stride())
 }
 
 /// Declare that this machine has **no** virtio-mmio window at all.
@@ -340,6 +385,7 @@ pub fn set_virtio_window(base_va: usize, stride: usize, slots: usize) {
 /// for a machine describing a window it has. This is the other statement.
 pub fn clear_virtio_window() {
     VIRTIO_SLOTS.store(0, Ordering::Relaxed);
+    VIRTIO_WINDOW_LEN.store(0, Ordering::Relaxed);
 }
 
 /// Every device span in the L0[1] window, as `(base, size)`.

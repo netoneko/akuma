@@ -167,13 +167,14 @@ fn completion_copy_len(device_len: u32, offered: usize) -> usize {
 
 impl VirtioRngDevice {
     /// Create and initialize a new VirtIO RNG device (modern / version 2 transport)
-    fn new(base_addr: usize) -> Result<Self, RngError> {
-        // SAFETY: `base_addr` is a virtio-mmio slot base returned by
-        // `probe::scan`, i.e. inside the device mapping the kernel establishes
-        // before any driver init runs, page-aligned, and the slot's register file
-        // is at least `REG_WINDOW_LEN` bytes; every offset used below is one of
-        // the naturally-aligned u32 `VIRTIO_MMIO_*` registers within it.
-        let w = unsafe { MmioWindow::new(base_addr, REG_WINDOW_LEN) };
+    /// on virtio-mmio slot `slot`.
+    fn new(slot: usize) -> Result<Self, RngError> {
+        // The slot's register file, out of the window the kernel mapped; every
+        // offset used below is one of the naturally aligned u32
+        // `VIRTIO_MMIO_*` registers within its first `REG_WINDOW_LEN` bytes.
+        let w = akuma_primitives::addr::virtio_slot_window(slot)
+            .and_then(|w| w.sub(0, REG_WINDOW_LEN))
+            .ok_or(RngError::TransportError)?;
 
         // Verify magic value
         let magic: u32 = w.read(VIRTIO_MMIO_MAGIC_VALUE);
@@ -414,7 +415,7 @@ pub fn init() -> Result<(), RngError> {
     // Find virtio-rng device. This driver hand-rolls its virtqueue against the
     // raw base address rather than using an `MmioTransport`, so it scans slots
     // itself instead of going through `probe::probe_with`.
-    for (i, (addr, device_id)) in probe::scan().into_iter().enumerate() {
+    for (i, (_, device_id)) in probe::scan().into_iter().enumerate() {
         if device_id != probe::device_id::RNG {
             continue;
         }
@@ -422,7 +423,7 @@ pub fn init() -> Result<(), RngError> {
         log("[RNG] Found virtio-rng at slot ");
         crate::safe_print!(32, "{}\n", i);
 
-        match VirtioRngDevice::new(addr) {
+        match VirtioRngDevice::new(i) {
             Ok(mut device) => {
                 // Test the device by reading some bytes
                 let mut test_buf = [0u8; 8];

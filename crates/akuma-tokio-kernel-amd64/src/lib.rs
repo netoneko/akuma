@@ -691,11 +691,13 @@ fn map_virtio(devices: &akuma_ryzen_amd64::MmioDevices) -> bool {
     let Some((base, stride, slots)) = devices.geometry() else {
         return false;
     };
-    akuma_primitives::addr::set_virtio_window(
-        (phys::DEVMAP_BASE + base) as usize,
-        stride as usize,
-        slots,
-    );
+    // The whole slot array as one window: what lets `akuma-virtio` read slot
+    // registers without forming addresses itself.
+    let Some(window) = paging::map_device_window(base, stride * slots as u64) else {
+        akuma_primitives::safe_print!(96, "  [blk] could not map the virtio slot array\n");
+        return false;
+    };
+    akuma_primitives::addr::set_virtio_window(window, stride as usize, slots);
     akuma_primitives::safe_print!(
         128,
         "  virtio: {} slot(s) at pa 0x{:016x} stride 0x{:x} irq {}\n",

@@ -113,6 +113,7 @@
     "crates/akuma-vfat",
     "crates/akuma-vfs",
     "crates/akuma-vfs-glue",
+    "crates/akuma-virtio",
     "crates/akuma-virtqueue",
     "crates/akuma-vm-spec",
     "crates/akuma-wifi",
@@ -142,7 +143,7 @@
     "crates/akuma-phys": 12,
     "crates/akuma-pod": 6,
     "crates/akuma-port": 4,
-    "crates/akuma-primitives": 11,
+    "crates/akuma-primitives": 12,
     "crates/akuma-psci": 2,
     "crates/akuma-ring3-amd64": 4,
     "crates/akuma-sched-amd64": 4,
@@ -157,7 +158,6 @@
     "crates/akuma-user-access": 18,
     "crates/akuma-usermode-amd64": 3,
     "crates/akuma-vectors-aarch64": 4,
-    "crates/akuma-virtio": 3,
     "crates/akuma-virtio-sound": 9
   }
 }
