@@ -138,7 +138,7 @@
     "crates/akuma-locks-rw-cell": 4,
     "crates/akuma-mmu-raw": 11,
     "crates/akuma-not-even-once": 5,
-    "crates/akuma-pagetable": 11,
+    "crates/akuma-pagetable": 10,
     "crates/akuma-percpu-gdt-amd64": 2,
     "crates/akuma-phys": 12,
     "crates/akuma-pod": 6,

@@ -246,10 +246,7 @@ pub unsafe fn load_cr3(root: u64) {
 #[cfg(target_arch = "x86_64")]
 pub fn activate<M: PhysMap>(root: u64) {
     assert!(root != 0 && root.trailing_zeros() >= 12 && root >> 52 == 0, "activate: not a page-aligned physical address");
-    let live: u64;
-    // SAFETY: reading CR3 has no side effects.
-    unsafe { core::arch::asm!("mov {}, cr3", out(reg) live, options(nomem, nostack, preserves_flags)) };
-    let live = live & pte::ADDR_MASK;
+    let live = akuma_cpu::ctlreg::cr3() & pte::ADDR_MASK;
     if root != live {
         let stack_probe = 0u8;
         let here = activate::<M> as *const () as usize;

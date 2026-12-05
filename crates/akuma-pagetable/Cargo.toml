@@ -13,3 +13,6 @@ workspace = true
 akuma-pte-amd64 = { path = "../akuma-pte-amd64" }
 # `VirtAddr`, which the walk (`walk.rs`) takes.
 akuma-primitives = { path = "../akuma-primitives" }
+# `ctlreg::cr3()`: `activate` reads the live root through it. Writing CR3 stays here (installing a root needs the
+# checks `activate` makes; reading one needs none).
+akuma-cpu = { path = "../akuma-cpu" }

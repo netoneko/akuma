@@ -952,6 +952,7 @@ version = "0.1.0"
 name = "akuma-pagetable"
 version = "0.1.0"
 dependencies = [
+ "akuma-cpu",
  "akuma-primitives",
  "akuma-pte-amd64",
 ]
