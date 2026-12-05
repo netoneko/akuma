@@ -135,6 +135,56 @@ pub trait Regs {
     fn delay_us(&mut self, us: u32);
 }
 
+/// A descriptor slot the **CPU** holds: the only way to reach that slot's buffer, and what handing it to the chip
+/// consumes.
+///
+/// [`Nic`] issues one only where it has established that the chip is not using the slot: for every slot at ring
+/// setup, for a receive slot whose descriptor it has just read with `OWN` clear, and for the transmit producer slot
+/// (which [`ring::TxRing`]'s accounting has reclaimed from the chip). An implementor of [`Rings`] cannot make one,
+/// so its buffer accessors are only ever asked about a slot the driver vouched for, and the vouching is a value
+/// instead of a comment.
+///
+/// [`Rings::set_rx_desc`] and [`Rings::set_tx_desc`] take it **by value**, so nothing that borrows the slot can
+/// outlive the handoff:
+///
+/// ```compile_fail,E0505
+/// use akuma_net_rtl8169::{CpuSlot, Rings, desc::Desc};
+/// fn post_while_reading<R: Rings>(rings: &mut R, slot: CpuSlot, d: Desc) {
+///     let still_reading = &slot;
+///     rings.set_rx_desc(slot, d); // the chip owns the buffer from here...
+///     let _ = still_reading.index(); // ...so this borrow may not live on
+/// }
+/// ```
+///
+/// It is not `Clone`, and only this crate can make one:
+///
+/// ```compile_fail,E0277
+/// use akuma_net_rtl8169::CpuSlot;
+/// fn second_owner(slot: &CpuSlot) -> CpuSlot { CpuSlot::clone(slot) }
+/// ```
+///
+/// ```compile_fail,E0451
+/// use akuma_net_rtl8169::CpuSlot;
+/// let forged = CpuSlot { index: 0 };
+/// ```
+#[derive(Debug)]
+pub struct CpuSlot {
+    index: usize,
+}
+
+impl CpuSlot {
+    /// Issued by [`Nic`] at the points listed above, and nowhere else.
+    pub(crate) const fn claim(index: usize) -> Self {
+        Self { index }
+    }
+
+    /// The slot's position in its ring.
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+}
+
 /// Descriptor rings and frame buffers, in memory the device can reach.
 ///
 /// The implementor owns the mapping and is the only thing that knows both the
@@ -164,12 +214,12 @@ pub trait Rings {
 
     /// Read receive descriptor `i`.
     fn rx_desc(&self, i: usize) -> Desc;
-    /// Write receive descriptor `i`.
-    fn set_rx_desc(&mut self, i: usize, d: Desc);
+    /// Write the receive descriptor of `slot`, handing the slot back to the chip when `d` sets `OWN`.
+    fn set_rx_desc(&mut self, slot: CpuSlot, d: Desc);
     /// Read transmit descriptor `i`.
     fn tx_desc(&self, i: usize) -> Desc;
-    /// Write transmit descriptor `i`.
-    fn set_tx_desc(&mut self, i: usize, d: Desc);
+    /// Write the transmit descriptor of `slot`, handing the slot to the chip when `d` sets `OWN`.
+    fn set_tx_desc(&mut self, slot: CpuSlot, d: Desc);
 
     /// Device address of receive buffer `i`.
     fn rx_buf_phys(&self, i: usize) -> u64;
@@ -185,24 +235,24 @@ pub trait Rings {
     /// silently put cut-off frames on the wire — acknowledged as sent.
     fn tx_buf_len(&self, i: usize) -> usize;
 
-    /// Copy `len` bytes out of receive buffer `i` into `dst`.
+    /// Copy `len` bytes out of the receive buffer of `slot` into `dst`.
     ///
     /// Returns how many bytes were copied, clamped to `dst.len()` as a memory
     /// backstop — but [`Nic::receive`] never asks for more than fits: a frame
     /// larger than the caller's buffer is refused whole rather than
     /// delivered truncated, since a truncated frame is indistinguishable
     /// from a valid short one once it leaves this crate.
-    fn rx_buf_read(&self, i: usize, len: usize, dst: &mut [u8]) -> usize;
-    /// Copy a frame into transmit buffer `i`. Returns bytes copied.
-    fn tx_buf_write(&mut self, i: usize, src: &[u8]) -> usize;
-    /// Zero transmit buffer `i` from `from` up to but not including `to`.
+    fn rx_buf_read(&self, slot: &CpuSlot, len: usize, dst: &mut [u8]) -> usize;
+    /// Copy a frame into the transmit buffer of `slot`. Returns bytes copied.
+    fn tx_buf_write(&mut self, slot: &CpuSlot, src: &[u8]) -> usize;
+    /// Zero the transmit buffer of `slot` from `from` up to but not including `to`.
     ///
     /// This exists so short frames can be padded to the Ethernet minimum
     /// **without leaking**. Padding by simply telling the chip a larger length
     /// puts whatever the previous frame left in those bytes onto the wire — a
     /// real information leak, and an invisible one, since the frame is valid
     /// and the receiver ignores the tail.
-    fn tx_buf_zero(&mut self, i: usize, from: usize, to: usize);
+    fn tx_buf_zero(&mut self, slot: &CpuSlot, from: usize, to: usize);
 }
 
 /// What can go wrong bringing the chip up.

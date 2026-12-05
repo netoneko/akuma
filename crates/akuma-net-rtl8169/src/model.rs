@@ -31,7 +31,7 @@
 use core::cell::RefCell;
 
 use crate::desc::{self, Desc};
-use crate::{MacAddr, Regs, Rings, regs};
+use crate::{CpuSlot, MacAddr, Regs, Rings, regs};
 
 /// Receive ring entries in the model.
 pub const RX_LEN: usize = 8;
@@ -496,7 +496,8 @@ impl Rings for Port<'_> {
         self.state.borrow().rx_desc[i]
     }
 
-    fn set_rx_desc(&mut self, i: usize, d: Desc) {
+    fn set_rx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         let mut s = self.state.borrow_mut();
         assert!(
             !s.rx_desc[i].owned_by_chip(),
@@ -510,7 +511,8 @@ impl Rings for Port<'_> {
         self.state.borrow().tx_desc[i]
     }
 
-    fn set_tx_desc(&mut self, i: usize, d: Desc) {
+    fn set_tx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         let mut s = self.state.borrow_mut();
         assert!(
             !s.tx_desc[i].owned_by_chip(),
@@ -532,7 +534,8 @@ impl Rings for Port<'_> {
         BUF_LEN
     }
 
-    fn rx_buf_read(&self, i: usize, len: usize, dst: &mut [u8]) -> usize {
+    fn rx_buf_read(&self, slot: &CpuSlot, len: usize, dst: &mut [u8]) -> usize {
+        let i = slot.index();
         let s = self.state.borrow();
         assert!(
             !s.rx_desc[i].owned_by_chip(),
@@ -544,7 +547,8 @@ impl Rings for Port<'_> {
         n
     }
 
-    fn tx_buf_write(&mut self, i: usize, src: &[u8]) -> usize {
+    fn tx_buf_write(&mut self, slot: &CpuSlot, src: &[u8]) -> usize {
+        let i = slot.index();
         let mut s = self.state.borrow_mut();
         assert!(
             !s.tx_desc[i].owned_by_chip(),
@@ -556,7 +560,8 @@ impl Rings for Port<'_> {
         n
     }
 
-    fn tx_buf_zero(&mut self, i: usize, from: usize, to: usize) {
+    fn tx_buf_zero(&mut self, slot: &CpuSlot, from: usize, to: usize) {
+        let i = slot.index();
         let mut s = self.state.borrow_mut();
         assert!(
             !s.tx_desc[i].owned_by_chip(),

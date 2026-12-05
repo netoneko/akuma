@@ -36,6 +36,7 @@ use akuma_net_rtl8169::stall::{self, StallArm};
 use akuma_net_rtl8169::{Nic, Regs, Rings};
 use akuma_primitives::addr::virt_to_phys;
 use akuma_dma::DmaArray;
+use akuma_net_rtl8169::CpuSlot;
 use akuma_dma::align::{A256, A64};
 use akuma_primitives::mmio::MmioWindow;
 use smoltcp::phy::DeviceCapabilities;
@@ -165,13 +166,15 @@ impl Rings for Rtl8169Rings {
     fn rx_desc(&self, i: usize) -> Desc {
         read_desc(&RX_DESCS, i)
     }
-    fn set_rx_desc(&mut self, i: usize, d: Desc) {
+    fn set_rx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         write_desc(&RX_DESCS, i, d);
     }
     fn tx_desc(&self, i: usize) -> Desc {
         read_desc(&TX_DESCS, i)
     }
-    fn set_tx_desc(&mut self, i: usize, d: Desc) {
+    fn set_tx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         write_desc(&TX_DESCS, i, d);
     }
 
@@ -186,22 +189,25 @@ impl Rings for Rtl8169Rings {
         BUF_LEN
     }
 
-    fn rx_buf_read(&self, i: usize, len: usize, dst: &mut [u8]) -> usize {
+    fn rx_buf_read(&self, slot: &CpuSlot, len: usize, dst: &mut [u8]) -> usize {
+        let i = slot.index();
         let n = len.min(dst.len()).min(BUF_LEN);
-        // The chip released this buffer (its `OWN` bit is clear — the driver
-        // checked), so the bytes of slot `i` are stable; the range check keeps
-        // `i` inside the ring.
+        // `slot` is the driver's word that the chip released this buffer (it read
+        // `OWN` clear), so its bytes are stable; the range check keeps `i` inside
+        // the ring.
         RX_BUFS.read_range(i * BUF_LEN, n, |src| dst[..n].copy_from_slice(src));
         n
     }
-    fn tx_buf_write(&mut self, i: usize, src: &[u8]) -> usize {
+    fn tx_buf_write(&mut self, slot: &CpuSlot, src: &[u8]) -> usize {
+        let i = slot.index();
         let n = src.len().min(BUF_LEN);
-        // This descriptor is not owned by the chip (the driver only writes a
-        // buffer before posting it).
+        // `slot` is the driver's word that the chip does not own this buffer; the
+        // post that hands it over consumes the slot, after this copy.
         TX_BUFS.write_range(i * BUF_LEN, n, |dst| dst.copy_from_slice(&src[..n]));
         n
     }
-    fn tx_buf_zero(&mut self, i: usize, from: usize, to: usize) {
+    fn tx_buf_zero(&mut self, slot: &CpuSlot, from: usize, to: usize) {
+        let i = slot.index();
         let (from, to) = (from.min(BUF_LEN), to.min(BUF_LEN));
         if from >= to {
             return;
