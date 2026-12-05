@@ -4837,6 +4837,11 @@ fn test_fork_bkl_drop() {
                 "[Test] fork-bkl-drop(toggle={}): page counts before={} after={} child={} (want {})\n",
                 u8::from(toggle), before.len(), after.len(), child_pages.len(), PAGES);
         } else {
+            // The first byte of a frame, through the physmap copy rather than a raw pointer.
+            let first_byte = |pa: usize| {
+                let mut b = [0u8; 1];
+                mmu::copy_from_phys(pa, &mut b).then_some(b[0])
+            };
             for i in 0..PAGES {
                 let va = VA_BASE + i * mmu::PAGE_SIZE;
                 let (bva, bpa, bflags) = before[i];
@@ -4858,10 +4863,7 @@ fn test_fork_bkl_drop() {
                     // First share of a private page inserts count=2 (parent + child). A
                     // double-inc at a chunk boundary would show up as 3.
                     bad = Some("cow refcount != 2");
-                } else if {
-                    let mut b = [0u8; 1];
-                    !mmu::copy_from_phys(bpa, &mut b) || b[0] != (i & 0xff) as u8
-                } {
+                } else if first_byte(bpa) != Some((i & 0xff) as u8) {
                     bad = Some("page content changed");
                 }
                 if let Some(why) = bad {
