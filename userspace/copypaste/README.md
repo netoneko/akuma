@@ -1,48 +1,104 @@
-# copypaste: a clipboard for the console
+# copypaste: copy and paste on the Akuma console
 
-`wl-copy`, `wl-paste` and `herdr-paste` for an Akuma box with no Wayland
-compositor. The clipboard is userland's: the kernel only reports keys (Super+V
-arrives as `ESC [118;9u`, `akuma_keys::csiu`).
+The Akuma console has no window system, so there is no desktop clipboard. This
+package is one: `wl-copy` and `wl-paste` with the same command lines as the
+Wayland tools, keeping the text in a file, plus `herdr-paste`, which types it into
+herdr. The kernel's only part is reporting the keys: Super+V reaches programs as
+`ESC [118;9u` (`crates/akuma-keys/src/csiu.rs`).
 
-| binary | does |
+## Using it
+
+**In herdr** (the console's usual setup):
+
+| to | do |
 |---|---|
-| `wl-copy` | stores its arguments, or stdin, as the clipboard. `-p` primary, `-n` trim one newline, `-c` clear, `-t <text type>`; `-o`/`-f`/`-s` accepted and ignored |
-| `wl-paste` | prints it. A newline is appended unless the text ends in one or `-n` is given. `-l` lists `text/plain`. A non-text `-t` (an image) finds nothing |
-| `herdr-paste` | types it into herdr's focused pane: `$HERDR_BIN_PATH pane send-text $HERDR_ACTIVE_PANE_ID <text>`, line breaks as CR |
+| copy | select text with the mouse (or touchpad); herdr copies on release (`copy_on_select`). Copy mode (`keys.copy_mode`) copies too |
+| paste | **Super+V**: the text is typed into the focused pane |
+| paste into herdr's own fields (rename, search) | Ctrl+V |
 
-The text is in `$XDG_RUNTIME_DIR/akuma-clipboard` (`/tmp` without one),
-`-primary` beside it. It is written beside the file, made mode 600, and renamed
-over it, so a reader never sees half a copy. At most 1 MiB, which is what herdr
-reads back. Anything past that is refused rather than cut short.
+**In hx**: yank to the system clipboard with `space y` (or `"+y`), paste with
+`space p` (`"+p`). hx finds `wl-copy`/`wl-paste` the same way herdr does.
 
-## How programs find it
+**In a shell or a script:**
 
-herdr (`src/platform/linux.rs`) and hx call `wl-copy`/`wl-paste` when
-`WAYLAND_DISPLAY` is set. The console service sets it to `akuma-console`, a
-socket that does not exist (`amd64/mkdisk.sh`'s `console.conf`, the ryzen
-overlay's, yoga7's `herdr-kiosk.conf`). Over ssh herdr still copies with OSC 52
-to the client's own terminal (it prefers that when `SSH_CONNECTION` is set).
-
-herdr has no paste action: on a desktop the outer terminal pastes for it. So
-its config binds Super+V to this one:
-
-```toml
-[[keys.command]]
-key = "super+v"
-type = "shell"
-command = "/bin/herdr-paste"
+```sh
+echo hello | wl-copy          # copy stdin
+wl-copy some words            # copy the arguments, joined by spaces
+wl-paste                      # print it (a newline is added if it has none)
+wl-paste -n                   # print it exactly
+wl-copy -p text; wl-paste -p  # the primary selection, a second clipboard
+wl-copy --clear               # empty it
+git diff | wl-copy            # then Super+V in another pane
 ```
 
-`send-text` writes raw bytes and cannot see the pane's mode 2004, so the paste
-is not bracketed: a multi-line paste into a shell runs line by line, as in a
-terminal with bracketed paste off. A herdr `paste` action using its own
-`Pane::try_send_paste` would fix that, and would need a herdr fork.
+**Over ssh**, herdr copies to *your* terminal's clipboard with OSC 52, not to this
+one (it prefers that whenever `SSH_CONNECTION` is set), and you paste with your
+terminal's own paste key. `wl-copy`/`wl-paste` typed in an ssh session still use
+the box's clipboard.
 
-## Tests
+## How it is wired
+
+Three things, all in the images `amd64/mkdisk.sh` makes. On yoga7 they are on p5,
+shipped by `overlays/yoga7/cycle.py`:
+
+1. `/bin/wl-copy`, `/bin/wl-paste`, `/bin/herdr-paste`, built from this package.
+2. `env = WAYLAND_DISPLAY=akuma-console` in the console's herd service
+   (`/etc/herd/enabled/console.conf`, and `herdr-kiosk.conf` on yoga7). There is
+   no such socket. The variable is only what makes herdr and hx call
+   `wl-copy`/`wl-paste` instead of falling back to OSC 52, which the console
+   ignores.
+3. In `/root/.config/herdr/config.toml` (from `overlays/ryzen/rootfs`):
+
+   ```toml
+   [[keys.command]]
+   key = "super+v"
+   type = "shell"
+   command = "/bin/herdr-paste"
+   description = "paste the clipboard"
+   ```
+
+   herdr has no paste action of its own (a desktop terminal pastes for it), so
+   Super+V runs `herdr-paste`. It runs `$HERDR_BIN_PATH pane send-text
+   $HERDR_ACTIVE_PANE_ID <text>` with line breaks typed as CR, as Enter sends
+   them. herdr sets both variables for a `shell` keybinding.
+
+The text is in `$XDG_RUNTIME_DIR/akuma-clipboard` (`/tmp/akuma-clipboard` on
+Akuma, which has no `XDG_RUNTIME_DIR`), and `-primary` beside it. It is mode 600,
+written beside the file and renamed over it, so a reader never sees half a copy.
+It survives a reboot, since `/tmp` is on disk. It holds at most 1 MiB, what herdr
+reads back. A bigger copy is refused, never cut short.
+
+## Limits
+
+- **The paste is not bracketed.** `send-text` cannot see whether the pane asked
+  for bracketed paste (mode 2004), so a multi-line paste into a shell runs line
+  by line, and hx receives it as typed keys. A `paste` action in a herdr fork,
+  using herdr's own `Pane::try_send_paste`, would fix it.
+- Text only: `wl-paste -t image/png` (herdr's and Claude Code's image paste)
+  finds nothing, as on a desktop with only text copied.
+- Super+C and Super+X are not bound: selecting already copies.
+- `wl-copy --paste-once`, `--foreground` and `--seat` are accepted and do nothing.
+  `wl-paste --watch` is refused.
+
+## When it does not work
+
+| symptom | check |
+|---|---|
+| Super+V does nothing in herdr | `cat -v` outside herdr, then Super+V: it must print `^[[118;9u`. Nothing printed means the kernel is too old (before `adf004ba`). If it prints, check the `super+v` block in herdr's config, and `herdr server reload-config` or restart herdr |
+| a selection is not copied | `echo $WAYLAND_DISPLAY` in a pane: it must say `akuma-console`. herdr reads it at start, so restart herdr after changing the service. `ls -l /tmp/akuma-clipboard` must change after a selection |
+| `wl-paste` says `Nothing is copied` | the clipboard is empty: nothing was copied since it was cleared, or the copy was refused (too big) |
+| `herdr-paste: HERDR_ACTIVE_PANE_ID is not set` | it was run by hand; it only works from the herdr keybinding |
+
+## Building and testing
 
 ```bash
-cd userspace && cargo test -p copypaste --lib --no-default-features --target $(rustc -vV | sed -n 's/^host: //p')
+cd userspace
+cargo build -p copypaste --target x86_64-unknown-none --release
+cargo test -p copypaste --lib --no-default-features --target $(rustc -vV | sed -n 's/^host: //p')
 ```
 
-Verify on a box: `echo hi | wl-copy && wl-paste` prints `hi`. In herdr, select
-text with the mouse, then press Super+V in another pane: the text is typed there.
+The pure half (`src/lib.rs`: option parsing, newline rules, the store path, how
+a paste is typed) is host-tested. `src/sys.rs` and `src/bin/` are the effects.
+
+**Verify** on a box: `echo hi | wl-copy && wl-paste` prints `hi`. In herdr,
+select text with the mouse, then Super+V in another pane types it there.
