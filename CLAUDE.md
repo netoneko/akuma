@@ -115,7 +115,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `sysreg::set_tpidr_el0` (`docs/archive/SYSCALL_UNSAFE_CLEANUP.md` §6). To time a code path use
   `sysreg::cntvct_el0_ordered()` — a bare counter read is unordered against the
   work it measures and once made an 8 KB copy measure as 0 ns.
-  **107 of the 146 carry `#![forbid(unsafe_code)]`** (2026-11-16; 329 production `unsafe` sites
+  **120 of the 159 carry `#![forbid(unsafe_code)]`** (2026-12-05; 332 production `unsafe` sites
   tree-wide) — which crates, and why the other 39 cannot, is `docs/reference/crate-safety.md` (regenerate its numbers
   with the line counter, never increment them by hand — see **Line counts** below).
   **`src/syscall/` carries the ban too** (2026-08-31), as a module attribute in

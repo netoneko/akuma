@@ -54,3 +54,32 @@ This is a source inventory with targeted interface review. Runtime behavior, fea
   interrupts a setter gets `None` instead of waiting. Same unsafe block count (346 production sites).
   `concurrent_setters_one_wins_and_readers_see_only_its_value` races four setters against four readers 200
   times with a `(i, !i)` payload, so a torn or second write would show as a pair no setter wrote.
+- **2026-12-05, item 3: virtio-net done, the report's pilot done, two rings open.** virtio-net receive
+  holds its buffer as an `RxInFlight` the device owns until completion (`1c860c07`,
+  [`AKUMA_NET_NIC_FORBID.md`](AKUMA_NET_NIC_FORBID.md)); `akuma-net-nic` and `akuma-virtio` forbid `unsafe`.
+  The Realtek ring is the report's pilot (`3d01a92c`): `akuma-net-rtl8169`'s `Nic` issues a `CpuSlot`
+  (no `Clone`, private constructor) only at ring setup, on a receive descriptor read with `OWN` clear and
+  for the reclaimed transmit producer slot; the `Rings` buffer accessors take `&CpuSlot` and posting a
+  descriptor consumes it, so no borrow of a buffer outlives its handoff. Three `compile_fail` doctests
+  pin it with their error codes (borrow across the post, clone, forge). `DmaArray::write_range`'s own
+  block stays. **Open:** the same for `akuma-ext2` and `akuma-mt7925`'s `write_range` callers.
+- **2026-12-05, item 5: CR3 read and virtio `MmioWindow` done; `UserSlice` not audited.**
+  `akuma_pagetable::amd64::activate` reads CR3 through `akuma_cpu::ctlreg::cr3` (`a3c07a53`; pagetable
+  11 -> 10); the root write stays behind `activate`'s checks. Virtio discovery maps the slot array as one
+  window and drivers get bounded subwindows (`26235673`). **Open:** whether every syscall copy goes
+  through `akuma-user-access`'s `UserSlice`.
+- **2026-12-05, item 4 done** (`a48d46d4`). The aarch64 waker test uses an `Arc` `alloc::task::Wake`;
+  the fork, isolation and `MADV_DONTNEED` fixtures fill and read frames through `akuma_mmu::copy_{to,from}_phys`
+  (7 test blocks gone). The amd64 IDT probes are in a gated `idt/smoke.rs` (`idt.rs` 15 -> 0 matches), with
+  `BIG` a `TakeOnce`; their raw accesses stay because they must take the faults they test. Boot-verified on
+  amd64 (KVM) and aarch64 (TCG).
+- **2026-12-05, item 2 researched, not started.** An inventory and API proposal (live-root / edit-root
+  handles issued by the address-space owner, a `PinnedRead` CoW source) is in
+  [`UNSAFE_PAGETABLE_LIFETIME_RESEARCH.md`](UNSAFE_PAGETABLE_LIFETIME_RESEARCH.md). Its main findings:
+  amd64 shared views hold a raw root without retaining the owner, so ownership must be canonicalised
+  first; Tokio's live CoW copy goes through `copy_from_phys`, not `copy_from_frame`; and the first
+  milestone removes no `unsafe` net.
+- **2026-12-05, also:** `akuma-kernel-wasm-core` forbids `unsafe` (2 -> 0;
+  [`AKUMA_KERNEL_WASM_CORE_FORBID.md`](AKUMA_KERNEL_WASM_CORE_FORBID.md)); the checked cell that replaced
+  its `UnsafeCell` found a real alias in `net::send`. Tree: 346 -> 332 production sites, 120 of 159
+  crates forbid.
