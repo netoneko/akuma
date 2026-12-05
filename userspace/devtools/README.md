@@ -13,7 +13,9 @@ userspace/devtools/target/"$host"/release/akuma-cloc src crates
 The Rust counter supports JSON, Rust and other source languages, test and
 unsafe metrics, revision comparisons, kernel and Linux audits, and external
 and ELF reports. It walks files in parallel and deduplicates overlapping paths.
-Run `scripts/akuma-cloc` from the repository root to build and run the host counter.
+Run `scripts/akuma-cloc` from the repository root: it installs the host counter into `~/.local/bin`
+(`AKUMA_CLOC_ROOT` to change) the first time, reinstalls it only when a file under `cloc/` or
+`Cargo.lock` is newer than the binary, and otherwise just runs it. `AKUMA_CLOC_REBUILD=1` forces a reinstall.
 The safety ratchets use the same launcher. JSON includes `by_driver_platform`,
 a subset of `by_component` aggregated over the dedicated device, controller,
 bus and transport crates listed in [driver-components.txt](cloc/driver-components.txt).

@@ -753,7 +753,8 @@ cargo test -p box  --lib --no-default-features --target $HOST   # boxlib: json, 
 ### Line counts
 
 Use `scripts/akuma-cloc src crates` for production, test and unsafe counts. The launcher
-builds the Rust host tool with the locked dependencies. The safety ratchets use its
+installs the Rust host tool into `~/.local/bin` once (locked dependencies) and reinstalls it only when
+its source is newer than the binary; `AKUMA_CLOC_REBUILD=1` forces it. The safety ratchets use its
 `--json` report. See `userspace/devtools/README.md` for architecture attribution.
 
 Acceptance playbooks live in `acceptance/` — run them end-to-end for

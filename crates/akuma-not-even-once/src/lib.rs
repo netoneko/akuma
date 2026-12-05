@@ -65,7 +65,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Single-shot, lock-free cell for `Copy` types.
 ///
@@ -81,9 +81,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// meant `akuma-ext2` depended on the 23.8k-line execution crate for a 40-line
 /// cell. It lives here now so reuse costs nothing.
 pub struct OnceCopy<T: Copy> {
-    initialized: AtomicBool,
+    /// [`EMPTY`] -> [`WRITING`] (one setter wins the compare-exchange) ->
+    /// [`READY`] (release-published). Never goes back.
+    state: AtomicU8,
     value: UnsafeCell<MaybeUninit<T>>,
 }
+
+const EMPTY: u8 = 0;
+const WRITING: u8 = 1;
+const READY: u8 = 2;
 
 // SAFETY: the only write happens in `set` before the Release store to
 // `initialized`; readers load it Acquire and so observe a fully-written value.
@@ -94,39 +100,56 @@ impl<T: Copy> OnceCopy<T> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            initialized: AtomicBool::new(false),
+            state: AtomicU8::new(EMPTY),
             value: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
 
-    /// Write the value. Must be called exactly once before any `get()`.
-    /// Second call is silently ignored — callers shouldn't rely on that.
+    /// Write the value. Meant to be called once, before any `get()`; a later
+    /// call is ignored — the first value stays — and callers shouldn't rely on
+    /// that.
+    ///
+    /// Two concurrent setters are safe: the writer is whichever claims the
+    /// empty cell, and the other returns without touching it. (Until
+    /// 2026-12-05 both could pass an `initialized` load and write the payload at
+    /// once — `docs/archive/UNSAFE_BOUNDARIES.md` item 1.)
     pub fn set(&self, v: T) {
-        if self.initialized.load(Ordering::Acquire) {
+        if self
+            .state
+            .compare_exchange(EMPTY, WRITING, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return;
         }
-        // SAFETY: we are the only writer (single-shot at boot); readers
-        // observe the value only after the Release store below.
+        // SAFETY: the compare-exchange above moved the cell out of EMPTY, which
+        // happens once, so this is the only write ever made; no reader looks at
+        // the payload until it sees READY, stored (Release) after the write.
         unsafe { (*self.value.get()).write(v) };
-        self.initialized.store(true, Ordering::Release);
+        self.state.store(READY, Ordering::Release);
     }
 
+    /// The value, or `None` before it is set — including while a setter is
+    /// still writing it. Never waits: an interrupt handler that reads the cell
+    /// while the code it interrupted is setting it gets `None`, not a spin on
+    /// a writer that cannot run.
     #[must_use]
     pub fn get(&self) -> Option<T> {
-        if self.initialized.load(Ordering::Acquire) {
-            // SAFETY: initialized=true means the value was fully written
-            // before the Release store; T: Copy lets us read a copy.
+        if self.state.load(Ordering::Acquire) == READY {
+            // SAFETY: READY was stored (Release) after the single write, and the
+            // Acquire load above orders this read after it; the payload is never
+            // written again. T: Copy lets us read a copy.
             Some(unsafe { (*self.value.get()).assume_init_read() })
         } else {
             None
         }
     }
 
-    /// Whether the cell has been set. Non-panicking probe for code that may run
-    /// before registration and wants to degrade rather than fail.
+    /// Whether the cell has been set (and the value is readable). Non-panicking
+    /// probe for code that may run before registration and wants to degrade
+    /// rather than fail.
     #[must_use]
     pub fn is_set(&self) -> bool {
-        self.initialized.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == READY
     }
 }
 
@@ -337,6 +360,52 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(hits.load(Ordering::Relaxed), 8 * 10_000);
+    }
+
+    #[test]
+    fn concurrent_setters_one_wins_and_readers_see_only_its_value() {
+        // Racing setters: exactly one value is ever observed, and it is one a
+        // setter passed whole. With the old load-then-store `set`, two setters
+        // could both write the payload; a u128 with distinct halves makes a torn
+        // or mixed value visible as a pair that no setter wrote.
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        for _ in 0..200 {
+            let cell: Arc<OnceCopy<(u64, u64)>> = Arc::new(OnceCopy::new());
+            let go = Arc::new(Barrier::new(8));
+            let mut handles = vec![];
+            for i in 0..4u64 {
+                let (cell, go) = (Arc::clone(&cell), Arc::clone(&go));
+                handles.push(thread::spawn(move || {
+                    go.wait();
+                    cell.set((i, !i));
+                    None
+                }));
+            }
+            for _ in 0..4 {
+                let (cell, go) = (Arc::clone(&cell), Arc::clone(&go));
+                handles.push(thread::spawn(move || {
+                    go.wait();
+                    let mut seen = None;
+                    for _ in 0..1_000 {
+                        if let Some(v) = cell.get() {
+                            assert_eq!(v.1, !v.0, "torn value {v:?}");
+                            assert!(seen.is_none_or(|s| s == v), "value changed");
+                            seen = Some(v);
+                        }
+                    }
+                    seen
+                }));
+            }
+            let mut seen = vec![];
+            for h in handles {
+                seen.extend(h.join().unwrap());
+            }
+            let v = cell.get().expect("a setter won");
+            assert!(v.0 < 4 && v.1 == !v.0);
+            assert!(seen.iter().all(|&s| s == v), "readers disagreed with the winner");
+        }
     }
 }
 

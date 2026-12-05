@@ -46,3 +46,11 @@ Apply crate-level `#![forbid(unsafe_code)]` to consumers once their final raw op
 Land the registration fix, fixture cleanup, and ownership migrations independently. For each migration record blocks deleted, blocks relocated, and consumer modules newly covered by the compiler lint. Run the affected host tests and architecture boot suites, then run `python3 scripts/check_unsafe_budget.py` and review any downward budget update. Acceptance for a memory or DMA migration is that a safe caller cannot retain the old view across release or handoff. A lower count alone cannot establish that property.
 
 This is a source inventory with targeted interface review. Runtime behavior, feature-specific linking and the proposed migrations have not been tested.
+
+## Status
+
+- **2026-12-05, item 1 done.** `OnceCopy` has three states (`EMPTY`, `WRITING`, `READY`); `set` claims `EMPTY`
+  with a compare-exchange and only the winner writes, `get`/`is_set` report `READY` only, so a reader that
+  interrupts a setter gets `None` instead of waiting. Same unsafe block count (346 production sites).
+  `concurrent_setters_one_wins_and_readers_see_only_its_value` races four setters against four readers 200
+  times with a `(i, !i)` payload, so a torn or second write would show as a pair no setter wrote.
