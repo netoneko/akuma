@@ -132,17 +132,14 @@ impl ExternalDevice {
             Self::Queued(d) => d.emit_frame(len, fill, divert),
             Self::Absent => {
                 let end = len.min(LOOPBACK_FRAME_BUF);
-                // SAFETY: single slot, `NETWORK` held so this function is not
-                // re-entered, bounds are the arena's; the buffer is write-only
-                // staging that nothing reads back.
-                let scratch = unsafe { &mut *ABSENT_TX_SCRATCH.first_slot_ptr() };
-                let res = fill(&mut scratch[..end]);
-                if divert(&scratch[..end]) {
-                    return res;
-                }
-                // Nowhere to send a non-loopback frame; smoltcp will retry.
-                C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
-                res
+                ABSENT_TX_SCRATCH.with_slot(0, |scratch| {
+                    let res = fill(&mut scratch[..end]);
+                    if !divert(&scratch[..end]) {
+                        // Nowhere to send a non-loopback frame; smoltcp will retry.
+                        C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    res
+                }).expect("absent TX scratch already borrowed")
             }
             #[cfg(test)]
             Self::Scripted(_) => fill(&mut alloc::vec![0u8; len]),
@@ -563,6 +560,21 @@ mod tests {
 
     const LAN: [u8; 4] = [192, 168, 1, 50];
     const NIC: [u8; 4] = [192, 168, 1, 120];
+
+    #[test]
+    fn absent_device_stages_and_releases_transmit_scratch() {
+        let mut dev = ExternalDevice::Absent;
+        for value in [7, 9] {
+            let result = dev.emit_frame(4, |frame| {
+                frame.fill(value);
+                value + 1
+            }, |frame| {
+                assert_eq!(frame, &[value; 4]);
+                true
+            });
+            assert_eq!(result, value + 1);
+        }
+    }
 
     /// The defect's second layer: a frame from the wire addressed to (or
     /// claiming to come from) 127/8 was handed up unchecked, and smoltcp
