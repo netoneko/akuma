@@ -4772,7 +4772,8 @@ fn test_fork_bkl_drop() {
                 crate::pmm::free_page(frame);
                 break;
             }
-            unsafe { core::ptr::write(mmu::phys_to_virt(frame.addr), (i & 0xff) as u8) };
+            // The frame is this test's own until `track_user_frame` hands it to the space.
+            let _ = mmu::copy_to_phys(frame.addr, &[(i & 0xff) as u8]);
             parent_as.track_user_frame(frame);
             mapped += 1;
         }
@@ -4857,9 +4858,10 @@ fn test_fork_bkl_drop() {
                     // First share of a private page inserts count=2 (parent + child). A
                     // double-inc at a chunk boundary would show up as 3.
                     bad = Some("cow refcount != 2");
-                } else if unsafe { core::ptr::read(mmu::phys_to_virt(bpa).cast_const()) }
-                    != (i & 0xff) as u8
-                {
+                } else if {
+                    let mut b = [0u8; 1];
+                    !mmu::copy_from_phys(bpa, &mut b) || b[0] != (i & 0xff) as u8
+                } {
                     bad = Some("page content changed");
                 }
                 if let Some(why) = bad {
@@ -6403,12 +6405,14 @@ fn test_process_memory_isolated_except_cow() {
     const B_BYTE: u8 = 0xB2;
 
     fn fill(frame_pa: usize, byte: u8) {
-        // SAFETY: a frame this test just allocated, mapped nowhere else yet.
-        unsafe { core::ptr::write_bytes(mmu::phys_to_virt(frame_pa), byte, 4096) };
+        // A frame this test just allocated, mapped nowhere else yet.
+        let _ = mmu::copy_to_phys(frame_pa, &[byte; 4096]);
     }
     fn first_byte(pa: usize) -> u8 {
-        // SAFETY: reads the first byte of a frame some address space in this test still owns.
-        unsafe { core::ptr::read(mmu::phys_to_virt(pa).cast_const()) }
+        // The first byte of a frame some address space in this test still owns.
+        let mut b = [0u8; 1];
+        let _ = mmu::copy_from_phys(pa, &mut b);
+        b[0]
     }
     fn private_space(pages: usize, byte: u8) -> Option<mmu::UserAddressSpace> {
         let mut space = mmu::UserAddressSpace::new()?;
@@ -7197,14 +7201,11 @@ fn test_madvise_dontneed_spares_shared_frame() {
     const PATTERN: u8 = 0xA5;
 
     fn fill(frame: crate::pmm::PhysFrame, byte: u8) {
-        unsafe {
-            core::ptr::write_bytes(
-                akuma_exec::mmu::phys_to_virt(frame.addr).cast::<u8>(), byte, 4096);
-        }
+        let _ = akuma_exec::mmu::copy_to_phys(frame.addr, &[byte; 4096]);
     }
     fn all_bytes_are(pa: usize, byte: u8) -> bool {
-        let p = akuma_exec::mmu::phys_to_virt(pa).cast::<u8>();
-        (0..4096).all(|i| unsafe { p.add(i).read_volatile() } == byte)
+        let mut page = [0u8; 4096];
+        akuma_exec::mmu::copy_from_phys(pa, &mut page) && page.iter().all(|b| *b == byte)
     }
 
     let (Some(shared), Some(private), Some(spare)) =
