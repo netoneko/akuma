@@ -32,6 +32,11 @@
 //! entry's frame is inside the physmap ([`PhysMap::table_addr`]), and every index
 //! is masked to `0..512`.
 //!
+//! [`root`] is the replacement under construction: an owner type states the third clause once, by `unsafe impl`
+//! [`root::TableMemory`], and the walks in [`amd64::owned`] take a borrow of that owner, so a slot cannot outlive
+//! the tree and an edit cannot overlap a read. Callers move onto it in the order of
+//! `docs/archive/UNSAFE_PAGETABLE_LIFETIME_RESEARCH.md` § 4.
+//!
 //! # Orderings
 //!
 //! Relaxed. These replaced `read_volatile`/`write_volatile`, which order nothing
@@ -43,6 +48,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub mod aarch64;
 pub mod amd64;
+pub mod root;
 pub mod sv48;
 pub mod walk;
 
