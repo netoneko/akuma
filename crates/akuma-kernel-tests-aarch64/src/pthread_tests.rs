@@ -709,42 +709,53 @@ fn test_sigaltstack_lifecycle() {
 }
 
 /// Each thread's alternate signal stack is independent.
+///
+/// Each worker reads its own stack back after BOTH have set theirs, and reports what it
+/// saw. The test must not read a worker's slot after the worker marks itself terminated:
+/// every core's idle thread recycles a TERMINATED slot once its cooldown passes, and
+/// recycling resets the slot's sigaltstack, so a slow run (TCG) read the reset value and
+/// reported a clobber that never happened.
 fn test_sigaltstack_per_thread_isolation() {
-    static A_TID: AtomicU32 = AtomicU32::new(u32::MAX);
-    static B_TID: AtomicU32 = AtomicU32::new(u32::MAX);
+    static SET: AtomicU32 = AtomicU32::new(0);
+    static A_SEEN: AtomicU64 = AtomicU64::new(0);
+    static B_SEEN: AtomicU64 = AtomicU64::new(0);
     static A_DONE: AtomicBool = AtomicBool::new(false);
     static B_DONE: AtomicBool = AtomicBool::new(false);
 
-    A_TID.store(u32::MAX, Ordering::SeqCst);
-    B_TID.store(u32::MAX, Ordering::SeqCst);
+    SET.store(0, Ordering::SeqCst);
+    A_SEEN.store(0, Ordering::SeqCst);
+    B_SEEN.store(0, Ordering::SeqCst);
     A_DONE.store(false, Ordering::SeqCst);
     B_DONE.store(false, Ordering::SeqCst);
 
-    let worker = |tid_out: &'static AtomicU32, done: &'static AtomicBool, sp: u64| {
+    let worker = |seen: &'static AtomicU64, done: &'static AtomicBool, sp: u64| {
         let me = threading::current_thread_id();
         threading::set_sigaltstack(me, sp, 8192, 0);
-        tid_out.store(me as u32, Ordering::Release);
+        SET.fetch_add(1, Ordering::AcqRel);
+        // Wait for the sibling's set, so a shared slot would show the other's value.
+        for _ in 0..20000 {
+            if SET.load(Ordering::Acquire) >= 2 {
+                break;
+            }
+            threading::yield_now();
+        }
+        let (got, _, _) = threading::get_sigaltstack(me);
+        threading::set_sigaltstack(me, 0, 0, SS_DISABLE);
+        seen.store(got, Ordering::Release);
         done.store(true, Ordering::Release);
         threading::mark_current_terminated();
         loop { threading::yield_now(); }
     };
 
-    threading::spawn_fn(move || worker(&A_TID, &A_DONE, 0x4000_0000))
+    threading::spawn_fn(move || worker(&A_SEEN, &A_DONE, 0x4000_0000))
         .expect("spawn A failed");
-    threading::spawn_fn(move || worker(&B_TID, &B_DONE, 0x5000_0000))
+    threading::spawn_fn(move || worker(&B_SEEN, &B_DONE, 0x5000_0000))
         .expect("spawn B failed");
 
     assert!(spin_until(&A_DONE, 20000) && spin_until(&B_DONE, 20000), "workers not done");
-    let a = A_TID.load(Ordering::Acquire) as usize;
-    let b = B_TID.load(Ordering::Acquire) as usize;
-    let (sp_a, _, _) = threading::get_sigaltstack(a);
-    let (sp_b, _, _) = threading::get_sigaltstack(b);
-    assert!(sp_a == 0x4000_0000, "thread A's sigaltstack was wrong/clobbered");
-    assert!(sp_b == 0x5000_0000, "thread B's sigaltstack was wrong/clobbered");
-
-    // Cleanup: the slots will reset on recycle, but disable explicitly.
-    threading::set_sigaltstack(a, 0, 0, SS_DISABLE);
-    threading::set_sigaltstack(b, 0, 0, SS_DISABLE);
+    assert!(SET.load(Ordering::Acquire) == 2, "workers did not overlap");
+    assert!(A_SEEN.load(Ordering::Acquire) == 0x4000_0000, "thread A's sigaltstack was wrong/clobbered");
+    assert!(B_SEEN.load(Ordering::Acquire) == 0x5000_0000, "thread B's sigaltstack was wrong/clobbered");
     console::print("  [PASS] test_sigaltstack_per_thread_isolation\n");
 }
 
