@@ -219,6 +219,7 @@ pub fn smoke_test(t: &mut Suite) {
     pte_level_test(t);
     upper_half_refusal_test(t);
     drop_returns_frames_test(t);
+    shared_view_survives_owner_drop_test(t);
 }
 
 /// The walk refuses a virtual address in the kernel's half — on **both** map
@@ -445,6 +446,46 @@ fn drop_returns_frames_test(t: &mut Suite) {
     akuma_mmu::drain_pending_ttbr_frees();
     t.check_eq(
         "uas: drop returns every frame the address space held",
+        akuma_pmm::free_count() as u64,
+        before as u64,
+    );
+}
+
+/// A shared view keeps its owner's tables and frames alive: the owner dropping
+/// first parks them in `SHARED_L0_TABLE`, the view still walks them, and the
+/// view dropping last frees every one (`docs/archive/UNSAFE_PAGETABLE_LIFETIME_RESEARCH.md`
+/// § 4 step 2). Until 2026-12-06 a view registered nothing here, so the owner's
+/// drop freed the tables under it - what `clone_thread`'s per-thread view did
+/// whenever the group leader's space went first.
+fn shared_view_survives_owner_drop_test(t: &mut Suite) {
+    const A: usize = TEST_VA;
+    akuma_mmu::drain_pending_ttbr_frees();
+    let before = akuma_pmm::free_count();
+    let Some(mut uas) = UserAddressSpace::new() else {
+        t.check("uas: view-outlives-owner address space", false);
+        return;
+    };
+    if uas.alloc_and_map(A, user_flags::RW_NO_EXEC).is_err() {
+        t.check("uas: view-outlives-owner mapped its page", false);
+        return;
+    }
+    let held = uas.user_frame_count() + uas.page_table_frame_count() + 1;
+    let Some(view) = UserAddressSpace::new_shared(uas.l0_phys()) else {
+        t.check("uas: view-outlives-owner new_shared", false);
+        return;
+    };
+    drop(uas);
+    akuma_mmu::drain_pending_ttbr_frees();
+    t.check_eq(
+        "uas: an owner dropped under a live view frees nothing",
+        akuma_pmm::free_count() as u64,
+        (before - held) as u64,
+    );
+    t.check("uas: the view still walks the owner's tables", view.is_mapped(A));
+    drop(view);
+    akuma_mmu::drain_pending_ttbr_frees();
+    t.check_eq(
+        "uas: the last view frees what the owner parked",
         akuma_pmm::free_count() as u64,
         before as u64,
     );

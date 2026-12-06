@@ -1729,6 +1729,70 @@ pub fn shared_l0_stats() -> (usize, usize, usize) {
     }
 }
 
+/// Frames an owner parked with its views, handed to the last view: user frames, page-table frames, the root,
+/// and the owner's ASID if thread views ran under it.
+type ParkedFrames = (BTreeMap<usize, u32>, Vec<PhysFrame>, PhysFrame, Option<u16>);
+
+/// A view of the tree rooted at `l0` now exists ([`UserAddressSpace::new_shared`], `new_thread_view`): the
+/// tree's frames outlive the owner until it goes.
+fn shared_l0_add_view(l0: usize) {
+    SHARED_L0_TABLE
+        .lock()
+        .entry(l0)
+        .and_modify(|e| e.ref_count += 1)
+        .or_insert(SharedL0Entry {
+            ref_count: 1,
+            deferred_user_frames: None,
+            deferred_pt_frames: None,
+            deferred_l0: None,
+            deferred_asid: None,
+        });
+}
+
+/// The owner of the tree at `l0` is dropping. With views alive, its frames (and `asid`) are parked for the last
+/// of them and `None` comes back; otherwise the entry goes and the frames come back to be freed now.
+///
+/// One lock hold: a check and a later store in two holds let the last view leave in between, and the frames
+/// parked nowhere (they were dropped, never freed).
+fn shared_l0_park_owner(
+    l0: usize,
+    frame: PhysFrame,
+    asid: u16,
+    user_frames: BTreeMap<usize, u32>,
+    pt_frames: Vec<PhysFrame>,
+) -> Option<(BTreeMap<usize, u32>, Vec<PhysFrame>)> {
+    let mut table = SHARED_L0_TABLE.lock();
+    match table.get_mut(&l0) {
+        Some(entry) if entry.ref_count > 0 => {
+            entry.deferred_user_frames = Some(user_frames);
+            entry.deferred_pt_frames = Some(pt_frames);
+            entry.deferred_l0 = Some(frame);
+            entry.deferred_asid = Some(asid);
+            None
+        }
+        _ => {
+            table.remove(&l0);
+            Some((user_frames, pt_frames))
+        }
+    }
+}
+
+/// A view of the tree at `l0` is dropping. The last one, after its owner parked, takes the frames.
+fn shared_l0_drop_view(l0: usize) -> Option<ParkedFrames> {
+    let mut table = SHARED_L0_TABLE.lock();
+    let entry = table.get_mut(&l0)?;
+    entry.ref_count = entry.ref_count.saturating_sub(1);
+    if entry.ref_count > 0 {
+        return None;
+    }
+    let parked = match (entry.deferred_user_frames.take(), entry.deferred_pt_frames.take(), entry.deferred_l0.take()) {
+        (Some(uf), Some(pf), Some(root)) => Some((uf, pf, root, entry.deferred_asid.take())),
+        _ => None,
+    };
+    table.remove(&l0);
+    parked
+}
+
 /// Copy `dst.len()` bytes **out of** the physical frame at `pa`.
 ///
 /// Safe because the range is checked against the RAM the PMM manages
@@ -1870,18 +1934,7 @@ impl UserAddressSpace {
                 return None;
             }
         };
-        {
-            let mut table = SHARED_L0_TABLE.lock();
-            table.entry(parent_l0_phys)
-                .and_modify(|e| e.ref_count += 1)
-                .or_insert(SharedL0Entry {
-                    ref_count: 1,
-                    deferred_user_frames: None,
-                    deferred_pt_frames: None,
-                    deferred_l0: None,
-                    deferred_asid: None,
-                });
-        };
+        shared_l0_add_view(parent_l0_phys);
         instr::as_new_shared();
         Some(Self {
             l0_frame: PhysFrame { addr: parent_l0_phys },
@@ -1909,18 +1962,7 @@ impl UserAddressSpace {
     /// `owner_asid` is the ASID in the owner's `ttbr0` (bits 63:48).
     #[must_use]
     pub fn new_thread_view(parent_l0_phys: usize, owner_asid: u16) -> Self {
-        {
-            let mut table = SHARED_L0_TABLE.lock();
-            table.entry(parent_l0_phys)
-                .and_modify(|e| e.ref_count += 1)
-                .or_insert(SharedL0Entry {
-                    ref_count: 1,
-                    deferred_user_frames: None,
-                    deferred_pt_frames: None,
-                    deferred_l0: None,
-                    deferred_asid: None,
-                });
-        };
+        shared_l0_add_view(parent_l0_phys);
         instr::as_new_shared();
         Self {
             l0_frame: PhysFrame { addr: parent_l0_phys },
@@ -2748,84 +2790,27 @@ impl Drop for UserAddressSpace {
         drain_pending_ttbr_frees();
         let l0_addr = self.l0_frame.addr;
         if !self.ledger.is_shared() {
-            // Owner dropping — check if shared views still exist
-            let has_shared = {
-                let table = SHARED_L0_TABLE.lock();
-                table.get(&l0_addr).is_some_and(|e| e.ref_count > 0)
-            };
-            if has_shared {
-                // #region agent log
-                log::debug!("[FORK-DBG] AS owner L0=0x{:x} DEFERRING free (siblings alive)", l0_addr);
-                // #endregion
-                as_trace(format_args!("[AS-DEFER] l0=0x{:x} asid=0x{:x} core={}\n",
-                    l0_addr, self.asid, akuma_bkl::bkl::current_core_id()));
-                let user_frames = self.ledger.take_user_frames();
-                let pt_frames = self.ledger.take_page_table_frames();
-                let l0 = self.l0_frame;
-                let n_uf = user_frames.len();
-                let owner_asid = self.asid;
-                let stored = {
-                    let mut table = SHARED_L0_TABLE.lock();
-                    if let Some(entry) = table.get_mut(&l0_addr) {
-                        entry.deferred_user_frames = Some(user_frames);
-                        entry.deferred_pt_frames = Some(pt_frames);
-                        entry.deferred_l0 = Some(l0);
-                        // Thread views run under this ASID: it goes when they do.
-                        entry.deferred_asid = Some(owner_asid);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                // Parked: the last view frees it. Not parked (the views all went
-                // between the check and the store): it is ours to free below.
-                free_own_asid = !stored;
-                // Temporary: no entry to park in, so the map died inside the
-                // closure above. Stop counting its entries as live.
-                if !stored { instr::uf_silent(n_uf); }
-            } else {
-                // No shared views (or all already dropped) — release now, THROUGH
-                // the per-core TTBR liveness gate: a peer core whose TTBR0_EL1 is
-                // still resident on this L0 (killer-side hard-terminate, a reap
-                // outrunning the exiting core's final switch) must not have the
-                // tables freed and poisoned under it. See `free_or_defer_as_frames`.
-                let user_frames = self.ledger.take_user_frames();
-                let pt_frames = self.ledger.take_page_table_frames();
-                { SHARED_L0_TABLE.lock().remove(&l0_addr); };
-                free_or_defer_as_frames(l0_addr, self.asid, self.l0_frame, user_frames, pt_frames, "owner");
+            // Owner dropping: park the frames with live views, or release them now THROUGH the per-core TTBR
+            // liveness gate - a peer core whose TTBR0_EL1 is still resident on this L0 (killer-side
+            // hard-terminate, a reap outrunning the exiting core's final switch) must not have the tables freed
+            // and poisoned under it. See `free_or_defer_as_frames`.
+            let user_frames = self.ledger.take_user_frames();
+            let pt_frames = self.ledger.take_page_table_frames();
+            match shared_l0_park_owner(l0_addr, self.l0_frame, self.asid, user_frames, pt_frames) {
+                None => {
+                    as_trace(format_args!("[AS-DEFER] l0=0x{:x} asid=0x{:x} core={}\n",
+                        l0_addr, self.asid, akuma_bkl::bkl::current_core_id()));
+                    // Thread views run under this ASID: the last view frees it.
+                    free_own_asid = false;
+                }
+                Some((uf, pf)) => free_or_defer_as_frames(l0_addr, self.asid, self.l0_frame, uf, pf, "owner"),
             }
         } else {
-            // Shared view dropping — decrement refcount
-            let deferred = (|| {
-                let mut table = SHARED_L0_TABLE.lock();
-                if let Some(entry) = table.get_mut(&l0_addr) {
-                    entry.ref_count = entry.ref_count.saturating_sub(1);
-                    if entry.ref_count == 0 && entry.deferred_l0.is_some() {
-                        // Last shared view and owner already deferred — take frames
-                        let uf = entry.deferred_user_frames.take();
-                        let pf = entry.deferred_pt_frames.take();
-                        let l0 = entry.deferred_l0.take();
-                        parked_asid = entry.deferred_asid.take();
-                        table.remove(&l0_addr);
-                        return (uf, pf, l0);
-                    }
-                    if entry.ref_count == 0 && entry.deferred_l0.is_none() {
-                        table.remove(&l0_addr);
-                    }
-                }
-                (None, None, None)
-            })();
-            // Free deferred frames outside the lock
-            if let (Some(ref uf), Some(ref pf), Some(ref l0)) = deferred {
-                // #region agent log
-                log::debug!("[FORK-DBG] Last shared view L0=0x{:x} freeing {} user + {} pt frames",
-                    l0.addr, uf.len(), pf.len());
-                // #endregion
-            }
-            if let (Some(uf), Some(pf), Some(l0)) = deferred {
-                // Same TTBR liveness gate as the owner-drop branch: the killer-side
-                // hard-terminate in `kill_thread_group` can leave a straggler's core
-                // parked on this very L0 while the last software view drops here.
+            // Shared view dropping. The last one after a parked owner frees the tree, through the same TTBR
+            // liveness gate as the owner-drop branch: the killer-side hard-terminate in `kill_thread_group` can
+            // leave a straggler's core parked on this very L0 while the last software view drops here.
+            if let Some((uf, pf, l0, asid)) = shared_l0_drop_view(l0_addr) {
+                parked_asid = asid;
                 free_or_defer_as_frames(l0.addr, parked_asid.unwrap_or(self.asid), l0, uf, pf, "last-view");
             }
         }
@@ -2868,8 +2853,8 @@ impl Drop for UserAddressSpace {
 // A minimal x86_64 body, ported directly from `crates/akuma-kernel-amd64/src/paging.rs` (which
 // already built this exact vocabulary and encoding — see that file's own
 // header) rather than redesigned. Deliberately NOT the aarch64 struct's peer
-// in features: no ASID/PCID, no lazy regions, no multi-core epoch tracking, and
-// no `SHARED_L0_TABLE` arbitration for a shared view. `UserAddressSpace` on this
+// in features: no ASID/PCID, no lazy regions, no multi-core epoch tracking. A
+// shared view does join the `SHARED_L0_TABLE` count (2026-12-06). `UserAddressSpace` on this
 // target is a different, much smaller type that happens to share a name — any
 // caller reaching for a method only the aarch64 side has gets a compile
 // error here, which is the honest boundary of what this port proves.
@@ -3347,22 +3332,22 @@ impl UserAddressSpace {
     /// A borrowed view of an existing address space (`CLONE_VM` / `vfork`):
     /// the same PML4, and a ledger that owns nothing.
     ///
-    /// **Three pinned divergences from the AArch64 `new_shared`**, all of them
+    /// The view is counted in `SHARED_L0_TABLE`, as on AArch64: an owner that
+    /// drops while views are alive parks its frames there and the last view
+    /// frees them, so a thread's view (`clone_thread`) never walks a freed table.
+    ///
+    /// **Two pinned divergences from the AArch64 `new_shared`**, both
     /// consequences of things this target does not have:
     ///
     /// * No ASID to allocate, so this cannot fail for ASID exhaustion — and
     ///   therefore cannot fail at all. It still returns `Option` because the
     ///   shared callers in `akuma-exec` are written against a fallible
     ///   constructor; making it infallible here would fork the call sites.
-    /// * No `SHARED_L0_TABLE` refcount registry. That registry exists to defer
-    ///   a shared L0's user frames until the last viewer drops, and this target
-    ///   has no `Drop` impl at all (see the note below the impl) — there is no
-    ///   teardown for it to arbitrate. A registry with no consumer would be a
-    ///   second design, not a port.
     /// * No TLB consequence. AArch64 gives the view its own ASID; here both
     ///   views name the same `CR3` value, so a switch between them is not even
     ///   observable to the MMU.
     pub fn new_shared(parent_l0_phys: usize) -> Option<Self> {
+        shared_l0_add_view(parent_l0_phys);
         Some(Self {
             root: parent_l0_phys,
             ledger: FrameLedger::new(true),
@@ -3377,6 +3362,7 @@ impl UserAddressSpace {
     /// high half of the owner's [`Self::ttbr0`], always 0 here.
     #[must_use]
     pub fn new_thread_view(parent_l0_phys: usize, _owner_asid: u16) -> Self {
+        shared_l0_add_view(parent_l0_phys);
         Self {
             root: parent_l0_phys,
             ledger: FrameLedger::new(true),
@@ -4133,20 +4119,16 @@ impl UserAddressSpace {
 /// still referenced. Adding a destructor before those gates were live would have
 /// been strictly worse than the explicit `free()` it replaces.
 ///
-/// # Three divergences from the AArch64 twin, all of things this target lacks
+/// The shared-view arbitration is the AArch64 one (`SHARED_L0_TABLE`, since
+/// 2026-12-06): until then a view registered nothing, and with `clone_thread`
+/// giving each thread a `new_shared` view, an owner dropping first freed page
+/// tables a live view was still walking.
+///
+/// # Two divergences from the AArch64 twin, both of things this target lacks
 ///
 /// * **No ASID.** [`Self::asid`] is a pinned `0` here, so there is no
 ///   `flush_tlb_asid` and no allocator to return a tag to. Every `CR3` write is
 ///   a full non-global TLB flush, which is the invalidation.
-/// * **No `SHARED_L0_TABLE` arbitration.** [`Self::new_shared`] registers
-///   nothing (its own header says why), so a shared view frees nothing at all
-///   here rather than decrementing a refcount and possibly inheriting the
-///   owner's deferred frames. That is correct for what this target builds — the
-///   only `new_shared` callers are `uas.rs`'s boot checks — and it is
-///   **load-bearing to keep it that way**: the day `clone(CLONE_VM)` gives a
-///   thread its own shared `UserAddressSpace`, an owner dropping first would
-///   free page tables a live view is still walking, and the registry has to come
-///   with it.
 /// * **No lifecycle instrumentation.** `instr::as_drop_enter`/`as_drop_exit`
 ///   bracket the AArch64 body; they are `leak-instr`-only accounting for a
 ///   heap leak this target has never had, and pairing them correctly across two
@@ -4154,22 +4136,26 @@ impl UserAddressSpace {
 #[cfg(target_arch = "x86_64")]
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
-        if self.ledger.is_shared() {
-            // A borrowed view of somebody else's L0. It allocated no page table
-            // and owns no frame; the owner's drop releases both. Emptying the
-            // ledger is not needed — the maps die with the struct — but taking
-            // them keeps "what a shared ledger holds at teardown" answerable in
-            // one place if this ever grows a registry.
-            return;
-        }
         // Opportunistic retry of earlier deferred frees, exactly as the AArch64
         // drop does: address spaces die constantly under load, so this keeps the
         // parked list near-empty without needing a dedicated collector.
         drain_pending_ttbr_frees();
+        if self.ledger.is_shared() {
+            // A view of somebody else's PML4: it allocated no table and owns no
+            // frame, but it keeps the owner's alive - the last view after the
+            // owner went frees them (`SHARED_L0_TABLE`, as on AArch64).
+            if let Some((uf, pf, root, _)) = shared_l0_drop_view(self.root) {
+                free_or_defer_as_frames(root.addr, 0, root, uf, pf, "last-view");
+            }
+            return;
+        }
         let l0_frame = PhysFrame::new(self.root);
         let user_frames = self.ledger.take_user_frames();
         let pt_frames = self.ledger.take_page_table_frames();
-        free_or_defer_as_frames(self.root, 0, l0_frame, user_frames, pt_frames, "owner");
+        // Views alive: the frames wait for the last of them.
+        if let Some((uf, pf)) = shared_l0_park_owner(self.root, l0_frame, 0, user_frames, pt_frames) {
+            free_or_defer_as_frames(self.root, 0, l0_frame, uf, pf, "owner");
+        }
     }
 }
 
