@@ -36,7 +36,7 @@ AF_UNIX `socketpair` exclusion.
 | `recvfrom` | 207 | `sys_recvfrom` | always (AF_UNIX path always compiled) |
 | `setsockopt` | 208 | `sys_setsockopt` | requires `smoltcp`; else `ENETDOWN` |
 | `getsockopt` | 209 | `sys_getsockopt` | requires `smoltcp`; else `ENETDOWN` |
-| `shutdown` | 210 | `sys_shutdown` | always (no-op stub, returns `0`) |
+| `shutdown` | 210 | `sys_shutdown` | AF_INET: `akuma_net::socket::socket_shutdown`. AF_UNIX: `unixsock::sys_shutdown` — `SHUT_WR` closes the send pipe's write end (the peer reads EOF); `SHUT_RD` records the state **and wakes every thread parked in `recv` on the socket**, which then reads EOF once the buffered bytes are gone ([`FIREFOX_PIPE2_NONBLOCK`](../../../archive/FIREFOX_PIPE2_NONBLOCK.md)) |
 | `sendmsg` | 211 | `sys_sendmsg` | always (AF_UNIX path always compiled) |
 | `recvmsg` | 212 | `sys_recvmsg` | requires `smoltcp` for AF_INET; AF_UNIX path always compiled |
 | `accept4` | 242 | `sys_accept4` | requires `smoltcp`; else `ENETDOWN` |

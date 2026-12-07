@@ -830,7 +830,7 @@ pub fn sys_getpeername(fd: u32, addr_ptr: UserAddr, addrlen_ptr: UserAddr) -> u6
 /// makes the *local* side report it consistently through `read` and the
 /// readiness syscalls.
 pub fn sys_shutdown(fd: u32, how: i32) -> u64 {
-    let Some((_, tx, sock)) = fd_parts(fd) else {
+    let Some((rx, tx, sock)) = fd_parts(fd) else {
         // Non-socket fds keep the old permissive success: nothing in the tree
         // half-closes a pipe, and failing them now would be a new error where
         // there has never been one.
@@ -855,6 +855,14 @@ pub fn sys_shutdown(fd: u32, how: i32) -> u64 {
     // goes away — the state above is bookkeeping, this is the wire effect.
     if state.wr && tx != 0 {
         super::pipe::pipe_close_write(tx);
+    }
+    // `SHUT_RD` changes nothing in the pipe, so nothing in the pipe wakes a thread already parked in `recv` on it,
+    // and that thread must now see EOF. Firefox stops its `SandboxReporter` thread exactly this way and then joins
+    // it; without the wake the join hung shutdown (`docs/archive/FIREFOX_PIPE2_NONBLOCK.md`). The flag is set
+    // above, before the wake, and the receive loop re-reads it after registering, so a shutdown landing between
+    // its check and its park is seen either way.
+    if state.rd && rx != 0 {
+        super::pipe::pipe_wake_all(rx);
     }
     0
 }
@@ -1317,6 +1325,11 @@ pub fn unix_recv_anc(fd: u32, buf: &mut [u8], dontwait: bool, peek: bool) -> (u6
         }
         let tid = akuma_exec::threading::current_thread_id();
         if !super::pipe::pipe_check_set_reader(rx, tid) {
+            // Registered: a `shutdown(SHUT_RD)` from here on wakes this thread. One that landed before the
+            // registration is caught by this re-read instead.
+            if with_table(|t| t.get(sock).is_some_and(|s| s.shutdown.rd)) {
+                return (0, false, Vec::new(), None);
+            }
             akuma_exec::threading::park_indefinitely();
         }
     }

@@ -23,15 +23,13 @@ this family — aarch64 Linux has no bare `pipe`, only `pipe2`.
 3. Allocate two fds on the calling process: `PipeRead(id)` and
    `PipeWrite(id)` (see [`../vfs.md`](../vfs.md) "File descriptors" for the
    `FileDescriptor` enum).
-4. If `flags & O_CLOEXEC`, mark both fds close-on-exec
-   (`proc.set_cloexec`).
+4. `O_CLOEXEC` marks both fds close-on-exec; `O_NONBLOCK` marks both non-blocking (`proc.set_nonblock`). Other
+   bits are ignored (`O_DIRECT` differs between the architectures).
 5. Copy `[fd_r, fd_w]` back to the user pointer.
 
-**`O_NONBLOCK` is not applied here.** The `pipe2(2)` flag is accepted but
-`sys_pipe2` never calls `proc.set_nonblock` on the new fds — non-blocking
-pipe I/O is instead configured after the fact via `ioctl(fd, FIONBIO, ...)`
-(`src/syscall/term.rs`) or `fcntl(F_SETFL)`. Callers that pass `O_NONBLOCK` to
-`pipe2()` and never follow up will get blocking pipe reads.
+A program that drains a self-pipe until `read` stops returning bytes depends on `O_NONBLOCK` from `pipe2` itself:
+without it the last `read` blocks forever (Firefox's `SIGCHLD` pipe,
+[`FIREFOX_PIPE2_NONBLOCK`](../../../archive/FIREFOX_PIPE2_NONBLOCK.md)).
 
 **Once the flag *is* set, `read()` honours it — but only since 2026-08-17.**
 The `PipeRead` arm of `sys_read` ignored `fd_is_nonblock` outright and parked in

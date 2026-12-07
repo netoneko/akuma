@@ -1,7 +1,7 @@
 # Firefox's child processes crashed on unsealed shared memory (2026-12-07)
 
 **Status:** fixed for memfd seals and `seccomp` `TSYNC` on the amd64 kernel. Firefox 161.0.1 (Alpine) renders a
-headless screenshot under KVM **with its sandboxes on**. Its shutdown still hangs (open, below).
+headless screenshot under KVM **with its sandboxes on**. Its shutdown hang is fixed too (`FIREFOX_PIPE2_NONBLOCK.md`).
 
 ## Symptom
 
@@ -88,35 +88,14 @@ Killing process."
 
 ## Still open
 
-- **Shutdown hang.** After writing the screenshot, Firefox never finishes shutting down; the machine sits idle (load
-  0.00) with every process alive.
-  - Its `AsyncShutdown` crash timeout (60 s) then aborts at `XPIProvider.sys.mjs:2842`, the
-    `Extension startup: <id>` blocker (exit 139).
-  - With the timeout raised to 600 s it was still waiting after 7 minutes, so something it waits on never completes;
-    it is not just slow.
-  - `toolkit.asyncshutdown.log` names the blockers. Every built-in extension (`addons-search-detection`,
-    `formautofill`, `ipp-activator`, `newtab`, `pictureinpicture`, `webcompat`) is stuck at
-    `Startup: Run manifest, asyncEmitManifestEntry("background")`. Its background page never starts in the extension
-    process.
-  - With `extensions.webextensions.remote=false` (background pages in the parent), startup completes and shutdown
-    gets to `XPCOMShutdownFinal`, where it hangs until Firefox's watchdog kills it. That is a second hang, also on
-    the way to children exiting.
-  - A slot dump (`DUMP_SLOT_TABLE` in `crates/akuma-kernel-amd64/src/sched.rs`, enabled in an uncommitted debug
-    build) of the remote-extensions hang:
-    - The `WebExtensions` process's main thread made 31,622 syscalls and is parked in `futex` (glue `sync.rs:733`).
-    - Its `IPC I/O Child` thread is idle in `epoll_pwait`.
-    - The fork server, the `FSBroker` threads and each child's `AsyncSignalThread` are in a blocking `recvmsg` or
-      `read`, which is expected for them.
-    - Nothing is in an unusual place. The likely shape is a lost wakeup: a futex wake, or an epoll readiness on the
-      IPC socket that never arrives.
-    - Next step: trace the WebExtensions main thread's futex and the IPC socket's readiness (`DUMP_FUTEX_WAITERS`,
-      `strace_pid=`).
-- **The debug build froze the guest.** With `DUMP_SLOT_TABLE` on:
-  - Core 1 held the BKL and waited forever for core 2 to acknowledge a TLB shootdown:
-    `[TLB] stuck: 1 peer(s) unacked ... core 2 task=10 idle=2 halted=0`.
-  - Long `[bkls>]` spins appear only around the dumps, which print about 250 lines under the lock, so the dump most
-    likely exposed it. Normal runs never froze.
-  - Shootdown waited on under the BKL is still a candidate deadlock and worth a look on its own.
+- **Shutdown hang: fixed the same day.** It was two kernel bugs: `pipe2` dropped `O_NONBLOCK`, and
+  `shutdown(SHUT_RD)` did not wake a blocked `recvmsg` (`FIREFOX_PIPE2_NONBLOCK.md`). The extension-startup
+  blockers below were the same hang seen from `AsyncShutdown`'s side. The first analysis, kept for the record:
+  - `toolkit.asyncshutdown.log` named every built-in extension stuck at `asyncEmitManifestEntry("background")`.
+  - With `extensions.webextensions.remote=false`, shutdown reached `XPCOMShutdownFinal` and hung there.
+- **The guest freeze: fixed the same day.** "Core 1 held the BKL and waited forever for core 2's TLB shootdown
+  acknowledgement" reproduced without the debug dump. It was a core spinning on a process's fd-table lock with
+  interrupts off (`FD_TABLE_SHOOTDOWN_DEADLOCK.md`).
 - **Startup cost:** every Firefox process makes about 8,192 `mremap` probes per `pthread_getattr_np` of the main
   thread. musl walks the main stack down a page at a time until `EFAULT`. PSTATS shows `mremap=24576` and an equal
   `fcntl=24576` per process, roughly 1.7 s of kernel time each.

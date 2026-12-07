@@ -354,6 +354,13 @@ pub fn pipe_close_read(id: u32) {
     }
 }
 
+/// Wake every thread waiting on `id` so it re-tests state kept outside the pipe (`shutdown(SHUT_RD)` on the AF_UNIX
+/// socket built on it).
+pub fn pipe_wake_all(id: u32) {
+    let wakes = with_table(|t| t.wake_all(id));
+    fire(wakes);
+}
+
 /// Atomically check if there is data (or EOF) available on the pipe, and if
 /// not, register `tid` as the blocking reader.
 ///
@@ -493,7 +500,15 @@ pub fn pipe_stats() -> (usize, usize, usize, usize) {
     )
 }
 
+/// `pipe2(fds, flags)`: `O_CLOEXEC` and `O_NONBLOCK` apply to both ends.
+///
+/// `O_NONBLOCK` was dropped until 2026-12-07. A program that drains a self-pipe until `read` stops returning bytes
+/// (Firefox's `SIGCHLD` pipe) then blocked in that last `read` forever: the parent's IPC I/O thread parked there,
+/// nobody asked the fork server to reap its exited children, and shutdown hung (`docs/archive/FIREFOX_PIPE2_NONBLOCK.md`).
+/// Other bits are ignored, as before: `O_DIRECT` is spelled differently on the two architectures and glue sees each
+/// one's native value.
 pub fn sys_pipe2(fds_ptr: UserAddr, flags: u32) -> u64 {
+    use akuma_syscalls_linux::flags::open::{O_CLOEXEC, O_NONBLOCK};
     let fds_ptr = fds_ptr.get();
     if !validate_user_ptr(fds_ptr, 8) { return EFAULT; }
     let proc = match akuma_exec::process::current_process_shared() { Some(p) => p, None => return ENOSYS };
@@ -508,9 +523,13 @@ pub fn sys_pipe2(fds_ptr: UserAddr, flags: u32) -> u64 {
     let fd_r = proc.alloc_fd(akuma_exec::process::FileDescriptor::PipeRead(pipe_id));
     let fd_w = proc.alloc_fd(akuma_exec::process::FileDescriptor::PipeWrite(pipe_id));
 
-    if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
+    if flags & O_CLOEXEC != 0 {
         proc.set_cloexec(fd_r);
         proc.set_cloexec(fd_w);
+    }
+    if flags & O_NONBLOCK != 0 {
+        proc.set_nonblock(fd_r);
+        proc.set_nonblock(fd_w);
     }
 
     let fds = [fd_r as i32, fd_w as i32];
