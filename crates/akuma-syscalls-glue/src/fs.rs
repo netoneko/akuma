@@ -2199,13 +2199,22 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // `openat(dirfd, ".", O_RDWR|O_TMPFILE)` "succeeded" with a writable fd ON
     // THE DIRECTORY, and every later write() failed EISDIR (apk: "failed to
     // write database: Is a directory" after a successful install).
+    //
+    // The errno is Linux's for a filesystem with no `tmpfile` operation,
+    // `EOPNOTSUPP`; `EINVAL` is only for `O_TMPFILE` without write access. Rust's
+    // `tempfile` falls back to a named file on `EOPNOTSUPP`/`EISDIR`/`ENOENT` and
+    // gives up on anything else, which is how smithay failed to send Firefox a
+    // keymap (FIREFOX_KIOSK_PIPE_LEAKS.md).
     if flags & akuma_exec::process::open_flags::O_TMPFILE
         == akuma_exec::process::open_flags::O_TMPFILE
     {
+        let writable = flags
+            & (akuma_exec::process::open_flags::O_WRONLY | akuma_exec::process::open_flags::O_RDWR)
+            != 0;
         if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
-            akuma_primitives::safe_print!(128, "[syscall] openat({:?}): O_TMPFILE unsupported -> EINVAL\n", raw_path);
+            akuma_primitives::safe_print!(128, "[syscall] openat({:?}): O_TMPFILE unsupported\n", raw_path);
         }
-        return Err(Errno::EINVAL);
+        return Err(if writable { Errno::EOPNOTSUPP } else { Errno::EINVAL });
     }
 
     // An empty path names nothing (`openat` has no `AT_EMPTY_PATH`). Resolved,

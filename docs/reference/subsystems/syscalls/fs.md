@@ -107,7 +107,7 @@ mounted device) and why a box sees no synthetic `/dev`.
 
 Before any of that, in Linux's order: a NULL or unreadable path is `EFAULT`
 (page 0 is refused even under the boot tests' `BYPASS_VALIDATION`); an empty path
-is `ENOENT`, never the dirfd itself; `O_TMPFILE` is `EINVAL`; and a table holding
+is `ENOENT`, never the dirfd itself; `O_TMPFILE` is `EOPNOTSUPP` when writable and `EINVAL` when not (Linux's answers for a filesystem with no tmpfile; Rust's `tempfile` falls back to a named file only on `EOPNOTSUPP`/`EISDIR`/`ENOENT`, [`FIREFOX_KIOSK_PIPE_LEAKS`](../../../archive/FIREFOX_KIOSK_PIPE_LEAKS.md)); and a table holding
 `RLIMIT_NOFILE` descriptors is `EMFILE` whatever the path.
 
 **`RLIMIT_NOFILE` is 1024 and is enforced** (`akuma_syscalls_linux::rlimit::NOFILE_LIMIT`,

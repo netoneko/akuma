@@ -2390,9 +2390,16 @@ pub fn smoke_test(t: &mut Suite, have_fs: bool) {
     // (That fall-through is why this was never a *live* defect on this target
     // — apk's probe was refused by the neighbouring guard. It becomes one the
     // moment a folded `akuma-syscalls-glue` arm owns the refusal.)
+    // Writable, it is Linux's "this filesystem has no tmpfile" (`EOPNOTSUPP`,
+    // what Rust's `tempfile` falls back on); read-only, `EINVAL`.
     t.check_eq(
-        "fd: O_TMPFILE is EINVAL, not EISDIR",
+        "fd: O_TMPFILE is EOPNOTSUPP, not EISDIR",
         sys_openat(0, etc.as_ptr() as u64, O_RDWR | O_TMPFILE_X86, 0),
+        errno::EOPNOTSUPP,
+    );
+    t.check_eq(
+        "fd: read-only O_TMPFILE is EINVAL",
+        sys_openat(0, etc.as_ptr() as u64, O_TMPFILE_X86, 0),
         errno::EINVAL,
     );
 

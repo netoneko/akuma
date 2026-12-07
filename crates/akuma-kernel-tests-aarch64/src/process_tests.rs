@@ -4001,13 +4001,14 @@ fn test_openat() {
         close(r);
     }
 
-    // 10. O_TMPFILE is not implemented; Linux kernels predating it answer
-    //     EINVAL and portable callers (apk-tools 3) fall back to .tmp+rename.
+    // 10. O_TMPFILE is not implemented: Linux's answer for a filesystem with no
+    //     tmpfile is EOPNOTSUPP, which Rust's `tempfile` and apk-tools 3 both
+    //     fall back from to a named file.
     let p = cstr(ROOT);
     let r = openat(AT_FDCWD, &p, open_flags::O_RDWR | open_flags::O_TMPFILE, 0o644);
-    if r != EINVAL {
+    if r != EOPNOTSUPP {
         fails += 1;
-        crate::safe_print!(64, "[Test] openat O_TMPFILE FAILED r={} (want EINVAL)\n", r);
+        crate::safe_print!(64, "[Test] openat O_TMPFILE FAILED r={} (want EOPNOTSUPP)\n", r);
     }
 
     unregister_at_syscall_process(pid, tid);
@@ -4016,7 +4017,7 @@ fn test_openat() {
     clean_at_test_tree(ROOT, &LEFTOVERS);
 
     if fails == 0 {
-        crate::safe_print!(128, "[Test] openat PASSED (12 cases: O_CREAT/O_TRUNC/dirfd/cwd-rel/dev-null/EBADF/neg-dirfd-EBADF/AT_FDCWD/ENOENT/symlink/dir-write-EISDIR/O_TMPFILE-EINVAL)\n");
+        crate::safe_print!(128, "[Test] openat PASSED (12 cases: O_CREAT/O_TRUNC/dirfd/cwd-rel/dev-null/EBADF/neg-dirfd-EBADF/AT_FDCWD/ENOENT/symlink/dir-write-EISDIR/O_TMPFILE-EOPNOTSUPP)\n");
     } else {
         crate::safe_print!(64, "[Test] openat FAILED ({} of 10 cases)\n", fails);
         panic!("test_openat: {fails} of 10 cases failed");
