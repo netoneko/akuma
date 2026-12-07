@@ -278,6 +278,14 @@ umount2".
   image is read until it exits (`Process::set_text`/`release_text` on the Akuma kernels, the task record on the tokio kernels):
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
 
+### Indexed directories (`dir_index`)
+
+Akuma's ext2 keeps directories linear and does not maintain htree indexes. Every directory edit clears
+`EXT2_INDEX_FL` on that directory, because a linear insert may land on top of the index: the index root lives in
+the slack of block 0's `..` entry. The directory stays valid as a linear one, and Linux re-indexes it when it next
+grows. Never set or keep that flag on a directory this driver has written
+([`EXT2_HTREE_INDEX_FLAG.md`](../../archive/EXT2_HTREE_INDEX_FLAG.md)).
+
 ### Images built offline: hard links need their count
 
 An image builder that makes a hard link with `debugfs ln` must also raise the inode's `links_count`:

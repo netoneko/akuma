@@ -5,6 +5,7 @@ use crate::Ext2Filesystem;
 use akuma_vfs::{Filesystem, FsError};
 
 mod hard_links;
+mod htree;
 
 /// In-memory block device backed by a `Vec<u8>`.
 pub struct MemBlockDevice {

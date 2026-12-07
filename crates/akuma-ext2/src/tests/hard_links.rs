@@ -2,14 +2,14 @@
 use super::*;
 use std::{path::PathBuf, process::Command};
 
-struct Image {
-    path: PathBuf,
-    debugfs: PathBuf,
-    e2fsck: PathBuf,
+pub(super) struct Image {
+    pub(super) path: PathBuf,
+    pub(super) debugfs: PathBuf,
+    pub(super) e2fsck: PathBuf,
 }
 
 impl Image {
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         fn tool(name: &str) -> Option<PathBuf> {
             [
                 "/usr/sbin",
@@ -53,7 +53,7 @@ impl Image {
         })
     }
 
-    fn check(&self) {
+    pub(super) fn check(&self) {
         let out = Command::new(&self.e2fsck)
             .arg("-fn")
             .arg(&self.path)

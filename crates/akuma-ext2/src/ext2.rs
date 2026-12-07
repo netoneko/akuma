@@ -574,6 +574,8 @@ const ROOT_INODE: u32 = 2;
 const S_IFREG: u16 = 0x8000; // Regular file
 const S_IFDIR: u16 = 0x4000; // Directory
 const S_IFLNK: u16 = 0xA000; // Symbolic link
+/// `i_flags`: the directory carries an htree index (`dir_index`). This driver does not maintain one.
+const EXT2_INDEX_FL: u32 = 0x1000;
 /// Unix-domain socket node. Created by `bind(2)` on an AF_UNIX pathname; it
 /// carries no data, only the type bits.
 ///
@@ -3296,6 +3298,11 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         if dir_data.len() as u32 > dir_inode.size_lower {
             dir_inode.size_lower = dir_data.len() as u32;
         }
+        // Directories are kept linear here. An htree root's index lives in the slack of block 0's `..` entry and
+        // an inner index block is one empty entry, so the edit just written may sit on top of an index. A
+        // directory this driver edits therefore stops claiming one: its old index blocks read as empty entries
+        // and it stays valid as a linear directory (`docs/archive/EXT2_HTREE_INDEX_FLAG.md`).
+        dir_inode.flags &= !EXT2_INDEX_FL;
         dir_inode.modification_time = self.current_time();
         self.write_inode(state, dir_inode_num, dir_inode)
     }
