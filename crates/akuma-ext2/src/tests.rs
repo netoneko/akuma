@@ -4,6 +4,8 @@ use crate::BlockDevice;
 use crate::Ext2Filesystem;
 use akuma_vfs::{Filesystem, FsError};
 
+mod hard_links;
+
 /// In-memory block device backed by a `Vec<u8>`.
 pub struct MemBlockDevice {
     data: spinning_top::Spinlock<Vec<u8>>,
@@ -1646,6 +1648,10 @@ impl RecordingDevice {
         extern crate std;
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        Self::from_bytes(bytes)
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Self {
         Self {
             inner: spinning_top::Spinlock::new(bytes),
             reads: AtomicU64::new(0),

@@ -278,6 +278,14 @@ umount2".
   image is read until it exits (`Process::set_text`/`release_text` on the Akuma kernels, the task record on the tokio kernels):
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
 
+### Images built offline: hard links need their count
+
+An image builder that makes a hard link with `debugfs ln` must also raise the inode's `links_count`:
+`debugfs ln` adds only the directory entry. Use `scripts/debugfs-link.sh`, which does both and checks each step.
+An undercounted inode is freed by the first unlink or rename-over of any one of its names, and the kernel is right
+to do so. `e2fsck -fn` reports "ref count is 1, should be N". Incident:
+[`MKDISK_BUSYBOX_LINK_COUNT.md`](../../archive/MKDISK_BUSYBOX_LINK_COUNT.md).
+
 ## procfs
 
 `src/vfs/proc.rs`. Entries:

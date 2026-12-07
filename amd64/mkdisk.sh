@@ -528,7 +528,7 @@ if [ -f "$BB" ]; then
     # `busybox --list | sort -u` against a fresh `$BB` if the pinned
     # `BB_VER` above ever changes.
     # Grow /bin FIRST. `debugfs ln` does not expand a full directory (only
-    # `write` does, through its own retry), and every link here discards its
+    # `write` does, through its own retry), and the old loop discarded its
     # errors, so once /bin's first 4 KiB block filled — about 270 entries,
     # crossed when this list went to all 400 applets on 2026-09-19 — every
     # later name silently failed: everything from `pwd` on, **including
@@ -586,10 +586,16 @@ if [ -f "$BB" ]; then
         unshare unxz unzip uptime users usleep uudecode uuencode vconfig vi \
         vlock volname w watch watchdog wc wget which who whoami whois xargs \
         xxd xz xzcat yes zcat zcip; do
-        "$DEBUGFS" -w -R "ln /bin/busybox /bin/$applet" "$IMG" >/dev/null 2>&1
+        # Keep dedicated binaries already staged above (for example klogd).
+        if "$DEBUGFS" -R "stat /bin/$applet" "$IMG" 2>/dev/null | grep -q '^Inode:'; then
+            continue
+        fi
+        # debugfs ln does not increment i_links_count. Leaving it at 1 lets
+        # apk's first replacement free BusyBox beneath every other applet.
+        sh scripts/debugfs-link.sh "$DEBUGFS" "$IMG" /bin/busybox "/bin/$applet"
     done
     # The one link nothing works without: sshd's exec shell and every script.
-    # Checked, not assumed — the loop above cannot report a failure.
+    # Checked independently of the link creation and count updates above.
     if ! "$DEBUGFS" -R "stat /bin/sh" "$IMG" 2>/dev/null | grep -q "Inode:"; then
         echo "mkdisk: /bin/sh was not linked into $IMG — /bin is probably full (debugfs ln cannot expand it)" >&2
         exit 1
