@@ -185,6 +185,17 @@ impl SockType {
     }
 }
 
+/// What `ioctl(FIONREAD)` (`SIOCINQ`) reports for a socket of type `ty`: every
+/// buffered byte for a stream, the length of the next record for a framed
+/// socket (0 with none queued).
+///
+/// A caller that reads only after `FIONREAD` says bytes are waiting (Firefox's
+/// Wayland proxy) never forwards anything if this answers 0.
+#[must_use]
+pub fn bytes_readable(ty: SockType, buffered: usize, front_record: Option<usize>) -> usize {
+    if ty.is_framed() { front_record.unwrap_or(0) } else { buffered }
+}
+
 // ============================================================================
 // Addresses
 // ============================================================================
@@ -1124,6 +1135,100 @@ impl UnixTable {
     /// the pipes; this attaches the framing metadata to them).
     pub fn attach_channel(&mut self, pipe_id: u32) {
         self.channels.entry(pipe_id).or_default();
+    }
+
+    /// The AF_UNIX garbage collector: the `SCM_RIGHTS` tokens queued on
+    /// sockets that nothing but queued messages keeps alive and no socket held
+    /// by an fd can reach. The caller releases them; each release drops a
+    /// socket's last reference, which frees it and its pipes.
+    ///
+    /// The case it exists for is one end of a connection sent over the same
+    /// connection and then both fds closed (Firefox does this a dozen times per
+    /// run): the endpoint sits in its own receive queue, only its own `recv`
+    /// could take it out, and so it and both pipes leak forever. Linux collects
+    /// the same cycles in `unix_gc`, with the same rule:
+    ///
+    /// - A **candidate** is a socket whose every reference (`refs`) is a token
+    ///   found in some channel's queued records. `sock_of` maps a token to the
+    ///   socket it carries (`None` for a pipe, a file, ...).
+    /// - Everything else is **live**: a socket with any other reference (an fd,
+    ///   or a token taken by a send that has not queued it yet or a receive
+    ///   that has dequeued it, which this table cannot see — so those err
+    ///   towards keeping), and every socket queued on a channel whose reader is
+    ///   live or is not a table socket at all.
+    /// - Candidates that are not live are garbage: their own receive queues
+    ///   are emptied and the tokens returned.
+    ///
+    /// Allocates (a count per queued socket, the live set, the worklist); the
+    /// caller runs it only while descriptors are in flight.
+    pub fn collect_garbage(&mut self, sock_of: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+        use alloc::collections::BTreeSet;
+        // How many queued tokens carry each socket.
+        let mut queued: BTreeMap<u32, u32> = BTreeMap::new();
+        for ch in self.channels.values() {
+            for t in ch.records.iter().flat_map(|r| r.anc_fds.iter()) {
+                if let Some(s) = sock_of(*t) {
+                    *queued.entry(s).or_default() += 1;
+                }
+            }
+        }
+        if queued.is_empty() {
+            return Vec::new();
+        }
+        let candidate = |id: u32, s: &UnixSock| queued.get(&id).is_some_and(|&q| q >= s.refs);
+        // A channel's reader: the socket whose `rx` it is.
+        let mut reader: BTreeMap<u32, u32> = BTreeMap::new();
+        for (&id, s) in &self.socks {
+            if s.rx != 0 {
+                reader.insert(s.rx, id);
+            }
+        }
+        // Roots: every non-candidate socket's queue, and every queue whose
+        // reader is not a table socket.
+        let mut live: BTreeSet<u32> =
+            self.socks.iter().filter(|(id, s)| !candidate(**id, s)).map(|(id, _)| *id).collect();
+        let mut work: Vec<u32> = self
+            .channels
+            .keys()
+            .copied()
+            .filter(|pipe| reader.get(pipe).is_none_or(|r| live.contains(r)))
+            .collect();
+        while let Some(pipe) = work.pop() {
+            let Some(ch) = self.channels.get(&pipe) else { continue };
+            for t in ch.records.iter().flat_map(|r| r.anc_fds.iter()) {
+                if let Some(s) = sock_of(*t)
+                    && live.insert(s)
+                    && let Some(rx) = self.socks.get(&s).map(|x| x.rx).filter(|&rx| rx != 0)
+                {
+                    work.push(rx);
+                }
+            }
+        }
+        let garbage: Vec<u32> =
+            self.socks.iter().filter(|(id, s)| candidate(**id, s) && !live.contains(id)).map(|(_, s)| s.rx).collect();
+        let mut tokens = Vec::new();
+        for rx in garbage {
+            if let Some(ch) = self.channels.get_mut(&rx) {
+                tokens.extend(ch.records.drain(..).flat_map(|r| r.anc_fds));
+                ch.pending_bytes = 0;
+            }
+        }
+        tokens
+    }
+
+    /// Empty a channel's queue when its reader is gone for good (the socket that
+    /// read it was torn down), returning the `SCM_RIGHTS` tokens to release.
+    /// Linux's `unix_release_sock` purges the receive queue the same way.
+    ///
+    /// The channel itself stays until its pipe is destroyed: the peer may still
+    /// hold the write end. Waiting for that instead leaks whenever the writer
+    /// is itself queued here — a socket sent over its own connection keeps the
+    /// pipe alive that holds it.
+    pub fn discard_unread(&mut self, pipe_id: u32) -> Vec<u32> {
+        self.channels.get_mut(&pipe_id).map_or_else(Vec::new, |ch| {
+            ch.pending_bytes = 0;
+            ch.records.drain(..).flat_map(|r| r.anc_fds).collect()
+        })
     }
 
     /// Forget a channel once its pipe is destroyed. Returns every `SCM_RIGHTS`

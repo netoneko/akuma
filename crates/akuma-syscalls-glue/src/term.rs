@@ -140,6 +140,10 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
                     akuma_vfs_glue::fs::file_size(&f.path)
                         .map_or(0, |sz| (sz as usize).saturating_sub(f.pos()) as i32)
                 }
+                // Streams: every queued byte; framed sockets: the next record.
+                Some(akuma_exec::process::FileDescriptor::UnixSocket { .. }) => {
+                    super::unixsock::unix_bytes_readable(fd).map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
+                }
                 Some(akuma_exec::process::FileDescriptor::ChildStdout(_)) => 0,
                 Some(akuma_exec::process::FileDescriptor::PipeWrite(_)) => 0,
                 _ => 0,
