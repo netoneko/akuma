@@ -419,6 +419,28 @@ Design, invariants and what is not promised:
 [`../amd64-shared-write-mmap.md`](../amd64-shared-write-mmap.md);
 [`AKUMA_ONE_SHARED_WRITABLE_TABLE.md`](../../../archive/AKUMA_ONE_SHARED_WRITABLE_TABLE.md).
 
+## memfd seals
+
+A memfd's seals (`F_ADD_SEALS`/`F_GET_SEALS`) belong to the **file**. `KernelFile::seals` is one `Arc<AtomicU32>`
+shared by every copy of the descriptor: `dup`, `fork`, `SCM_RIGHTS`, and a `/proc/self/fd/N` reopen
+(`KernelFile::with_seals_of`). Every other file carries `None` and answers `EINVAL` to both commands.
+
+The decisions are `akuma_syscalls_mem::seals`:
+
+- **The initial set:** `F_SEAL_SEAL` unless `MFD_ALLOW_SEALING`.
+- **`F_ADD_SEALS`:** `EPERM` once sealed, `EINVAL` for an unknown bit, `EPERM` on a descriptor not open for writing.
+- **The checks:**
+  - `write` and `pwrite` (and so `writev` and `pwritev`): `EPERM` under `F_SEAL_WRITE`/`F_SEAL_FUTURE_WRITE`, or
+    under `F_SEAL_GROW` past the end.
+  - `ftruncate`: `EPERM` under `SHRINK`/`GROW` in the direction the size moves.
+  - `fallocate`: `EPERM` for a hole punch under a write seal, or for an extending allocation under `GROW`.
+  - A new `MAP_SHARED|PROT_WRITE` `mmap`: `EPERM` under a write seal.
+
+**Never answer a seal command without the shared cell.** A stub that returned 0 is what made Firefox's children
+refuse every shared-memory region. Two divergences are pinned in the module: `F_SEAL_WRITE` does not check for
+existing writable mappings (`EBUSY` on Linux), and `mprotect` does not consult seals. Only the amd64 kernel has
+`memfd_create`. Incident: [`FIREFOX_MEMFD_SEALS.md`](../../../archive/FIREFOX_MEMFD_SEALS.md).
+
 ## Placement: one placer, over the region list
 
 Both kernels place with `akuma_mmap::place::find_free_va_from`: first fit over

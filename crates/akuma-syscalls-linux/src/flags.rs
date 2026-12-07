@@ -106,8 +106,30 @@ pub mod fcntl {
     pub const F_SETOWN: u32 = 8;
     pub const F_GETOWN: u32 = 9;
     pub const F_DUPFD_CLOEXEC: u32 = 1030;
+    /// Add file seals (`arg` is a set of [`seal`] bits). Only a sealable memfd has any.
+    pub const F_ADD_SEALS: u32 = 1033;
+    /// Read the file's seals.
+    pub const F_GET_SEALS: u32 = 1034;
     /// The one `F_SETFD` bit that exists.
     pub const FD_CLOEXEC: u32 = 1;
+
+    /// File seal bits (`F_ADD_SEALS`/`F_GET_SEALS`).
+    pub mod seal {
+        /// No further seal may be added.
+        pub const F_SEAL_SEAL: u32 = 0x01;
+        /// The file may not shrink.
+        pub const F_SEAL_SHRINK: u32 = 0x02;
+        /// The file may not grow.
+        pub const F_SEAL_GROW: u32 = 0x04;
+        /// The contents may not be written (nor mapped shared-writable).
+        pub const F_SEAL_WRITE: u32 = 0x08;
+        /// Like `F_SEAL_WRITE`, except that writable mappings made before it stay writable.
+        pub const F_SEAL_FUTURE_WRITE: u32 = 0x10;
+        /// The mode's execute bits may not change.
+        pub const F_SEAL_EXEC: u32 = 0x20;
+        /// Every seal bit Linux defines.
+        pub const ALL: u32 = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE | F_SEAL_EXEC;
+    }
 
     /// `struct flock::l_type` values (`F_RDLCK`, `F_WRLCK`, `F_UNLCK`).
     pub const F_RDLCK: i16 = 0;
@@ -130,6 +152,23 @@ pub mod fcntl {
         use super::open::{O_ACCMODE, O_APPEND, O_NONBLOCK};
         (open_flags & (O_ACCMODE | O_APPEND)) | if nonblock { O_NONBLOCK } else { 0 }
     }
+}
+
+/// `memfd_create(2)` `flags`.
+pub mod memfd {
+    pub const MFD_CLOEXEC: u32 = 0x01;
+    /// The memfd accepts seals; without it the memfd starts sealed with `F_SEAL_SEAL`.
+    pub const MFD_ALLOW_SEALING: u32 = 0x02;
+    pub const MFD_HUGETLB: u32 = 0x04;
+    /// Not executable, sealed so (`F_SEAL_EXEC`); implies `MFD_ALLOW_SEALING`.
+    pub const MFD_NOEXEC_SEAL: u32 = 0x08;
+    pub const MFD_EXEC: u32 = 0x10;
+}
+
+/// `fallocate(2)` `mode` bits this kernel reads.
+pub mod falloc {
+    pub const FALLOC_FL_KEEP_SIZE: i32 = 0x01;
+    pub const FALLOC_FL_PUNCH_HOLE: i32 = 0x02;
 }
 
 /// `mmap(2)` `flags`. Values match Linux aarch64.

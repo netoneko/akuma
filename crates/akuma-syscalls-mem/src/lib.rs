@@ -20,6 +20,8 @@
 //! - [`madvise::dontneed_zero_range`] / [`madvise::dontneed_page_action`] —
 //!   `MADV_DONTNEED`'s range and per-page rules.
 //! - [`membarrier::command`] — the command decode.
+//! - [`seals`] — memfd file seals: the initial set, `F_ADD_SEALS`, and whether a write, truncate,
+//!   `fallocate` or shared-writable `mmap` may proceed under them (two divergences of its own, in the module).
 //!
 //! # What is deliberately NOT in here
 //!
@@ -82,4 +84,5 @@ pub mod madvise;
 pub mod membarrier;
 pub mod mmap;
 pub mod mremap;
+pub mod seals;
 pub mod wx;

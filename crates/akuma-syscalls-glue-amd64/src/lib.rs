@@ -307,16 +307,9 @@ pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> u64 {
 ///
 /// `cmd` and `arg` need no translation: the command numbers agree and the only
 /// flag bit either side reads (`O_NONBLOCK`) is not a permuted one. The memfd
-/// seal commands are accepted and not enforced (Firecracker seals its ring and
-/// only checks the call succeeded).
+/// seal commands are glue's too: a memfd's descriptor carries its seal set.
 #[must_use]
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> u64 {
-    const F_ADD_SEALS: u64 = 1033;
-    const F_GET_SEALS: u64 = 1034;
-    if cmd == F_ADD_SEALS || cmd == F_GET_SEALS {
-        let open = akuma_exec::process::current_process_shared().and_then(|p| p.with_fd(fd as u32, |_| ()));
-        return if open.is_some() { 0 } else { EBADF };
-    }
     glue::fs::sys_fcntl(fd as u32, cmd as u32, arg)
 }
 

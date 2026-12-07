@@ -527,6 +527,13 @@ pub(super) fn sys_mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, 
                 if plan.is_shared_writable && !akuma_syscalls_linux::flags::open::may_write(f.flags) {
                     return EACCES;
                 }
+                // A write-sealed memfd takes no new shared writable mapping (`EPERM`).
+                if plan.is_shared_writable
+                    && let Some(seals) = f.seals()
+                    && let Err(e) = akuma_syscalls_mem::seals::map_shared_writable(seals)
+                {
+                    return e;
+                }
                 Some((f.path.clone(), f.mount_id(), f.inode()))
             }
             Some(akuma_exec::process::FileDescriptor::DevZero) => None,

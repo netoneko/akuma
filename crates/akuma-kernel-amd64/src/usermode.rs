@@ -769,10 +769,18 @@ fn sys_writev(fd: u64, iov: u64, cnt: u64) -> u64 {
 /// `memfd_create(name, flags)`: an unlinked file under `/tmp`, so `ftruncate` and a `MAP_SHARED` mmap
 /// (twice, at adjacent addresses, as Firecracker's ring buffers do) behave as on a memfd. The name is
 /// only a debugging label on Linux and is not read here. Costs ext2 blocks, not a tmpfs page.
+///
+/// The descriptor carries the memfd's seal set (`KernelFile::enable_seals`), shared by every copy of it:
+/// `F_SEAL_SEAL` from birth unless `MFD_ALLOW_SEALING` (`akuma_syscalls_mem::seals::initial`).
 fn sys_memfd_create(flags: u64) -> u64 {
     use crate::fd::errno;
+    use akuma_syscalls_linux::flags::memfd::{MFD_ALLOW_SEALING, MFD_CLOEXEC, MFD_EXEC, MFD_NOEXEC_SEAL};
     use core::sync::atomic::{AtomicU32, Ordering};
-    const MFD_CLOEXEC: u64 = 1;
+    const MFD_CLOEXEC_BIT: u64 = MFD_CLOEXEC as u64;
+    // `MFD_HUGETLB` (and its size bits) is refused: there are no huge pages to back it with.
+    if flags & !u64::from(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC) != 0 {
+        return errno::EINVAL;
+    }
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let mut path = [0u8; 40];
     let prefix = b"/tmp/.memfd-";
@@ -796,11 +804,26 @@ fn sys_memfd_create(flags: u64) -> u64 {
     const O_CREAT: u32 = 0o100;
     const O_EXCL: u32 = 0o200;
     const O_CLOEXEC: u32 = 0o200_0000;
-    let oflags = O_RDWR | O_CREAT | O_EXCL | if flags & MFD_CLOEXEC != 0 { O_CLOEXEC } else { 0 };
+    let oflags = O_RDWR | O_CREAT | O_EXCL | if flags & MFD_CLOEXEC_BIT != 0 { O_CLOEXEC } else { 0 };
     match akuma_syscalls_glue::fs::openat_path(-100, p, oflags, 0o600) {
         Ok(fd) => {
             let _ = akuma_vfs_glue::fs::remove_file(p);
-            fd
+            let initial = akuma_syscalls_mem::seals::initial(flags as u32);
+            let mut sealed = Err(akuma_primitives::errno::Errno::EBADF);
+            if let Some(proc) = akuma_exec::process::current_process_shared() {
+                proc.update_fd(fd as u32, |e| {
+                    if let akuma_exec::process::FileDescriptor::File(f) = e {
+                        sealed = f.enable_seals(initial);
+                    }
+                });
+            }
+            match sealed {
+                Ok(()) => fd,
+                Err(e) => {
+                    let _ = crate::fd::sys_close(fd);
+                    e.ret()
+                }
+            }
         }
         Err(e) => e.ret(),
     }

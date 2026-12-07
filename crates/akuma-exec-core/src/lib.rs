@@ -4,6 +4,8 @@
 // per-crate — `[lints] workspace = true` and crate-local lints are mutually
 // exclusive — so the ban is spelled here.
 #![forbid(unsafe_code)]
+// `Arc::try_new`: a memfd's seal cell is allocated on a syscall path, so it may fail (KernelFile::enable_seals).
+#![feature(allocator_api)]
 //! The unsafe-free core of `akuma-exec`.
 //!
 //! `akuma-exec` is the tree's largest crate (9,300 production lines) and holds

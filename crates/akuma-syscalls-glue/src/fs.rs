@@ -1160,6 +1160,27 @@ fn blockdev_write_at(idx: u32, pos: u64, data: &[u8]) -> Result<usize, Errno> {
 }
 
 /// `pwrite64(fd, buf, count, offset)`: the refusals of [`sys_pread64`], for writing.
+/// Ask `f`'s seals (`akuma_syscalls_mem::seals`) whether a change may proceed, handing the decision the file's
+/// current size. `Ok` without a size lookup for a file that has no seals (anything but a memfd) or none set.
+///
+/// # Errors
+/// The decision's errno, in syscall-return form; or the size lookup's.
+pub(super) fn seal_check(
+    f: &akuma_exec::process::KernelFile,
+    decide: impl FnOnce(u32, u64) -> Result<(), u64>,
+) -> Result<(), u64> {
+    match f.seals() {
+        None | Some(0) => Ok(()),
+        Some(seals) => {
+            let size = match akuma_vfs_glue::metadata_open_file(&f.path, f.file_key()) {
+                Ok(m) => m.size,
+                Err(e) => return Err(fs_error_to_errno(e).ret()),
+            };
+            decide(seals, size)
+        }
+    }
+}
+
 pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset: i64) -> u64 {
     let buf_ptr = buf_ptr.get();
     if offset < 0 { return EINVAL; }
@@ -1170,6 +1191,13 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
         && !akuma_syscalls_linux::flags::open::may_write(f.flags)
     {
         return EBADF;
+    }
+    if let akuma_exec::process::FileDescriptor::File(ref f) = fd
+        && let Err(e) = seal_check(f, |seals, size| {
+            akuma_syscalls_mem::seals::write(seals, (offset as u64).saturating_add(count as u64), size)
+        })
+    {
+        return e;
     }
 
     match fd {
@@ -1240,6 +1268,15 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
         && !akuma_syscalls_linux::flags::open::may_write(f.flags)
     {
         return EBADF;
+    }
+    // A sealed memfd: checked against the offset the write would start at. Under `O_APPEND` that is the end.
+    if let akuma_exec::process::FileDescriptor::File(ref f) = fd
+        && let Err(e) = seal_check(f, |seals, size| {
+            let start = if f.flags & akuma_exec::process::open_flags::O_APPEND != 0 { size } else { f.pos() as u64 };
+            akuma_syscalls_mem::seals::write(seals, start.saturating_add(count as u64), size)
+        })
+    {
+        return e;
     }
 
     // Pseudo-terminals: see the matching arm in `sys_read`.
@@ -2222,11 +2259,13 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // inode, as `open(2)` would have.
     if let Some(n) = own_proc_fd_number(&path)
         && let Some(proc) = akuma_exec::process::current_process_shared()
-        && let Some(akuma_exec::process::FileDescriptor::File(f)) = proc.get_fd(n)
+        && let Some(akuma_exec::process::FileDescriptor::File(mut f)) = proc.get_fd(n)
         && let Some(key) = f.file_key()
         && akuma_vfs_glue::metadata(&f.path).is_err()
     {
-        let file = akuma_exec::process::KernelFile::new(f.path, flags).with_inode(key);
+        // A memfd reopened read-only (Firefox's read-only shared-memory handle) keeps the file's seal set.
+        let path = core::mem::take(&mut f.path);
+        let file = akuma_exec::process::KernelFile::new(path, flags).with_inode(key).with_seals_of(&f);
         let nfd = proc.alloc_fd(akuma_exec::process::FileDescriptor::File(file));
         if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
             proc.set_cloexec(nfd);
@@ -3192,6 +3231,11 @@ pub(super) fn sys_fallocate(fd: u32, mode: i32, offset: i64, len: i64) -> u64 {
     let proc = match akuma_exec::process::current_process_shared() { Some(p) => p, None => return EBADF };
     match proc.get_fd(fd) {
         Some(akuma_exec::process::FileDescriptor::File(f)) => {
+            if let Err(e) = seal_check(&f, |seals, size| {
+                akuma_syscalls_mem::seals::fallocate(seals, mode, (offset as u64).saturating_add(len as u64), size)
+            }) {
+                return e;
+            }
             // By inode once the name is gone — see `sys_ftruncate`.
             match akuma_vfs_glue::fallocate_open_file(&f.path, f.file_key(), mode, offset as u64, len as u64) {
                 Ok(()) => 0,
@@ -3217,6 +3261,12 @@ pub(super) fn sys_ftruncate(fd: u32, length: i64) -> u64 {
             {
                 akuma_primitives::safe_print!(192, "[FTRUNC-0] pid={} path={}\n",
                     akuma_exec::process::read_current_pid().unwrap_or(0), &f.path);
+            }
+            if length < 0 {
+                return EINVAL;
+            }
+            if let Err(e) = seal_check(&f, |seals, size| akuma_syscalls_mem::seals::truncate(seals, size, length as u64)) {
+                return e;
             }
             // By inode once the name is gone: Chromium sizes its shared
             // memory after unlinking it, and by path that was `ENOENT`.
@@ -3618,8 +3668,8 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
     // before it ever calls fork(), so accepting it is what lets the worker
     // process actually spawn.
     use akuma_syscalls_linux::flags::fcntl::{
-        F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_SETFD, F_SETFL, F_SETLK,
-        F_SETLKW, F_SETOWN,
+        F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_GET_SEALS, F_SETFD,
+        F_SETFL, F_SETLK, F_SETLKW, F_SETOWN,
     };
     // `arg` and this function's return are the raw 64-bit syscall registers, so
     // the two bits tested against them are widened once, here.
@@ -3702,6 +3752,25 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
         // Real POSIX record locks now — `recordlock` (table: `akuma-reclock`).
         F_GETLK | F_SETLK | F_SETLKW => super::recordlock::sys_fcntl_lock(fd, cmd, arg),
         F_SETOWN | F_GETOWN => 0,
+        // memfd seals: the set is the file's, shared by every copy of the descriptor
+        // (`KernelFile::seals`); any other file has none and answers `EINVAL`.
+        F_GET_SEALS => match proc.get_fd(fd) {
+            Some(akuma_exec::process::FileDescriptor::File(f)) => f.seals().map_or(EINVAL, u64::from),
+            _ => EINVAL,
+        },
+        F_ADD_SEALS => match proc.get_fd(fd) {
+            // Linux refuses a descriptor not open for writing with `EPERM`.
+            Some(akuma_exec::process::FileDescriptor::File(f)) if f.seals().is_some()
+                && !akuma_syscalls_linux::flags::open::may_write(f.flags) => EPERM,
+            Some(akuma_exec::process::FileDescriptor::File(f)) => {
+                match f.update_seals(|cur| akuma_syscalls_mem::seals::add(cur, arg)) {
+                    Some(Ok(_)) => 0,
+                    Some(Err(e)) => e,
+                    None => EINVAL,
+                }
+            }
+            _ => EINVAL,
+        },
         _ => {
             if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
                 akuma_primitives::safe_print!(192, "[fcntl] UNSUPPORTED: pid={} fd={} cmd={} arg={:#x}\n",
