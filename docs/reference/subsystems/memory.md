@@ -23,6 +23,11 @@ kernel code acknowledges a shootdown only by servicing its own mailbox: the BKL 
 the assist, or a sender spins in `wait_for_acks` (`[TLB] stuck … missing=<that core>`; the
 report prints the missing core's task and `halted` flag). See
 [`AMD64_YIELD_POLLER_SHOOTDOWN_DEAF`](../../archive/AMD64_YIELD_POLLER_SHOOTDOWN_DEAF.md).
+The same goes for **spinlocks taken with `IF` clear**: a contended `spinning_top::Spinlock` services nothing.
+Process state that such a path locks uses `akuma_exec::process::AssistedSpinlock` (same guard type, services the
+mailbox on every failed attempt): `mmap_regions` and the fd table (`SharedFdTable`) do. A new lock in that position
+must too ([`AMD64_TLB_STUCK_MMAP_REGIONS`](../../archive/AMD64_TLB_STUCK_MMAP_REGIONS.md),
+[`FD_TABLE_SHOOTDOWN_DEADLOCK`](../../archive/FD_TABLE_SHOOTDOWN_DEADLOCK.md)).
 
 > **Stability: C (active risk).** Highest-churn subsystem through 2026-06.
 > Three items still OPEN: per-run kernel-heap creep; reclaim-after-OOM below
