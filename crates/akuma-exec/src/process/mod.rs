@@ -19,7 +19,7 @@
 /// demand-paging half stayed: [`lazy_prefault`].
 pub use akuma_user_access as user_access;
 mod seccomp;
-pub use seccomp::Seccomp;
+pub use seccomp::{Seccomp, Tsync};
 pub mod lazy_prefault;
 pub mod address_space;
 pub mod maps_rows;

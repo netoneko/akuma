@@ -20,6 +20,17 @@ Akuma exposes Linux seccomp filter mode on native AArch64 and amd64. The
   Akuma's spawn operations inherit a snapshot. Exec preserves the calling
   thread's state. Filters are immutable and accumulate on a thread. A
   later installation by one thread leaves its existing siblings unchanged.
+- `SECCOMP_FILTER_FLAG_TSYNC` installs the filter on the caller and makes it
+  the whole chain of every other thread of the group, which must already
+  carry no filter or one of the caller's. Otherwise the call returns that
+  thread's id (what its `gettid` returns), or `ESRCH` under
+  `TSYNC_ESRCH`, and changes nothing. With `NO_NEW_PRIVS` on the caller,
+  every thread gets it. `LOG` and `SPEC_ALLOW` are accepted and ignored.
+  Every install is serialized by one lock (`INSTALLS` in
+  `akuma_exec::process::seccomp`), so the ancestry check and the swap see no
+  install in between. Firefox's sandbox needs `TSYNC`: without it Firefox falls
+  back to signalling each thread, and kills the child when those threads don't
+  answer.
 
 Each syscall is checked before translation, compatibility rewrites or
 dispatch, including `rt_sigreturn`. The filter sees the original syscall
@@ -48,9 +59,10 @@ data. In descending precedence, supported actions have these effects.
 
 ## Linux divergences
 
-Akuma supports filter mode and installation flags of zero. Strict mode,
-`TSYNC`, listener creation and `USER_NOTIF`, ptrace seccomp events, and audit
-log controls are unsupported. An unsupported return action, including
+Akuma supports filter mode with the `TSYNC`, `TSYNC_ESRCH`, `LOG` and
+`SPEC_ALLOW` installation flags. `LOG` and `SPEC_ALLOW` have no effect. Strict mode,
+listener creation (`NEW_LISTENER`, `EINVAL`) and `USER_NOTIF`, ptrace seccomp
+events, and audit log controls are unsupported. An unsupported return action, including
 `USER_NOTIF`, kills the thread group if the action wins precedence. `LOG`
 writes to the kernel console. Seccomp deaths publish a signal exit status
 without generating a core dump. When `KILL_THREAD` ends a group leader, Akuma

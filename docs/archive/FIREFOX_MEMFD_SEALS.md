@@ -1,7 +1,7 @@
 # Firefox's child processes crashed on unsealed shared memory (2026-12-07)
 
-**Status:** fixed for memfd seals on the amd64 kernel. Firefox 161.0.1 (Alpine) renders headless under KVM with its
-sandboxes disabled. With the sandboxes on, it still fails for a different reason: `seccomp` `TSYNC` (open, below).
+**Status:** fixed for memfd seals and `seccomp` `TSYNC` on the amd64 kernel. Firefox 161.0.1 (Alpine) renders a
+headless screenshot under KVM **with its sandboxes on**. Its shutdown still hangs (open, below).
 
 ## Symptom
 
@@ -64,16 +64,36 @@ There were two faults:
 - **amd64 boot suite under KVM:** 512 passed. The only 3 failures are the disk tests, as on the baseline (no disk
   attached).
 
+## `seccomp` `TSYNC` (same day)
+
+With seals fixed and the sandboxes on, the children were killed: "Sandbox: Thread N unresponsive for 10 seconds.
+Killing process."
+
+- **Cause:** Firefox installs its filter with `SECCOMP_FILTER_FLAG_TSYNC`. Akuma refused every flag with `EINVAL`, so
+  Firefox fell back to signalling each thread to install the filter itself, and those threads never answered.
+- **Fix:**
+  - `Seccomp::install_tsync` (`akuma-exec`) checks that every other thread of the group carries no filter or an
+    ancestor of the caller's chain, then makes the new filter their whole chain. The check and the swap run under
+    one install lock with interrupts off and allocate nothing.
+  - A thread with a filter of its own fails the call with its `gettid` id (the thread slot, not the process-table
+    pid), or with `ESRCH` under `TSYNC_ESRCH`.
+  - glue decodes the flags: `LOG` and `SPEC_ALLOW` are accepted and ignored; `NEW_LISTENER` and undefined bits are
+    `EINVAL`.
+- **Verified:**
+  - `userspace/seccomp_probe/guest.c` gained `test_tsync`: the filter reaches a thread created before the call, a
+    thread with its own filter is named and nothing is installed, a null program is `EFAULT` (Firefox's probe), and
+    an undefined flag is `EINVAL`. The whole probe passes on Linux and on Akuma.
+  - Firefox's children now install `TSYNC|SPEC_ALLOW` and get 0, and `--screenshot` of a `data:` page succeeds with
+    the sandboxes on.
+
 ## Still open
 
-- **`seccomp` `TSYNC`.**
-  - Firefox's sandbox installs its filter with `SECCOMP_FILTER_FLAG_TSYNC`. Akuma's `seccomp` refuses every flag
-    with `EINVAL` (`crates/akuma-syscalls-glue/src/seccomp.rs`), and filters are per thread.
-  - Firefox then falls back to signalling each thread, and those threads never answer: "Sandbox: Thread N
-    unresponsive for 10 seconds. Killing process."
-  - This is the next blocker for Firefox with its sandboxes on.
-- **Shutdown abort.** Firefox aborts at shutdown in `XPIProvider.sys.mjs:2842` (exit 139) after writing the
-  screenshot. Not investigated.
+- **Shutdown hang.** After writing the screenshot, Firefox never finishes shutting down; the machine sits idle (load
+  0.00) with every process alive.
+  - Its `AsyncShutdown` crash timeout (60 s) then aborts at `XPIProvider.sys.mjs:2842`, the
+    `Extension startup: <id>` blocker (exit 139).
+  - With the timeout raised to 600 s it was still waiting after 7 minutes, so something it waits on never completes;
+    it is not just slow.
 - **`https://example.com` hung** until the timeout. Not investigated; it may be the guest network.
 - **`unshare(CLONE_NEWPID)`** is `ENOSYS`. Firefox logs it and carries on.
 - **Two seal divergences,** pinned in the module:
