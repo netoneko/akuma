@@ -198,6 +198,11 @@ an fd, stream), identical on Linux and the amd64 kernel. Host tests: the
   `ENOPROTOOPT`. For the 4-byte integer options `getsockopt` writes back an
   `optlen` of `4` and requires the caller's buffer to be at least 4 bytes;
   anything smaller → `EFAULT`.
+- **`SO_PEERPIDFD` (77) is never answered by that default**: its value is an fd, and "0" made zbus own and close
+  fd 0. AF_UNIX returns a new close-on-exec pidfd for the peer captured at connect (`ENODATA` with no peer,
+  `ESRCH` once it is gone); every other socket `ENODATA`, as on Linux. Before adding an option to the "0"
+  default, check its value is not an fd, a length or a pointer
+  ([`GLYCIN_FD0_SO_PEERPIDFD.md`](../../../archive/GLYCIN_FD0_SO_PEERPIDFD.md)).
 - **`SO_RCVTIMEO` (20) / `SO_SNDTIMEO` (21) are the exception to that no-op
   rule, and they are the reason the rule is dangerous.** Both are real:
   the value is a 16-byte AArch64 `struct timeval` (`{i64 tv_sec; i64

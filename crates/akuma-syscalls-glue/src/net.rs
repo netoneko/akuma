@@ -1042,6 +1042,12 @@ pub(super) fn sys_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
         return 0;
     }
 
+    // `SO_PEERPIDFD` names an fd, so the default arm's "0" below would hand the
+    // caller fd 0 to own and close. Only AF_UNIX (above) has a peer process.
+    if level == SOL_SOCKET && optname == 77 {
+        return ENODATA;
+    }
+
     if (len as usize) < 4 || !validate_user_ptr(optval, 4) { return EFAULT; }
 
     let val: i32 = if level == SOL_SOCKET {
@@ -1198,6 +1204,7 @@ pub(super) fn unix_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, op
     const SOL_SOCKET: i32 = 1;
     const SO_TYPE: i32 = 3;
     const SO_PEERCRED: i32 = 17;
+    const SO_PEERPIDFD: i32 = 77;
     if level != SOL_SOCKET {
         return None;
     }
@@ -1229,6 +1236,36 @@ pub(super) fn unix_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, op
                 return Some(EFAULT);
             }
             if write_user_val(optval, &out).is_err() || write_user_val(optlen, &(sz as u32)).is_err() {
+                return Some(EFAULT);
+            }
+            Some(0)
+        }
+        // `SO_PEERPIDFD` (Linux 6.5): a new pidfd for the peer captured at connect,
+        // close-on-exec. zbus reads it into `ConnectionCredentials.process_fd`; the
+        // generic path below used to answer it 0, so zbus "owned" fd 0 and closed
+        // it — the process's stdin, or in Firefox the IPC socket that reused fd 0
+        // (FIREFOX_KIOSK_PIPE_LEAKS.md).
+        SO_PEERPIDFD => {
+            let cred = super::unixsock::peer_cred_of(fd)?;
+            if (len as usize) < 4 || !validate_user_ptr(optval, 4) {
+                return Some(EINVAL);
+            }
+            if cred.pid == 0 {
+                return Some(ENODATA);
+            }
+            if akuma_exec::process::lookup_process_shared(cred.pid).is_none() {
+                return Some(ESRCH);
+            }
+            let Some(proc) = akuma_exec::process::current_process_shared() else {
+                return Some(ESRCH);
+            };
+            let pidfd = proc.alloc_fd(akuma_exec::process::FileDescriptor::PidFd(
+                super::pidfd::pidfd_create(cred.pid),
+            ));
+            proc.set_cloexec(pidfd);
+            let v = pidfd as i32;
+            if write_user_val(optval, &v).is_err() || write_user_val(optlen, &4u32).is_err() {
+                let _ = super::fs::sys_close(pidfd);
                 return Some(EFAULT);
             }
             Some(0)

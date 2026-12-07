@@ -485,10 +485,11 @@ pub const MAX_PIPES: usize = 2048;
 static PIPE_HIGH_WATER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static PIPE_REFUSALS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Live pipes by which ends still have references:
-/// `[both, reader only, writer only, neither]`. A leak shows up as a shape: a
-/// pipe that outlived every process is held by something that is not an fd
-/// table (an in-flight `SCM_RIGHTS` record, an unaccepted connection).
+/// Live pipes by which ends still have references: `[both, reader only, writer only, neither]`.
+///
+/// A leak shows up as a shape: a pipe that outlived every process is held by
+/// something that is not an fd table (an in-flight `SCM_RIGHTS` record, an
+/// unaccepted connection).
 #[must_use]
 pub fn pipe_shapes() -> [usize; 4] {
     with_table(|pipes| {

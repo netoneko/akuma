@@ -97,18 +97,9 @@ The AArch64 boot suite's `O_TMPFILE` case was updated but not run.
 
 ## Still open
 
-- **Firefox still crashes under the kiosk.** About 2 s in, GTK loads icons through `libglycin`, which spawns
-  loader processes; afterwards the parent's fd 0 is gone. An `LD_PRELOAD` shim logged `close(0)` from
-  `libglycin-2.so.0+0x44657` and `+0x4452f` in the parent, after each child `dup2`ed its socket onto fd 0. Later
-  opens reuse fd 0 and are closed under their owners (GLib's `g_close(fd:0) failed with EBADF`, 18 times).
-  - The tab and loader children die with `SIGSEGV`, then the parent: "Failed to launch tab subprocess
-    @FSC::SFNS::Recv".
-  - A probe of `fork`, `vfork`, `posix_spawn` and `clone(VM|VFORK)` found no fd-table leak from child to parent.
-  - `clone3` returns -1 on Akuma (Linux: a pidfd). `pidfd_open` behaves like Linux.
+- **Firefox crashed under the kiosk** about 2 s in, after glycin (GTK's image loader) closed fd 0. Cause and
+  fix (2026-12-08): [`GLYCIN_FD0_SO_PEERPIDFD.md`](GLYCIN_FD0_SO_PEERPIDFD.md).
 - **A kiosk run still leaves 1 reader-only pipe** behind.
-- **Glycin runs unsandboxed** ("WARNING: Glycin running without sandbox"): its bwrap probe under its seccomp
-  filter fails on Akuma, cause unknown. `gdk-pixbuf-csource` loading one icon reproduces both that and the
-  `close(0)` sequence, so Firefox is not needed to chase it.
 - **The collector is skipped** by a close on another core while a pass is running. That garbage is collected at
   the next close that triggers a pass.
 
