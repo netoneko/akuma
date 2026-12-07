@@ -304,6 +304,7 @@ to do so. `e2fsck -fn` reports "ref count is 1, should be N". Incident:
 | `/proc/<pid>/status` | human-readable; includes `Uid`/`Gid` (always 0) and `CapInh`/`CapPrm`/`CapEff`/`CapBnd`/`CapAmb` |
 | `/proc/<pid>/cmdline` | argv |
 | `/proc/<pid>/fd/` | fd listing + `/proc/<pid>/fd/<n>` symlinks |
+| `/proc/<pid>/syscall` | **amd64 only.** The call that thread is in: number (x86-64 numbering) and six arguments in `0x` hex, then `0x0 0x0` for sp/pc, or `running`. Recorded at syscall entry (`akuma_threading::note_syscall_entry`), formatted by `akuma_procfs::render_syscall`. Each Akuma thread is its own pid, so `for p in /proc/[0-9]*; do cat $p/syscall; done` shows where every thread is parked ([`FIREFOX_PIPE2_NONBLOCK`](../../archive/FIREFOX_PIPE2_NONBLOCK.md)) |
 | `/proc/self/…` | resolves to the calling process's pid (see below) |
 | `/proc/cores` | one `N online bsp\|ap` row per core the kernel brought up — was a static `0 online bsp` until 2026-09-26, and amd64 additionally never forwarded `akuma-vfs-glue/smp-shared`, so its `/proc/stat` had one `cpu0` row on a four-core box |
 | `/proc/boxes` | box listing |

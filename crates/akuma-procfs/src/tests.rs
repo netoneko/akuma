@@ -369,3 +369,26 @@ fn auxv_of_an_empty_table_is_just_the_terminator() {
     assert_eq!(n, 16);
     assert!(buf[..16].iter().all(|&b| b == 0));
 }
+
+fn render_syscall_str(entry: Option<(u64, [u64; 6])>) -> String {
+    let mut buf = [0u8; SYSCALL_MAX];
+    let n = render_syscall(entry, &mut buf);
+    String::from_utf8(buf[..n].to_vec()).unwrap()
+}
+
+/// `proc(5)`: number, six arguments, sp, pc; `running` outside a call.
+#[test]
+fn syscall_file_has_nine_fields_or_says_running() {
+    assert_eq!(render_syscall_str(None), "running\n");
+    let line = render_syscall_str(Some((202, [0x7f00_dead_beef, 0x80, 2, 0, 0, 0])));
+    assert_eq!(line, "202 0x7f00deadbeef 0x80 0x2 0x0 0x0 0x0 0x0 0x0\n");
+    assert_eq!(line.trim_end().split(' ').count(), 9);
+}
+
+/// The longest line fits the advertised buffer.
+#[test]
+fn syscall_file_fits_its_buffer() {
+    let line = render_syscall_str(Some((u64::MAX - 1, [u64::MAX; 6])));
+    assert!(line.ends_with('\n'), "{line:?}");
+    assert!(line.len() <= SYSCALL_MAX);
+}

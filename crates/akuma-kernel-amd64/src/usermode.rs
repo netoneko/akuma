@@ -501,7 +501,7 @@ extern "C" fn syscall_handler(
     // Per-slot, for `sched::dump_slot_table`: the pair `(thread state, this)`
     // says where a parked thread is parked, which the `[BKL]` tag above cannot
     // — that one is per *core* and names whoever last held the lock.
-    crate::sched::note_syscall_entry(nr);
+    crate::sched::note_syscall_entry(nr, [a1, a2, a3, a4, a5, a6]);
     // `ring0-preempt`: the syscall body runs with interrupts on, so the tick can switch
     // it out of a dropped-BKL window (`sched::ring0_preemptible`). `IA32_FMASK` cleared
     // `IF` on entry, which is what kept the stub's user-`rsp` window atomic; that window
@@ -696,6 +696,7 @@ extern "C" fn syscall_handler(
     // Costs one relaxed load of this thread's pending word when nothing is
     // pending, which is every syscall but a handful per boot.
     let r = if trap_delivered { r } else { crate::signal::deliver_pending(r) };
+    crate::sched::note_syscall_exit();
     let leaving = crate::sched::read_current_uctx(|u| u.leave != 0).unwrap_or(false);
     if !leaving {
         crate::smp::bkl_leave();
