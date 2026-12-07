@@ -771,6 +771,9 @@ fn sys_writev(fd: u64, iov: u64, cnt: u64) -> u64 {
 /// (twice, at adjacent addresses, as Firecracker's ring buffers do) behave as on a memfd. The name is
 /// only a debugging label on Linux and is not read here. Costs ext2 blocks, not a tmpfs page.
 ///
+/// The file is made in the **host's** `/tmp` (`with_host_view`): a memfd names no path, so it must work in a
+/// sandbox with no `/tmp` at all (glycin's bwrap loaders panicked `Failed to create memfd: ENOENT`).
+///
 /// The descriptor carries the memfd's seal set (`KernelFile::enable_seals`), shared by every copy of it:
 /// `F_SEAL_SEAL` from birth unless `MFD_ALLOW_SEALING` (`akuma_syscalls_mem::seals::initial`).
 fn sys_memfd_create(flags: u64) -> u64 {
@@ -806,9 +809,15 @@ fn sys_memfd_create(flags: u64) -> u64 {
     const O_EXCL: u32 = 0o200;
     const O_CLOEXEC: u32 = 0o200_0000;
     let oflags = O_RDWR | O_CREAT | O_EXCL | if flags & MFD_CLOEXEC_BIT != 0 { O_CLOEXEC } else { 0 };
-    match akuma_syscalls_glue::fs::openat_path(-100, p, oflags, 0o600) {
-        Ok(fd) => {
+    let opened = akuma_vfs_glue::with_host_view(|| {
+        let r = akuma_syscalls_glue::fs::openat_path(-100, p, oflags, 0o600);
+        if r.is_ok() {
             let _ = akuma_vfs_glue::fs::remove_file(p);
+        }
+        r
+    });
+    match opened {
+        Ok(fd) => {
             let initial = akuma_syscalls_mem::seals::initial(flags as u32);
             let mut sealed = Err(akuma_primitives::errno::Errno::EBADF);
             if let Some(proc) = akuma_exec::process::current_process_shared() {

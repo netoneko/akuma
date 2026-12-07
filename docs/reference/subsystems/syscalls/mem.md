@@ -441,6 +441,11 @@ refuse every shared-memory region. Two divergences are pinned in the module: `F_
 existing writable mappings (`EBUSY` on Linux), and `mprotect` does not consult seals. Only the amd64 kernel has
 `memfd_create`. Incident: [`FIREFOX_MEMFD_SEALS.md`](../../../archive/FIREFOX_MEMFD_SEALS.md).
 
+**A memfd is made in the host's `/tmp`, whatever the caller's namespace or `chroot`**
+(`akuma_vfs_glue::with_host_view`): a sandbox with no `/tmp` (bwrap `--unshare-all`) must still get one. After
+the open it is served by inode, never by path
+([`GLYCIN_FD0_SO_PEERPIDFD.md`](../../../archive/GLYCIN_FD0_SO_PEERPIDFD.md)).
+
 ## Placement: one placer, over the region list
 
 Both kernels place with `akuma_mmap::place::find_free_va_from`: first fit over
