@@ -1245,6 +1245,11 @@ pub(super) fn unix_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, op
         // generic path below used to answer it 0, so zbus "owned" fd 0 and closed
         // it — the process's stdin, or in Firefox the IPC socket that reused fd 0
         // (FIREFOX_KIOSK_PIPE_LEAKS.md).
+        // A kernel built without pidfds (`sc-pidfd`, off in the tokio runtimes) does not know the option: Linux says
+        // ENOPROTOOPT, and `EOPNOTSUPP` is the nearest name this errno table has (as `SO_PEERCRED` below).
+        #[cfg(not(feature = "sc-pidfd"))]
+        SO_PEERPIDFD => Some(EOPNOTSUPP),
+        #[cfg(feature = "sc-pidfd")]
         SO_PEERPIDFD => {
             let cred = super::unixsock::peer_cred_of(fd)?;
             if (len as usize) < 4 || !validate_user_ptr(optval, 4) {
