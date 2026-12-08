@@ -25,7 +25,8 @@ pub use dev::{DevNode, DevProbe};
 pub use memfs::MemoryFilesystem;
 pub use mount::{MountSet, MountSnapshot, MountTable, ResolvedMount, MS_RDONLY, MS_REMOUNT, ST_RDONLY};
 pub use path::{
-    canonicalize_path, path_components, resolve_path, resolve_symlink_chain, split_path, under_root,
+    canonicalize_path, path_components, resolve_path, resolve_scoped, resolve_symlink_chain, split_path, under_root,
+    Scope, ScopedError, ScopedRules,
 };
 pub use types::{DirEntry, Filesystem, FsError, FsStats, Metadata, MountInfo};
 

@@ -143,6 +143,25 @@ For a real path:
   with an `InodePin` on it, so `read`/`pread64` need no directory walk of their
   own — see `read`/`pread64` below.
 
+## `openat2` — scoped lookups
+
+`openat2` (437, the same number on both ABIs) is `glue::fs::openat2_how`; x86_64 reaches it through
+`akuma-syscalls-glue-amd64::openat2`, which permutes `open_how.flags`' low word as `openat` does.
+
+- `struct open_how` is read by `read_open_how`: `size` below 24 is `EINVAL`, above 4096 `E2BIG`, and a non-zero
+  byte past the three known fields `E2BIG`. Flags above bit 31, a `mode` without `O_CREAT`/`O_TMPFILE`, an unknown
+  `resolve` bit and `BENEATH|IN_ROOT` together are `EINVAL`.
+- `resolve == 0` is `openat`. Otherwise `akuma_vfs::resolve_scoped` walks the path, symlinks followed physically,
+  and the absolute path it returns is opened like `openat`. `RESOLVE_IN_ROOT` treats `dirfd`'s directory as `/`
+  (absolute paths, absolute link targets and `..` stay inside); `RESOLVE_BENEATH` refuses all three with `EXDEV`;
+  `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS` (a link under `/proc`, and `/proc/*/fd/*`, `/proc/*/exe`) are
+  `ELOOP`.
+- Two answers Linux itself may give in other circumstances: `RESOLVE_CACHED` is always `EAGAIN`, and
+  `RESOLVE_NO_XDEV` is `EINVAL` (not implemented).
+
+bubblewrap 0.13 opens every bind source with `RESOLVE_IN_ROOT|RESOLVE_NO_MAGICLINKS` and is built without a
+fallback, so without this call no bind mount works ([`BWRAP_013_OPENAT2.md`](../../../archive/BWRAP_013_OPENAT2.md)).
+
 ## `read` / `write` / `pread64` / `pwrite64` — the refusals
 
 - A `File` descriptor not opened for the call is `EBADF`: `read`/`pread64` need access

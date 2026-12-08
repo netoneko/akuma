@@ -162,6 +162,19 @@ pub fn openat(dirfd: u64, path: u64, flags_x86: u64, mode: u64) -> u64 {
     glue::flat(glue::fs::sys_openat(dirfd as i32, akuma_syscalls_glue::UserAddr::new(path), flags, mode as u32))
 }
 
+/// `openat2(dirfd, path, how, size)` — 437 on both ABIs — with `how.flags`' low word permuted to glue's encoding as
+/// [`openat`] does. A set upper word is left for glue to refuse.
+#[must_use]
+pub fn openat2(dirfd: u64, path: u64, how: u64, size: u64) -> u64 {
+    let mut how = match glue::fs::read_open_how(akuma_syscalls_glue::UserAddr::new(how), size as usize) {
+        Ok(h) => h,
+        Err(e) => return glue::flat(Err(e)),
+    };
+    let low = akuma_syscalls_abi::open_flags::x86_64_to_aarch64(how.flags as u32);
+    how.flags = (how.flags & !0xffff_ffff) | u64::from(low);
+    glue::flat(glue::fs::openat2_how(dirfd as i32, akuma_syscalls_glue::UserAddr::new(path), how))
+}
+
 /// Whether `fd` names a regular file in the caller's table (not a directory,
 /// not a pipe, socket or device): the reads [`read_chunked`] may split.
 fn is_regular_file(fd: u64) -> bool {

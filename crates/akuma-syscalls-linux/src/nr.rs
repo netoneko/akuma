@@ -241,6 +241,8 @@ pub const PIDFD_OPEN: u64 = 434;
 /// on every 64-bit architecture (`akuma-syscalls-abi`'s module doc, rule 3).
 pub const PIDFD_SEND_SIGNAL: u64 = 424;
 pub const CLOSE_RANGE: u64 = 436;
+/// Same number on x86_64 (rule 3 of `akuma-syscalls-abi`'s module doc).
+pub const OPENAT2: u64 = 437;
 pub const SYSINFO: u64 = 179;
 pub const CLOCK_GETRES: u64 = 114;
 pub const CLOCK_NANOSLEEP: u64 = 115;

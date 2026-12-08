@@ -222,6 +222,8 @@ pub fn syscall_dispatch(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6
         // `pidfd_open(pid, flags)` — 434 on both x86_64 and asm-generic.
         434 if NO_PIDFD.load(Ordering::Relaxed) => return (-38i64) as u64,
         434 => return to_glue_raw(akuma_syscalls_linux::nr::PIDFD_OPEN, [a1, a2, 0, 0, 0, 0]),
+        // `openat2`: shared number, but `struct open_how` carries `open(2)` flags, four of which permute.
+        437 => return akuma_syscalls_glue_amd64::openat2(a1, a2, a3, a4),
         // `pidfd_send_signal(pidfd, sig, info, flags)` — 424 on both. `info`
         // is not decoded here or in glue — see `sys_pidfd_send_signal`'s own
         // doc comment for why the siginfo payload has nowhere to land.

@@ -474,3 +474,46 @@ mod tests {
         }
     }
 }
+
+/// `openat2(2)`: `struct open_how` and the `RESOLVE_*` flags.
+pub mod openat2 {
+    /// `struct open_how`, the `openat2(2)` argument block.
+    ///
+    /// Versioned by its size, like `clone_args`: a caller passes `sizeof` from its own headers, the kernel reads the
+    /// fields it knows and requires every byte beyond them to be zero (`E2BIG` otherwise).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct OpenHow {
+        /// The `open(2)` flag word, widened to 64 bits; a set upper half is `EINVAL`.
+        pub flags: u64,
+        pub mode: u64,
+        pub resolve: u64,
+    }
+    akuma_pod::pod!(OpenHow { flags: u64, mode: u64, resolve: u64 });
+
+    /// `OPEN_HOW_SIZE_VER0`: the smallest `size` accepted.
+    pub const OPEN_HOW_SIZE_VER0: usize = 24;
+    /// The largest `size` read before refusing with `E2BIG` (Linux: one page).
+    pub const OPEN_HOW_SIZE_MAX: usize = 4096;
+
+    pub const RESOLVE_NO_XDEV: u64 = 0x01;
+    pub const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    pub const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+    pub const RESOLVE_BENEATH: u64 = 0x08;
+    pub const RESOLVE_IN_ROOT: u64 = 0x10;
+    pub const RESOLVE_CACHED: u64 = 0x20;
+    /// Every flag Linux defines; any other bit is `EINVAL`.
+    pub const RESOLVE_ALL: u64 = 0x3f;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn open_how_is_three_words() {
+            assert_eq!(core::mem::size_of::<OpenHow>(), OPEN_HOW_SIZE_VER0);
+            assert_eq!(core::mem::offset_of!(OpenHow, flags), 0);
+            assert_eq!(core::mem::offset_of!(OpenHow, mode), 8);
+            assert_eq!(core::mem::offset_of!(OpenHow, resolve), 16);
+        }
+    }
+}

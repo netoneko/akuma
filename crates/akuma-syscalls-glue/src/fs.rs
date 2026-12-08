@@ -2133,6 +2133,113 @@ fn own_proc_fd_number(path: &str) -> Option<u32> {
     tail.parse().ok()
 }
 
+/// Copy `openat2`'s `struct open_how` (`size` bytes at `how_ptr`) in.
+///
+/// `size` below the first version is `EINVAL`, above a page `E2BIG`, and a byte this kernel does not know (past the three fields) that is not zero is `E2BIG`, as
+/// on Linux, so a caller asking for a feature this kernel lacks is refused rather than silently ignored. The flag
+/// word is returned as the caller wrote it: the x86_64 entry re-encodes it before [`openat2_how`].
+pub fn read_open_how(how_ptr: UserAddr, size: usize) -> Result<akuma_syscalls_linux::flags::openat2::OpenHow, Errno> {
+    use akuma_syscalls_linux::flags::openat2::{OPEN_HOW_SIZE_MAX, OPEN_HOW_SIZE_VER0, OpenHow};
+    if size < OPEN_HOW_SIZE_VER0 {
+        return Err(Errno::EINVAL);
+    }
+    if size > OPEN_HOW_SIZE_MAX {
+        return Err(Errno::E2BIG);
+    }
+    let mut how = OpenHow::default();
+    copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut how)), how_ptr.get()).map_err(|_| Errno::EFAULT)?;
+    let mut off = OPEN_HOW_SIZE_VER0;
+    let mut chunk = [0u8; 64];
+    while off < size {
+        let n = (size - off).min(chunk.len());
+        copy_from_user(&mut chunk[..n], how_ptr.get() + off as u64).map_err(|_| Errno::EFAULT)?;
+        if chunk[..n].iter().any(|&b| b != 0) {
+            return Err(Errno::E2BIG);
+        }
+        off += n;
+    }
+    Ok(how)
+}
+
+/// `openat2(dirfd, path, how, size)`, `how.flags` in the asm-generic encoding.
+pub fn sys_openat2(dirfd: i32, path_ptr: UserAddr, how_ptr: UserAddr, size: usize) -> SysResult {
+    let how = read_open_how(how_ptr, size)?;
+    openat2_how(dirfd, path_ptr, how)
+}
+
+/// `openat2` once `struct open_how` is in kernel memory with its flags in the asm-generic encoding.
+///
+///
+/// No `resolve` flag is `openat` itself. Otherwise the path is walked by `akuma_vfs::resolve_scoped` (symlinks
+/// followed physically, each lookup at or under the scope's root) and the absolute path it names is opened like
+/// `openat`. `RESOLVE_IN_ROOT` and `RESOLVE_BENEATH` scope the walk to `dirfd`'s directory; without them the root is
+/// `/` and the walk only enforces `RESOLVE_NO_SYMLINKS`/`RESOLVE_NO_MAGICLINKS`. Two divergences, both answers Linux
+/// itself may give: `RESOLVE_CACHED` is always `EAGAIN` (nothing is cached; the caller retries without it), and
+/// `RESOLVE_NO_XDEV` is `EINVAL` (not implemented; bwrap and similar fall back on `EINVAL`).
+pub fn openat2_how(dirfd: i32, path_ptr: UserAddr, how: akuma_syscalls_linux::flags::openat2::OpenHow) -> SysResult {
+    use akuma_exec::process::open_flags::{O_CREAT, O_EXCL, O_NOFOLLOW, O_TMPFILE};
+    use akuma_syscalls_linux::flags::openat2::{
+        RESOLVE_ALL, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS,
+        RESOLVE_NO_XDEV,
+    };
+    if how.flags >> 32 != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let flags = how.flags as u32;
+    let creating = flags & O_CREAT != 0 || flags & O_TMPFILE == O_TMPFILE;
+    if how.mode & !0o7777 != 0 || (how.mode != 0 && !creating) {
+        return Err(Errno::EINVAL);
+    }
+    let resolve = how.resolve;
+    if resolve & !RESOLVE_ALL != 0 || resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT) == RESOLVE_BENEATH | RESOLVE_IN_ROOT {
+        return Err(Errno::EINVAL);
+    }
+    if resolve & RESOLVE_CACHED != 0 {
+        return Err(Errno::EAGAIN);
+    }
+    if resolve & RESOLVE_NO_XDEV != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let raw_path = copy_from_user_str(path_ptr.get(), 4096)?;
+    if resolve == 0 {
+        return openat_path(dirfd, &raw_path, flags, how.mode as u32);
+    }
+    if raw_path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    let scope = if resolve & RESOLVE_BENEATH != 0 { akuma_vfs::Scope::Beneath } else { akuma_vfs::Scope::InRoot };
+    let (root, path) = if resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT) != 0 {
+        (resolve_path_at(dirfd, ".")?, raw_path)
+    } else {
+        (String::from("/"), resolve_path_at(dirfd, &raw_path)?)
+    };
+    let follow_last = flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL;
+    let rules = akuma_vfs::ScopedRules {
+        scope,
+        follow_last,
+        no_symlinks: resolve & RESOLVE_NO_SYMLINKS != 0,
+        no_magiclinks: resolve & RESOLVE_NO_MAGICLINKS != 0,
+        max_hops: 40,
+    };
+    let abs = {
+        let _vfs_bkl = VfsBklGuard::new();
+        akuma_vfs::resolve_scoped(&root, &path, rules, akuma_vfs_glue::read_symlink).map_err(|e| match e {
+            akuma_vfs::ScopedError::Xdev => Errno::EXDEV,
+            akuma_vfs::ScopedError::Loop => Errno::ELOOP,
+        })?
+    };
+    // `/proc/self/fd/N` is not a symlink in this VFS, so the walk cannot see it; it is still a magic link.
+    if rules.no_magiclinks && abs.starts_with("/proc/") && (abs.contains("/fd/") || abs.ends_with("/exe")) {
+        return Err(Errno::ELOOP);
+    }
+    // `O_CREAT|O_EXCL` on a symlink the walk did not follow: `openat_path` would follow it, perhaps out of the
+    // scope, so answer as Linux does for that open.
+    if !follow_last && flags & O_NOFOLLOW == 0 && akuma_vfs_glue::is_symlink(&abs) {
+        return Err(Errno::EEXIST);
+    }
+    openat_path(akuma_syscalls_linux::flags::at::AT_FDCWD, &abs, flags, how.mode as u32)
+}
+
 pub fn sys_openat(dirfd: i32, path_ptr: UserAddr, flags: u32, mode: u32) -> SysResult {
     let path_ptr = path_ptr.get();
     let raw_path = copy_from_user_str(path_ptr, 1024)?;
