@@ -27,6 +27,12 @@ every kernel), on its copy of the parent's stack when it is 0, as on Linux. Fire
 kernels dropped the stack, the child ran the parent's frames, and Firefox's fork server died on `MOZ_CRASH(failed to
 fork)` ([`FIREFOX_FORKSERVER_CLONE_STACK.md`](../../../archive/FIREFOX_FORKSERVER_CLONE_STACK.md)).
 
+**The process table holds every thread, so it is as large as the thread slots**
+(`akuma_exec::process::table::MAX_PROCESSES` = `akuma_primitives::preempt::MAX_THREADS`: 512 on amd64, 256 elsewhere).
+A full table is `EAGAIN` from `clone`/`fork` ("Process table full" in the log). Its arrays on a 32 KiB kernel stack stay
+near 6 KiB at 512 (parallel arrays, `u32` tids), and the `collect_*` helpers reserve a `Vec` before the scan instead of
+using one; keep it that way before raising the size again.
+
 **Garbage-flag guard:** Go's `rawVforkSyscall` leaks register state into x0.
 The guard rejects `flags >> 32 != 0` (catches `-38`/`-11`/`-22` leaked as
 flags) with `ENOSYS` before any routing.

@@ -1,7 +1,7 @@
-# Firefox's fork server: `clone` without `CLONE_VM` ignored its stack (2026-12-08)
+# Firefox's fork server and thread ceiling: `clone` ignored its stack, the process table held 240 threads (2026-12-08)
 
-**Status:** fixed in the shared clone decode, verified against Linux and on the yoga7. Firefox still crashes, now on
-the process-table ceiling (below).
+**Status:** two fixes. With them (and `GLYCIN_FD0_SO_PEERPIDFD.md`) the Firefox kiosk on the yoga7 renders akuma.sh
+with no crash.
 
 ## Symptom
 
@@ -40,16 +40,35 @@ the parent's stack); the x86-only `fork`/`vfork` pass 0.
 - amd64 boot suite: 769 passed, 0 failed.
 - The fork server no longer reports `failed to fork`.
 
+## 2. The process table held about 240 threads
+
+With the fork server working, the parent still crashed: `storage::Service::OpenAsyncDatabase` called `Dispatch` on a
+null event target, because the thread behind it was never created. An `LD_PRELOAD` hook on `pthread_create` logged
+`EAGAIN` from `libnspr4` in the parent and in every content process, and the kernel logged
+`clone_thread failed: Process table full`.
+
+Every thread is a `Process` in `akuma-exec`'s table, which was a fixed 256 while amd64 has 512 thread slots. A probe
+creating idle threads stopped at 239 on Akuma (2000 on Linux, where it stopped by choice), and two processes split
+the same ceiling (128 + 109). Firefox on one page on Linux: 5 processes, 133 threads; the kiosk adds a GPU path,
+glycin loaders, the compositor and Akuma's services.
+
+**Fix:** `MAX_PROCESSES = MAX_THREADS` (512 on amd64; 256 elsewhere, unchanged). The arrays sized by it on the 32 KiB
+kernel stack were kept near their old size: `pend_signal_to_group` uses parallel `[Pid]`/`[ThreadRef]` arrays (6 KiB,
+was 24-byte tuples), `for_each_live_group_thread` stores `u32` tids, and `collect_pids`/`collect_process_info`
+reserve their `Vec` before the scan and push within capacity (no stack buffer, no allocation under the scan).
+
+**Verified:** the probe reaches 504 under KVM and 488 on the yoga7 (other services hold the rest), and again on a
+second run; amd64 boot suite 773/0; `cargo test -p akuma-exec` (118); all 9 premerge builds; the kiosk on the yoga7
+showed akuma.sh and stayed up with no `[sig!]` or `[Fault]` line.
+
 ## Still open
 
-- **Thread creation fails: the process table is full at about 240 entries.** Every thread is a `Process`
-  (`akuma-exec` `process::table::MAX_PROCESSES` = 256), while amd64 has 512 thread slots. A probe stops at 239
-  threads on Akuma (2000 on Linux), and two processes share the ceiling (128 + 109). Firefox's `pthread_create`
-  returns `EAGAIN` (the kernel logs `clone_thread failed: Process table full`). `OpenAsyncDatabase` then calls
-  `Dispatch` on a null event target and the parent crashes. Raising the table needs the `MAX_PROCESSES` arrays on
-  the kernel stack reworked first (`signal.rs`: 24-byte entries, 12 KiB at 512 on a 32 KiB stack).
-- amd64's `/proc/<pid>/maps` has no path column, and `/proc/<pid>/status` reports `Threads: 1`.
+- Akuma reset to Pop twice after kiosk runs that had exhausted the table, minutes later, with no log that survived.
+  Not seen since the fix; watch for it.
+- amd64's `/proc/<pid>/maps` has no path column, `/proc/<pid>/status` reports `Threads: 1`, and a process's `comm`
+  is its full path (`pgrep -x kiosk` never matches).
 - `gfxtest` (Firefox's graphics probe) reads address 0 in a library it does not `dlopen`.
+- glycin's loaders spend about 600 ms in each `memfd_create` (`[PSTATS]`: 30 calls, 12.3 s).
 
 ## Background
 
