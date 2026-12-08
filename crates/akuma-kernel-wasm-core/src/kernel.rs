@@ -27,7 +27,7 @@ use akuma_rootfs::Kind;
 use akuma_mmu::sv48::UserAddressSpace;
 use crate::syscall;
 
-use akuma_syscalls_linux::{proc::wait_options::WNOHANG, signal::SIGCHLD};
+use akuma_syscalls_linux::{proc::{clone_flags::{CLONE_VFORK, CLONE_VM}, wait_options::WNOHANG}, signal::SIGCHLD};
 use akuma_syscalls_proc::{exec::{Budget, string_cost}, exit::wait_status};
 
 pub const NTASK: usize = 16;
@@ -475,10 +475,19 @@ impl Kernel {
         }
     }
 
-    /// `clone` with the flags of a plain `fork` (`SIGCHLD`, optionally a new stack): the child is an eager copy.
+    /// `clone` that makes a process: a plain `fork` (`SIGCHLD`, optionally a new stack), or musl's `posix_spawn`
+    /// child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack), which `akuma_syscalls_proc::clone::decode` names
+    /// `SpawnFork`. Both are served by an eager copy that enters on `stack` when it is non-zero: the spawn child only
+    /// calls `execve` or `_exit`, and its parent waits on musl's close-on-exec pipe, not on vfork's suspension.
+    /// Threads and any other flag are `ENOSYS`.
     pub fn fork(&mut self, flags: u64, stack: u64) -> u64 {
-        if flags != u64::from(SIGCHLD) {
-            host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork only)\n"));
+        use akuma_syscalls_proc::clone::{Kind as Clone, decode};
+        let served = CLONE_VM | CLONE_VFORK | 0xff;
+        let ok = flags & 0xff == u64::from(SIGCHLD)
+            && flags & !served == 0
+            && matches!(decode(flags, stack), Ok(Clone::Fork { .. } | Clone::SpawnFork { .. }));
+        if !ok {
+            host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork and posix_spawn only)\n"));
             return neg_errno(ENOSYS);
         }
         let cur = self.cur;

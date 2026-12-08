@@ -72,15 +72,79 @@ the yoga7).
 A and AAAA queries in one `sendmmsg`. Akuma now has it, capped at 64 messages per call so one call's BKL hold stays
 bounded (`SENDMMSG_PER_CALL`).
 
-## For the live.akuma.sh demonstration
+## On the live.akuma.sh kernel (wasm64 under Node), with meow.py
 
-- live.akuma.sh is the wasm64 kernel on kwemu (`project-akuma-on-unkernel-poc`); this binary is x86_64 and does
-  not run there. A recording made on the yoga7 or under KVM shows the amd64 kernel; a live run in the browser needs
-  a wasm64 build of MicroPython (its unix port against the wasm kernel's libc), which nobody has tried.
-- The TLS path in the wasm kernel is separate (its network is the host's, through kwemu); check `getaddrinfo` and
-  `sendmmsg` there before recording.
-- meow.py itself was not run in this session (the user is porting it by hand); only the interpreter, sockets, DNS, TLS, `json`, `hashlib`, `re`
-  and `os`.
+live.akuma.sh is Akuma's wasm64 kernel (`akuma-kernel-wasm-core`) on unkernel's kwemu, which runs **static aarch64**
+programs. **Correction (same day):** an earlier version of this page said a wasm64 MicroPython would be needed; it is
+not, the aarch64 build below runs as it is. Verified 2026-12-08 under Node with meow.py at `d0a83cbc` (the user is
+porting meow.py by hand; nothing in it was changed):
+
+```
+3.4.0; MicroPython v1.29.0 on 2026-12-08 linux linux [Clang 21.1.0] version
+... meow_test.py: Ran 16 tests  OK
+GET https://example.com/ 200 577 bytes 14070 ms
+```
+
+(The same 16 tests pass under MicroPython on the Linux host. The GET goes through the `requests` meow.py uses; TLS
+under the emulated CPU is slow, about 14 s for one request.)
+
+### Build: static aarch64 MicroPython with zig
+
+Zig 0.16 (the one unkernel vendors, `vendor/toolchain/zig-dl/`) as the cross compiler, through wrapper scripts named
+`aarch64-zig-{gcc,ar,strip,size}` on `PATH` (kept in the session scratchpad; recreate them from this list):
+
+- `gcc`: `zig cc -target aarch64-linux-musl "$@"`, except that MicroPython's qstr step preprocesses **many sources in
+  one `-E` call** and one step feeds the preprocessor **stdin** (`-`), and in both cases `zig cc` falls back to the
+  host's `/usr/include` (`bits/libc-header-start.h` not found). The wrapper (Python) runs each source, and stdin
+  through a temporary `.c` file, separately; it also drops `-Wl,-Map=...,--cref`, which zig's linker lacks.
+- `ar`: `zig ar`. `strip` and `size`: no-ops (`zig objcopy --strip-all` reports "unimplemented"), so the binary is
+  unstripped, 3.4 MB.
+
+```sh
+make -j16 -C ports/unix CROSS_COMPILE=aarch64-zig- BUILD=build-aarch64 PROG=micropython-aarch64 \
+    MICROPY_PY_FFI=0 MICROPY_PY_BTREE=0 LDFLAGS_EXTRA=-static
+```
+
+`MICROPY_PY_BTREE=0`: berkeley-db includes `sys/cdefs.h`, which musl does not ship; meow.py does not use `btree`.
+
+### The disk
+
+live.akuma.sh's own `scripts/mkrootfs.sh` with `bash` added (meow.py's Bash tool runs `/usr/bin/env bash`; the
+published image has only BusyBox `sh`), then appended (`tar -r --owner=0 --group=0`):
+
+| path | what |
+|---|---|
+| `/usr/bin/micropython` | the aarch64 build above |
+| `/root/meow/{meow.py,meow_test.py}` | meow.py `d0a83cbc` |
+| `/root/meow/https_check.py` | one `requests.get("https://example.com/")` |
+| `/root/.micropython/lib/{requests,unittest}` | `mip.install(..., mpy=False)` run on the host; MicroPython's default path |
+
+26.8 MB (the published `rootfs.tar` is 18.7 MB). Run with a site directory holding it as `rootfs.tar`:
+
+```sh
+node run-node.mjs --site SITE --sh 'cd /root/meow && micropython meow_test.py; micropython https_check.py'
+```
+
+### Kernel fix: `posix_spawn` (`os.system`) was `ENOSYS`
+
+On the published kernel (`2633ec1f`) 13 of the 16 tests passed: every Bash-tool test raised `OSError: 38` from
+`os.system`. musl's `system()` is `posix_spawn`, whose child is `clone(CLONE_VM | CLONE_VFORK | SIGCHLD, stack)`; the
+wasm kernel accepted only `clone(SIGCHLD)` (`[akuma] clone flags 0x4111 are not supported (fork only)`).
+`akuma_syscalls_proc::clone::decode` already names that case `SpawnFork` and says how the other kernels serve it; the
+wasm kernel had its own flag test instead of the crate's. Its `fork` now asks `decode` and serves `Fork` and
+`SpawnFork` (exit signal `SIGCHLD`) with its eager copy entering on the given stack. The parent is not suspended:
+musl's parent blocks on a close-on-exec pipe until the child execs. Threads stay `ENOSYS`. Host test
+`tests/spawn_clone.rs` (the child runs on its stack; a thread clone is `ENOSYS`). The kernel was rebuilt with
+`unkernel/poc/akuma/build.sh --akuma <this checkout> build` into a scratch `OUT`; `public/` was not touched.
+
+### For the recording
+
+- Needs a live.akuma.sh rebuild from a commit with the `posix_spawn` fix (`./build.sh kernel`), and a rootfs with
+  `bash`, MicroPython and the two `mip` libraries (`PACKAGES=bash ./build.sh rootfs`, then append the files above).
+- meow.py proper needs `OPENAI_API_KEY` and makes real API calls; only its test suite (network mocked) and a plain
+  HTTPS GET were run here.
+- In the browser the guest's TCP goes through the page's relay (`config.json` `proxy`); under Node it is this
+  machine's own sockets.
 
 ## Still open
 
@@ -92,4 +156,5 @@ bounded (`SENDMMSG_PER_CALL`).
 ## Background
 
 [SENDMMSG_MISSING](SENDMMSG_MISSING.md), [MEMFD_FTRUNCATE_SPARSE](MEMFD_FTRUNCATE_SPARSE.md) (`/dev/shm`),
+[`docs/reference/subsystems/wasm.md`](../reference/subsystems/wasm.md) (the wasm kernel),
 github.com/netoneko/meow.py `scripts/build-micropython.sh`.

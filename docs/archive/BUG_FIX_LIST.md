@@ -13,15 +13,15 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1757
-- **Docs contributing at least one fix:** 531
+- **Total distinct fixes counted:** 1758
+- **Docs contributing at least one fix:** 532
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 273 | 15.5% | 51 |
 | Memory & Virtual Memory | 206 | 11.7% | 74 |
-| Scheduler & Process Management | 164 | 9.3% | 57 |
+| Scheduler & Process Management | 165 | 9.4% | 58 |
 | SMP & Locking | 144 | 8.2% | 63 |
 | Networking | 111 | 6.3% | 42 |
 | Userspace Apps & Libraries | 66 | 3.8% | 26 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.8% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1757** | **100.0%** | **531** |
+| **Total** | **1758** | **100.0%** | **532** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -753,7 +753,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - `akuma-mmu` range checks wrapped `va_start + len + PAGE_SIZE - 1`; `page_span` treats a wrapping range as not mapped
 - `prefault_user_range` and `madvise(WILLNEED)` rounded unchecked; `checked_add` plus `page_ceil`
 
-## Scheduler & Process Management (164 fixes, 57 docs)
+## Scheduler & Process Management (165 fixes, 58 docs)
 
 ### docs/archive/GO_FORK_EXEC_FIXES.md
 - 1: PROCESS_INFO_ADDR overwritten by `cow_share_range`
@@ -1036,6 +1036,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 
 ### docs/archive/PDEATHSIG_IGNORED.md
 - `prctl(PR_SET_PDEATHSIG)` was accepted and stored nowhere, so bubblewrap's `--die-with-parent` did nothing and glycin's loaders outlived the kiosk; the signal is stored per process and sent when the parent dies and the child is reparented.
+
+### docs/archive/MICROPYTHON_TLS_ON_AKUMA.md
+- The wasm kernel accepted only `clone(SIGCHLD)`, so musl's `posix_spawn` child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack) was `ENOSYS` and MicroPython's `os.system` (meow.py's Bash tool) failed; its `fork` now takes `akuma_syscalls_proc::clone::decode`'s `Fork` and `SpawnFork` and serves both with its eager copy on the given stack.
 
 ## SMP & Locking (144 fixes, 63 docs)
 
@@ -3004,4 +3007,4 @@ Also scanned 2026-12-01 (`kiosk-rs-fb`: kiosk-rs on `/dev/fb0` through wgpu, `/d
 
 Also scanned 2026-12-01 (`yoga7-power-wifi`, merged into main as `94563890`: MT7925 beacon loss, the wifi command slot and reconnect policy, powersaved's device I/O). Counted above: AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (Userspace Apps & Libraries, 7; its proposals landed, so the "no counted fix" in the paragraph above is superseded) and AKUMA_WIFI_MT7925 (Boot & Drivers, 4). The station's reconnect backoff and alternate-BSSID retries are a new policy, not a fix, and are not counted. The merge's one conflict (`mt7925_sta.rs`, main's deauth-before-rejoin and heartbeat over the branch's command slot) introduced no fix of its own.
 
-Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the yoga7 kiosk, bubblewrap 0.13, MicroPython with TLS, the unsafe-boundary rounds, yoga7 power, wifi and console). Counted above: SENDFILE_MISSING (1), SENDMMSG_MISSING (2), FIREFOX_MEMFD_SEALS (2), FIREFOX_PIPE2_NONBLOCK (2), GLYCIN_FD0_SO_PEERPIDFD (2), FIREFOX_FORKSERVER_CLONE_STACK (2), PDEATHSIG_IGNORED (1), FD_TABLE_SHOOTDOWN_DEADLOCK (1), UNSAFE_BOUNDARIES (1, the `OnceCopy` race), FIREFOX_KIOSK_PIPE_LEAKS (4), MEMFD_FTRUNCATE_SPARSE (3), EXT2_HTREE_INDEX_FLAG (1), AKUMA_YOGA7_MORE_IMPROVEMENTS (1, battery; its backlight and copy/paste sections are a check and a feature), MKDISK_BUSYBOX_LINK_COUNT (1), AKUMA_KERNEL_WASM_CORE_FORBID (2), BWRAP_013_OPENAT2 (2). Already counted before this pass: YOGA7_SLOW_BOOT_AND_CONSOLE_RESET, YOGA7_WIFI_PREFER_5GHZ, PYTHON_PIP_XATTR_ENOSYS, YOGA7_ALPINE_PURGE_AND_HELIX_VIM. Zero fixes: FIREFOX_ON_AKUMA, CHROMIUM_ON_AKUMA and MICROPYTHON_TLS_ON_AKUMA (indexes of fixes counted elsewhere), AKUMA_NET_NIC_FORBID (unsafe removal, no bug), UNSAFE_PAGETABLE_LIFETIME_RESEARCH and WASM_KERNEL_TCC_RESEARCH (research), YOGA7_HX_ALLOC_FAILURES (open; only logging changed). Fix commits with no archive doc, uncounted: `8902cacd` (`SO_PEERPIDFD` without `sc-pidfd` broke the tokio runtime's build; the branch's own regression), `4ebe640e` (amd64 console write past 64 KiB answered `EFAULT`, now a short write), `2516c754` (fbcon: RIS clears every program mode), `2ddd5d20` (a shared address-space view keeps its page-table tree alive), `cdd84c01` (aarch64 self-tests read a terminated thread's slot after reuse), `c8b77cdf` (clippy).
+Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the yoga7 kiosk, bubblewrap 0.13, MicroPython with TLS, the unsafe-boundary rounds, yoga7 power, wifi and console). Counted above: SENDFILE_MISSING (1), SENDMMSG_MISSING (2), FIREFOX_MEMFD_SEALS (2), FIREFOX_PIPE2_NONBLOCK (2), GLYCIN_FD0_SO_PEERPIDFD (2), FIREFOX_FORKSERVER_CLONE_STACK (2), PDEATHSIG_IGNORED (1), FD_TABLE_SHOOTDOWN_DEADLOCK (1), UNSAFE_BOUNDARIES (1, the `OnceCopy` race), FIREFOX_KIOSK_PIPE_LEAKS (4), MEMFD_FTRUNCATE_SPARSE (3), EXT2_HTREE_INDEX_FLAG (1), AKUMA_YOGA7_MORE_IMPROVEMENTS (1, battery; its backlight and copy/paste sections are a check and a feature), MKDISK_BUSYBOX_LINK_COUNT (1), AKUMA_KERNEL_WASM_CORE_FORBID (2), BWRAP_013_OPENAT2 (2). Already counted before this pass: YOGA7_SLOW_BOOT_AND_CONSOLE_RESET, YOGA7_WIFI_PREFER_5GHZ, PYTHON_PIP_XATTR_ENOSYS, YOGA7_ALPINE_PURGE_AND_HELIX_VIM. MICROPYTHON_TLS_ON_AKUMA (1, the wasm kernel's `posix_spawn` clone; its `sendmmsg` is SENDMMSG_MISSING's). Zero fixes: FIREFOX_ON_AKUMA and CHROMIUM_ON_AKUMA (indexes of fixes counted elsewhere), AKUMA_NET_NIC_FORBID (unsafe removal, no bug), UNSAFE_PAGETABLE_LIFETIME_RESEARCH and WASM_KERNEL_TCC_RESEARCH (research), YOGA7_HX_ALLOC_FAILURES (open; only logging changed). Fix commits with no archive doc, uncounted: `8902cacd` (`SO_PEERPIDFD` without `sc-pidfd` broke the tokio runtime's build; the branch's own regression), `4ebe640e` (amd64 console write past 64 KiB answered `EFAULT`, now a short write), `2516c754` (fbcon: RIS clears every program mode), `2ddd5d20` (a shared address-space view keeps its page-table tree alive), `cdd84c01` (aarch64 self-tests read a terminated thread's slot after reuse), `c8b77cdf` (clippy).

@@ -112,8 +112,8 @@ line gives a fresh prompt.
 Host tests: `cargo test -p akuma-kernel-wasm-core --target <host>` (in the pre-commit hook's per-crate loop) boots the
 kernel on a fake `machine::Cpu` over a real `akuma-pmm` on a host arena (`tests/common/mod.rs`). A program is one Rust
 function per instruction slot, indexed by `pc`, each doing what its `SVC` would, so a restart re-runs the same slot.
-They cover ELF load, `write`, `exit_group`, `clone` + `wait4`'s copied-out status, and a pipe `read` that blocks and
-restarts. A new syscall gets one there before the browser.
+They cover ELF load, `write`, `exit_group`, `clone` + `wait4`'s copied-out status, the `posix_spawn` clone on its
+own stack (`spawn_clone.rs`), and a pipe `read` that blocks and restarts. A new syscall gets one there before the browser.
 
 Gates the crate passes: `cargo clippy -Zbuild-std=core,alloc --target wasm64-unknown-unknown -p akuma-kernel-wasm -- -D
 warnings`; `scripts/check_unsafe_budget.py` (23 sites: the host imports), `check_budgets.py` (`mut` see `mut-budget.json`), `check_addr_params.py`.
@@ -133,7 +133,7 @@ It is not in `default-members`, `scripts/gate.py` and `premerge_build.sh`; a was
   nothing (a partial `write` returns its count), `wait4` only with no zombie child. A new blocking call must keep to it.
 - `mmap` of a file (`MAP_PRIVATE`, or `MAP_SHARED` read-only) is an **eager copy**: the range is reserved and the file bytes are written in at call time (`Process::mmap_file`); a later write to the file is not seen, and a writable `MAP_SHARED` is `EINVAL`.
 - Frames are `akuma-pmm`'s, with its ledgers and quarantine off, so a freed frame is reused at once. A process's memory is freed on `exit`, `execve` (both by `UserAddressSpace`'s `Drop`) and `munmap`; file data is freed on the last `unlink`+`close`.
-- `fork` is an eager copy (no copy-on-write) and only `clone(SIGCHLD)` is accepted; `dup` and `fork` copy an open file's offset
+- `fork` is an eager copy (no copy-on-write). `clone` accepts what `akuma_syscalls_proc::clone::decode` calls `Fork` and `SpawnFork` with `SIGCHLD` as the exit signal: a plain fork, and musl's `posix_spawn` child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack, behind `system()` and `popen`), served by the same copy entering on the given stack; the parent is not suspended (it waits on musl's close-on-exec pipe). Threads and other flags are `ENOSYS` ([`MICROPYTHON_TLS_ON_AKUMA.md`](../../archive/MICROPYTHON_TLS_ON_AKUMA.md)); `dup` and `fork` copy an open file's offset
   instead of sharing it; permissions are not enforced (everyone is root).
 - **Signals are delivered on every return to user mode** (`signal::deliver`, before each `kw_run`). Generation
   (`kill`, the console's `ISIG`, a child's exit as `SIGCHLD`, a broken pipe) only pends a bit; `akuma_syscalls_signal`
@@ -186,7 +186,7 @@ The heap made the alloc-based crates usable, and pipes and the poll/select/socka
    instructions/s. A CPU profile puts 39% in compiled blocks, 21% in the interpreter, 18% in `kw_run`, and under 1% in
    this kernel (root file system, page tables, syscalls) and in the network path, so what is left is kwemu's: its compile
    threshold (16384 instead of 131072 changed nothing) and the cost of leaving and entering compiled code. **M** (kwemu).
-6. **Threads, `sigaltstack`, `vfork`/`CLONE_VM`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
+6. **Threads, `sigaltstack`, a suspending `vfork`, copy-on-write `fork`,** and file-backed or shared `mmap`. **L.**
 7. **A browser matrix.** Chrome only; others need unkernel's `memory64` lowering. **S.**
 
 Risks, ranked: (1) the `usize` guest-address assumption, fine on wasm64 but a hazard for any future wasm32 build;
