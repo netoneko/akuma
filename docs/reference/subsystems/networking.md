@@ -346,7 +346,8 @@ kex_exchange_identification: read: Connection reset by peer
 
 — which is the same line an exhausted listener backlog produces (see
 `socket::MAX_BACKLOG`). `httpd` on :8080 kept serving normally, so the network
-stack looked fine. The tell was sshd's `[PSTATS]` line: `accept=N` climbing with
+stack looked fine. The tell (an AArch64 reading; amd64's `[PSTATS]` names were wrong until 2026-12-08,
+[`MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md) fix 3) was sshd's `[PSTATS]` line: `accept=N` climbing with
 **no** `clone`, `write` or `close` alongside it, meaning not one connection had
 ever been accepted since boot. Compare that against a known-good boot before
 suspecting the network.

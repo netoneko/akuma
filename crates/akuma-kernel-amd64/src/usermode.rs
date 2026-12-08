@@ -469,6 +469,24 @@ fn enter_user(entry: u64, stack: u64, forked: bool) -> u64 {
     })
 }
 
+/// The number `[PSTATS]` and the BKL holder tag record for x86_64 syscall `nr`: its **aarch64** number.
+///
+/// Both are named by one table, `akuma_exec::process::syscall_name`, which is asm-generic. Recording the raw x86_64
+/// number made every amd64 `[PSTATS]` line lie: x86_64 281 (`epoll_pwait`, an IPC thread's idle wait) printed as
+/// `memfd_create`, 46 (`sendmsg`) as `ftruncate`, 202 (`futex`) as `accept`
+/// (`docs/archive/MEMFD_FTRUNCATE_SPARSE.md`). A legacy spelling records its modern one (`open` as `openat`); a call
+/// with no asm-generic number at all (`arch_prctl`, ...) records [`AMD64_ONLY_STATS_NR`].
+fn stats_nr(nr: u64, args: [u64; 6]) -> u64 {
+    if let Some(call) = Syscall::from_x86_64(nr) {
+        return call.to_aarch64();
+    }
+    akuma_syscalls_abi::legacy::fold(nr, args).map_or(AMD64_ONLY_STATS_NR, |(call, _)| call.to_aarch64())
+}
+
+/// The `[PSTATS]` bucket for x86_64-only syscalls; `syscall_name` calls it `amd64_only`. No asm-generic number is this
+/// high.
+pub const AMD64_ONLY_STATS_NR: u64 = 510;
+
 /// The kernel side of a `syscall`.
 ///
 /// Runs on the dedicated syscall stack with interrupts off. Returns the value
@@ -492,12 +510,13 @@ extern "C" fn syscall_handler(
     // for good — that path returns into kernel code (`run_process`) which
     // expects to hold it.
     crate::smp::bkl_enter();
+    let snr = stats_nr(nr, [a1, a2, a3, a4, a5, a6]);
     // BKL-hold attribution (the AArch64 glue does this at every kernel entry;
     // amd64 never had it, so every `[BKL] stuck` line on the metal read
     // `tag=511` and named nothing — the profiler was on, the announcement
     // was not). Holding the BKL implies passing through here or through a
     // fault, so this one line is what makes `tag=` name the holder's syscall.
-    akuma_bkl::sync::set_holder_tag(crate::smp::cpu_index_u32(), nr);
+    akuma_bkl::sync::set_holder_tag(crate::smp::cpu_index_u32(), snr);
     // Per-slot, for `sched::dump_slot_table`: the pair `(thread state, this)`
     // says where a parked thread is parked, which the `[BKL]` tag above cannot
     // — that one is per *core* and names whoever last held the lock.
@@ -535,7 +554,7 @@ extern "C" fn syscall_handler(
     // rule `tsc_uptime_us` itself follows.
     let stats_t0 = crate::lapic::tsc_uptime_us();
     if let Some(p) = current_process() {
-        p.syscall_stats.inc(nr);
+        p.syscall_stats.inc(snr);
     }
     let trace = SYSCALL_TRACE.load(Ordering::Relaxed) && {
         let only = SYSCALL_TRACE_PID.load(Ordering::Relaxed);
@@ -657,7 +676,7 @@ extern "C" fn syscall_handler(
     if let (Some(t0), Some(t1)) = (stats_t0, crate::lapic::tsc_uptime_us())
         && let Some(p) = current_process()
     {
-        p.syscall_stats.add_time_us(nr, t1.saturating_sub(t0));
+        p.syscall_stats.add_time_us(snr, t1.saturating_sub(t0));
     }
     // Linux's error convention: `-4095..=-1`. Anything else is a value (an
     // `mmap` address is "negative" as an `i64` and is not a failure).

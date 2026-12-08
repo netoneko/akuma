@@ -8,6 +8,11 @@ Firefox on the yoga7 scrolls slowly where Chrome is smooth. `[PSTATS]` from the 
 loaders spending about 600 ms in each `memfd_create` call. glycin creates a memfd per decoded image, sizes it
 with `ftruncate`, and maps it shared.
 
+**Correction (same day):** that `[PSTATS]` reading was wrong. On amd64 the per-process stats were recorded with
+x86_64 syscall numbers and named with the asm-generic table, so x86_64 281 (`epoll_pwait`, the loader's idle wait)
+printed as `memfd_create` (see fix 3). memfd was not what stalled glycin. The ext2 and memfd costs below were
+measured directly with probes and stand on their own.
+
 ## Measured (amd64 under KVM, virtio-blk; Linux on the host for comparison)
 
 A probe does `memfd_create`, `ftruncate(1 MiB)`, maps it `MAP_SHARED`, reads then writes every page, `munmap`s
@@ -86,9 +91,44 @@ A freed memfs inode number is reissued (lowest free slot), so `free` calls the i
 `akuma-ext2` to `akuma_vfs::inode_freed` (ext2 re-exports it): the page caches drop a dead file's pages before its
 number names another file (`SELFHOST_ZERO_PAGE_HUNT.md` §15).
 
+## Fix (3): `[PSTATS]` on amd64 named the wrong syscalls
+
+`akuma_exec::process::syscall_name` is the asm-generic table, and the amd64 entry recorded raw x86_64 numbers into
+`syscall_stats` and the BKL holder tag. Every amd64 `[PSTATS]` line and `[BKL]` tag was mislabelled: x86_64 281
+`epoll_pwait` read `memfd_create`, 46 `sendmsg` read `ftruncate`, 202 `futex` read `accept`, 0 `read` read
+`io_setup`. Glue also counted the calls amd64 forwards to it, a second time in asm-generic numbering.
+
+The amd64 entry now records `usermode::stats_nr(nr)`: the call's aarch64 number via `akuma_syscalls_abi`
+(a legacy spelling as its modern one, an x86_64-only call in bucket 510, `amd64_only`), and glue's
+`process_stats` is off on x86_64. The table's own `memfd_create` entry was 281 (`execveat` on aarch64); it is 279.
+
+The yoga7 run that exposed it: Firefox's content-process `IPC I/O Child` showed 29,790 "`memfd_create`" calls
+taking 178 s; an `LD_PRELOAD` shim logging every real `memfd_create` counted 106 in a minute, 16-85 us each.
+
+Earlier amd64 readings that relied on the names are suspect, e.g. `networking.md`'s sshd `accept=N` tell (on amd64
+that bucket was `futex`).
+
+**Verified:** amd64 boot suite 774/0; on the yoga7 the same run reads `futex=..` for the waits and
+`mmap`/`madvise` in single milliseconds.
+
+## Firefox scrolling on the yoga7 after all three
+
+A local page frames the site and scrolls it 6000 px down and back by `requestAnimationFrame`, logging frame rate
+and the worst frame per pass (`devtools.console.stdout.content`):
+
+| page | pass 1 | later passes |
+|---|---|---|
+| akuma.sh | 31 fps, 71 frames over 50 ms, worst 2.0 s | 69-74 fps, 0-3 frames over 50 ms, one 1.0 s stall |
+| live.akuma.sh | 48 fps, 50 over 50 ms, worst 1.8 s | 85-97 fps, 2 over 50 ms, one 1.1 s stall |
+
+Warm scrolling is smooth; the first pass over new content is not. Syscalls in the visible content-process threads
+are cheap and rare, so the first-pass cost is not syscall time.
+
 ## Still open
 
-- Whether Firefox's scrolling goes through memfds (Wayland `wl_shm` buffers) is not measured. The yoga7 run will say.
+- **The first pass over new content** (31-48 fps, stalls up to 2 s) and **a ~1 s stall every few passes**. Not
+  syscalls; next suspects are page faults (first-touch of tile and image memory) and the compositor. `[PSTATS]`
+  dumps more threads than the kernel log keeps, so the parent, compositor and GPU threads are lost to the tail.
 - A file's data is one heap `Vec`: a 9 MB `wl_shm` buffer is 9 MB of kernel heap plus the shared mapping's frames.
   Page-granular storage (or serving the shared frames directly) would halve that.
 - `memfd_create` falls back to ext2 on the tokio kernels, which mount no `/dev/shm`.

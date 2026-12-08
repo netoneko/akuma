@@ -66,7 +66,8 @@ showed akuma.sh and stayed up with no `[sig!]` or `[Fault]` line.
 - amd64's `/proc/<pid>/maps` has no path column, `/proc/<pid>/status` reports `Threads: 1`, and a process's `comm`
   is its full path (`pgrep -x kiosk` never matches).
 - `gfxtest` (Firefox's graphics probe) reads address 0 in a library it does not `dlopen`.
-- glycin's loaders spend about 600 ms in each `memfd_create` (`[PSTATS]`: 30 calls, 12.3 s).
+- ~~glycin's loaders spend about 600 ms in each `memfd_create`~~ A misreading: amd64 `[PSTATS]` named x86_64 281
+  (`epoll_pwait`) `memfd_create` (`MEMFD_FTRUNCATE_SPARSE.md` fix 3, 2026-12-08).
 
 ## Aside
 

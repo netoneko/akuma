@@ -517,7 +517,9 @@ pub fn copy_from_user_str(ptr: u64, max_len: usize) -> Result<String, Errno> {
 /// existing const — see `akuma_syscalls::IdentitySource` and the note on
 /// `EPILOGUE_IDENTITY` below.
 const EXCURSION_HOOKS: akuma_syscalls::HookConfig = akuma_syscalls::HookConfig {
-    process_stats: akuma_config::PROCESS_SYSCALL_STATS,
+    // Not on x86_64: the amd64 kernel's own entry already counts every syscall (in aarch64 numbering,
+    // `usermode::stats_nr`), and the calls it forwards here were counted a second time.
+    process_stats: akuma_config::PROCESS_SYSCALL_STATS && !cfg!(target_arch = "x86_64"),
     proc_log: akuma_config::PROC_SYSCALL_LOG_ENABLED,
     debug_io: akuma_config::SYSCALL_DEBUG_IO_ENABLED,
     errno_diag: akuma_config::SYSCALL_ERRNO_DIAG_ENABLED,

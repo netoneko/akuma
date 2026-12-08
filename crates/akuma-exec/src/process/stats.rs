@@ -195,7 +195,7 @@ pub fn syscall_name(nr: usize) -> &'static str {
         260 => "wait4",
         261 => "prlimit64",
         278 => "getrandom",
-        281 => "memfd_create",
+        279 => "memfd_create",
         282 => "membarrier",
         20 => "epoll_create1", 21 => "epoll_ctl", 22 => "epoll_pwait",
         25 => "fcntl",
@@ -210,6 +210,8 @@ pub fn syscall_name(nr: usize) -> &'static str {
         // regimen and read as a bare `nr301` before (BKL_VFS_CARVE_OUT.md §18).
         301 => "spawn",
         435 => "clone3", 439 => "faccessat2",
+        // The amd64 kernel's bucket for x86_64-only calls (`arch_prctl`, ...).
+        510 => "amd64_only",
         _ => "",
     }
 }
