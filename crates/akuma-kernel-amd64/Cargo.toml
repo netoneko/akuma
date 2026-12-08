@@ -1,6 +1,6 @@
 [package]
 name = "akuma-kernel-amd64"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 description = "The amd64 Akuma kernel, as a library: everything but the entry symbols, which akuma-kernel's entry! puts in the bin (the root package akuma, built for x86_64-unknown-none)"
 # Exports the linker script's path to the bin (`build.rs`): a dependency's `rustc-link-arg`

@@ -180,7 +180,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kernel_tests)'] }
 
 [package]
 name = "akuma"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 license = "BSD-2-Clause"
 # Disambiguates `cargo run` at the workspace root now that akuma-scheduler's

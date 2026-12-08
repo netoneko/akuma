@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "akuma"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "akuma-alloc",
  "akuma-bkl",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "akuma-kernel-amd64"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "akuma-affinity",
  "akuma-alloc",
