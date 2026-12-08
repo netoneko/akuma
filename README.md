@@ -2,7 +2,7 @@
 
 *Bohemian operating system*, now with an official soundtrack, [*Omegashima*](https://tokyorider.bandcamp.com/album/omegashima) by *Tokyo Rider*.
 
-**This project is built with various AI tools as an experiment** to understand if models at the time could be used to produce some working software and dive into a domain I had some familiarity with but never got to explore. Reading Andrew Tannenbaum 20 years ago certainly helped but looking at the code and putting stuff togeter and getting to the point of running real software on custom bare bones kernel is an exciting hobby even if it only runs in QEMU.
+**This project is built with various AI tools as an experiment** to understand if models at the time could be used to produce some working software and dive into a domain I had some familiarity with but never got to explore. Reading Andrew Tannenbaum 20 years ago certainly helped but looking at the code and putting stuff togeter and getting to the point of running real software on custom bare bones kernel is an exciting hobby even if it only runs in QEMU. Fortunately, now it runs on my laptop and can be used to develop itself which I find highly amusing.
 
 ## Try Akuma
 
@@ -18,17 +18,19 @@ curl -fsSL https://live.akuma.sh/run.sh | sh
 
 Then `uname -a`, `dmesg`, `apk add <pkg>`. The site and its build: [live.akuma.sh](https://github.com/netoneko/live.akuma.sh).
 
-**Bare-metal AArch64 OS in Rust — preemptive kernel, Linux ABI, SSH, containers, apk, TCC/Clang/GCC/rustc, Git**
+## Overview
 
-**Self-hosting achieved on aarch64** (2026-08-16) - see [here](./docs/archive/AKUMA_SELF_HOSTING.md).
+Akuma is a **bare-metal aarch64/amd64 kernel in Rust**, somewhat Linux ABI compatible, that runs real software for myself on a few of my personal machines. I use it to experiment with open weights AI models, distributed systems and durable runtime building. You can find out more about Akuma on [akuma.sh](https://akuma.sh/).
 
-**Now runs on Graviton 2** via Firecracker (2026-08-21) - verified on `m6g.metal` machine in `ap-northeast-1` Tokyo AWS region, see [here](./docs/archive/AKUMA_FIRECRACKER_TERRAFORM.md).
+**Beans in Denver: A platform kernel for JVM** presentation [here](https://akuma.sh/denver/) which demonstrates a new Denver kernel assembled from Akuma's crates that runs Scala, Clojure, and Groovy.
 
-**Self-hosting achieved on amd64** (2026-09-13) - verified on bare metal HP 500-502nj (2015 setup) see [here](./docs/archive/AKUMA_SELF_HOSTING_AMD64.md).
+**Self Hosting Rust Kernel** presentation for [rust.org.il](https://rust.org.il/events/2026-11-03-in-person), slides on [akuma.sh](https://akuma.sh/self-hosting-rust-kernel) with [source notes](./docs/archive/RUST_ORG_IL_TALK.md), [experiment methodology](./docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT.md) and [experiment log](./docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT_AGENT_LOG.md).
 
 **Booting Akuma, Linux and NetBSD as KVM guests with Akuma as host kernel achieved** (2026-10-22) - an AMD SVM hypervisor inside the amd64 kernel, verified on bare metal Ryzen 7 8845HS; see [here](./docs/archive/AKUMA_KVM.md) (design and reference: [`kvm.md`](./docs/reference/subsystems/kvm.md)). Works both via KVM backend and [Firecracker via KVM](./docs/archive/AKUMA_FIRECKRACKER_KVM.md).
 
-**Self Hosting Rust Kernel** presentation for [rust.org.il](https://rust.org.il/events/2026-11-03-in-person), slides on [akuma.sh](https://akuma.sh/self-hosting-rust-kernel) with [source notes](./docs/archive/RUST_ORG_IL_TALK.md), [experiment methodology](./docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT.md) and [experiment log](./docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT_AGENT_LOG.md).
+**Now runs on Graviton 2** via Firecracker (2026-08-21) - verified on `m6g.metal` machine in `ap-northeast-1` Tokyo AWS region, see [here](./docs/archive/AKUMA_FIRECRACKER_TERRAFORM.md).
+
+
 
 ```
                                              %#%:                +
