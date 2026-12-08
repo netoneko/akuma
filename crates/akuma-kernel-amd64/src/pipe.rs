@@ -113,6 +113,14 @@ pub fn render_health(buf: &mut [u8]) -> usize {
     let _ = writeln!(w, "pipes_high_water {high}");
     let _ = writeln!(w, "pipes_refused {refused}");
     let _ = writeln!(w, "pipes_cap {cap}");
+    let [both, r_only, w_only, neither] = glue::pipe_shapes();
+    let _ = writeln!(w, "pipes_open_both_ends {both}");
+    let _ = writeln!(w, "pipes_reader_only {r_only}");
+    let _ = writeln!(w, "pipes_writer_only {w_only}");
+    let _ = writeln!(w, "pipes_no_ends {neither}");
+    let (socks, in_flight) = akuma_syscalls_glue::unixsock::unix_live_counts();
+    let _ = writeln!(w, "unix_socks_live {socks}");
+    let _ = writeln!(w, "unix_fds_in_flight {in_flight}");
     pos
 }
 

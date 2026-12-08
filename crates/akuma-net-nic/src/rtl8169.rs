@@ -36,6 +36,7 @@ use akuma_net_rtl8169::stall::{self, StallArm};
 use akuma_net_rtl8169::{Nic, Regs, Rings};
 use akuma_primitives::addr::virt_to_phys;
 use akuma_dma::DmaArray;
+use akuma_net_rtl8169::CpuSlot;
 use akuma_dma::align::{A256, A64};
 use akuma_primitives::mmio::MmioWindow;
 use smoltcp::phy::DeviceCapabilities;
@@ -48,6 +49,7 @@ const RING_LEN: usize = 16;
 
 /// Bytes per frame buffer. `RX_BUF_SIZE` (2048) holds a full frame plus FCS.
 const BUF_LEN: usize = RX_BUF_SIZE as usize;
+const _: () = assert!(crate::device::RX_SCRATCH >= BUF_LEN);
 
 /// Words in one descriptor: `[cmdstat, vlan, buf_lo, buf_hi]` (the field order
 /// of [`Desc`]).
@@ -164,13 +166,15 @@ impl Rings for Rtl8169Rings {
     fn rx_desc(&self, i: usize) -> Desc {
         read_desc(&RX_DESCS, i)
     }
-    fn set_rx_desc(&mut self, i: usize, d: Desc) {
+    fn set_rx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         write_desc(&RX_DESCS, i, d);
     }
     fn tx_desc(&self, i: usize) -> Desc {
         read_desc(&TX_DESCS, i)
     }
-    fn set_tx_desc(&mut self, i: usize, d: Desc) {
+    fn set_tx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        let i = slot.index();
         write_desc(&TX_DESCS, i, d);
     }
 
@@ -185,22 +189,25 @@ impl Rings for Rtl8169Rings {
         BUF_LEN
     }
 
-    fn rx_buf_read(&self, i: usize, len: usize, dst: &mut [u8]) -> usize {
+    fn rx_buf_read(&self, slot: &CpuSlot, len: usize, dst: &mut [u8]) -> usize {
+        let i = slot.index();
         let n = len.min(dst.len()).min(BUF_LEN);
-        // The chip released this buffer (its `OWN` bit is clear — the driver
-        // checked), so the bytes of slot `i` are stable; the range check keeps
-        // `i` inside the ring.
+        // `slot` is the driver's word that the chip released this buffer (it read
+        // `OWN` clear), so its bytes are stable; the range check keeps `i` inside
+        // the ring.
         RX_BUFS.read_range(i * BUF_LEN, n, |src| dst[..n].copy_from_slice(src));
         n
     }
-    fn tx_buf_write(&mut self, i: usize, src: &[u8]) -> usize {
+    fn tx_buf_write(&mut self, slot: &CpuSlot, src: &[u8]) -> usize {
+        let i = slot.index();
         let n = src.len().min(BUF_LEN);
-        // This descriptor is not owned by the chip (the driver only writes a
-        // buffer before posting it).
+        // `slot` is the driver's word that the chip does not own this buffer; the
+        // post that hands it over consumes the slot, after this copy.
         TX_BUFS.write_range(i * BUF_LEN, n, |dst| dst.copy_from_slice(&src[..n]));
         n
     }
-    fn tx_buf_zero(&mut self, i: usize, from: usize, to: usize) {
+    fn tx_buf_zero(&mut self, slot: &CpuSlot, from: usize, to: usize) {
+        let i = slot.index();
         let (from, to) = (from.min(BUF_LEN), to.min(BUF_LEN));
         if from >= to {
             return;
@@ -414,10 +421,9 @@ pub struct Rtl8169Device {
     /// and escalate independently — attribution between arms has already cost a
     /// session's worth of uncertainty once.
     silent_kicks: u32,
-    /// The copy-out receive path's target, handed up to smoltcp as an
-    /// `RxToken`. smoltcp may build a reply through a `TxToken` **while that
-    /// token is live**, so the transmit path stages in `tx_scratch` instead.
-    rx_scratch: [u8; BUF_LEN],
+    /// The transmit staging buffer. Received frames are copied into the
+    /// caller's scratch instead (`take_rx_frame`): smoltcp may build a reply
+    /// through a `TxToken` **while the `RxToken` is live**.
     tx_scratch: [u8; BUF_LEN],
     /// Wall clock of the last lap that reclaimed a transmit descriptor or
     /// found the transmit ring uncongested — the progress that disarms the
@@ -479,7 +485,6 @@ impl Rtl8169Device {
             rx_seen: false,
             blind_kicks: 0,
             silent_kicks: 0,
-            rx_scratch: [0; BUF_LEN],
             tx_scratch: [0; BUF_LEN],
             tx_last_progress_us: None,
             tx_stalled_laps: 0,
@@ -628,7 +633,7 @@ impl Rtl8169Device {
         caps
     }
 
-    pub(crate) fn take_rx_frame(&mut self) -> Option<(*mut u8, usize)> {
+    pub(crate) fn take_rx_frame<'s>(&mut self, scratch: &'s mut [u8]) -> Option<crate::device::RxFrame<'s>> {
         // Reap finished transmits each poll lap — the only place they get
         // harvested on a request/response workload. The count is also the
         // transmit stall watch's progress signal: any reclaim says the wire
@@ -813,7 +818,7 @@ impl Rtl8169Device {
             }
         }
 
-        let Some(n) = self.nic.receive(&mut self.rx_scratch) else {
+        let Some(n) = self.nic.receive(scratch) else {
             self.idle_laps = self.idle_laps.saturating_add(1);
             // Wall-clock first, lap count only as the pre-clock fallback. The
             // two must not both be able to fire, or a bring-up spin would kick
@@ -966,11 +971,9 @@ impl Rtl8169Device {
         // flat zero on the only target that has this chip — the exact number
         // the bring-up needed.
         C.rx_frames_received.fetch_add(1, Ordering::Relaxed);
-        // The pointer's provenance is `rx_scratch` (a field), not `self`
-        // broadly — the borrow checker cannot see that through
-        // `from_raw_parts`, which is why the virtio path hands back a raw
-        // pointer too. The caller uses it and drops it before the next call.
-        Some((self.rx_scratch.as_mut_ptr(), n))
+        // In the caller's scratch, not a field: the frame borrows that, so the
+        // stack's tx token can borrow this device beside it.
+        Some(crate::device::RxFrame::Scratch(&scratch[..n]))
     }
 
     pub(crate) fn emit_frame<R>(

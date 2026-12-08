@@ -10,4 +10,5 @@ workspace = true
 [dependencies]
 
 [features]
+slow-tests = []  # un-ignores the tests that take 25 s+ (proposals/FUTURE_WORK.md G3)
 default = []

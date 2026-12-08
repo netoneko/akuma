@@ -1,0 +1,42 @@
+#!/bin/sh
+# Run akuma-cloc (userspace/devtools/cloc), installing it into ~/.local/bin
+# (AKUMA_CLOC_ROOT/bin) the first time instead of compiling on every call.
+#
+# An installed akuma-cloc on PATH is used as is, unless a file of its source is
+# newer than it: the lexer rules and driver-components.txt are compiled in, and
+# the safety ratchets read its counts, so a stale binary would miscount
+# silently. That check is one `find`, not a build. AKUMA_CLOC_REBUILD=1 forces
+# a reinstall.
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+self=$repo/scripts/akuma-cloc
+src=$repo/userspace/devtools
+root=${AKUMA_CLOC_ROOT:-$HOME/.local}
+
+bin=$(command -v akuma-cloc 2>/dev/null || true)
+# scripts/ may be on PATH: this launcher is not the tool.
+if [ -n "$bin" ] && [ "$(readlink -f "$bin")" = "$(readlink -f "$self")" ]; then
+    bin=
+fi
+[ -n "$bin" ] || bin=$root/bin/akuma-cloc
+
+stale() {
+    [ "${AKUMA_CLOC_REBUILD:-0}" = 1 ] && return 0
+    [ -x "$bin" ] || return 0
+    [ -n "$(find "$src/cloc" "$src/Cargo.lock" -newer "$bin" -type f \
+        -not -path '*/target/*' -print -quit)" ]
+}
+
+if stale; then
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    echo "akuma-cloc: installing into $root/bin" >&2
+    # --target: userspace/.cargo/config.toml would otherwise pick musl.
+    cargo install --quiet --locked --force --root "$root" --target "$host" \
+        --path "$src/cloc" >&2
+    bin=$root/bin/akuma-cloc
+    # cargo keeps the source's mtime off the binary only when it rebuilt;
+    # an up-to-date install copy must still read as fresh next time.
+    touch "$bin"
+fi
+
+exec "$bin" "$@"

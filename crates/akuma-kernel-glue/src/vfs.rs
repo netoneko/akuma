@@ -20,7 +20,12 @@ pub use akuma_vfs_glue::*;
 /// wall clock.
 pub fn register() {
     akuma_vfs_glue::set_hooks(akuma_vfs_glue::VfsGlueHooks {
-        audio_is_available: crate::audio::is_available,
+        audio_is_available: {
+            #[cfg(feature = "sound")]
+            { crate::audio::is_available }
+            #[cfg(not(feature = "sound"))]
+            { || false }
+        },
         fs_exists: crate::fs::exists,
         probed_core_count,
         utc_time_us: crate::timer::utc_time_us,

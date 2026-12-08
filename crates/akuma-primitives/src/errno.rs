@@ -174,6 +174,8 @@ errno_table! {
     /// Too many levels of symbolic links, and `open(O_NOFOLLOW)` on a symlink.
     ELOOP = 40;
     ENOMSG = 42;
+    /// No data available. `getsockopt(SO_PEERPIDFD)` on a socket with no peer process.
+    ENODATA = 61;
     /// The fd is not a socket.
     ///
     /// Returned by the AF_UNIX arms when a socket syscall lands on a pipe, a
@@ -333,6 +335,8 @@ mod tests {
             ("ENOTEMPTY", ENOTEMPTY, 39),
             // Added 2026-11-11 for `openat`'s `O_NOFOLLOW` refusal (glue).
             ("ELOOP", ELOOP, 40),
+            // Added 2026-12-08 for `getsockopt(SO_PEERPIDFD)` (glue).
+            ("ENODATA", ENODATA, 61),
             ("EDESTADDRREQ", EDESTADDRREQ, 89),
             // Added 2026-08-23 for the AF_UNIX socket family
             // (`akuma_net_unix`); no history under the old tables.

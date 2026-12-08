@@ -41,7 +41,7 @@ for pair in "$CODEX:/bin/codex" "$CODEX_HOST:/bin/codex-code-mode-host" "$BUSYBO
     debugfs -w -R "write $src $dst" "$D/root.img" >/dev/null 2>&1
 done
 for path in /bin/codex /bin/codex-code-mode-host /bin/busybox; do debugfs -w -R "set_inode_field $path mode 0100755" "$D/root.img" >/dev/null 2>&1; done
-debugfs -w -R 'ln /bin/busybox /bin/sh' "$D/root.img" >/dev/null 2>&1
+sh scripts/debugfs-link.sh debugfs "$D/root.img" /bin/busybox /bin/sh
 # KVM when this is an x86_64 Linux host that lets us use it (TCG runs the JVM ~50x slower); NO_KVM=1 forces TCG.
 ACCEL="-cpu max"
 if [ -z "${NO_KVM:-}" ] && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu max"; fi

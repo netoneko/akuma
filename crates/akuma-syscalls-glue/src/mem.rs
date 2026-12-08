@@ -527,6 +527,13 @@ pub(super) fn sys_mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, 
                 if plan.is_shared_writable && !akuma_syscalls_linux::flags::open::may_write(f.flags) {
                     return EACCES;
                 }
+                // A write-sealed memfd takes no new shared writable mapping (`EPERM`).
+                if plan.is_shared_writable
+                    && let Some(seals) = f.seals()
+                    && let Err(e) = akuma_syscalls_mem::seals::map_shared_writable(seals)
+                {
+                    return e;
+                }
                 Some((f.path.clone(), f.mount_id(), f.inode()))
             }
             Some(akuma_exec::process::FileDescriptor::DevZero) => None,
@@ -1250,6 +1257,90 @@ pub(super) fn sys_madvise(addr: usize, len: usize, advice: i32) -> u64 {
         // `diverge_unknown_advice_reports_success`). The long rationale above is why.
         Action::Fail(errno) => errno,
         Action::Ignore => 0,
+    }
+}
+
+/// `memfd_create(name, flags)`, for every Akuma kernel.
+///
+/// An unlinked file in the memory filesystem at the **host's** `/dev/shm` (`akuma_vfs_glue::fs::mount_dev_shm`), so `ftruncate`, `read`/`write` and a `MAP_SHARED` mmap (twice, at adjacent
+/// addresses, as Firecracker's ring buffers do) behave as on Linux and cost RAM, not disk. The fd's `InodePin` keeps the
+/// unlinked inode alive (`akuma_vfs::MemoryFilesystem`). The name is only a debugging label on Linux and is not read.
+///
+/// Made through the host view (`with_host_view`): a memfd names no path, so it must work in a sandbox with no `/tmp` or
+/// `/dev/shm` of its own (glycin's bwrap loaders panicked `Failed to create memfd: ENOENT`). A kernel that mounted no
+/// `/dev/shm` gets the host's `/tmp` instead.
+///
+/// The descriptor carries the memfd's seal set (`KernelFile::enable_seals`), shared by every copy of it: `F_SEAL_SEAL`
+/// from birth unless `MFD_ALLOW_SEALING` (`akuma_syscalls_mem::seals::initial`).
+///
+/// Moved from the amd64 kernel 2026-12-08, which put memfds on ext2 (every write synchronous: 2.7 s to write back 1 MiB
+/// of a shared mapping, `docs/archive/MEMFD_FTRUNCATE_SPARSE.md`); AArch64 had none.
+pub fn sys_memfd_create(flags: u64) -> u64 {
+    use akuma_syscalls_linux::flags::memfd::{MFD_ALLOW_SEALING, MFD_CLOEXEC, MFD_EXEC, MFD_NOEXEC_SEAL};
+    use core::sync::atomic::{AtomicU64, Ordering};
+    // `MFD_HUGETLB` (and its size bits) is refused: there are no huge pages to back it with.
+    if flags & !u64::from(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC) != 0 {
+        return EINVAL;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    const O_RDWR: u32 = 2;
+    const O_CREAT: u32 = 0o100;
+    const O_EXCL: u32 = 0o200;
+    const O_CLOEXEC: u32 = 0o200_0000;
+    let oflags = O_RDWR | O_CREAT | O_EXCL | if flags & u64::from(MFD_CLOEXEC) != 0 { O_CLOEXEC } else { 0 };
+    let opened = akuma_vfs_glue::with_host_view(|| {
+        let mut last = Err(akuma_primitives::errno::Errno::ENOENT);
+        for dir in ["/dev/shm/", "/tmp/"] {
+            // `<dir>.memfd-<seq>`: a stack buffer, no allocation.
+            let mut path = [0u8; 40];
+            let mut n = 0;
+            for &b in dir.as_bytes().iter().chain(b".memfd-") {
+                path[n] = b;
+                n += 1;
+            }
+            let mut digits = [0u8; 20];
+            let mut d = digits.len();
+            let mut num = seq;
+            loop {
+                d -= 1;
+                digits[d] = b'0' + (num % 10) as u8;
+                num /= 10;
+                if num == 0 {
+                    break;
+                }
+            }
+            path[n..n + digits.len() - d].copy_from_slice(&digits[d..]);
+            n += digits.len() - d;
+            let Ok(p) = core::str::from_utf8(&path[..n]) else { return Err(akuma_primitives::errno::Errno::EINVAL) };
+            last = super::fs::openat_path(-100, p, oflags, 0o600);
+            if last.is_ok() {
+                let _ = akuma_vfs_glue::fs::remove_file(p);
+                break;
+            }
+        }
+        last
+    });
+    match opened {
+        Ok(fd) => {
+            let initial = akuma_syscalls_mem::seals::initial(flags as u32);
+            let mut sealed = Err(akuma_primitives::errno::Errno::EBADF);
+            if let Some(proc) = akuma_exec::process::current_process_shared() {
+                proc.update_fd(fd as u32, |e| {
+                    if let akuma_exec::process::FileDescriptor::File(f) = e {
+                        sealed = f.enable_seals(initial);
+                    }
+                });
+            }
+            match sealed {
+                Ok(()) => fd,
+                Err(e) => {
+                    let _ = super::fs::sys_close(fd as u32);
+                    e.ret()
+                }
+            }
+        }
+        Err(e) => e.ret(),
     }
 }
 

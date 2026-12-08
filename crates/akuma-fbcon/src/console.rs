@@ -795,15 +795,41 @@ impl<S: Surface> Console<S> {
             }
             b'M' => self.reverse_index(),
             // RIS: full reset.
-            b'c' => {
-                self.clear();
-                self.autowrap = true;
-                self.cursor_hidden = false;
-                self.alt = false;
-            }
+            b'c' => self.full_reset(),
             // Keypad modes and the rest: no meaning here, and none may be drawn.
             _ => {}
         }
+    }
+
+    /// DECSTR (`CSI ! p`), the soft reset: the modes a program may have left set,
+    /// with the screen's contents kept.
+    fn soft_reset(&mut self) {
+        self.pen = PEN_DEFAULT;
+        self.autowrap = true;
+        self.cursor_hidden = false;
+        self.top = 0;
+        self.bot = self.vrows - 1;
+        self.saved = (0, 0, PEN_DEFAULT);
+    }
+
+    /// RIS (`ESC c`): everything [`Console::soft_reset`] restores, plus every mode a
+    /// program can switch on and die holding — mouse reporting (the pointer would go
+    /// on typing reports into the shell), synchronized output (nothing would be
+    /// presented until the timeout), the alternate screen — and a cleared screen.
+    /// This is what `reset` sends; anything it leaves set survives `reset`.
+    /// The screen margin (`CSI ? 9001`) and text smoothing (`CSI ? 9002`) are the
+    /// console's own settings, not a program's, and are kept.
+    fn full_reset(&mut self) {
+        self.clear_screen();
+        self.soft_reset();
+        self.alt = false;
+        self.mouse = 0;
+        self.mouse_sgr = false;
+        self.sync_update = false;
+        self.last_cp = u32::from(b' ');
+        self.last_cell = None;
+        self.last_emoji = false;
+        self.swallow = false;
     }
 
     /// An `ESC ]` command ended: answer the two colour queries, ignore the rest
@@ -1936,6 +1962,11 @@ impl<S: Surface> vte::Perform for Performer<'_, S> {
         // different sequence from the one the final byte names, so it is dropped.
         let private = match intermediates {
             [] => 0,
+            // DECSTR, the soft reset (`reset` and `tput init` send it).
+            [b'!'] if action == b'p' => {
+                self.0.soft_reset();
+                return;
+            }
             [m @ (b'?' | b'<' | b'=' | b'>')] => *m,
             _ => return,
         };

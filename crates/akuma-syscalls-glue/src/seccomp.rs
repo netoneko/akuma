@@ -12,6 +12,16 @@ use akuma_syscalls_linux::seccomp::{
 use alloc::vec::Vec;
 
 fn install(addr: u64) -> Result<u64, Errno> {
+    install_with(addr, 0)
+}
+
+/// `SECCOMP_SET_MODE_FILTER` with `flags`: `TSYNC` (and `TSYNC_ESRCH`) install on the whole thread group; `LOG`
+/// and `SPEC_ALLOW` are accepted and ignored; the listener flags are `EINVAL`, as is any undefined bit.
+fn install_with(addr: u64, flags: u32) -> Result<u64, Errno> {
+    use akuma_syscalls_linux::seccomp::filter_flag::{LOG, SPEC_ALLOW, TSYNC, TSYNC_ESRCH};
+    if flags & !(TSYNC | LOG | SPEC_ALLOW | TSYNC_ESRCH) != 0 {
+        return Err(Errno::EINVAL);
+    }
     let mut fprog = SockFprog::default();
     read_user_into(&mut fprog, addr)?;
     let len = usize::from(fprog.len);
@@ -48,13 +58,22 @@ fn install(addr: u64) -> Result<u64, Errno> {
         instructions.extend(buf.iter().copied().map(Instruction::from_ne_bytes));
     }
     let program = Program::new(instructions).map_err(|_| Errno::EINVAL)?;
-    proc.seccomp.install(program)?;
-    Ok(0)
+    if flags & TSYNC == 0 {
+        proc.seccomp.install(program)?;
+        return Ok(0);
+    }
+    match proc.seccomp.install_tsync(proc.pid, proc.tgid, program) {
+        Ok(()) => Ok(0),
+        // Linux returns the offending thread's id as a positive value, or `ESRCH` when asked to.
+        Err(akuma_exec::process::Tsync::Diverged(_)) if flags & TSYNC_ESRCH != 0 => Err(Errno::ESRCH),
+        Err(akuma_exec::process::Tsync::Diverged(tid)) => Ok(tid),
+        Err(akuma_exec::process::Tsync::Errno(e)) => Err(e),
+    }
 }
 
 pub(crate) fn syscall(op: u32, flags: u32, addr: u64) -> u64 {
     let result = match (op, flags) {
-        (SET_MODE_FILTER, 0) => install(addr),
+        (SET_MODE_FILTER, flags) => install_with(addr, flags),
         (GET_ACTION_AVAIL, 0) => {
             let mut action = 0u32;
             read_user_into(&mut action, addr).and_then(|()| {

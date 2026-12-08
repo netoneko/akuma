@@ -5,7 +5,7 @@ use smoltcp::phy::{Device, DeviceCapabilities};
 use smoltcp::time::Instant;
 use akuma_primitives::net_runtime::runtime;
 use crate::counters::C;
-use crate::device::VirtioSmoltcpDevice;
+use crate::device::{RxFrame, VirtioSmoltcpDevice, RX_SCRATCH};
 use crate::nicstat;
 use crate::frames::{FrameArena, FrameLease};
 
@@ -107,15 +107,17 @@ impl ExternalDevice {
         }
     }
 
-    pub(crate) fn take_rx_frame(&mut self) -> Option<(*mut u8, usize)> {
+    /// The next received frame: the virtio slot itself, or a copy in
+    /// `scratch` for the devices that copy out of their own rings.
+    pub(crate) fn take_rx_frame<'s>(&mut self, scratch: &'s mut [u8; RX_SCRATCH]) -> Option<RxFrame<'s>> {
         match self {
             Self::Virtio(d) => d.take_rx_frame(),
             #[cfg(feature = "rtl8169")]
-            Self::Rtl8169(d) => d.take_rx_frame(),
-            Self::Queued(d) => d.take_rx_frame(),
+            Self::Rtl8169(d) => d.take_rx_frame(scratch),
+            Self::Queued(d) => d.take_rx_frame(scratch),
             Self::Absent => None,
             #[cfg(test)]
-            Self::Scripted(w) => w.take(),
+            Self::Scripted(w) => w.take(scratch),
         }
     }
 
@@ -132,17 +134,14 @@ impl ExternalDevice {
             Self::Queued(d) => d.emit_frame(len, fill, divert),
             Self::Absent => {
                 let end = len.min(LOOPBACK_FRAME_BUF);
-                // SAFETY: single slot, `NETWORK` held so this function is not
-                // re-entered, bounds are the arena's; the buffer is write-only
-                // staging that nothing reads back.
-                let scratch = unsafe { &mut *ABSENT_TX_SCRATCH.first_slot_ptr() };
-                let res = fill(&mut scratch[..end]);
-                if divert(&scratch[..end]) {
-                    return res;
-                }
-                // Nowhere to send a non-loopback frame; smoltcp will retry.
-                C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
-                res
+                ABSENT_TX_SCRATCH.with_slot(0, |scratch| {
+                    let res = fill(&mut scratch[..end]);
+                    if !divert(&scratch[..end]) {
+                        // Nowhere to send a non-loopback frame; smoltcp will retry.
+                        C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    res
+                }).expect("absent TX scratch already borrowed")
             }
             #[cfg(test)]
             Self::Scripted(_) => fill(&mut alloc::vec![0u8; len]),
@@ -339,6 +338,10 @@ impl LoopbackRing {
 pub struct LoopbackAwareDevice {
     external: ExternalDevice,
     loopback: LoopbackRing,
+    /// Where a copying device (`Rtl8169`, `Queued`) puts a received frame. A
+    /// field of its own so the `RxToken` borrows it while the `TxToken`
+    /// borrows `external` and `loopback`: disjoint borrows, no raw pointers.
+    rx_scratch: [u8; RX_SCRATCH],
 }
 
 impl LoopbackAwareDevice {
@@ -347,6 +350,7 @@ impl LoopbackAwareDevice {
         Self {
             external,
             loopback: LoopbackRing::new(),
+            rx_scratch: [0; RX_SCRATCH],
         }
     }
 
@@ -379,7 +383,7 @@ impl Device for LoopbackAwareDevice {
         } else {
             let mut dropped = 0;
             loop {
-                let (ptr, len) = self.external.take_rx_frame()?;
+                let frame = self.external.take_rx_frame(&mut self.rx_scratch)?;
                 // Drop martians. The interface owns `127.0.0.1/8` alongside the
                 // NIC's address, so smoltcp accepts a frame addressed to it
                 // whichever device it arrived on; Linux refuses one on a
@@ -389,19 +393,17 @@ impl Device for LoopbackAwareDevice {
                 // nothing about where a connection came from
                 // (`docs/archive/AKUMA_NET_LOOPBACK_BIND_EXPOSED.md`).
                 //
-                // SAFETY: the same frame `FrameSource::External` below hands
-                // up, under the same contract; the borrow ends at the end of
-                // this statement, before the next `take_rx_frame` releases the
-                // slot.
                 // The ingress filter (`crate::ingress`, off unless `net.allow=`
-                // installed a policy) reads the same borrow and drops by the
-                // same path, so a refused frame never reaches the stack.
-                let frame = unsafe { core::slice::from_raw_parts(ptr, len) };
-                let martian = is_loopback_frame(frame);
-                let refused = !martian && crate::ingress::drops(frame);
+                // installed a policy) reads the same frame and drops by the
+                // same path, so a refused frame never reaches the stack. A
+                // dropped frame is dropped here, before the next
+                // `take_rx_frame`, which frees the virtio slot for re-posting.
+                let bytes = frame.bytes();
+                let martian = is_loopback_frame(bytes);
+                let refused = !martian && crate::ingress::drops(bytes);
                 if !martian && !refused {
-                    crate::ifstats::record_wire_rx(len);
-                    break FrameSource::External(ptr, len);
+                    crate::ifstats::record_wire_rx(bytes.len());
+                    break FrameSource::External(frame);
                 }
                 if martian {
                     MARTIAN_DROP_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -418,14 +420,8 @@ impl Device for LoopbackAwareDevice {
             loopback: &mut self.loopback,
         };
         let rx = match source {
-            FrameSource::Loopback(frame, len) => LoopbackAwareRxToken::Loopback(frame, len),
-            // SAFETY: `take_rx_frame` returned a live L2 frame of `len` bytes in
-            // storage this device owns — the single rx buffer, not re-posted
-            // until the next `receive`. The token's lifetime is bounded by the
-            // `&mut self` borrow.
-            FrameSource::External(ptr, len) => LoopbackAwareRxToken::External(unsafe {
-                core::slice::from_raw_parts_mut(ptr, len)
-            }),
+            FrameSource::Loopback(frame, len) => LoopbackAwareRxToken(RxSource::Loopback(frame, len)),
+            FrameSource::External(frame) => LoopbackAwareRxToken(RxSource::External(frame)),
         };
         Some((rx, tx))
     }
@@ -446,19 +442,22 @@ impl Device for LoopbackAwareDevice {
 ///
 /// Exists so the decision can be made before either token is built — see
 /// `LoopbackAwareDevice::receive`.
-enum FrameSource {
+enum FrameSource<'s> {
     /// A frame popped off the internal loopback ring, borrowed `'static` out
     /// of `LOOPBACK_BUFS`.
     Loopback(LoopbackLease, usize),
-    /// A pointer to the L2 frame in device-owned storage, and its length.
-    External(*mut u8, usize),
+    /// A frame from the wire.
+    External(RxFrame<'s>),
 }
 
-pub enum LoopbackAwareRxToken<'a> {
+/// smoltcp's receive token: one frame, opaque outside this crate.
+pub struct LoopbackAwareRxToken<'a>(RxSource<'a>);
+
+enum RxSource<'a> {
     /// A frame that was looped back internally: its arena lease and length.
     Loopback(LoopbackLease, usize),
-    /// A borrowed frame received from the external device.
-    External(&'a mut [u8]),
+    /// A frame received from the external device.
+    External(RxFrame<'a>),
 }
 
 impl smoltcp::phy::RxToken for LoopbackAwareRxToken<'_> {
@@ -466,9 +465,9 @@ impl smoltcp::phy::RxToken for LoopbackAwareRxToken<'_> {
     where
         F: FnOnce(&[u8]) -> R,
     {
-        match self {
-            Self::Loopback(lease, len) => f(&lease[..len]),
-            Self::External(buf) => f(buf),
+        match self.0 {
+            RxSource::Loopback(lease, len) => f(&lease[..len]),
+            RxSource::External(frame) => f(frame.bytes()),
         }
     }
 }
@@ -521,9 +520,11 @@ mod tests {
     }
 
     impl Wire {
-        pub(crate) fn take(&mut self) -> Option<(*mut u8, usize)> {
+        pub(crate) fn take<'s>(&mut self, scratch: &'s mut [u8]) -> Option<crate::device::RxFrame<'s>> {
             self.held = self.queue.pop_front()?;
-            Some((self.held.as_mut_ptr(), self.held.len()))
+            let n = self.held.len();
+            scratch[..n].copy_from_slice(&self.held);
+            Some(crate::device::RxFrame::Scratch(&scratch[..n]))
         }
     }
 
@@ -563,6 +564,21 @@ mod tests {
 
     const LAN: [u8; 4] = [192, 168, 1, 50];
     const NIC: [u8; 4] = [192, 168, 1, 120];
+
+    #[test]
+    fn absent_device_stages_and_releases_transmit_scratch() {
+        let mut dev = ExternalDevice::Absent;
+        for value in [7, 9] {
+            let result = dev.emit_frame(4, |frame| {
+                frame.fill(value);
+                value + 1
+            }, |frame| {
+                assert_eq!(frame, &[value; 4]);
+                true
+            });
+            assert_eq!(result, value + 1);
+        }
+    }
 
     /// The defect's second layer: a frame from the wire addressed to (or
     /// claiming to come from) 127/8 was handed up unchecked, and smoltcp

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Linux as a KVM guest kernel in Docker and print its audit surface with
-# `scripts/cloc_akuma.py --linux` — the Linux column beside
-# `scripts/cloc_akuma.py --audit`. Method and caveats:
+# `scripts/akuma-cloc --linux` — the Linux column beside
+# `scripts/akuma-cloc --audit`. Method and caveats:
 # docs/archive/AUDIT_SURFACE_METHODOLOGY.md
 #
 #   scripts/linux_audit_surface.sh [firecracker|minimal|host] [VERSION]
@@ -29,7 +29,7 @@
 # NATIVE=1 runs the same steps on this machine instead (a Linux box with gcc,
 # make, flex, bison, bc, libelf, libssl, unifdef, python3, git, curl), under
 # LINUX_AUDIT_DIR (default ~/linux-audit). That is how the ryzen's Pop!_OS side
-# runs it: copy this script and cloc_akuma.py into one directory there, then
+# runs it: copy this script and a host-built akuma-cloc binary into one directory there, then
 #   NATIVE=1 ./linux_audit_surface.sh minimal 6.18
 # On an x86_64 host no cross compiler is involved. JOBS=N caps make's -j (default
 # nproc) for a box that is also running guests.
@@ -46,6 +46,8 @@ export MODE VER
 INNER=$(cat <<'EOF'
 set -euo pipefail
 if [ "${IN_DOCKER:-0}" = 1 ]; then
+    cargo build --quiet --locked --release --manifest-path /devtools/Cargo.toml --target-dir /w/cloc-target
+    CLOC=/w/cloc-target/release/akuma-cloc
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq </dev/null
     apt-get install -y -qq --no-install-recommends gcc libc6-dev gcc-x86-64-linux-gnu make flex bison bc \
@@ -69,7 +71,7 @@ if [ "$MODE" = count ]; then
     # Every tree already configured and built for this version (it has an
     # autoconf.h): each alone, then their unions.
     trees=$(for d in "$W"/out-"$VER"-*; do [ -f "$d/include/generated/autoconf.h" ] && echo "$d"; done | sort)
-    exec python3 "$S/cloc_akuma.py" --linux "$SRC" $trees --top 25
+    exec "$CLOC" --linux "$SRC" $trees --top 25
 fi
 mkdir -p "$O"
 mk() { make -s -C "$SRC" O="$O" ARCH=x86_64 CROSS_COMPILE="$CROSS" "$@"; }
@@ -135,14 +137,14 @@ fi
 JOBS=${JOBS:-$(nproc)}
 echo "building vmlinux ($MODE, v$VER), -j$JOBS..." >&2
 mk -j"$JOBS" vmlinux
-python3 "$S/cloc_akuma.py" --linux "$SRC" "$O" --top 25
+"$CLOC" --linux "$SRC" "$O" --top 25
 EOF
 )
 if [ "${NATIVE:-0}" = 1 ]; then
     W=${LINUX_AUDIT_DIR:-$HOME/linux-audit}
     mkdir -p "$W"
-    MODE="$MODE" VER="$VER" W="$W" S="$(cd "$(dirname "$0")" && pwd)" JOBS="${JOBS:-}" bash -c "$INNER"
+    MODE="$MODE" VER="$VER" W="$W" CLOC="$(cd "$(dirname "$0")" && pwd)/akuma-cloc" JOBS="${JOBS:-}" bash -c "$INNER"
 else
-    docker run --rm -v akuma-linux-audit:/w -v "$REPO/scripts":/s:ro -e IN_DOCKER=1 \
-        -e MODE="$MODE" -e VER="$VER" -e W=/w -e S=/s debian:trixie bash -c "$INNER"
+    docker run --rm -v akuma-linux-audit:/w -v "$REPO/userspace/devtools":/devtools:ro -e IN_DOCKER=1 \
+        -e MODE="$MODE" -e VER="$VER" -e W=/w rust:trixie bash -c "$INNER"
 fi

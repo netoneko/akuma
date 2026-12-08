@@ -18,7 +18,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `akuma-kernel-tests-aarch64`: it reaches the kernel only through `akuma_kernel_amd64::testing`
   (one re-export per item) and installs itself with `boot::register_self_tests` from the bin's
   `before_main`; a `no-tests` image does not link it. `akuma-drivers-amd64` is the amd64 driver
-  wiring, **one feature per driver** (`backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` is the bin's default,
+  wiring, **one feature per driver** (`backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` except opt-in `hda` is the bin's default,
   `headless` the lean test-box set — `docs/reference/build-profiles.md` § amd64 images): each
   driver registers a per-class table (`crates/akuma-kernel-amd64/src/drivers.rs`: backlight, platform events, display, sound, pointer, wireless,
   hypervisor, usb, nvme, keyboard) whose
@@ -115,7 +115,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `sysreg::set_tpidr_el0` (`docs/archive/SYSCALL_UNSAFE_CLEANUP.md` §6). To time a code path use
   `sysreg::cntvct_el0_ordered()` — a bare counter read is unordered against the
   work it measures and once made an 8 KB copy measure as 0 ns.
-  **107 of the 146 carry `#![forbid(unsafe_code)]`** (2026-11-16; 329 production `unsafe` sites
+  **120 of the 159 carry `#![forbid(unsafe_code)]`** (2026-12-05; 332 production `unsafe` sites
   tree-wide) — which crates, and why the other 39 cannot, is `docs/reference/crate-safety.md` (regenerate its numbers
   with the line counter, never increment them by hand — see **Line counts** below).
   **`src/syscall/` carries the ban too** (2026-08-31), as a module attribute in
@@ -366,15 +366,16 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   plus the AF_INET socket table and DNS; it holds **no `unsafe`**.
   `akuma-net-nic` is the device — DMA frame arenas (`frames`), the virtio-net
   wrapper (`nic`), `nicstat`, the NIC MMIO doorbell
-  (`irq`), the rump tap, and smoltcp's two `Device` impls. **Every `unsafe` line
-  in networking is in it**, behind one stated DMA contract at the top of
-  `nic.rs`: a buffer handed to `receive_begin`/`transmit_begin` is owned by the
-  device until the matching completion. `frames` discharges that by owning the
-  storage and handing out `FrameLease` guards, so `nic`'s safe entry points take
-  an arena slot rather than a caller's buffer — if you find yourself adding a
-  method that takes `&mut [u8]`, that is the seam being drawn in the wrong place.
-  The `Device` impls live here *because* of those five `RxToken` sites; keeping
-  the crate smoltcp-free would strand them in `akuma-net` and cost it its ban.
+  (`irq`), the rump tap, and smoltcp's two `Device` impls. **It forbids `unsafe`
+  since 2026-12-05** (it held all 8 of networking's sites;
+  `docs/archive/AKUMA_NET_NIC_FORBID.md`). The DMA contract — the device owns a
+  receive buffer until completion — is discharged in `akuma-virtio`: `NetRaw::receive_begin`
+  takes a `'static` `FrameLease` and holds it in an opaque `RxInFlight` that leaks
+  the slot if dropped early, so no entry point takes a caller's `&mut [u8]` for DMA;
+  if you find yourself adding one, that is the seam drawn in the wrong place. A
+  received frame reaches smoltcp as the slot's lease or as a copy in
+  `LoopbackAwareDevice`'s own scratch, borrowed disjointly from the `TxToken`'s
+  borrow of the device: **never build a token from a raw pointer**.
   Since 2026-09-05 `LoopbackAwareDevice` wraps an **`ExternalDevice` enum**
   (`Virtio` / `Rtl8169` / `Absent`) rather than a hard-wired `VirtioSmoltcpDevice`
   — the seam for the amd64 bare-metal target, which has no virtio-net (its NIC
@@ -633,12 +634,12 @@ clone over the network the first time it's fetched. `headless`
 compile check, a clippy pass or a Firecracker/TCG boot gate neither needs the
 submodule nor pays for cloning it.
 
-Use the plain default (every driver: `fbcon hda i8042 kvm nvme touchpad wifi
+Use the plain default (drivers: `fbcon i8042 kvm nvme touchpad wifi
 xhci`) only when the point of the build is to actually boot on real hardware —
 ryzen (the machine with the SVM hypervisor and a real GRUB framebuffer) or
 trashcan (the Intel test box with a serial line; it already builds `headless`
 in practice since it has no hypervisor and no framebuffer use). Table and full
-feature list: `docs/reference/build-profiles.md` § amd64 images.
+feature list: `docs/reference/build-profiles.md` § amd64 images. Audio is opt-in with `--features sound`.
 
 `server` is `headless` without the interactive console (the machine half's `console`
 feature: no pump task, no keyboard, init's stdin EOF, `SPAWN_FLAG_CONSOLE` = `ENODEV`) —
@@ -752,21 +753,10 @@ cargo test -p box  --lib --no-default-features --target $HOST   # boxlib: json, 
 
 ### Line counts
 
-Production/test/`unsafe` line counts come from the line counter, in two implementations with the same `--json`:
-
-```bash
-HOST=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --release --manifest-path userspace/devtools/Cargo.toml --target $HOST   # once
-userspace/devtools/target/$HOST/release/akuma-cloc src crates    # seconds: use this for every number you quote
-python3 scripts/cloc_akuma.py src crates                          # minutes: the reference, still what the gate runs
-```
-
-`userspace/devtools/cloc` (`akuma-cloc`) is the Rust port of `scripts/cloc_akuma.py` — same flags (`--json`,
-`--by-file`, `--rev`, `--vs`, `--audit`, `--self-test`, ...), ~50x faster. Its `--json` over `src crates taoxichuan/src`
-matched the Python one field for field on 2026-12-01; the text report differs only in layout. The `--target $HOST` is
-required (Cargo would otherwise pick up `userspace/.cargo/config.toml`'s musl target). **The safety ratchets
-(`check_unsafe_budget.py`, `check_budgets.py`, `scripts/gate.py`) still run the Python script** — do not switch them
-until `userspace/devtools/README.md` says the newer modes are validated; a change to the lexer's rules goes into both.
+Use `scripts/akuma-cloc src crates` for production, test and unsafe counts. The launcher
+installs the Rust host tool into `~/.local/bin` once (locked dependencies) and reinstalls it only when
+its source is newer than the binary; `AKUMA_CLOC_REBUILD=1` forces it. The safety ratchets use its
+`--json` report. See `userspace/devtools/README.md` for architecture attribution.
 
 Acceptance playbooks live in `acceptance/` — run them end-to-end for
 integration coverage. `scripts/` has targeted harnesses too
@@ -812,6 +802,12 @@ Then:
   branch fixed, add what it opened, regenerate the inventory. Same discipline as `BUG_FIX_LIST.md`.
 - **Never rewrite history**: no `reset`, `rebase`, `commit --amend` or force-push, in this repo or any submodule. A
   mistake is fixed by a new commit.
+- **The hook checks only what the commit can affect** (2026-12-02): clippy and tests run for the crates with staged
+  paths plus their dependents (`scripts/hook_affected_crates.py`; the root manifest, lockfile, toolchain or `.cargo/`
+  selects every crate), and tests marked `slow-tests` stay ignored. **Before merging to `main`, run
+  `FULL_HOOK=1 scripts/git-hooks/pre-commit`** (every crate, slow tests included) or `scripts/gate.py`, which runs the
+  slow tests too. A test that takes 25 s+ gets `#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~N s): …")]`
+  and a `slow-tests = []` feature in its crate.
 - **A commit with no Rust-affecting path skips the hook by itself** (2026-11-24): the hook exits at once unless a staged path is `*.rs`, `*.toml`, `*.lock`, `*.ld`, `*.s`/`*.S`, `build.rs`, `rust-toolchain*` or under `.cargo/`; scripts, shell, Python, Markdown and the like pay nothing. `FORCE_HOOK=1` runs it anyway. The gate still checks them.
 - **Docs-only commits use `git commit --no-verify`.** A commit whose every path is Markdown or under `docs/` or
   `proposals/` cannot change what clippy or the tests see, and the hook's run costs minutes. Anything that also

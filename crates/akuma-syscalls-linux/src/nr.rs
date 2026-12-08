@@ -39,6 +39,7 @@ pub const GETSOCKOPT: u64 = 209;
 pub const SHUTDOWN: u64 = 210;
 pub const SENDMSG: u64 = 211;
 pub const RECVMSG: u64 = 212;
+pub const SENDMMSG: u64 = 269;
 pub const CLONE: u64 = 220;
 pub const EXECVE: u64 = 221;
 pub const MUNMAP: u64 = 215;
@@ -241,6 +242,11 @@ pub const PIDFD_OPEN: u64 = 434;
 /// on every 64-bit architecture (`akuma-syscalls-abi`'s module doc, rule 3).
 pub const PIDFD_SEND_SIGNAL: u64 = 424;
 pub const CLOSE_RANGE: u64 = 436;
+/// Same number on x86_64 (rule 3 of `akuma-syscalls-abi`'s module doc).
+pub const OPENAT2: u64 = 437;
+pub const SENDFILE: u64 = 71;
+/// Same number on x86_64 (rule 3 of `akuma-syscalls-abi`'s module doc).
+pub const MOUNT_SETATTR: u64 = 442;
 pub const SYSINFO: u64 = 179;
 pub const CLOCK_GETRES: u64 = 114;
 pub const CLOCK_NANOSLEEP: u64 = 115;
@@ -312,6 +318,16 @@ pub const IO_GETEVENTS: u64 = 4;
 /// 5-16) — all twelve are matched as one inclusive range,
 /// `SETXATTR..=FREMOVEXATTR`, since they share one `EOPNOTSUPP` body.
 pub const SETXATTR: u64 = 5;
+pub const LSETXATTR: u64 = 6;
+pub const FSETXATTR: u64 = 7;
+pub const GETXATTR: u64 = 8;
+pub const LGETXATTR: u64 = 9;
+pub const FGETXATTR: u64 = 10;
+pub const LISTXATTR: u64 = 11;
+pub const LLISTXATTR: u64 = 12;
+pub const FLISTXATTR: u64 = 13;
+pub const REMOVEXATTR: u64 = 14;
+pub const LREMOVEXATTR: u64 = 15;
 pub const FREMOVEXATTR: u64 = 16;
 pub const SCHED_SETPARAM: u64 = 118;
 pub const SCHED_SETSCHEDULER: u64 = 119;

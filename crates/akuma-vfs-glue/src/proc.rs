@@ -154,6 +154,8 @@ impl KernelModel {
                 power: crate::power_renderer().is_some(),
                 sysvipc: crate::cfg_proc_sysvipc_enabled(),
                 syscall_log: crate::cfg_proc_syscall_log_enabled(),
+                // Only the amd64 syscall entry records it (`akuma_threading::note_syscall_entry`).
+                syscall_entry: cfg!(all(target_arch = "x86_64", target_os = "none")),
             },
         }
     }
@@ -496,6 +498,18 @@ fn proc_status_text(p: &process::Process) -> String {
 /// showed an empty process list here despite `status`/`cmdline` being fully
 /// populated, because this file did not exist at all.
 ///
+/// `/proc/<pid>/syscall` for one process-table row (on Akuma every thread is its own row), with the caller's box
+/// rule applied. A row with no live thread reads `running`, as a zombie does on Linux's side of a race.
+fn render_pid_syscall(pid: Pid, buf: &mut [u8]) -> Result<usize, FsError> {
+    let proc = process::lookup_process_shared(pid).ok_or(FsError::NotFound)?;
+    let viewer = caller_box_id();
+    if viewer != 0 && proc.box_id != viewer {
+        return Err(FsError::NotFound);
+    }
+    let entry = proc.thread_id.get_live().and_then(akuma_exec::threading::syscall_entry_of);
+    Ok(akuma_procfs::render_syscall(entry, buf))
+}
+
 /// The line itself is [`akuma_procfs::render_pid_stat`], shared with the amd64
 /// kernel and host-tested there. Moving it out found that this line had been
 /// emitting **41 fields where its own comment listed 44** — harmless only
@@ -935,6 +949,10 @@ impl ProcFilesystem {
                     meta(LINK, proc.image_exe().len() as u64, None)
                 }
                 PidFile::Syscalls => meta(RO, 0, None),
+                PidFile::Syscall => {
+                    let mut line = [0u8; akuma_procfs::SYSCALL_MAX];
+                    meta(RO, render_pid_syscall(v.pid, &mut line)? as u64, None)
+                }
                 PidFile::Cmdline | PidFile::Status | PidFile::Stat => {
                     let proc = process::lookup_process_shared(v.pid).ok_or(FsError::NotFound)?;
                     let size = match f {
@@ -1324,6 +1342,20 @@ impl Filesystem for ProcFilesystem {
                 }
         }
 
+        // <pid>/syscall: the call that thread is in (`akuma_procfs::render_syscall`).
+        if let Some((pid, "syscall")) = path.split_once('/')
+            && let Ok(pid) = pid.parse::<Pid>()
+        {
+            let mut line = [0u8; akuma_procfs::SYSCALL_MAX];
+            let len = render_pid_syscall(pid, &mut line)?;
+            if offset >= len {
+                return Ok(0);
+            }
+            let n = buf.len().min(len - offset);
+            buf[..n].copy_from_slice(&line[offset..offset + n]);
+            return Ok(n);
+        }
+
         // Handle <pid>/stat separately, straight into the caller's buffer with
         // no intermediate `Vec` — this is what `top`/`ps` re-read on every
         // refresh for every visible process, unlike `cmdline`/`status` below.
@@ -1658,6 +1690,15 @@ impl Filesystem for ProcFilesystem {
                 return Err(FsError::NotFound);
             }
             return fdinfo_bytes(pid, fd).ok_or(FsError::NotFound);
+        }
+
+        // <pid>/syscall (see `read_at`).
+        if let Some((pid, "syscall")) = path.split_once('/')
+            && let Ok(pid) = pid.parse::<Pid>()
+        {
+            let mut line = [0u8; akuma_procfs::SYSCALL_MAX];
+            let len = render_pid_syscall(pid, &mut line)?;
+            return Ok(line[..len].to_vec());
         }
 
         // <pid>/mountinfo (see `read_at`).

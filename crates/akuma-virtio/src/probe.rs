@@ -6,7 +6,6 @@
 //! spelled the table as a `const` and missed the other two — see
 //! `docs/archive/TRIM_FAT_EMBARASSING_DUPLICATIONS.md` §5.
 
-use akuma_primitives::mmio::MmioReg;
 use crate::mmio::Transport;
 
 /// Upper bound on virtio-mmio slots. The *actual* count is
@@ -58,13 +57,12 @@ pub mod device_id {
     pub const SOUND: u32 = 25;
 }
 
-/// Read the `DeviceID` of the virtio-mmio slot at `addr`.
-fn device_id_at(addr: usize) -> u32 {
-    // SAFETY: `addr` is one of the machine's virtio slots (see `slot_addr`), all
-    // device mapping the kernel establishes before any driver init runs. The
-    // DeviceID register is read-only and reading it has no side effects.
-    let device_id: MmioReg<u32> = unsafe { MmioReg::new(addr + VIRTIO_MMIO_DEVICE_ID) };
-    device_id.read()
+/// Read the `DeviceID` of virtio-mmio slot `i` (0, "no device", for a slot
+/// outside the mapped window). The register is read-only and side-effect free.
+fn device_id_at(i: usize) -> u32 {
+    akuma_primitives::addr::virtio_slot_window(i)
+        .and_then(|w| w.try_read::<u32>(VIRTIO_MMIO_DEVICE_ID))
+        .unwrap_or(0)
 }
 
 /// Build the transport over virtio-mmio slot `slot`, whose DeviceID the caller
@@ -91,7 +89,7 @@ fn transport_at(slot: usize, device_id: u32) -> Option<Transport> {
 #[must_use]
 pub fn transport_at_slot(addr: usize) -> Option<Transport> {
     let slot = (0..num_slots()).find(|&i| slot_addr(i) == addr)?;
-    transport_at(slot, device_id_at(addr))
+    transport_at(slot, device_id_at(slot))
 }
 
 /// Every virtio-mmio slot paired with the device id it advertises, in slot order.
@@ -105,8 +103,7 @@ pub fn scan() -> [(usize, u32); MAX_SLOTS] {
     let n = num_slots();
     for (i, entry) in out.iter_mut().enumerate() {
         if i < n {
-            let addr = slot_addr(i);
-            *entry = (addr, device_id_at(addr));
+            *entry = (slot_addr(i), device_id_at(i));
         }
     }
     out
@@ -122,7 +119,7 @@ pub fn scan() -> [(usize, u32); MAX_SLOTS] {
 pub fn find(device_id: u32) -> Option<(usize, usize)> {
     (0..num_slots())
         .map(|i| (i, slot_addr(i)))
-        .find(|&(_, addr)| device_id_at(addr) == device_id)
+        .find(|&(i, _)| device_id_at(i) == device_id)
 }
 
 /// Find the first virtio-mmio slot advertising `device_id` and build a
@@ -153,8 +150,8 @@ pub fn probe_with<T>(
     device_id: u32,
     mut make: impl FnMut(usize, Transport) -> Option<T>,
 ) -> Option<T> {
-    for (i, addr) in (0..num_slots()).map(|i| (i, slot_addr(i))) {
-        if device_id_at(addr) != device_id {
+    for i in 0..num_slots() {
+        if device_id_at(i) != device_id {
             continue;
         }
 
@@ -183,8 +180,8 @@ pub fn probe_each(
     device_id: u32,
     mut f: impl FnMut(usize, Transport) -> bool,
 ) {
-    for (i, addr) in (0..num_slots()).map(|i| (i, slot_addr(i))) {
-        if device_id_at(addr) != device_id {
+    for i in 0..num_slots() {
+        if device_id_at(i) != device_id {
             continue;
         }
 

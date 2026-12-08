@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(decide(&P, &i), StallArm::None);
         // Note it is past `quiet_us` twelve times over and still not a stall:
         // `quiet` alone has never been sufficient and must not become so.
-        assert!(59_999_999 > P.quiet_us);
+        const { assert!(59_999_999 > P.quiet_us) };
     }
 
     #[test]

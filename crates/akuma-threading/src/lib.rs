@@ -796,6 +796,42 @@ pub fn thread_current_syscall(tid: usize) -> u64 {
     }
 }
 
+/// Per-thread **native** syscall entry: the number as the architecture's own ABI spells it and its six
+/// arguments, for `/proc/<pid>/syscall`. Kept apart from [`THREAD_CURRENT_SYSCALL`], which the AArch64 glue writes
+/// with asm-generic numbers even on amd64 (a folded call), so the two would disagree mid-call. `nr` is `u64::MAX`
+/// outside a syscall; the arguments are stored before it, so a reader that sees `nr` set sees this call's
+/// arguments or, at worst, the next call's — a diagnostic, never a decision.
+static THREAD_SYSCALL_ENTRY: [[AtomicU64; 7]; MAX_THREADS] =
+    [const { [const { AtomicU64::new(u64::MAX) }; 7] }; MAX_THREADS];
+
+/// Record that thread `tid` entered syscall `nr` with `args`, for `/proc/<pid>/syscall`. The caller passes its own
+/// thread id: the amd64 kernel knows it as its scheduler slot.
+#[inline]
+pub fn note_syscall_entry(tid: usize, nr: u64, args: [u64; 6]) {
+    if let Some(e) = THREAD_SYSCALL_ENTRY.get(tid) {
+        for (slot, a) in e[1..].iter().zip(args) {
+            slot.store(a, Ordering::Relaxed);
+        }
+        e[0].store(nr, Ordering::Release);
+    }
+}
+
+/// Thread `tid` left its syscall, or the slot changed occupant.
+#[inline]
+pub fn note_syscall_exit(tid: usize) {
+    if let Some(e) = THREAD_SYSCALL_ENTRY.get(tid) {
+        e[0].store(u64::MAX, Ordering::Release);
+    }
+}
+
+/// The syscall thread `tid` is inside, with its arguments; `None` when it is not in one.
+#[must_use]
+pub fn syscall_entry_of(tid: usize) -> Option<(u64, [u64; 6])> {
+    let e = THREAD_SYSCALL_ENTRY.get(tid)?;
+    let nr = e[0].load(Ordering::Acquire);
+    (nr != u64::MAX).then(|| (nr, core::array::from_fn(|i| e[i + 1].load(Ordering::Relaxed))))
+}
+
 /// Atomic "sticky wake" flags - set when wake() is called, cleared when thread resumes
 static WOKEN_STATES: [AtomicBool; MAX_THREADS] = {
     const INIT: AtomicBool = AtomicBool::new(false);

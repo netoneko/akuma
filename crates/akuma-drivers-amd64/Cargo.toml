@@ -11,7 +11,7 @@ workspace = true
 # not install it, so the machine half's probe for that class does nothing. `all` is what the
 # bin's default (bare-metal) image enables; the root `Cargo.toml` names the smaller sets.
 [features]
-all = ["backlight", "ec", "fbcon", "hda", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
+all = ["backlight", "ec", "fbcon", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
 # The bin's `no-tests`: drivers register no boot-suite checks.
 no-tests = []
 # The storage and keyboard drivers a test box keeps (the bin's `headless`).
@@ -64,12 +64,13 @@ backlight = ["dep:akuma-dcn-aux", "dep:akuma-power", "dep:akuma-primitives", "de
 # `_Qxx` notifies, polled from the console pump.
 ec = ["dep:akuma-port", "dep:akuma-power", "dep:akuma-ryzen-amd64", "dep:spinning_top"]
 # Intel HD Audio playback behind `/dev/dsp`.
-hda = ["dep:akuma-hda", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:akuma-virtio", "dep:spinning_top"]
+hda = ["dep:akuma-virtio-sound", "dep:akuma-hda", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:akuma-virtio", "dep:spinning_top"]
 
 # Kernel-only. Specs are copied from `crates/akuma-kernel-amd64/Cargo.toml` exactly, default features included:
 # a dependency named here with more features than the kernel names would turn them on for the
 # whole kernel through feature unification.
 [target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-kernel-amd64 = { path = "../akuma-kernel-amd64", default-features = false }
 akuma-kvm-amd64 = { path = "../akuma-kvm-amd64", optional = true }
 akuma-primitives = { path = "../akuma-primitives", optional = true }

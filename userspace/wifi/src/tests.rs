@@ -46,6 +46,7 @@ fn ssids_round_trip_including_odd_bytes() {
             priority: 0,
             autoconnect: true,
             bssid: Some([2, 0, 0, 0, 0, 1]),
+            prefer_5ghz: raw.len() % 2 == 0,
         };
         assert_eq!(parse_config("x", &n.to_config()), Ok(n.clone()), "{:?}", n.to_config());
     }
@@ -59,6 +60,7 @@ fn config_refusals() {
     let both = std::format!("ssid = a\npassphrase = 12345678\npsk = {}\n", "00".repeat(32));
     assert_eq!(parse_config("x", &both), Err(ConfigError::TwoKeys));
     assert_eq!(parse_config("x", "ssid = a\nautoconnect = maybe\n"), Err(ConfigError::BadAutoconnect));
+    assert_eq!(parse_config("x", "ssid = a\nprefer_5ghz = maybe\n"), Err(ConfigError::BadPrefer5ghz));
     assert_eq!(parse_config("x", "ssid = a\nchannel = 6\n"), Err(ConfigError::UnknownKey));
     assert_eq!(parse_config("x", "ssid = a\nbssid = 02:00\n"), Err(ConfigError::BadBssid));
     let long = std::format!("ssid = {}\n", "a".repeat(33));
@@ -77,6 +79,7 @@ fn net(name: &str, ssid: &[u8], psk: bool, priority: i32) -> crate::Network {
         priority,
         autoconnect: true,
         bssid: None,
+        prefer_5ghz: true,
     }
 }
 
@@ -99,6 +102,32 @@ fn choose_priority_then_signal_and_only_joinable() {
     assert!(choose(&[net("a", b"a", true, 0)], &scan).is_none(), "a key for an open network");
     assert!(choose(&[net("b", b"b", false, 0)], &scan).is_none(), "no key for a WPA2 network");
     assert!(choose(&[net("c", b"c", true, 0)], &scan).is_none(), "security we cannot join");
+}
+
+#[test]
+fn prefer_5ghz_defaults_on_and_round_trips_off() {
+    let n = parse_config("x", "ssid = a\n").unwrap();
+    assert!(n.prefer_5ghz, "on unless the file says otherwise");
+    assert!(!n.to_config().contains("prefer_5ghz"), "the default is not written");
+    let off = parse_config("x", "ssid = a\nprefer_5ghz = no\n").unwrap();
+    assert!(!off.prefer_5ghz);
+    assert!(off.to_config().contains("prefer_5ghz = false\n"));
+    assert_eq!(parse_config("x", &off.to_config()), Ok(off.clone()));
+    assert!(!replacing(n.clone(), Some(&off)).prefer_5ghz, "`wifi add` over a file keeps its band setting");
+}
+
+#[test]
+fn choose_takes_5ghz_between_equal_priorities() {
+    let mut b5 = bss(b"home-5g", 1, -70, Security::Wpa2Psk);
+    b5.chan = 56;
+    let scan = [bss(b"home", 2, -40, Security::Wpa2Psk), b5];
+    let mut known = [net("home", b"home", true, 0), net("home5", b"home-5g", true, 0)];
+    assert_eq!(choose(&known, &scan).unwrap().0.name, "home5", "5 GHz over a stronger 2.4 GHz");
+    known[1].prefer_5ghz = false;
+    assert_eq!(choose(&known, &scan).unwrap().0.name, "home", "preference off: signal");
+    known[1].prefer_5ghz = true;
+    known[0].priority = 1;
+    assert_eq!(choose(&known, &scan).unwrap().0.name, "home", "priority still comes first");
 }
 
 #[test]
@@ -140,6 +169,7 @@ fn auto_keeps_the_lossy_radio_joined() {
         priority: 0,
         autoconnect: true,
         bssid: None,
+        prefer_5ghz: true,
     }];
     for seed in 1..=20u64 {
         let mut radio = SimRadio::new_lossy(iface, seed * 0x9e37_79b9);
@@ -175,7 +205,7 @@ fn auto_keeps_the_lossy_radio_joined() {
                         }
                         Some((n, _)) => {
                             joins += 1;
-                            radio.apply(&Command::Connect { iface, ssid: n.ssid, psk: n.psk, bssid: n.bssid });
+                            radio.apply(&Command::Connect { iface, ssid: n.ssid, psk: n.psk, bssid: n.bssid, prefer_5ghz: true });
                             profiles.submitted(n.clone(), radio.status().connects);
                             // `join()`: read until connected or failed.
                             let mut outcome = None;
@@ -297,7 +327,7 @@ fn utf8_ssids_print_as_written() {
 
 #[test]
 fn utf8_ssid_survives_the_config_file() {
-    let n = crate::Network { name: name_for_ssid("家のWiFi".as_bytes()), ssid: Ssid::new("家のWiFi".as_bytes()).unwrap(), psk: None, priority: 0, autoconnect: true, bssid: None };
+    let n = crate::Network { name: name_for_ssid("家のWiFi".as_bytes()), ssid: Ssid::new("家のWiFi".as_bytes()).unwrap(), psk: None, priority: 0, autoconnect: true, bssid: None, prefer_5ghz: true };
     assert_eq!(parse_config(&n.name, &n.to_config()), Ok(n));
 }
 

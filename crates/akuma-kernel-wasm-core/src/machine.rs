@@ -48,7 +48,7 @@ pub enum Event {
 }
 
 /// The CPU, and (through `akuma_mmu::sv48::Mmu`) the page-table root and TLB it walks the address spaces with.
-pub trait Cpu: akuma_mmu::sv48::Mmu {
+pub trait Cpu: akuma_mmu::sv48::Mmu + Send {
     /// Runs `regs` for at most `budget` instructions, until an event.
     fn run(&mut self, regs: &mut Regs, budget: u64) -> Event;
     /// Instructions retired so far.

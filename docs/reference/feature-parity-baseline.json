@@ -5,6 +5,7 @@
     "ext3-qemu-crash-test",
     "ext3-qemu-write-test",
     "ext4",
+    "fbshot",
     "linux-extra-syscalls",
     "no-tests",
     "pmm-forensics",
@@ -16,6 +17,7 @@
     "sc-pidfd",
     "sc-private-ns",
     "sc-timerfd",
+    "sound",
     "syscall-debug-info",
     "vfat"
   ],
@@ -111,6 +113,12 @@
     "sc-timerfd": {
       "only_aarch64": [
         "akuma-syscalls-glue/sc-timerfd"
+      ],
+      "only_amd64": []
+    },
+    "sound": {
+      "only_aarch64": [
+        "akuma-syscalls-glue/sound"
       ],
       "only_amd64": []
     },

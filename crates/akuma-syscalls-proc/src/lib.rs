@@ -28,8 +28,13 @@ pub mod clone {
         /// calls `execve` or `_exit` and nothing else. Served as a fork whose child
         /// enters on that stack: the address space is copied, not shared.
         SpawnFork { child_stack: u64 },
-        /// No `CLONE_VM`: a fork. The child resumes on the parent's stack.
-        Fork,
+        /// No `CLONE_VM`: a fork. The child resumes on `child_stack` when it is
+        /// non-zero, on the parent's stack (its own copy) when it is 0, as on
+        /// Linux. Firefox's sandboxed launch is `clone(CLONE_NEW*|SIGCHLD, small
+        /// stack)` whose child runs a callee there and `longjmp`s back; dropping
+        /// the stack sent the child down the parent's own frames
+        /// (`GLYCIN_FD0_SO_PEERPIDFD.md`).
+        Fork { child_stack: u64 },
     }
 
     /// Linux's `EINVAL` combinations: `CLONE_THREAD` requires `CLONE_SIGHAND`,
@@ -40,7 +45,7 @@ pub mod clone {
     /// Decode `clone(flags, child_stack, ...)`.
     ///
     /// The x86-only `fork` (57) and
-    /// `vfork` (58) carry no flags word; a kernel maps both to [`Kind::Fork`]
+    /// `vfork` (58) carry no flags word; a kernel maps both to [`Kind::Fork`] with no stack
     /// itself (vfork's "the parent waits" is not honoured by either kernel, and
     /// musl's callers only `waitpid`).
     pub fn decode(flags: u64, child_stack: u64) -> Result<Kind, Invalid> {
@@ -54,7 +59,7 @@ pub mod clone {
         Ok(match (vm, flags & CLONE_THREAD != 0) {
             (true, true) => Kind::Thread,
             (true, false) => Kind::SpawnFork { child_stack },
-            (false, _) => Kind::Fork,
+            (false, _) => Kind::Fork { child_stack },
         })
     }
 }
@@ -176,9 +181,9 @@ mod tests {
             Ok(Kind::SpawnFork { child_stack: 0x9000 })
         );
         // fork() on x86_64 musl is clone(SIGCHLD).
-        assert_eq!(clone::decode(SIGCHLD, 0), Ok(Kind::Fork));
-        // A stack without CLONE_VM is still a fork on the parent's stack.
-        assert_eq!(clone::decode(SIGCHLD, 0x1234), Ok(Kind::Fork));
+        assert_eq!(clone::decode(SIGCHLD, 0), Ok(Kind::Fork { child_stack: 0 }));
+        // A stack without CLONE_VM is a fork whose child starts on that stack.
+        assert_eq!(clone::decode(SIGCHLD, 0x1234), Ok(Kind::Fork { child_stack: 0x1234 }));
     }
 
     #[test]

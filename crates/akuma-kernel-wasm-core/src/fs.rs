@@ -162,7 +162,8 @@ pub fn openat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64, mode: u64
     let follow = flags & O_NOFOLLOW == 0;
     let ino = if flags & O_CREAT != 0 {
         let (dir, name) = parent_and_name(p, dirfd, path).map_err(|e| if e == EEXIST { EISDIR } else { e })?;
-        match disk().lookup(dir, name) {
+        let existing = disk().lookup(dir, name);
+        match existing {
             Some(_) if flags & O_EXCL != 0 => return Err(EEXIST),
             Some(_) => disk().resolve(start, path, follow)?,
             None => disk().create(dir, name, Kind::File, (mode as u16 & 0o7777) & !p.umask, now())?,
@@ -176,7 +177,8 @@ pub fn openat(p: &mut Process, dirfd: u64, path: VirtAddr, flags: u64, mode: u64
         fl |= FLAG_APPEND;
     }
     let cloexec = flags & O_CLOEXEC != 0;
-    match disk().kind(ino) {
+    let kind = disk().kind(ino);
+    match kind {
         Kind::Dir => {
             if fl & FLAG_W != 0 {
                 return Err(EISDIR);
@@ -282,7 +284,8 @@ pub fn truncate(p: &mut Process, path: u64, len: u64) -> u64 {
 // ---- stat ----
 
 fn stat_of(ino: Ino) -> Stat {
-    let n = disk().get(ino);
+    let fs = disk();
+    let n = fs.get(ino);
     let (bits, size, nlink) = match n.kind {
         Kind::File => (S_IFREG, n.size, 1),
         Kind::Dir => (S_IFDIR, 4096, 2),
@@ -467,7 +470,7 @@ pub fn symlinkat(p: &mut Process, target: VirtAddr, dirfd: u64, link: VirtAddr) 
         return Err(ENAMETOOLONG);
     }
     let (dir, name) = parent_and_name(p, dirfd, link)?;
-    let fs = disk();
+    let mut fs = disk();
     let ino = fs.create(dir, name, Kind::Symlink, 0o777, now())?;
     fs.write(ino, 0, target, now()).map(|_| 0)
 }
@@ -503,7 +506,8 @@ pub fn fchmod(p: &Process, fd: u64, mode: u64) -> Result<u64, i32> {
 
 /// -1 leaves the corresponding ownership field alone.
 fn chown_ino(ino: Ino, uid: u32, gid: u32) {
-    let n = disk().get_mut(ino);
+    let mut fs = disk();
+    let n = fs.get_mut(ino);
     if uid != u32::MAX {
         n.uid = uid;
     }

@@ -25,6 +25,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
+slow-tests = []  # un-ignores the tests that take 25 s+ (proposals/FUTURE_WORK.md G3)
 cli = []
 
 [lints]

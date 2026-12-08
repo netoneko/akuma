@@ -892,6 +892,7 @@ mod tests {
     /// Sanity: with one compute thread and four cores nothing should ever be
     /// displaced, under any policy.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~33 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn single_thread_is_never_displaced() {
         for sched in [
             SchedPolicy::RoundRobin,
@@ -910,6 +911,7 @@ mod tests {
     /// machine has, minus what netpoll took. Catches accounting drift in the
     /// model itself.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~56 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn compute_never_exceeds_the_machine() {
         for t in 1..=4 {
             let r = Sim::new(Config::devbox(t)).run();
@@ -926,6 +928,7 @@ mod tests {
     /// at `-t 4`. If a future model change makes this pass at 14x, the finding
     /// has changed and the write-up must change with it.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~92 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn fair_share_cannot_explain_the_measured_collapse() {
         let (_, ideal) = scenarios::shape(&scenarios::sweep_with(
             SchedPolicy::Immunity { ticks: 5 },
@@ -944,6 +947,7 @@ mod tests {
     /// Wake latency is the parameter the collapse is most sensitive to, so the
     /// model must at least be monotonic in it.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~84 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn collapse_grows_with_wake_latency() {
         let ratio_at = |lat: u64| {
             let r: Vec<_> = (1..=4)
@@ -962,6 +966,7 @@ mod tests {
     /// Backing the periodic wake off must not cost packet latency, because an
     /// RX interrupt still wakes netpoll immediately.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~37 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn adaptive_netpoll_keeps_latency() {
         let mut a = Config::devbox(3);
         a.traffic_pps = 20;
@@ -983,6 +988,7 @@ mod tests {
     /// Under heavy traffic the adaptive policy must collapse back to the tick,
     /// i.e. behave like today. A knob that only works when idle is a trap.
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~34 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn adaptive_netpoll_degrades_to_today_under_load() {
         let mut cfg = Config::devbox(2);
         cfg.traffic_pps = 5_000;
@@ -994,6 +1000,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~55 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
     fn sweeps_produce_four_points() {
         assert_eq!(sweep(SchedPolicy::RoundRobin, NetpollPolicy::EveryTick).len(), 4);
     }

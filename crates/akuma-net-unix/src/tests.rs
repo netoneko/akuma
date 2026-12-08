@@ -1472,3 +1472,138 @@ fn uncredentialed_stream_bytes_stay_ahead_of_credentialed_ones() {
     t.commit_write(9, 4, false, Vec::new());
     assert_eq!(t.stream_read_limit(9), Some(2));
 }
+
+#[test]
+fn fionread_is_every_buffered_byte_for_a_stream_and_the_next_record_when_framed() {
+    use crate::{SockType, bytes_readable};
+    // A stream: the record queue is irrelevant, all buffered bytes count.
+    assert_eq!(bytes_readable(SockType::Stream, 24, None), 24);
+    assert_eq!(bytes_readable(SockType::Stream, 0, None), 0);
+    // Framed: only the record at the front, never the sum.
+    assert_eq!(bytes_readable(SockType::SeqPacket, 30, Some(12)), 12);
+    assert_eq!(bytes_readable(SockType::Dgram, 30, Some(18)), 18);
+    assert_eq!(bytes_readable(SockType::SeqPacket, 0, None), 0);
+}
+
+// ── the garbage collector ────────────────────────────────────────────────────
+
+/// A connected pair: the first reads pipe 10, the second pipe 11.
+fn gc_pair(t: &mut UnixTable) -> (u32, u32) {
+    gc_pair_on(t, 10, 11)
+}
+
+/// A connected pair whose first socket reads `rx` and second reads `tx`.
+fn gc_pair_on(t: &mut UnixTable, rx: u32, tx: u32) -> (u32, u32) {
+    let first = t.alloc(SockType::Stream, creds(1));
+    let second = t.alloc(SockType::Stream, creds(1));
+    t.pair(first, second, rx, tx);
+    (first, second)
+}
+
+#[test]
+fn gc_collects_an_endpoint_queued_on_its_own_connection() {
+    // socketpair(a, b); sendmsg(a, [b]); close(a); close(b). The token for b
+    // (77) sits in b's own receive queue (pipe 11) and is b's only reference.
+    let mut t = UnixTable::new();
+    let (a, b) = gc_pair(&mut t);
+    t.clone_ref(b); // the in-flight reference sendmsg takes
+    t.commit_write(11, 1, false, alloc::vec![77]);
+    let _ = t.close(a);
+    let _ = t.close(b); // the fd; the token's reference remains
+    assert_eq!(t.get(b).map(|s| s.refs), Some(1));
+    let sock_of = |tok: u32| (tok == 77).then_some(b);
+    assert_eq!(t.collect_garbage(sock_of), alloc::vec![77]);
+    // The queue is empty now: a second pass finds nothing.
+    assert_eq!(t.collect_garbage(sock_of), alloc::vec::Vec::<u32>::new());
+}
+
+#[test]
+fn gc_keeps_an_endpoint_its_reader_can_still_receive() {
+    // b is queued on a's receive queue (pipe 10) and a is still open: a recv
+    // on a would hand b back, so b is live even with its own fd closed.
+    let mut t = UnixTable::new();
+    let (_a, b) = gc_pair(&mut t);
+    t.clone_ref(b);
+    t.commit_write(10, 1, false, alloc::vec![77]);
+    let _ = t.close(b);
+    assert_eq!(t.collect_garbage(|tok| (tok == 77).then_some(b)), alloc::vec::Vec::<u32>::new());
+}
+
+#[test]
+fn gc_keeps_a_socket_with_a_reference_outside_any_queue() {
+    // Two references: the queued token and an fd (or a send in progress).
+    let mut t = UnixTable::new();
+    let (a, b) = gc_pair(&mut t);
+    t.clone_ref(b);
+    t.commit_write(11, 1, false, alloc::vec![77]);
+    let _ = t.close(a);
+    assert_eq!(t.get(b).map(|s| s.refs), Some(2));
+    assert_eq!(t.collect_garbage(|tok| (tok == 77).then_some(b)), alloc::vec::Vec::<u32>::new());
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)] // a, b, c, d: the two pairs
+fn gc_collects_a_two_socket_cycle_and_everything_queued_in_it() {
+    // Pairs (a, b) and (c, d). b is queued on d's queue, d on b's, plus a pipe
+    // token (5) riding along; every fd is closed. Both endpoints are garbage,
+    // and the pipe token is released with them.
+    let mut t = UnixTable::new();
+    let (a, b) = gc_pair(&mut t);
+    let (c, d) = gc_pair_on(&mut t, 20, 21);
+    t.clone_ref(b);
+    t.clone_ref(d);
+    t.commit_write(21, 1, false, alloc::vec![77, 5]); // b and a pipe, on d's queue
+    t.commit_write(11, 1, false, alloc::vec![88]); // d, on b's queue
+    for s in [a, b, c, d] {
+        let _ = t.close(s);
+    }
+    let sock_of = |tok: u32| match tok {
+        77 => Some(b),
+        88 => Some(d),
+        _ => None,
+    };
+    let mut got = t.collect_garbage(sock_of);
+    got.sort_unstable();
+    assert_eq!(got, alloc::vec![5, 77, 88]);
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)] // a, b, c, d: the two pairs
+fn gc_keeps_a_cycle_that_an_open_socket_can_reach() {
+    // As above, but c stays open with b queued on c's queue too: c can receive
+    // b, b's queue holds d, so neither is garbage.
+    let mut t = UnixTable::new();
+    let (a, b) = gc_pair(&mut t);
+    let (_c_stays_open, d) = gc_pair_on(&mut t, 20, 21);
+    t.clone_ref(b);
+    t.clone_ref(b);
+    t.clone_ref(d);
+    t.commit_write(21, 1, false, alloc::vec![77]); // b on d's queue
+    t.commit_write(20, 1, false, alloc::vec![78]); // b on c's queue
+    t.commit_write(11, 1, false, alloc::vec![88]); // d on b's queue
+    for s in [a, b, d] {
+        let _ = t.close(s);
+    }
+    let sock_of = |tok: u32| match tok {
+        77 | 78 => Some(b),
+        88 => Some(d),
+        _ => None,
+    };
+    assert_eq!(t.collect_garbage(sock_of), alloc::vec::Vec::<u32>::new());
+}
+
+#[test]
+fn a_torn_down_readers_queue_gives_back_its_descriptors() {
+    // b sent over b's own fd lands in a's queue (pipe 10); then a is closed.
+    // Nobody can read pipe 10 again, so its tokens are released now, not when
+    // the pipe dies (its writer is b, held by that very token).
+    let mut t = UnixTable::new();
+    let (a, b) = gc_pair(&mut t);
+    t.clone_ref(b);
+    t.commit_write(10, 1, false, alloc::vec![77]);
+    let _ = t.close(a);
+    assert!(t.get(a).is_none());
+    assert_eq!(t.discard_unread(10), alloc::vec![77]);
+    assert_eq!(t.discard_unread(10), alloc::vec::Vec::<u32>::new());
+    assert!(t.channel(10).is_some(), "the channel outlives its reader until the pipe dies");
+}

@@ -2,7 +2,7 @@
 name = "akuma-syscalls-mem"
 version = "0.1.0"
 edition = "2024"
-description = "The memory-syscall family's pure decisions: mmap's mapping-kind plan and MAP_FIXED validation, mremap's move-vs-expand decision, madvise's advice decode and MADV_DONTNEED's per-page rule, munmap's sizing, and membarrier's command decode. Decisions only — every probe, lock, frame and page-table edit stays in the kernel."
+description = "The memory-syscall family's pure decisions: mmap's mapping-kind plan and MAP_FIXED validation, mremap's move-vs-expand decision, madvise's advice decode and MADV_DONTNEED's per-page rule, munmap's sizing, membarrier's command decode, and memfd seal decisions. Decisions only — every probe, lock, frame and page-table edit stays in the kernel."
 
 [lints]
 workspace = true

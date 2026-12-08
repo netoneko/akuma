@@ -10,8 +10,15 @@ use crate::process::Process;
 use crate::process::types::Pid;
 use crate::runtime::{config, runtime, with_irqs_disabled};
 
-/// Maximum number of concurrent processes.
-pub const MAX_PROCESSES: usize = 256;
+/// Maximum number of concurrent processes — and threads: every thread is a
+/// `Process` here, so the table and the thread slots must be the same size.
+///
+/// It was a fixed 256 while amd64 has 512 thread slots, which capped a whole
+/// amd64 machine at about 240 threads (Firefox's parent and helpers need more;
+/// `pthread_create` failed `EAGAIN` with "Process table full",
+/// `docs/archive/FIREFOX_FORKSERVER_CLONE_STACK.md`). The tables below that are
+/// built on a 32 KiB kernel stack are sized to stay within about 6 KiB at 512.
+pub const MAX_PROCESSES: usize = akuma_primitives::preempt::MAX_THREADS;
 
 /// Next available PID (monotonically increasing, never recycled)
 pub static NEXT_PID: AtomicU32 = AtomicU32::new(1);
@@ -388,8 +395,8 @@ pub fn group_cpu_time_us(tgid: Pid) -> u64 {
 /// table *is* the thread list, so a kernel needs no table of its own beside it
 /// (`proposals/AKUMA_ONE_EXIT.md` step 3).
 ///
-/// Allocation-free (two stack buffers, about 4 KiB) and `f` runs with no lock held, so it may
-/// wake or interrupt the thread it is handed.
+/// Allocation-free (two stack buffers, 8 bytes and 4 bytes an entry: 6 KiB at 512) and `f` runs
+/// with no lock held, so it may wake or interrupt the thread it is handed.
 pub fn for_each_live_group_thread<F: FnMut(Pid, usize)>(tgid: Pid, mut f: F) -> usize {
     let mut pids = [0 as Pid; MAX_PROCESSES];
     let mut n = 0usize;
@@ -406,11 +413,15 @@ pub fn for_each_live_group_thread<F: FnMut(Pid, usize)>(tgid: Pid, mut f: F) -> 
     pids.sort_unstable();
     // One pass over the map rather than a `thread_for_pid` scan per member: the caller drains
     // in a loop, and a group can be a hundred threads.
-    let mut found = [(0 as Pid, 0usize); MAX_PROCESSES];
+    // A tid is a thread slot (< `MAX_THREADS`), so `u32` holds it.
+    let mut found = [(0 as Pid, 0u32); MAX_PROCESSES];
     let mut m = 0usize;
     with_irqs_disabled(|| {
         for (&tid, &owner) in THREAD_PID_MAP.lock().iter() {
-            if m < MAX_PROCESSES && pids.binary_search(&owner).is_ok() {
+            if m < MAX_PROCESSES
+                && pids.binary_search(&owner).is_ok()
+                && let Ok(tid) = u32::try_from(tid)
+            {
                 found[m] = (owner, tid);
                 m += 1;
             }
@@ -418,6 +429,7 @@ pub fn for_each_live_group_thread<F: FnMut(Pid, usize)>(tgid: Pid, mut f: F) -> 
     });
     let mut live = 0usize;
     for &(pid, tid) in &found[..m] {
+        let tid = tid as usize;
         if crate::threading::slot_is_live(tid) {
             live += 1;
             f(pid, tid);
@@ -447,38 +459,37 @@ pub fn find_process<T, F: FnMut(&Process) -> Option<T>>(mut f: F) -> Option<T> {
 /// into a Vec with IRQs enabled. Safe because PIDs are just u32 values
 /// copied out during the scan.
 pub fn collect_pids<F: FnMut(&Process) -> bool>(mut pred: F) -> Vec<Pid> {
-    // Phase 1: scan into fixed-size stack buffer (no heap allocation)
-    let mut buf = [0u32; MAX_PROCESSES];
-    let mut count = 0usize;
+    // Reserved before the scan, with IRQs enabled; inside it a push within
+    // capacity never allocates. No stack buffer: at 512 slots it would be
+    // another 2 KiB of a 32 KiB kernel stack.
+    let mut out = Vec::with_capacity(MAX_PROCESSES);
     PROCESS_TABLE.for_each_active(|_, p| {
-        if pred(p) && count < MAX_PROCESSES {
-            buf[count] = p.pid;
-            count += 1;
+        if out.len() < out.capacity() && pred(p) {
+            out.push(p.pid);
         }
     });
-    // Phase 2: copy to Vec with IRQs enabled (safe to allocate)
-    buf[..count].to_vec()
+    out
 }
 
 /// Collect (PID, thread_id, extra_field) tuples matching a predicate.
 ///
 /// Same two-phase approach as `collect_pids` but captures additional fields.
-/// Stack buffer holds up to MAX_PROCESSES entries.
+/// Holds up to MAX_PROCESSES entries.
 pub fn collect_process_info<T: Copy + Default, F>(mut f: F) -> Vec<T>
 where
     F: FnMut(&Process) -> Option<T>,
 {
-    let mut buf = [T::default(); MAX_PROCESSES];
-    let mut count = 0usize;
+    // As [`collect_pids`]: reserved first, so the push under the scan never
+    // allocates, and `T` (any size) never sits on the kernel stack.
+    let mut out = Vec::with_capacity(MAX_PROCESSES);
     PROCESS_TABLE.for_each_active(|_, p| {
-        if let Some(val) = f(p) {
-            if count < MAX_PROCESSES {
-                buf[count] = val;
-                count += 1;
-            }
+        if out.len() < out.capacity()
+            && let Some(val) = f(p)
+        {
+            out.push(val);
         }
     });
-    buf[..count].to_vec()
+    out
 }
 
 /// Number of active processes.

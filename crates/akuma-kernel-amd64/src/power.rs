@@ -13,23 +13,26 @@
 //! | | selected by | |
 //! |---|---|---|
 //! | none | default, nothing found | `/proc/power` says `source=none`; the machine is a desktop or a VM |
-//! | ec | the DSDT/SSDTs declare an `ERAM` `SystemMemory` region, or `ecram=0x<pa>` | the laptop's embedded controller |
+//! | ec | the DSDT/SSDTs declare an `ERAM` `SystemMemory` region, or `ecram=0x<pa>` | the laptop's embedded controller, `akuma_power::ec`'s block (IdeaPad) |
+//! | ec | failing that, an `EMMT` `SystemMemory` region | the EC's header-indexed mirror page, `akuma_power::ecmm` (Yoga Slim 7) |
 //! | sim | `powersim` | `akuma_power::sim`: a battery that cycles, for QEMU and the trashcan |
 //!
 //! # No allocation
 //!
 //! Init scans table bytes through a 512-byte stack chunk; a read copies 20
-//! bytes out of the window into a stack array and renders into the caller's
-//! buffer. Nothing here can fail under memory pressure.
+//! (`ec`) or 20 + 33 (`ecmm`: header, then the sample) bytes out of the window
+//! into stack arrays and renders into the caller's buffer. Nothing here can fail under memory pressure.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use akuma_power::aml::{self, MAX_DECL_LEN};
 use akuma_power::ctl::{parse, Ctl, Parsed};
 use akuma_power::ec::{BLOCK_LEN, Reading};
+use akuma_power::ecmm;
 use akuma_power::ledger::Ledger;
 use akuma_power::render::{self, Source};
 use akuma_power::sim;
+use akuma_primitives::addr::PhysAddr;
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
 use spinning_top::Spinlock;
 
@@ -37,7 +40,9 @@ use crate::machine::Physmap;
 use crate::paging;
 use crate::serial;
 
-/// The region name the Ryzen laptop's DSDT gives the EC's memory mirror.
+/// The region name the Ryzen laptop's DSDT gives the EC's memory mirror. The
+/// yoga7's `ERAM` is in EmbeddedControl space, which the scan skips; its mirror
+/// is [`ecmm::REGION`].
 const REGION: &[u8; 4] = b"ERAM";
 /// Bytes of table read per call while scanning.
 const CHUNK: usize = 512;
@@ -45,6 +50,8 @@ const CHUNK: usize = 512;
 const MODE_NONE: u8 = 0;
 const MODE_EC: u8 = 1;
 const MODE_SIM: u8 = 2;
+/// The `ecmm` mirror: the window is the whole page, read through its header.
+const MODE_ECMM: u8 = 3;
 static MODE: AtomicU8 = AtomicU8::new(MODE_NONE);
 /// The EC mirror as a device window, set once by [`map_window`] before `MODE_EC`
 /// is published. Read under the lock with interrupts off: the lock is held only
@@ -66,18 +73,12 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
     let mode = if cmdline.split_ascii_whitespace().any(|t| t == "powersim") {
         serial::puts("  [power] source=sim\n");
         MODE_SIM
-    } else if let Some(pa) = ecram_override(cmdline).or_else(|| find_window(machine).map(|base| base + akuma_power::ec::BATTERY_BLOCK_AT)) {
-        if map_window(pa) {
-            serial::puts("  [power] source=ec window=0x");
-            serial::put_hex(pa);
-            serial::puts("\n");
-            MODE_EC
-        } else {
-            serial::puts("  [power] EC window found but unmappable; source=none\n");
-            MODE_NONE
-        }
+    } else if let Some(pa) = ecram_override(cmdline).or_else(|| find_window(machine, REGION).map(|base| base + akuma_power::ec::BATTERY_BLOCK_AT)) {
+        adopt(PhysAddr::new(pa), BLOCK_LEN, MODE_EC, "ec")
+    } else if let Some(pa) = find_window(machine, ecmm::REGION) {
+        adopt(PhysAddr::new(pa), ecmm::WINDOW_LEN, MODE_ECMM, "ecmm")
     } else {
-        serial::puts("  [power] source=none (no ERAM region in the DSDT/SSDTs)\n");
+        serial::puts("  [power] source=none (no ERAM or EMMT region in the DSDT/SSDTs)\n");
         MODE_NONE
     };
     MODE.store(mode, Ordering::Release);
@@ -91,14 +92,29 @@ fn ecram_override(cmdline: &str) -> Option<u64> {
     u64::from_str_radix(v.strip_prefix("0x")?, 16).ok()
 }
 
-/// Scan the DSDT and every SSDT for the `ERAM` region.
-fn find_window(machine: &MachineDescription) -> Option<u64> {
+/// Map a found window and say so; `mode` if it mapped, else `MODE_NONE`.
+fn adopt(pa: PhysAddr, len: usize, mode: u8, layout: &str) -> u8 {
+    if map_window(pa.get(), len) {
+        serial::puts("  [power] source=ec layout=");
+        serial::puts(layout);
+        serial::puts(" window=0x");
+        serial::put_hex(pa.get());
+        serial::puts("\n");
+        mode
+    } else {
+        serial::puts("  [power] EC window found but unmappable; source=none\n");
+        MODE_NONE
+    }
+}
+
+/// Scan the DSDT and every SSDT for a `SystemMemory` region called `name`.
+fn find_window(machine: &MachineDescription, name: &[u8; 4]) -> Option<u64> {
     let rsdp = machine.rsdp.as_ref()?;
-    let mut found = akuma_ryzen_amd64::acpi::dsdt(&Physmap, rsdp).and_then(|t| scan_table(t.addr, t.length));
+    let mut found = akuma_ryzen_amd64::acpi::dsdt(&Physmap, rsdp).and_then(|t| scan_table(t.addr, t.length, name));
     if found.is_none() {
         akuma_ryzen_amd64::acpi::for_each_table(&Physmap, rsdp, |t| {
             if found.is_none() && &t.signature == b"SSDT" {
-                found = scan_table(t.addr, t.length);
+                found = scan_table(t.addr, t.length, name);
             }
         });
     }
@@ -107,7 +123,7 @@ fn find_window(machine: &MachineDescription) -> Option<u64> {
 
 /// Scan one table's AML (after its 36-byte header) in overlapping chunks, so a
 /// declaration straddling a chunk edge is still seen whole.
-fn scan_table(addr: u64, length: u32) -> Option<u64> {
+fn scan_table(addr: u64, length: u32, name: &[u8; 4]) -> Option<u64> {
     let end = addr + u64::from(length);
     let mut at = addr + 36;
     let mut buf = [0u8; CHUNK];
@@ -116,7 +132,7 @@ fn scan_table(addr: u64, length: u32) -> Option<u64> {
         if !Physmap.read(at, &mut buf[..n]) {
             return None;
         }
-        if let Some(r) = aml::find_region(&buf[..n], REGION) {
+        if let Some(r) = aml::find_region(&buf[..n], name) {
             return Some(r.offset);
         }
         if n < CHUNK {
@@ -128,8 +144,8 @@ fn scan_table(addr: u64, length: u32) -> Option<u64> {
 }
 
 /// Map the pages covering the window into the device window, uncached.
-fn map_window(pa: u64) -> bool {
-    let Some(w) = paging::map_device_window(pa, BLOCK_LEN as u64) else {
+fn map_window(pa: u64, len: usize) -> bool {
+    let Some(w) = paging::map_device_window(pa, len as u64) else {
         return false;
     };
     *EC_WIN.lock() = Some(w);
@@ -140,13 +156,31 @@ fn map_window(pa: u64) -> bool {
 /// memory: a wider access is allowed to tear, a byte is not.
 fn read_window() -> [u8; BLOCK_LEN] {
     let mut b = [0u8; BLOCK_LEN];
-    let Some(w) = *EC_WIN.lock() else {
-        return b;
-    };
-    for (i, slot) in b.iter_mut().enumerate() {
-        *slot = w.try_read::<u8>(i).unwrap_or(0);
-    }
+    read_bytes(0, &mut b);
     b
+}
+
+/// `len` bytes of the window from `at`, byte-wide; zeros where it cannot read.
+fn read_bytes(at: usize, out: &mut [u8]) {
+    let Some(w) = *EC_WIN.lock() else {
+        return;
+    };
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = w.try_read::<u8>(at + i).unwrap_or(0);
+    }
+}
+
+/// An `ecmm` sample: the header, then the battery block and the `ADPT` byte it
+/// points at. All zeros (decoding to "no battery") while the header is unfilled.
+fn read_ecmm() -> [u8; ecmm::SAMPLE_LEN] {
+    let mut s = [0u8; ecmm::SAMPLE_LEN];
+    let mut header = [0u8; ecmm::HEADER_LEN];
+    read_bytes(0, &mut header);
+    if let Some((battery, adpt)) = ecmm::sections(&header) {
+        read_bytes(battery, &mut s[..ecmm::BLOCK_LEN]);
+        read_bytes(adpt, &mut s[ecmm::BLOCK_LEN..]);
+    }
+    s
 }
 
 /// Integrate one decoded sample into the running total and return it.
@@ -155,8 +189,7 @@ fn read_window() -> [u8; BLOCK_LEN] {
 /// carrying the last known power across an invalid read would invent energy
 /// the meter never reported. The total survives a glitch — the reader sees it
 /// pause, not reset.
-fn energy_mwh(raw: &[u8; BLOCK_LEN]) -> u64 {
-    let r = Reading::decode(raw);
+fn energy_mwh(r: &Reading) -> u64 {
     if !r.validate() {
         return LEDGER.lock().total_mwh();
     }
@@ -328,12 +361,19 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let n = match MODE.load(Ordering::Acquire) {
         MODE_EC => {
             let raw = read_window();
-            render::render(out, Source::Ec, Some(&raw), Some(energy_mwh(&raw)))
+            let r = Reading::decode(&raw);
+            render::render_reading(out, Source::Ec, &r, &raw, Some(energy_mwh(&r)))
+        }
+        MODE_ECMM => {
+            let raw = read_ecmm();
+            let r = ecmm::decode(&raw);
+            render::render_reading(out, Source::Ec, &r, &raw, Some(energy_mwh(&r)))
         }
         MODE_SIM => {
             let secs = crate::net::uptime_us() / 1_000_000;
             let raw = sim::block(secs);
-            render::render(out, Source::Sim, Some(&raw), Some(energy_mwh(&raw)))
+            let r = Reading::decode(&raw);
+            render::render_reading(out, Source::Sim, &r, &raw, Some(energy_mwh(&r)))
         }
         _ => render::render(out, Source::None, None, None),
     };

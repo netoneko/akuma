@@ -312,6 +312,7 @@ syscall_table! {
     /// `close_range(first, last, flags)` — Linux 5.9. With it `ENOSYS`, every child spawn
     /// walked the whole fd limit with `fcntl` (9111 `EBADF` calls in one Claude Code run).
     CloseRange => CLOSE_RANGE = 436, nr::CLOSE_RANGE;
+    Sendfile   => SENDFILE   = 40,  nr::SENDFILE;
     Newfstatat => NEWFSTATAT = 262, nr::NEWFSTATAT;
     Unlinkat   => UNLINKAT   = 263, nr::UNLINKAT;
     Renameat   => RENAMEAT   = 264, nr::RENAMEAT;
@@ -439,6 +440,26 @@ syscall_table! {
     IoGetevents => IO_GETEVENTS = 208, nr::IO_GETEVENTS;
     IoSubmit    => IO_SUBMIT    = 209, nr::IO_SUBMIT;
     IoCancel    => IO_CANCEL    = 210, nr::IO_CANCEL;
+
+    // ── Extended attributes ────────────────────────────────────────────────
+    /// The xattr family, x86_64 188-199, asm-generic 5-16. Glue answers all
+    /// twelve `EOPNOTSUPP` (one range arm). Added 2026-12-02: without rows
+    /// the amd64 kernel answered `ENOSYS`, which CPython's `shutil._copyxattr`
+    /// does not tolerate (it does `ENOTSUP`/`ENODATA`/`EINVAL`), so every
+    /// `copy2`/`copystat`/`copytree` failed and `pip` could not build an sdist
+    /// (`docs/archive/PYTHON_PIP_XATTR_ENOSYS.md`).
+    Setxattr     => SETXATTR     = 188, nr::SETXATTR;
+    Lsetxattr    => LSETXATTR    = 189, nr::LSETXATTR;
+    Fsetxattr    => FSETXATTR    = 190, nr::FSETXATTR;
+    Getxattr     => GETXATTR     = 191, nr::GETXATTR;
+    Lgetxattr    => LGETXATTR    = 192, nr::LGETXATTR;
+    Fgetxattr    => FGETXATTR    = 193, nr::FGETXATTR;
+    Listxattr    => LISTXATTR    = 194, nr::LISTXATTR;
+    Llistxattr   => LLISTXATTR   = 195, nr::LLISTXATTR;
+    Flistxattr   => FLISTXATTR   = 196, nr::FLISTXATTR;
+    Removexattr  => REMOVEXATTR  = 197, nr::REMOVEXATTR;
+    Lremovexattr => LREMOVEXATTR = 198, nr::LREMOVEXATTR;
+    Fremovexattr => FREMOVEXATTR = 199, nr::FREMOVEXATTR;
 
     // ── System V message queues ────────────────────────────────────────────
     /// `msgget(key, flags)`. Only the message-queue quarter of SysV IPC has an
@@ -626,6 +647,7 @@ syscall_table! {
     Recvfrom   => RECVFROM   = 45,  nr::RECVFROM;
     Sendmsg    => SENDMSG    = 46,  nr::SENDMSG;
     Recvmsg    => RECVMSG    = 47,  nr::RECVMSG;
+    Sendmmsg   => SENDMMSG   = 307, nr::SENDMMSG;
     /// A connected pair of AF_UNIX endpoints. Added 2026-09-12 for the amd64
     /// port, where it was the last thing between the guest's `rustc` and a
     /// linked binary — and where it failed nowhere near the linker.
@@ -1191,6 +1213,25 @@ mod tests {
             assert_eq!(call.to_aarch64(), generic, "{call:?} -> asm-generic {generic}");
             assert_eq!(Syscall::from_aarch64(generic), Some(call));
         }
+    }
+
+    /// The xattr rows: x86_64 188-199 against asm-generic 5-16, in the same
+    /// order on both sides, so `listxattr` cannot land on `getxattr`'s number.
+    #[test]
+    fn the_xattr_rows_carry_both_numbers() {
+        use Syscall::*;
+        let rows = [
+            Setxattr, Lsetxattr, Fsetxattr, Getxattr, Lgetxattr, Fgetxattr,
+            Listxattr, Llistxattr, Flistxattr, Removexattr, Lremovexattr, Fremovexattr,
+        ];
+        for (i, call) in rows.into_iter().enumerate() {
+            let (x86, generic) = (188 + i as u64, 5 + i as u64);
+            assert_eq!(Syscall::from_x86_64(x86), Some(call), "x86_64 {x86}");
+            assert_eq!(call.to_x86_64(), x86);
+            assert_eq!(call.to_aarch64(), generic, "{call:?} -> asm-generic {generic}");
+            assert_eq!(Syscall::from_aarch64(generic), Some(call));
+        }
+        assert_eq!(Syscall::Listxattr.to_x86_64(), 194);
     }
 
     /// passes trivially — because someone "unified" the numbering — the bug it

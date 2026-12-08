@@ -304,3 +304,17 @@ fn a_zero_length_read_of_a_writerless_pipe_still_reports_eof() {
     let (r, _) = t.read(id, &mut []);
     assert!(r.eof);
 }
+
+/// `shutdown(SHUT_RD)` on an AF_UNIX socket changes nothing in the pipe, yet a reader parked on it must re-test and
+/// see EOF. Firefox's `SandboxReporter` thread was parked in `recvmsg` that way, and its join hung shutdown.
+#[test]
+fn wake_all_wakes_a_parked_reader_and_leaves_the_pipe_alone() {
+    let mut t = T::new();
+    let id = t.create();
+    assert!(!t.check_set_reader(id, 7, 70), "empty pipe with a writer: the reader parks");
+    assert_eq!(fired(t.wake_all(id)), vec![7]);
+    assert_eq!(t.counts(id), Some((1, 1)));
+    assert_eq!(t.buffered(id), 0);
+    assert!(fired(t.wake_all(id)).is_empty(), "a wake is consumed; the reader registers again to wait again");
+    assert!(fired(t.wake_all(id + 1)).is_empty(), "no such pipe: nothing to wake");
+}

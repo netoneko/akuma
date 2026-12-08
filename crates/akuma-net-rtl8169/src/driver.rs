@@ -27,7 +27,7 @@ use crate::chip::Model;
 use crate::desc::Desc;
 use crate::link::LinkState;
 use crate::ring::{MAX_FRAME, MIN_FRAME, RX_BUF_SIZE, RxRing, TxRing};
-use crate::{Error, MacAddr, Regs, Rings, TxError, mdio, regs};
+use crate::{CpuSlot, Error, MacAddr, Regs, Rings, TxError, mdio, regs};
 
 /// How many times a bounded poll re-reads before giving up.
 ///
@@ -215,8 +215,9 @@ impl<R: Regs, M: Rings> Nic<R, M> {
     /// Post every receive buffer and blank the transmit ring.
     fn populate_rings(&mut self) {
         for i in 0..self.rx.len() {
+            // Before the chip is started every slot is the CPU's.
             let d = self.rx.post(i, self.mem.rx_buf_phys(i), RX_BUF_SIZE);
-            self.mem.set_rx_desc(i, d);
+            self.mem.set_rx_desc(CpuSlot::claim(i), d);
         }
         for i in 0..self.tx.len() {
             // Not owned by the chip, but still carrying end-of-ring: the marker
@@ -226,7 +227,7 @@ impl<R: Regs, M: Rings> Nic<R, M> {
             if self.tx.is_last(i) {
                 d.cmdstat = crate::desc::EOR;
             }
-            self.mem.set_tx_desc(i, d);
+            self.mem.set_tx_desc(CpuSlot::claim(i), d);
         }
     }
 
@@ -242,6 +243,8 @@ impl<R: Regs, M: Rings> Nic<R, M> {
         let Some(i) = self.tx.producer() else {
             return Err(TxError::Full);
         };
+        // The producer slot is one the ring's accounting has reclaimed from the chip (or never posted).
+        let slot = CpuSlot::claim(i);
 
         // A frame longer than the buffer behind its descriptor is refused,
         // not truncated. `tx_buf_write` clamps its copy to what fits, and a
@@ -253,17 +256,17 @@ impl<R: Regs, M: Rings> Nic<R, M> {
             return Err(TxError::BadLength { len: frame.len() });
         }
 
-        let copied = self.mem.tx_buf_write(i, frame);
+        let copied = self.mem.tx_buf_write(&slot, frame);
         debug_assert_eq!(copied, frame.len(), "tx_buf_write truncated a checked frame");
         let on_wire = if copied < MIN_FRAME {
-            self.mem.tx_buf_zero(i, copied, MIN_FRAME);
+            self.mem.tx_buf_zero(&slot, copied, MIN_FRAME);
             MIN_FRAME
         } else {
             copied
         };
 
         let d = self.tx.post(i, self.mem.tx_buf_phys(i), on_wire as u16);
-        self.mem.set_tx_desc(i, d);
+        self.mem.set_tx_desc(slot, d);
         self.tx.produce();
 
         // The doorbell. Without it the chip only notices the new descriptor on
@@ -285,6 +288,8 @@ impl<R: Regs, M: Rings> Nic<R, M> {
             if d.owned_by_chip() {
                 return None;
             }
+            // `OWN` is clear: the chip has finished with this slot until it is re-posted below.
+            let slot = CpuSlot::claim(i);
 
             let len = d.rx_frame_len();
             // A frame that does not fit `dst` is refused rather than
@@ -295,13 +300,13 @@ impl<R: Regs, M: Rings> Nic<R, M> {
             // frame it is re-posted below and the scan continues.
             let taken = match len {
                 Some(n) if usize::from(n) <= dst.len() => {
-                    Some(self.mem.rx_buf_read(i, usize::from(n), dst))
+                    Some(self.mem.rx_buf_read(&slot, usize::from(n), dst))
                 }
                 _ => None,
             };
 
             let reposted = self.rx.post(i, self.mem.rx_buf_phys(i), RX_BUF_SIZE);
-            self.mem.set_rx_desc(i, reposted);
+            self.mem.set_rx_desc(slot, reposted);
             self.rx.advance();
 
             if let Some(n) = taken {

@@ -42,11 +42,12 @@ const NZCV: u64 = 0xF000_0000;
 /// Posts `sig` to slot `j`. Dropped at once when its disposition says so (ignored, or a default that ignores);
 /// otherwise it pends until [`deliver`] acts on it.
 pub fn post(k: &mut Kernel, j: usize, sig: u64, from_kernel: bool) {
-    let p = &mut k.tasks[j];
-    if !matches!(p.state, State::Ready | State::Blocked(_)) || sig == 0 || sig > 64 {
+    if !matches!(k.tasks[j].state, State::Ready | State::Blocked(_)) || sig == 0 || sig > 64 {
         return;
     }
-    let d = Action::of(&p.sigs.get(sig)).disposition();
+    // The action table is the process's: in its holder, which is `j` unless `j` is a thread not running.
+    let d = Action::of(&k.tasks[k.holder(j)].sigs.get(sig)).disposition();
+    let p = &mut k.tasks[j];
     if matches!(tkill_action(sig, Some(d), p.sig_mask), TkillAction::Drop) {
         return;
     }

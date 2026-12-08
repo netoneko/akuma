@@ -45,7 +45,6 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spinning_top::Spinlock;
 
 use akuma_locks_rw_cell::RecoverableCell;
-use akuma_primitives::Registered;
 use akuma_vfs::{DirEntry, Filesystem, FsError, FsStats, Metadata, path_components, split_path};
 use crate::BlockDevice;
 
@@ -104,8 +103,6 @@ fn deny_if_text_busy(fs: u32, inode_num: u32) -> Result<(), FsError> {
     if akuma_primitives::text_busy::is_busy(fs, inode_num) { Err(FsError::TextBusy) } else { Ok(()) }
 }
 
-/// The next [`Filesystem::identity`]: starts at 1 so `0` stays "no identity".
-static NEXT_FS_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 /// Set the upper bound (bytes) on the ext2 block cache backing store.
 ///
@@ -519,43 +516,10 @@ pub fn deferred_free_pending() -> usize {
 /// `akuma_primitives::preempt::current_tid()` inside the lock, and liveness is
 /// never *asked*: the runtime *reports* a death by calling
 /// [`Ext2Filesystem::abandon_tid`]. This crate no longer names a tid at all.
-/// Kernel callback invoked when an inode number is returned to the allocator.
-///
-/// The kernel's `file_page_cache` is keyed on **`(inode, file_offset)`**, so a
-/// recycled inode number silently inherits the previous file's cached pages
-/// unless they are dropped at the moment the number is released. Path-keyed
-/// invalidation at `unlink` is not enough: a mapping of an unlinked file goes on
-/// faulting and publishing pages under that number right up until its last
-/// reference drops.
-///
-/// This was not hypothetical. Deferring the free (so unlinked-but-mapped files
-/// keep their data) removed an *accidental* protection: before it, those fills
-/// hit the truncated inode, returned `Ok(0)` and were withheld from the cache by
-/// `fill_complete`. Once they started succeeding, the stale entries became
-/// reachable and the next file to take the number read the dead file's bytes —
-/// which showed up as `rust-lld: ELF section name out of range` on a freshly
-/// built `libsyn.rlib`. See `docs/archive/SELFHOST_ZERO_PAGE_HUNT.md` §15.
-#[derive(Clone, Copy)]
-struct InodeFreedHook {
-    invalidate_pages: fn(u32),
-}
-
-static INODE_FREED_HOOK: Registered<InodeFreedHook> =
-    Registered::new("akuma-ext2: InodeFreedHook not registered");
-
-/// Register the "this inode number is being reissued" callback.
-///
-/// Called once by the kernel at boot; unregistered (host tests, early boot)
-/// degrades to a no-op, which is correct because neither has a page cache.
-pub fn init_inode_freed_hook(invalidate_pages: fn(u32)) {
-    INODE_FREED_HOOK.register(InodeFreedHook { invalidate_pages });
-}
-
-fn on_inode_freed(inode: u32) {
-    if let Some(h) = INODE_FREED_HOOK.get() {
-        (h.invalidate_pages)(inode);
-    }
-}
+// The "this inode number is being reissued" callback is `akuma_vfs::inode_freed` since 2026-12-08: the memory
+// filesystem reissues numbers too. Re-exported here so every kernel's registration call is unchanged.
+use akuma_vfs::inode_freed::on_inode_freed;
+pub use akuma_vfs::inode_freed::init_inode_freed_hook;
 
 // ============================================================================
 // Constants
@@ -574,6 +538,8 @@ const ROOT_INODE: u32 = 2;
 const S_IFREG: u16 = 0x8000; // Regular file
 const S_IFDIR: u16 = 0x4000; // Directory
 const S_IFLNK: u16 = 0xA000; // Symbolic link
+/// `i_flags`: the directory carries an htree index (`dir_index`). This driver does not maintain one.
+const EXT2_INDEX_FL: u32 = 0x1000;
 /// Unix-domain socket node. Created by `bind(2)` on an AF_UNIX pathname; it
 /// carries no data, only the type bits.
 ///
@@ -1612,7 +1578,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             state: Box::new(RecoverableCell::new(state)),
             block_cache: Spinlock::new(make_block_cache(block_size, cache_cap_bytes)),
             deferred: DeferredFrees::new(),
-            id: NEXT_FS_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            id: akuma_primitives::text_busy::next_fs_identity(),
             #[cfg(test)]
             counters: WorkCounters::default(),
         };
@@ -3296,6 +3262,11 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         if dir_data.len() as u32 > dir_inode.size_lower {
             dir_inode.size_lower = dir_data.len() as u32;
         }
+        // Directories are kept linear here. An htree root's index lives in the slack of block 0's `..` entry and
+        // an inner index block is one empty entry, so the edit just written may sit on top of an index. A
+        // directory this driver edits therefore stops claiming one: its old index blocks read as empty entries
+        // and it stays valid as a linear directory (`docs/archive/EXT2_HTREE_INDEX_FLAG.md`).
+        dir_inode.flags &= !EXT2_INDEX_FL;
         dir_inode.modification_time = self.current_time();
         self.write_inode(state, dir_inode_num, dir_inode)
     }
@@ -3975,33 +3946,23 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         let kept_blocks = u32::try_from(current_size.div_ceil(block_size)).unwrap_or(u32::MAX);
         let result: Result<(), FsError> = (|| {
             if length > current_size {
-                // **Extend.** The bytes between the old EOF and the first new
-                // block boundary (if the old EOF sat mid-block) read as zeros
-                // by contract; a pre-existing partial block keeps its old
-                // bytes before that gap, so the tail of it is zeroed in place
-                // rather than left as whatever a previous life of the file
-                // left there. Every *new* block comes from
-                // `ensure_block(_, true)` — a fresh zeroed allocation —
-                // **including** a partial block that does not exist yet (a
-                // hole): its leading bytes are file bytes that must read zero,
-                // and a non-zeroing allocation would hand back the block's
-                // previous contents.
-                let mut size = current_size;
-                if size % block_size != 0 {
-                    let block_off = (size % block_size) as usize;
-                    let zero_len =
-                        core::cmp::min(length - size, block_size - size % block_size) as usize;
-                    let logical = (size / block_size) as u32;
-                    let blk = self.ensure_block(state, &mut inode, logical, true)?;
-                    let mut data = self.read_block(state, blk)?;
-                    data[block_off..block_off + zero_len].fill(0);
-                    self.write_block(state, blk, &data)?;
-                    size += zero_len as u64;
-                }
-                while size < length {
-                    let logical = (size / block_size) as u32;
-                    self.ensure_block(state, &mut inode, logical, true)?;
-                    size += block_size;
+                // **Extend** leaves a hole, as on Linux: a block that does not
+                // exist reads as zeros (`read_at`), and a write into it
+                // allocates it then. Only a partial last block that *exists*
+                // needs work — its bytes past the old EOF must read zero, so
+                // they are zeroed in place rather than left as whatever a
+                // previous life of the file left there. Allocating and
+                // zero-writing every new block cost ~455 ms per MiB on virtio
+                // and made each glycin `memfd_create` + `ftruncate` a visible
+                // stall (`docs/archive/MEMFD_FTRUNCATE_SPARSE.md`).
+                if current_size % block_size != 0 {
+                    let block_off = (current_size % block_size) as usize;
+                    let logical = (current_size / block_size) as u32;
+                    if let Some(blk) = self.get_block_num(state, &inode, logical)? {
+                        let mut data = self.read_block(state, blk)?;
+                        data[block_off..].fill(0);
+                        self.write_block(state, blk, &data)?;
+                    }
                 }
             } else if length < current_size {
                 // **Shrink.** Free what lies wholly past the new EOF, then

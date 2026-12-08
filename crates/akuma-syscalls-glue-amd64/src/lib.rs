@@ -162,6 +162,19 @@ pub fn openat(dirfd: u64, path: u64, flags_x86: u64, mode: u64) -> u64 {
     glue::flat(glue::fs::sys_openat(dirfd as i32, akuma_syscalls_glue::UserAddr::new(path), flags, mode as u32))
 }
 
+/// `openat2(dirfd, path, how, size)` — 437 on both ABIs — with `how.flags`' low word permuted to glue's encoding as
+/// [`openat`] does. A set upper word is left for glue to refuse.
+#[must_use]
+pub fn openat2(dirfd: u64, path: u64, how: u64, size: u64) -> u64 {
+    let mut how = match glue::fs::read_open_how(akuma_syscalls_glue::UserAddr::new(how), size as usize) {
+        Ok(h) => h,
+        Err(e) => return glue::flat(Err(e)),
+    };
+    let low = akuma_syscalls_abi::open_flags::x86_64_to_aarch64(how.flags as u32);
+    how.flags = (how.flags & !0xffff_ffff) | u64::from(low);
+    glue::flat(glue::fs::openat2_how(dirfd as i32, akuma_syscalls_glue::UserAddr::new(path), how))
+}
+
 /// Whether `fd` names a regular file in the caller's table (not a directory,
 /// not a pipe, socket or device): the reads [`read_chunked`] may split.
 fn is_regular_file(fd: u64) -> bool {
@@ -307,16 +320,9 @@ pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> u64 {
 ///
 /// `cmd` and `arg` need no translation: the command numbers agree and the only
 /// flag bit either side reads (`O_NONBLOCK`) is not a permuted one. The memfd
-/// seal commands are accepted and not enforced (Firecracker seals its ring and
-/// only checks the call succeeded).
+/// seal commands are glue's too: a memfd's descriptor carries its seal set.
 #[must_use]
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> u64 {
-    const F_ADD_SEALS: u64 = 1033;
-    const F_GET_SEALS: u64 = 1034;
-    if cmd == F_ADD_SEALS || cmd == F_GET_SEALS {
-        let open = akuma_exec::process::current_process_shared().and_then(|p| p.with_fd(fd as u32, |_| ()));
-        return if open.is_some() { 0 } else { EBADF };
-    }
     glue::fs::sys_fcntl(fd as u32, cmd as u32, arg)
 }
 

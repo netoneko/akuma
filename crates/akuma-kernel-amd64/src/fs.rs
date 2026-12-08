@@ -353,10 +353,15 @@ fn wall_clock_us() -> u64 {
 /// installed even though nothing will ever be mounted into it.
 pub fn init_vfs() {
     akuma_vfs_glue::set_hooks(akuma_vfs_glue::VfsGlueHooks {
-        // No sound device on either amd64 rig, so `/proc/audio` reports none.
+        // Audio nodes appear only after a sound backend has been registered.
         // Not a `not_wired!`-style panic: the hook's whole contract is to
         // answer a yes/no about hardware, and "no" is the true answer here.
-        audio_is_available: || false,
+        audio_is_available: {
+            #[cfg(feature = "sound")]
+            { akuma_virtio_sound::is_available }
+            #[cfg(not(feature = "sound"))]
+            { || false }
+        },
         // The crate's own front door, which is what the AArch64 binary passes
         // too (`crate::fs::exists` there *is* this function). The indirection
         // exists so `/proc` can probe paths without `akuma-vfs-glue` depending
@@ -495,6 +500,7 @@ pub fn init_vfs() {
             crate::serial::puts("[FS] WARN: /proc mount failed; falling back to fd.rs's synthetic view\n");
         }
     }
+    akuma_vfs_glue::fs::mount_dev_shm();
 }
 
 /// Mount the first block device as the root filesystem.
@@ -880,11 +886,12 @@ fn dev_smoke_test(t: &mut Suite) {
 /// read it. Each check below fails if the wiring is missing rather than if the
 /// vocabulary is wrong.
 fn mount_table_smoke_test(t: &mut Suite) {
-    // Two since 5b slice 3: the ext2 root and `/proc`. The count is asserted
-    // rather than bounded because it is the cheapest statement of what this
-    // kernel mounts, and a *third* appearing unannounced is exactly what this
-    // check is for — it caught the `/proc` mount itself on the boot it landed.
-    t.check_eq("mount: exactly two mounts after boot", mount_count() as u64, 2);
+    // Three: the ext2 root, `/proc` (5b slice 3) and `/dev/shm` (2026-12-08, the
+    // memory filesystem memfds live in). The count is asserted rather than
+    // bounded because it is the cheapest statement of what this kernel mounts,
+    // and one appearing unannounced is exactly what this check is for — it
+    // caught the `/proc` mount itself on the boot it landed, and `/dev/shm` too.
+    t.check_eq("mount: exactly three mounts after boot", mount_count() as u64, 3);
     // `/proc` must be one of them and must be a `proc`, not a second ext2: a
     // mount recorded with the wrong type still resolves paths and still lists
     // in `df`, and only the type column says which filesystem answered.
@@ -893,6 +900,7 @@ fn mount_table_smoke_test(t: &mut Suite) {
         let n = render_mounts(&mut b);
         let rows = core::str::from_utf8(&b[..n]).unwrap_or("");
         t.check("mount: /proc is mounted as proc", rows.contains(" /proc proc "));
+        t.check("mount: /dev/shm is a memory filesystem", rows.contains(" /dev/shm memfs "));
     }
 
     // `/proc/mounts`, exactly as `busybox df` will read it.

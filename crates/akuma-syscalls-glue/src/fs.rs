@@ -1160,6 +1160,27 @@ fn blockdev_write_at(idx: u32, pos: u64, data: &[u8]) -> Result<usize, Errno> {
 }
 
 /// `pwrite64(fd, buf, count, offset)`: the refusals of [`sys_pread64`], for writing.
+/// Ask `f`'s seals (`akuma_syscalls_mem::seals`) whether a change may proceed, handing the decision the file's
+/// current size. `Ok` without a size lookup for a file that has no seals (anything but a memfd) or none set.
+///
+/// # Errors
+/// The decision's errno, in syscall-return form; or the size lookup's.
+pub(super) fn seal_check(
+    f: &akuma_exec::process::KernelFile,
+    decide: impl FnOnce(u32, u64) -> Result<(), u64>,
+) -> Result<(), u64> {
+    match f.seals() {
+        None | Some(0) => Ok(()),
+        Some(seals) => {
+            let size = match akuma_vfs_glue::metadata_open_file(&f.path, f.file_key()) {
+                Ok(m) => m.size,
+                Err(e) => return Err(fs_error_to_errno(e).ret()),
+            };
+            decide(seals, size)
+        }
+    }
+}
+
 pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset: i64) -> u64 {
     let buf_ptr = buf_ptr.get();
     if offset < 0 { return EINVAL; }
@@ -1170,6 +1191,13 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
         && !akuma_syscalls_linux::flags::open::may_write(f.flags)
     {
         return EBADF;
+    }
+    if let akuma_exec::process::FileDescriptor::File(ref f) = fd
+        && let Err(e) = seal_check(f, |seals, size| {
+            akuma_syscalls_mem::seals::write(seals, (offset as u64).saturating_add(count as u64), size)
+        })
+    {
+        return e;
     }
 
     match fd {
@@ -1217,6 +1245,101 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
     }
 }
 
+/// `sendfile(out_fd, in_fd, offset, count)`: copy up to `count` bytes from the regular file `in_fd` to `out_fd`.
+///
+/// Read through the same open-file path as `pread64`, 64 KiB at a time, and written with [`write_from`], so
+/// `out_fd` may be anything `write` serves (a socket, pipe, terminal, pty or file). With `offset` non-null the copy
+/// starts at `*offset`, `*offset` is advanced and `in_fd`'s position is not; with it null the copy starts at, and
+/// advances, `in_fd`'s position. A short write ends the call. `in_fd` not a regular file, or `out_fd` opened
+/// `O_APPEND`, is `EINVAL`; `in_fd` not readable is `EBADF`; a negative `*offset` is `EINVAL`.
+pub fn sys_sendfile(out_fd: u32, in_fd: u32, offset_ptr: UserAddr, count: usize) -> u64 {
+    use akuma_exec::process::FileDescriptor;
+    const MAX_RW_COUNT: usize = 0x7fff_f000;
+    let offset_ptr = offset_ptr.get();
+    let count = count.min(MAX_RW_COUNT);
+    let (f, out_append) = {
+        let Some(proc) = akuma_exec::process::current_process_shared() else { return EBADF };
+        let f = match proc.get_fd(in_fd) {
+            Some(FileDescriptor::File(f)) => f,
+            Some(_) => return EINVAL,
+            None => return EBADF,
+        };
+        let out_append = match proc.get_fd(out_fd) {
+            Some(FileDescriptor::File(o)) => o.flags & akuma_exec::process::open_flags::O_APPEND != 0,
+            Some(_) => false,
+            None => return EBADF,
+        };
+        (f, out_append)
+    };
+    if !akuma_syscalls_linux::flags::open::may_read(f.flags) {
+        return EBADF;
+    }
+    if out_append {
+        return EINVAL;
+    }
+    let mut pos = if offset_ptr != 0 {
+        let mut off = 0i64;
+        if copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut off)), offset_ptr).is_err() {
+            return EFAULT;
+        }
+        if off < 0 {
+            return EINVAL;
+        }
+        off as usize
+    } else {
+        f.pos()
+    };
+    let mut buf = alloc::vec::Vec::new();
+    if buf.try_reserve_exact(count.min(64 * 1024)).is_err() {
+        return ENOMEM;
+    }
+    buf.resize(count.min(64 * 1024), 0);
+    let mut total = 0usize;
+    let mut failure = 0u64;
+    while total < count {
+        let want = (count - total).min(buf.len());
+        let read = {
+            let _vfs_bkl = VfsBklGuard::new();
+            akuma_vfs_glue::fs::read_at_open_file(&f.path, f.file_key(), pos, &mut buf[..want])
+        };
+        let n = match read {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                failure = fs_error_to_errno(e).ret();
+                break;
+            }
+        };
+        let w = write_from(u64::from(out_fd), WriteSrc::Kernel(&buf[..n]), n);
+        if (w as i64) < 0 {
+            failure = w;
+            break;
+        }
+        let w = w as usize;
+        total += w;
+        pos += w;
+        if w < n {
+            break;
+        }
+    }
+    if total == 0 && failure != 0 {
+        return failure;
+    }
+    if offset_ptr != 0 {
+        let off = pos as i64;
+        if copy_to_user(offset_ptr, as_user_bytes(core::slice::from_ref(&off))).is_err() {
+            return EFAULT;
+        }
+    } else if let Some(proc) = akuma_exec::process::current_process_shared() {
+        proc.update_fd(in_fd, |entry| {
+            if let FileDescriptor::File(file) = entry {
+                file.advance(total);
+            }
+        });
+    }
+    total as u64
+}
+
 /// `write(fd, buf, count)`.
 ///
 /// `pub` since the amd64 `write` preamble delegates to it (4b batch 3a), behind
@@ -1227,6 +1350,36 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
 pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     let buf_ptr = buf_ptr.get();
     if !validate_user_ptr(buf_ptr, count) { return EFAULT; }
+    write_from(fd_num, WriteSrc::User(buf_ptr), count)
+}
+
+/// Where a `write`'s bytes come from: the caller's memory, or a kernel buffer (`sendfile`'s, read from its `in_fd`).
+#[derive(Clone, Copy)]
+pub(crate) enum WriteSrc<'a> {
+    /// A user address already validated for the whole count.
+    User(u64),
+    /// Kernel bytes, at least as many as the count.
+    Kernel(&'a [u8]),
+}
+
+impl WriteSrc<'_> {
+    /// Fill `dst` from `off` bytes into the source; `false` if a user copy faulted.
+    pub(crate) fn copy_into(self, off: usize, dst: &mut [u8]) -> bool {
+        match self {
+            Self::User(p) => copy_from_user(dst, p + off as u64).is_ok(),
+            Self::Kernel(b) => {
+                dst.copy_from_slice(&b[off..off + dst.len()]);
+                true
+            }
+        }
+    }
+}
+
+/// `write(2)` on `fd_num` from `src`: every descriptor kind `write` serves, for `write` itself and for `sendfile`.
+///
+/// A kernel-served character device takes only user memory: from a kernel source it is `EINVAL`, Linux's answer
+/// for an `out_fd` that cannot take the transfer.
+pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
     // Scoped for the same reason as `sys_read`'s: the Stdout/pipe/unix arms below park in
     // `schedule_blocking(u64::MAX)` inside the per-chunk loop, and a `&'static Process`
     // may not outlive a park (BKL_PHASE7F_OPTOUT_LIST.md §4.2). Keep the pid as a scalar
@@ -1241,15 +1394,30 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     {
         return EBADF;
     }
+    // A sealed memfd: checked against the offset the write would start at. Under `O_APPEND` that is the end.
+    if let akuma_exec::process::FileDescriptor::File(ref f) = fd
+        && let Err(e) = seal_check(f, |seals, size| {
+            let start = if f.flags & akuma_exec::process::open_flags::O_APPEND != 0 { size } else { f.pos() as u64 };
+            akuma_syscalls_mem::seals::write(seals, start.saturating_add(count as u64), size)
+        })
+    {
+        return e;
+    }
 
     // Pseudo-terminals: see the matching arm in `sys_read`.
     // A device its kernel serves itself (`chardev`).
-    if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
-        return r;
+    match src {
+        WriteSrc::User(buf_ptr) => {
+            if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
+                return r;
+            }
+        }
+        WriteSrc::Kernel(_) if super::chardev::is_chardev(&fd) => return EINVAL,
+        WriteSrc::Kernel(_) => {}
     }
     match fd {
-        akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::write(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),
-        akuma_exec::process::FileDescriptor::PtySlave(n) => return super::pty::write(fd_num as u32, n, false, UserAddr::new(buf_ptr), count),
+        akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::write(fd_num as u32, n, true, src, count),
+        akuma_exec::process::FileDescriptor::PtySlave(n) => return super::pty::write(fd_num as u32, n, false, src, count),
         _ => {}
     }
 
@@ -1298,7 +1466,7 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
         let remaining = count - total_written;
         let this_chunk = remaining.min(chunk_size);
         
-        if copy_from_user(&mut kernel_buf[..this_chunk], buf_ptr + total_written as u64).is_err() {
+        if !src.copy_into(total_written, &mut kernel_buf[..this_chunk]) {
             if total_written > 0 { return total_written as u64; }
             return EFAULT;
         }
@@ -1622,11 +1790,12 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
                     return EIO;
                 }
             }
+            #[cfg(feature = "sound")]
             akuma_exec::process::FileDescriptor::DevDsp => {
                 // Blocking PCM playback. The audio driver re-chunks into bounded
                 // periods internally; consumes the whole slice or errors.
                 let _drv_bkl = DriverBklGuard::new();
-                if let Ok(n) = akuma_virtio::audio::play(buf_slice) { n as u64 } else {
+                if let Ok(n) = akuma_virtio_sound::play(buf_slice) { n as u64 } else {
                     if total_written > 0 { return total_written as u64; }
                     return EIO;
                 }
@@ -2095,6 +2264,119 @@ fn own_proc_fd_number(path: &str) -> Option<u32> {
     tail.parse().ok()
 }
 
+/// Copy `openat2`'s `struct open_how` (`size` bytes at `how_ptr`) in.
+///
+/// `size` below the first version is `EINVAL`, above a page `E2BIG`, and a byte this kernel does not know (past the three fields) that is not zero is `E2BIG`, as
+/// on Linux, so a caller asking for a feature this kernel lacks is refused rather than silently ignored. The flag
+/// word is returned as the caller wrote it: the x86_64 entry re-encodes it before [`openat2_how`].
+pub fn read_open_how(how_ptr: UserAddr, size: usize) -> Result<akuma_syscalls_linux::flags::openat2::OpenHow, Errno> {
+    read_extensible(how_ptr, size)
+}
+
+/// Copy in a size-versioned argument struct (`open_how`, `mount_attr`): `size` below `T`'s is `EINVAL`, above a page
+/// `E2BIG`, and a non-zero byte past `T` is `E2BIG`.
+pub(crate) fn read_extensible<T: akuma_pod::Pod + Default>(ptr: UserAddr, size: usize) -> Result<T, Errno> {
+    let known = core::mem::size_of::<T>();
+    if size < known {
+        return Err(Errno::EINVAL);
+    }
+    if size > akuma_syscalls_linux::flags::openat2::OPEN_HOW_SIZE_MAX {
+        return Err(Errno::E2BIG);
+    }
+    let mut v = T::default();
+    copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut v)), ptr.get()).map_err(|_| Errno::EFAULT)?;
+    let mut off = known;
+    let mut chunk = [0u8; 64];
+    while off < size {
+        let n = (size - off).min(chunk.len());
+        copy_from_user(&mut chunk[..n], ptr.get() + off as u64).map_err(|_| Errno::EFAULT)?;
+        if chunk[..n].iter().any(|&b| b != 0) {
+            return Err(Errno::E2BIG);
+        }
+        off += n;
+    }
+    Ok(v)
+}
+
+/// `openat2(dirfd, path, how, size)`, `how.flags` in the asm-generic encoding.
+pub fn sys_openat2(dirfd: i32, path_ptr: UserAddr, how_ptr: UserAddr, size: usize) -> SysResult {
+    let how = read_open_how(how_ptr, size)?;
+    openat2_how(dirfd, path_ptr, how)
+}
+
+/// `openat2` once `struct open_how` is in kernel memory with its flags in the asm-generic encoding.
+///
+///
+/// No `resolve` flag is `openat` itself. Otherwise the path is walked by `akuma_vfs::resolve_scoped` (symlinks
+/// followed physically, each lookup at or under the scope's root) and the absolute path it names is opened like
+/// `openat`. `RESOLVE_IN_ROOT` and `RESOLVE_BENEATH` scope the walk to `dirfd`'s directory; without them the root is
+/// `/` and the walk only enforces `RESOLVE_NO_SYMLINKS`/`RESOLVE_NO_MAGICLINKS`. Two divergences, both answers Linux
+/// itself may give: `RESOLVE_CACHED` is always `EAGAIN` (nothing is cached; the caller retries without it), and
+/// `RESOLVE_NO_XDEV` is `EINVAL` (not implemented; bwrap and similar fall back on `EINVAL`).
+pub fn openat2_how(dirfd: i32, path_ptr: UserAddr, how: akuma_syscalls_linux::flags::openat2::OpenHow) -> SysResult {
+    use akuma_exec::process::open_flags::{O_CREAT, O_EXCL, O_NOFOLLOW, O_TMPFILE};
+    use akuma_syscalls_linux::flags::openat2::{
+        RESOLVE_ALL, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS,
+        RESOLVE_NO_XDEV,
+    };
+    if how.flags >> 32 != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let flags = how.flags as u32;
+    let creating = flags & O_CREAT != 0 || flags & O_TMPFILE == O_TMPFILE;
+    if how.mode & !0o7777 != 0 || (how.mode != 0 && !creating) {
+        return Err(Errno::EINVAL);
+    }
+    let resolve = how.resolve;
+    if resolve & !RESOLVE_ALL != 0 || resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT) == RESOLVE_BENEATH | RESOLVE_IN_ROOT {
+        return Err(Errno::EINVAL);
+    }
+    if resolve & RESOLVE_CACHED != 0 {
+        return Err(Errno::EAGAIN);
+    }
+    if resolve & RESOLVE_NO_XDEV != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let raw_path = copy_from_user_str(path_ptr.get(), 4096)?;
+    if resolve == 0 {
+        return openat_path(dirfd, &raw_path, flags, how.mode as u32);
+    }
+    if raw_path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    let scope = if resolve & RESOLVE_BENEATH != 0 { akuma_vfs::Scope::Beneath } else { akuma_vfs::Scope::InRoot };
+    let (root, path) = if resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT) != 0 {
+        (resolve_path_at(dirfd, ".")?, raw_path)
+    } else {
+        (String::from("/"), resolve_path_at(dirfd, &raw_path)?)
+    };
+    let follow_last = flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL;
+    let rules = akuma_vfs::ScopedRules {
+        scope,
+        follow_last,
+        no_symlinks: resolve & RESOLVE_NO_SYMLINKS != 0,
+        no_magiclinks: resolve & RESOLVE_NO_MAGICLINKS != 0,
+        max_hops: 40,
+    };
+    let abs = {
+        let _vfs_bkl = VfsBklGuard::new();
+        akuma_vfs::resolve_scoped(&root, &path, rules, akuma_vfs_glue::read_symlink).map_err(|e| match e {
+            akuma_vfs::ScopedError::Xdev => Errno::EXDEV,
+            akuma_vfs::ScopedError::Loop => Errno::ELOOP,
+        })?
+    };
+    // `/proc/self/fd/N` is not a symlink in this VFS, so the walk cannot see it; it is still a magic link.
+    if rules.no_magiclinks && abs.starts_with("/proc/") && (abs.contains("/fd/") || abs.ends_with("/exe")) {
+        return Err(Errno::ELOOP);
+    }
+    // `O_CREAT|O_EXCL` on a symlink the walk did not follow: `openat_path` would follow it, perhaps out of the
+    // scope, so answer as Linux does for that open.
+    if !follow_last && flags & O_NOFOLLOW == 0 && akuma_vfs_glue::is_symlink(&abs) {
+        return Err(Errno::EEXIST);
+    }
+    openat_path(akuma_syscalls_linux::flags::at::AT_FDCWD, &abs, flags, how.mode as u32)
+}
+
 pub fn sys_openat(dirfd: i32, path_ptr: UserAddr, flags: u32, mode: u32) -> SysResult {
     let path_ptr = path_ptr.get();
     let raw_path = copy_from_user_str(path_ptr, 1024)?;
@@ -2161,13 +2443,22 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // `openat(dirfd, ".", O_RDWR|O_TMPFILE)` "succeeded" with a writable fd ON
     // THE DIRECTORY, and every later write() failed EISDIR (apk: "failed to
     // write database: Is a directory" after a successful install).
+    //
+    // The errno is Linux's for a filesystem with no `tmpfile` operation,
+    // `EOPNOTSUPP`; `EINVAL` is only for `O_TMPFILE` without write access. Rust's
+    // `tempfile` falls back to a named file on `EOPNOTSUPP`/`EISDIR`/`ENOENT` and
+    // gives up on anything else, which is how smithay failed to send Firefox a
+    // keymap (FIREFOX_KIOSK_PIPE_LEAKS.md).
     if flags & akuma_exec::process::open_flags::O_TMPFILE
         == akuma_exec::process::open_flags::O_TMPFILE
     {
+        let writable = flags
+            & (akuma_exec::process::open_flags::O_WRONLY | akuma_exec::process::open_flags::O_RDWR)
+            != 0;
         if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
-            akuma_primitives::safe_print!(128, "[syscall] openat({:?}): O_TMPFILE unsupported -> EINVAL\n", raw_path);
+            akuma_primitives::safe_print!(128, "[syscall] openat({:?}): O_TMPFILE unsupported\n", raw_path);
         }
-        return Err(Errno::EINVAL);
+        return Err(if writable { Errno::EOPNOTSUPP } else { Errno::EINVAL });
     }
 
     // An empty path names nothing (`openat` has no `AT_EMPTY_PATH`). Resolved,
@@ -2221,11 +2512,13 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // inode, as `open(2)` would have.
     if let Some(n) = own_proc_fd_number(&path)
         && let Some(proc) = akuma_exec::process::current_process_shared()
-        && let Some(akuma_exec::process::FileDescriptor::File(f)) = proc.get_fd(n)
+        && let Some(akuma_exec::process::FileDescriptor::File(mut f)) = proc.get_fd(n)
         && let Some(key) = f.file_key()
         && akuma_vfs_glue::metadata(&f.path).is_err()
     {
-        let file = akuma_exec::process::KernelFile::new(f.path, flags).with_inode(key);
+        // A memfd reopened read-only (Firefox's read-only shared-memory handle) keeps the file's seal set.
+        let path = core::mem::take(&mut f.path);
+        let file = akuma_exec::process::KernelFile::new(path, flags).with_inode(key).with_seals_of(&f);
         let nfd = proc.alloc_fd(akuma_exec::process::FileDescriptor::File(file));
         if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
             proc.set_cloexec(nfd);
@@ -2362,7 +2655,8 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     // /dev/dsp — virtio-sound output. Only opens when a sound device was found at
     // boot (audio::is_available()); otherwise falls through to the normal path
     // (→ ENOENT), so the node simply doesn't exist when the feature is off.
-    if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio::audio::is_available() {
+    #[cfg(feature = "sound")]
+    if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio_sound::is_available() {
         if let Some(proc) = akuma_exec::process::current_process_shared() {
             let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::DevDsp);
             if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
@@ -2642,8 +2936,9 @@ pub fn sys_close(fd: u32) -> u64 {
                 akuma_exec::process::FileDescriptor::PidFd(pidfd_id) => {
                     super::pidfd::pidfd_close(pidfd_id);
                 }
+                #[cfg(feature = "sound")]
                 akuma_exec::process::FileDescriptor::DevDsp => {
-                    akuma_virtio::audio::stop();
+                    akuma_virtio_sound::stop();
                 }
                 akuma_exec::process::FileDescriptor::PtyMaster(n) => super::pty::pty_close(n, true),
                 akuma_exec::process::FileDescriptor::PtySlave(n) => super::pty::pty_close(n, false),
@@ -3189,6 +3484,11 @@ pub(super) fn sys_fallocate(fd: u32, mode: i32, offset: i64, len: i64) -> u64 {
     let proc = match akuma_exec::process::current_process_shared() { Some(p) => p, None => return EBADF };
     match proc.get_fd(fd) {
         Some(akuma_exec::process::FileDescriptor::File(f)) => {
+            if let Err(e) = seal_check(&f, |seals, size| {
+                akuma_syscalls_mem::seals::fallocate(seals, mode, (offset as u64).saturating_add(len as u64), size)
+            }) {
+                return e;
+            }
             // By inode once the name is gone — see `sys_ftruncate`.
             match akuma_vfs_glue::fallocate_open_file(&f.path, f.file_key(), mode, offset as u64, len as u64) {
                 Ok(()) => 0,
@@ -3214,6 +3514,12 @@ pub(super) fn sys_ftruncate(fd: u32, length: i64) -> u64 {
             {
                 akuma_primitives::safe_print!(192, "[FTRUNC-0] pid={} path={}\n",
                     akuma_exec::process::read_current_pid().unwrap_or(0), &f.path);
+            }
+            if length < 0 {
+                return EINVAL;
+            }
+            if let Err(e) = seal_check(&f, |seals, size| akuma_syscalls_mem::seals::truncate(seals, size, length as u64)) {
+                return e;
             }
             // By inode once the name is gone: Chromium sizes its shared
             // memory after unlinking it, and by path that was `ENOENT`.
@@ -3615,8 +3921,8 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
     // before it ever calls fork(), so accepting it is what lets the worker
     // process actually spawn.
     use akuma_syscalls_linux::flags::fcntl::{
-        F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_SETFD, F_SETFL, F_SETLK,
-        F_SETLKW, F_SETOWN,
+        F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_GET_SEALS, F_SETFD,
+        F_SETFL, F_SETLK, F_SETLKW, F_SETOWN,
     };
     // `arg` and this function's return are the raw 64-bit syscall registers, so
     // the two bits tested against them are widened once, here.
@@ -3699,6 +4005,25 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
         // Real POSIX record locks now — `recordlock` (table: `akuma-reclock`).
         F_GETLK | F_SETLK | F_SETLKW => super::recordlock::sys_fcntl_lock(fd, cmd, arg),
         F_SETOWN | F_GETOWN => 0,
+        // memfd seals: the set is the file's, shared by every copy of the descriptor
+        // (`KernelFile::seals`); any other file has none and answers `EINVAL`.
+        F_GET_SEALS => match proc.get_fd(fd) {
+            Some(akuma_exec::process::FileDescriptor::File(f)) => f.seals().map_or(EINVAL, u64::from),
+            _ => EINVAL,
+        },
+        F_ADD_SEALS => match proc.get_fd(fd) {
+            // Linux refuses a descriptor not open for writing with `EPERM`.
+            Some(akuma_exec::process::FileDescriptor::File(f)) if f.seals().is_some()
+                && !akuma_syscalls_linux::flags::open::may_write(f.flags) => EPERM,
+            Some(akuma_exec::process::FileDescriptor::File(f)) => {
+                match f.update_seals(|cur| akuma_syscalls_mem::seals::add(cur, arg)) {
+                    Some(Ok(_)) => 0,
+                    Some(Err(e)) => e,
+                    None => EINVAL,
+                }
+            }
+            _ => EINVAL,
+        },
         _ => {
             if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
                 akuma_primitives::safe_print!(192, "[fcntl] UNSUPPORTED: pid={} fd={} cmd={} arg={:#x}\n",

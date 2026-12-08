@@ -256,6 +256,27 @@ mod path_tests {
     }
 
     #[test]
+    fn set_readonly_one_mount_or_the_tree_below_it() {
+        let mut mt = MountTable::new();
+        mt.mount_with("/", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/a", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/a/b", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/ab", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        let ro = |mt: &MountTable, p: &str| mt.resolve_arc_with_flags(p).unwrap().2 & MS_RDONLY != 0;
+        // Not recursive: /a only.
+        assert_eq!(mt.set_readonly("/a", Some(true), false), Ok(1));
+        assert!(ro(&mt, "/a/x") && !ro(&mt, "/a/b/x") && !ro(&mt, "/ab/x"));
+        // Recursive: /a and /a/b, but not /ab, which only shares the prefix text.
+        assert_eq!(mt.set_readonly("/a", Some(true), true), Ok(2));
+        assert!(ro(&mt, "/a/b/x") && !ro(&mt, "/ab/x"));
+        assert_eq!(mt.set_readonly("/", Some(false), true), Ok(4));
+        assert!(!ro(&mt, "/a/b/x") && !ro(&mt, "/x"));
+        // None: a mount point is required, nothing changes.
+        assert_eq!(mt.set_readonly("/a", None, true), Ok(0));
+        assert!(matches!(mt.set_readonly("/a/x", Some(true), false), Err(FsError::NotFound)));
+    }
+
+    #[test]
     fn copy_mounts_into_truncates_to_buffer() {
         let mut mt = MountTable::new();
         mt.mount("/", Arc::new(MemoryFilesystem::new())).unwrap();
@@ -455,6 +476,68 @@ mod memfs_tests {
         fs.write_at("/tmp/f", 0, b"BB").unwrap();
         let data = fs.read_file("/tmp/f").unwrap();
         assert_eq!(&data, b"BBAAAAAAAA");
+    }
+
+    /// Files are inodes now: rename keeps the number, the by-inode operations reach the file, and an unlinked file that an fd
+    /// or mapping pins (`InodePin`) lives on until the last pin drops. This is what lets a memfd live here instead of on ext2.
+    /// One test, because the pin table is process-wide and nothing else in this crate pins.
+    #[test]
+    fn inodes_outlive_their_name_while_pinned() {
+        let fs = MemoryFilesystem::new();
+        assert_ne!(fs.identity(), 0);
+        assert_ne!(fs.identity(), MemoryFilesystem::new().identity(), "every instance has its own identity");
+
+        fs.write_file("/a", b"abc").unwrap();
+        let ino = fs.resolve_inode("/a").unwrap();
+        assert_eq!(fs.metadata("/a").unwrap().inode, u64::from(ino));
+        fs.rename("/a", "/b").unwrap();
+        assert_eq!(fs.resolve_inode("/b").unwrap(), ino, "rename keeps the inode");
+
+        // ftruncate grows with zeros, by path and by inode.
+        fs.truncate("/b", 8).unwrap();
+        fs.truncate_by_inode(ino, 4096).unwrap();
+        let mut buf = [0xAAu8; 8];
+        assert_eq!(fs.read_at_by_inode(ino, 0, &mut buf).unwrap(), 8);
+        assert_eq!(&buf, b"abc\0\0\0\0\0");
+        assert_eq!(fs.write_at_by_inode(ino, 4000, b"zz").unwrap(), 2);
+        assert_eq!(fs.metadata_by_inode(ino).unwrap().size, 4096);
+
+        // Unlinked while pinned: the name goes, the bytes stay reachable.
+        let pin = akuma_primitives::InodePin::new(ino);
+        fs.remove_file("/b").unwrap();
+        assert!(!fs.exists("/b"));
+        assert_eq!(fs.orphan_count(), 1);
+        let mut two = [0u8; 2];
+        fs.read_at_by_inode(ino, 4000, &mut two).unwrap();
+        assert_eq!(&two, b"zz");
+        assert_eq!(fs.metadata_by_inode(ino).unwrap().links, Some(0));
+
+        // The last pin drops: the next operation frees it.
+        drop(pin);
+        assert_eq!(fs.orphan_count(), 0);
+        assert_eq!(fs.read_at_by_inode(ino, 0, &mut two), Err(FsError::NotFound));
+
+        // Unlinked with no pin: freed at once.
+        fs.write_file("/c", b"x").unwrap();
+        let c = fs.resolve_inode("/c").unwrap();
+        fs.remove_file("/c").unwrap();
+        assert_eq!(fs.orphan_count(), 0);
+        assert_eq!(fs.metadata_by_inode(c).map(|m| m.size), Err(FsError::NotFound));
+
+        // A directory has no inode to give: its fds keep working by path.
+        fs.create_dir("/d").unwrap();
+        assert_eq!(fs.resolve_inode("/d"), Err(FsError::NotSupported));
+    }
+
+    #[test]
+    fn max_size_refuses_growth_but_allows_shrink() {
+        let fs = MemoryFilesystem::with_max_size(8192);
+        fs.write_file("/f", b"").unwrap();
+        fs.truncate("/f", 8192).unwrap();
+        assert_eq!(fs.truncate("/f", 8193), Err(FsError::NoSpace));
+        assert_eq!(fs.write_at("/f", 8192, b"x"), Err(FsError::NoSpace));
+        fs.truncate("/f", 10).unwrap();
+        assert_eq!(fs.stats().unwrap().free_blocks, (8192 - 10) / 4096);
     }
 }
 

@@ -433,6 +433,7 @@ pub fn run_all_tests() {
     test_dev_zero();
 
     // virtio-sound output path (skips cleanly when no device is on the bus).
+    #[cfg(feature = "sound")]
     test_virtio_sound_output();
 
     // Linux-compliance: failing syscalls return specific errnos (not -EPERM)
@@ -4000,13 +4001,14 @@ fn test_openat() {
         close(r);
     }
 
-    // 10. O_TMPFILE is not implemented; Linux kernels predating it answer
-    //     EINVAL and portable callers (apk-tools 3) fall back to .tmp+rename.
+    // 10. O_TMPFILE is not implemented: Linux's answer for a filesystem with no
+    //     tmpfile is EOPNOTSUPP, which Rust's `tempfile` and apk-tools 3 both
+    //     fall back from to a named file.
     let p = cstr(ROOT);
     let r = openat(AT_FDCWD, &p, open_flags::O_RDWR | open_flags::O_TMPFILE, 0o644);
-    if r != EINVAL {
+    if r != EOPNOTSUPP {
         fails += 1;
-        crate::safe_print!(64, "[Test] openat O_TMPFILE FAILED r={} (want EINVAL)\n", r);
+        crate::safe_print!(64, "[Test] openat O_TMPFILE FAILED r={} (want EOPNOTSUPP)\n", r);
     }
 
     unregister_at_syscall_process(pid, tid);
@@ -4015,7 +4017,7 @@ fn test_openat() {
     clean_at_test_tree(ROOT, &LEFTOVERS);
 
     if fails == 0 {
-        crate::safe_print!(128, "[Test] openat PASSED (12 cases: O_CREAT/O_TRUNC/dirfd/cwd-rel/dev-null/EBADF/neg-dirfd-EBADF/AT_FDCWD/ENOENT/symlink/dir-write-EISDIR/O_TMPFILE-EINVAL)\n");
+        crate::safe_print!(128, "[Test] openat PASSED (12 cases: O_CREAT/O_TRUNC/dirfd/cwd-rel/dev-null/EBADF/neg-dirfd-EBADF/AT_FDCWD/ENOENT/symlink/dir-write-EISDIR/O_TMPFILE-EOPNOTSUPP)\n");
     } else {
         crate::safe_print!(64, "[Test] openat FAILED ({} of 10 cases)\n", fails);
         panic!("test_openat: {fails} of 10 cases failed");
@@ -4771,7 +4773,8 @@ fn test_fork_bkl_drop() {
                 crate::pmm::free_page(frame);
                 break;
             }
-            unsafe { core::ptr::write(mmu::phys_to_virt(frame.addr), (i & 0xff) as u8) };
+            // The frame is this test's own until `track_user_frame` hands it to the space.
+            let _ = mmu::copy_to_phys(frame.addr, &[(i & 0xff) as u8]);
             parent_as.track_user_frame(frame);
             mapped += 1;
         }
@@ -4835,6 +4838,11 @@ fn test_fork_bkl_drop() {
                 "[Test] fork-bkl-drop(toggle={}): page counts before={} after={} child={} (want {})\n",
                 u8::from(toggle), before.len(), after.len(), child_pages.len(), PAGES);
         } else {
+            // The first byte of a frame, through the physmap copy rather than a raw pointer.
+            let first_byte = |pa: usize| {
+                let mut b = [0u8; 1];
+                mmu::copy_from_phys(pa, &mut b).then_some(b[0])
+            };
             for i in 0..PAGES {
                 let va = VA_BASE + i * mmu::PAGE_SIZE;
                 let (bva, bpa, bflags) = before[i];
@@ -4856,9 +4864,7 @@ fn test_fork_bkl_drop() {
                     // First share of a private page inserts count=2 (parent + child). A
                     // double-inc at a chunk boundary would show up as 3.
                     bad = Some("cow refcount != 2");
-                } else if unsafe { core::ptr::read(mmu::phys_to_virt(bpa).cast_const()) }
-                    != (i & 0xff) as u8
-                {
+                } else if first_byte(bpa) != Some((i & 0xff) as u8) {
                     bad = Some("page content changed");
                 }
                 if let Some(why) = bad {
@@ -6402,12 +6408,14 @@ fn test_process_memory_isolated_except_cow() {
     const B_BYTE: u8 = 0xB2;
 
     fn fill(frame_pa: usize, byte: u8) {
-        // SAFETY: a frame this test just allocated, mapped nowhere else yet.
-        unsafe { core::ptr::write_bytes(mmu::phys_to_virt(frame_pa), byte, 4096) };
+        // A frame this test just allocated, mapped nowhere else yet.
+        let _ = mmu::copy_to_phys(frame_pa, &[byte; 4096]);
     }
     fn first_byte(pa: usize) -> u8 {
-        // SAFETY: reads the first byte of a frame some address space in this test still owns.
-        unsafe { core::ptr::read(mmu::phys_to_virt(pa).cast_const()) }
+        // The first byte of a frame some address space in this test still owns.
+        let mut b = [0u8; 1];
+        let _ = mmu::copy_from_phys(pa, &mut b);
+        b[0]
     }
     fn private_space(pages: usize, byte: u8) -> Option<mmu::UserAddressSpace> {
         let mut space = mmu::UserAddressSpace::new()?;
@@ -7196,14 +7204,11 @@ fn test_madvise_dontneed_spares_shared_frame() {
     const PATTERN: u8 = 0xA5;
 
     fn fill(frame: crate::pmm::PhysFrame, byte: u8) {
-        unsafe {
-            core::ptr::write_bytes(
-                akuma_exec::mmu::phys_to_virt(frame.addr).cast::<u8>(), byte, 4096);
-        }
+        let _ = akuma_exec::mmu::copy_to_phys(frame.addr, &[byte; 4096]);
     }
     fn all_bytes_are(pa: usize, byte: u8) -> bool {
-        let p = akuma_exec::mmu::phys_to_virt(pa).cast::<u8>();
-        (0..4096).all(|i| unsafe { p.add(i).read_volatile() } == byte)
+        let mut page = [0u8; 4096];
+        akuma_exec::mmu::copy_from_phys(pa, &mut page) && page.iter().all(|b| *b == byte)
     }
 
     let (Some(shared), Some(private), Some(spare)) =
@@ -9210,6 +9215,7 @@ fn test_rump_tap() {
 /// set_params→prepare→start→pcm_xfer→stop end to end. When no device is on the
 /// bus (SOUND=none default, or feature off), it skips and passes, so the default
 /// boot suite is unaffected.
+#[cfg(feature = "sound")]
 fn test_virtio_sound_output() {
     if !crate::audio::is_available() {
         console::print("[Test] virtio-sound SKIPPED (no device)\n");
@@ -14782,14 +14788,22 @@ fn test_kill_thread_group_terminates_before_cleanup() {
     sib3.address_space.replace(akuma_exec::mmu::UserAddressSpace::new_shared(l0_phys).unwrap());
     register_process(sib3_pid, sib3);
 
-    // Before kill: threads should be FREE (test slots, never spawned).
+    // Before kill: the claimed slots are INITIALIZING (never spawned).
     // The fix sets them to TERMINATED in phase 1 before cleanup.
+    //
+    // Every core's idle thread recycles a TERMINATED slot once its cooldown passes
+    // (TERMINATED -> INITIALIZING -> FREE), so by the time phase 2 returns a peer may
+    // already have taken one (a TCG run read s1=FREE). Count the collector's reaps
+    // across the call: a slot that is not TERMINATED passes only if one was reaped
+    // for it, the same allowance the spawn tests make (`tests.rs` `peer_reaps`).
+    let reaps_before = akuma_exec::threading::slots_collected();
     kill_thread_group(owner_pid, l0_phys, 0);
 
     // After kill: all sibling threads should be TERMINATED.
     let s1 = get_thread_state(sib1_tid);
     let s2 = get_thread_state(sib2_tid);
     let s3 = get_thread_state(sib3_tid);
+    let reaped = akuma_exec::threading::slots_collected().saturating_sub(reaps_before);
 
     // Clean up.
     clear_lazy_regions(owner_pid);
@@ -14802,17 +14816,19 @@ fn test_kill_thread_group_terminates_before_cleanup() {
     let _ = unregister_process(sib3_pid);
     akuma_exec::threading::cleanup_terminated_force();
 
-    // All siblings must be TERMINATED (not FREE, not READY, not RUNNING).
-    let all_terminated = s1 == thread_state::TERMINATED
-        && s2 == thread_state::TERMINATED
-        && s3 == thread_state::TERMINATED;
+    // All siblings must have reached TERMINATED: still there, or reaped by a peer since.
+    let not_terminated = [s1, s2, s3]
+        .iter()
+        .filter(|&&s| s != thread_state::TERMINATED)
+        .count() as u64;
+    let all_terminated = not_terminated <= reaped;
 
     if all_terminated {
         console::print("[Test] kill_thread_group_terminates_before_cleanup PASSED\n");
     } else {
-        crate::safe_print!(128,
-            "[Test] kill_thread_group_terminates_before_cleanup FAILED: s1={} s2={} s3={} (expected TERMINATED={})\n",
-            s1, s2, s3, thread_state::TERMINATED);
+        crate::safe_print!(160,
+            "[Test] kill_thread_group_terminates_before_cleanup FAILED: s1={} s2={} s3={} (expected TERMINATED={}, peer reaps {})\n",
+            s1, s2, s3, thread_state::TERMINATED, reaped);
     }
 }
 

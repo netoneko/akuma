@@ -8,7 +8,7 @@ fn ap(name: &[u8], id: u8, chan: u16, signal: i8, security: Security) -> Bss {
 
 fn station(home: Bss, pinned: bool) -> Reconnect {
     let mut station = Reconnect::default();
-    station.connect(Wanted { ssid: home.ssid, bssid: pinned.then_some(home.bssid), psk: Some([42; 32]) });
+    station.connect(Wanted { ssid: home.ssid, bssid: pinned.then_some(home.bssid), psk: Some([42; 32]), prefer_5ghz: true });
     station
 }
 
@@ -109,4 +109,32 @@ fn terminal_failure_and_manual_disconnect_cancel_driver_retry() {
     assert!(!station.due(u64::MAX));
     station.link_lost(10);
     assert!(!station.due(u64::MAX));
+}
+
+#[test]
+fn five_ghz_outranks_a_stronger_2ghz_ap_unless_turned_off() {
+    let five = ap(b"home", 1, 56, -70, Security::Wpa2Psk);
+    let two = ap(b"home", 2, 11, -40, Security::Wpa2Psk);
+    let mut station = station(five, false);
+    assert_eq!(station.select_ap(&[two, five]), Some(five));
+    station.connect(Wanted { ssid: five.ssid, bssid: None, psk: Some([42; 32]), prefer_5ghz: false });
+    assert_eq!(station.select_ap(&[two, five]), Some(two), "band=any: signal alone");
+}
+
+#[test]
+fn rescan_for_5ghz_only_when_none_was_seen() {
+    let five = ap(b"home", 1, 56, -70, Security::Wpa2Psk);
+    let two = ap(b"home", 2, 11, -40, Security::Wpa2Psk);
+    let other5 = ap(b"guest", 3, 36, -30, Security::Wpa2Psk);
+    let sta = station(five, false);
+    assert!(sta.wants_5ghz_rescan(&[two, other5], Some(&two)), "only 2.4 GHz of this SSID seen");
+    assert!(!sta.wants_5ghz_rescan(&[two, five], Some(&two)), "5 GHz seen (e.g. it already failed)");
+    assert!(!sta.wants_5ghz_rescan(&[five], Some(&five)));
+    assert!(!sta.wants_5ghz_rescan(&[], None), "nothing picked: the not-found path");
+    let mut off = Reconnect::default();
+    off.connect(Wanted { ssid: two.ssid, bssid: None, psk: None, prefer_5ghz: false });
+    assert!(!off.wants_5ghz_rescan(&[two], Some(&two)), "preference off");
+    let pinned = station(two, true);
+    assert!(!pinned.wants_5ghz_rescan(&[two], Some(&two)), "a BSSID pin decides the AP");
+    assert!(!Reconnect::default().wants_5ghz_rescan(&[two], Some(&two)), "nothing wanted");
 }

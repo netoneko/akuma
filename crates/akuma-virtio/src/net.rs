@@ -8,16 +8,25 @@
 //!
 //! # The obligation
 //!
-//! `receive_begin` / `transmit_begin` hand the caller's buffer to the device,
-//! which owns it (writes it, or reads it) until the matching `*_complete` for the
-//! same token. That cannot be stated in a safe signature over `&mut [u8]`, so
-//! those four are `unsafe fn` with the obligation written on each, exactly as
-//! before; `akuma-net-nic` discharges it with its static frame arenas.
+//! A receive hands a buffer to the device, which owns it (writes it) until the
+//! matching completion. That cannot be stated in a safe signature over a
+//! caller's `&mut [u8]`, so the receive path takes no such thing
+//! (2026-12-05; it was a pair of `unsafe fn`s). [`NetRaw::receive_begin`] takes
+//! a `'static` [`FrameLease`] — a slot of a `static` arena, so it stays
+//! allocated at a fixed address — and returns an [`RxInFlight`] that holds the
+//! lease without exposing it, so nothing touches the buffer while the device
+//! may write it. [`NetRaw::receive_complete`] takes that same `RxInFlight` back,
+//! so it cannot be given another buffer, and returns the lease once the device
+//! is done. An `RxInFlight` dropped before completion **leaks** its slot (it is
+//! never released, so never reused under the device) rather than freeing it.
+//! Transmit is [`NetRaw::send`], which waits for the device before returning.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use akuma_dma::DmaArray;
 use akuma_dma::align::A64;
+use akuma_dma::frames::FrameLease;
+use core::mem::ManuallyDrop;
 use akuma_virtqueue::net::{CONFIG_MAC, F_MAC, RX_QUEUE, TX_QUEUE};
 use akuma_virtqueue::queue::UsedError;
 use akuma_virtqueue::{Buf, Layout};
@@ -73,6 +82,52 @@ pub struct NetRaw {
     rx: NetQueue,
     tx: NetQueue,
     mac: [u8; 6],
+    /// Which `RINGS` pair this device claimed: stamped on every [`RxInFlight`]
+    /// so a receive cannot be completed on a different device.
+    id: usize,
+}
+
+/// A receive buffer the device owns: posted by [`NetRaw::receive_begin`],
+/// finished by [`NetRaw::receive_complete`]. Holds the buffer's lease and does
+/// not let anyone reach it.
+///
+/// Dropped before completion, the lease is never dropped (`ManuallyDrop`), so
+/// the arena keeps the slot marked borrowed for good: the device may still
+/// write it, and it must not be handed out again.
+#[must_use = "dropping an in-flight receive leaks its buffer slot"]
+pub struct RxInFlight<const S: usize, const L: usize> {
+    lease: ManuallyDrop<FrameLease<'static, S, L>>,
+    token: u16,
+    dev: usize,
+}
+
+impl<const S: usize, const L: usize> RxInFlight<S, L> {
+    /// The device's token for this receive.
+    #[must_use]
+    pub const fn token(&self) -> u16 {
+        self.token
+    }
+}
+
+
+/// A finished receive: the buffer back, and where the frame is in it.
+pub struct RxDone<const S: usize, const L: usize> {
+    /// The buffer, the driver's again.
+    pub lease: FrameLease<'static, S, L>,
+    /// Bytes of `virtio_net_hdr` at the front.
+    pub header_len: usize,
+    /// Frame bytes after the header; `header_len + frame_len <= lease.len()`.
+    pub frame_len: usize,
+}
+
+/// Why [`NetRaw::receive_complete`] did not finish a receive.
+pub enum RxNotDone<const S: usize, const L: usize> {
+    /// Still the device's (not completed yet, or the device completed something
+    /// else): here it is back, to poll again later.
+    InFlight(NetError, RxInFlight<S, L>),
+    /// The device finished with the buffer but reported a length it cannot
+    /// hold: the buffer is the driver's again, the frame is garbage.
+    Bad(NetError, FrameLease<'static, S, L>),
 }
 
 impl NetRaw {
@@ -93,7 +148,7 @@ impl NetRaw {
         } else {
             [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]
         };
-        Ok(Self { transport, rx, tx, mac })
+        Ok(Self { transport, rx, tx, mac, id: n })
     }
 
     #[must_use]
@@ -146,32 +201,49 @@ impl NetRaw {
         }
     }
 
-    /// Post `buf` for the device to receive one frame into. Returns its token.
+    /// Post `lease`'s slot for the device to receive one frame into.
     ///
-    /// # Safety
-    /// `buf` is owned by the device from this call until [`Self::receive_complete`]
-    /// returns `Ok` for the returned token: it must stay allocated, at the same
-    /// address, and untouched until then, and that call must be given the same
-    /// buffer.
-    pub unsafe fn receive_begin(&mut self, buf: &mut [u8]) -> Result<u16, NetError> {
-        let len = buf_len(buf.len())?;
-        let b = Buf { addr: phys_of(buf.as_ptr()), len, device_writes: true };
-        self.rx.submit(&self.transport, &[b]).map_err(|_| NetError::Full)
-    }
-
-    /// Finish receive `token`: `(header length, frame length)` within `buf`.
-    ///
-    /// # Safety
-    /// `buf` is the buffer [`Self::receive_begin`] returned `token` for.
-    pub unsafe fn receive_complete(&mut self, token: u16, buf: &mut [u8]) -> Result<(usize, usize), NetError> {
-        let len = complete(&mut self.rx, token)? as usize;
-        // The length is the device's word; it must fit what was offered.
-        if len < HEADER_LEN || len > buf.len() {
-            return Err(NetError::Device);
+    /// The lease goes into the returned [`RxInFlight`] and comes back from
+    /// [`Self::receive_complete`]; on refusal it comes straight back.
+    pub fn receive_begin<const S: usize, const L: usize>(
+        &mut self,
+        mut lease: FrameLease<'static, S, L>,
+    ) -> Result<RxInFlight<S, L>, (NetError, FrameLease<'static, S, L>)> {
+        let len = match buf_len(lease.len()) {
+            Ok(len) => len,
+            Err(e) => return Err((e, lease)),
+        };
+        // The address only: the reference ends here, and from now until
+        // completion the lease sits in `RxInFlight`, which offers no access.
+        let addr = phys_of(lease.as_mut_ptr());
+        let b = Buf { addr, len, device_writes: true };
+        match self.rx.submit(&self.transport, &[b]) {
+            Ok(token) => Ok(RxInFlight { lease: ManuallyDrop::new(lease), token, dev: self.id }),
+            Err(_) => Err((NetError::Full, lease)),
         }
-        Ok((HEADER_LEN, len - HEADER_LEN))
     }
 
+    /// Finish a receive: the buffer back and where the frame is, or why not.
+    pub fn receive_complete<const S: usize, const L: usize>(
+        &mut self,
+        rx: RxInFlight<S, L>,
+    ) -> Result<RxDone<S, L>, RxNotDone<S, L>> {
+        if rx.dev != self.id {
+            return Err(RxNotDone::InFlight(NetError::Device, rx));
+        }
+        let len = match complete(&mut self.rx, rx.token) {
+            Ok(len) => len as usize,
+            Err(e) => return Err(RxNotDone::InFlight(e, rx)),
+        };
+        // The device has returned the descriptor: the buffer is ours again.
+        let RxInFlight { lease, .. } = rx;
+        let lease = ManuallyDrop::into_inner(lease);
+        // The length is the device's word; it must fit what was offered.
+        if len < HEADER_LEN || len > lease.len() {
+            return Err(RxNotDone::Bad(NetError::Device, lease));
+        }
+        Ok(RxDone { lease, header_len: HEADER_LEN, frame_len: len - HEADER_LEN })
+    }
 }
 
 /// A buffer length a descriptor can carry, and long enough for the header.

@@ -58,6 +58,8 @@ pub enum Wait {
     Child(i32),
     /// `rt_sigsuspend`: only a deliverable signal ends it.
     Signal,
+    /// `FUTEX_WAIT`: a `FUTEX_WAKE` (which sets `Process::futex_woken`), or the host clock passing `deadline` (0: none).
+    Futex { deadline: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,10 +71,32 @@ pub enum State {
     Zombie,
 }
 
+/// One task slot: a process, or one thread of one.
+///
+/// **Threads.** A thread group is several slots with one `pid` (the tgid), each with its own `tid`. Each slot keeps
+/// its own *per-thread* fields: `state`, `regs`, `tid`, the signal mask and pending words, `sleep_until`,
+/// `interrupted`, `suspend_mask`, the fault-loop record, `cpu_ns`, `exit`, `clear_tid`, `thread_exit`,
+/// `futex_woken`. The *process* fields (those [`Process::swap_shared`] moves: the address space, the layout, the
+/// descriptor table, cwd, umask, the action table, the names, the alarm) live in exactly one slot of the group, the
+/// one with `holder` set, and the scheduler moves them into a slot before running it (`Kernel::run_task`). So the
+/// running slot always has all of them, and everything that reads `k.me()` sees the process; code that looks at
+/// *another* slot's process fields goes through `Kernel::holder`.
+#[allow(clippy::struct_excessive_bools)] // four independent per-slot facts, none a state another implies
 pub struct Process {
     pub state: State,
+    /// The thread group id: what `getpid` answers, the same in every thread of the process.
     pub pid: i32,
+    /// This thread's id (`gettid`); equals `pid` for the thread that started the process.
+    pub tid: i32,
     pub ppid: i32,
+    /// This slot holds the group's process fields (see above). One per live group; a zombie is its own holder.
+    pub holder: bool,
+    /// `CLONE_CHILD_CLEARTID` / `set_tid_address`: zeroed and futex-woken when the thread exits (`pthread_join`).
+    pub clear_tid: u64,
+    /// `exit` (not `exit_group`) from a thread that is not the whole group: only this slot ends.
+    pub thread_exit: bool,
+    /// A `FUTEX_WAKE` picked this slot: its restarted `FUTEX_WAIT` returns 0 at once (`crate::futex`).
+    pub futex_woken: bool,
     pub space: UserAddressSpace,
     pub regs: Regs,
     /// Where `mmap` places things and where the break is: `akuma_user_layout`'s decisions, `Copy` across a fork.
@@ -132,6 +156,28 @@ impl Process {
         self.names.get(&u32::try_from(n).ok()?).copied()
     }
 
+    /// Moves the process fields between two slots of one thread group (the struct comment lists them). The holder
+    /// flag moves with them. Every field added to `Process` is either per-thread or belongs here.
+    pub fn swap_shared(a: &mut Self, b: &mut Self) {
+        use core::mem::swap;
+        swap(&mut a.space, &mut b.space);
+        swap(&mut a.layout, &mut b.layout);
+        swap(&mut a.names, &mut b.names);
+        swap(&mut a.cloexec, &mut b.cloexec);
+        swap(&mut a.nonblock, &mut b.nonblock);
+        swap(&mut a.cwd, &mut b.cwd);
+        swap(&mut a.umask, &mut b.umask);
+        swap(&mut a.rng, &mut b.rng);
+        swap(&mut a.sigs, &mut b.sigs);
+        swap(&mut a.cmdline, &mut b.cmdline);
+        swap(&mut a.cmdline_len, &mut b.cmdline_len);
+        swap(&mut a.exe, &mut b.exe);
+        swap(&mut a.exe_len, &mut b.exe_len);
+        swap(&mut a.alarm_at, &mut b.alarm_at);
+        swap(&mut a.alarm_every, &mut b.alarm_every);
+        swap(&mut a.holder, &mut b.holder);
+    }
+
     /// Replaces what the open descriptor `n` names (a file position moving), without touching its flags.
     pub fn put_fd(&mut self, n: u64, f: Fd) {
         if let Ok(n) = u32::try_from(n) {
@@ -153,7 +199,12 @@ impl Process {
     pub const EMPTY: Self = Self {
         state: State::Free,
         pid: 0,
+        tid: 0,
         ppid: 0,
+        holder: false,
+        clear_tid: 0,
+        thread_exit: false,
+        futex_woken: false,
         space: UserAddressSpace::EMPTY,
         regs: Regs::ZERO,
         layout: UserLayout::new(MMAP_BASE, MMAP_SIZE),
@@ -291,7 +342,7 @@ impl Process {
             (AT_EXECFN, 0),
         ];
         let need = stack::stack_block_len(argv, envp, aux.len());
-        let block = BLOCK.get();
+        let mut block = BLOCK.get();
         if need > block.len() {
             return Err("arguments do not fit the initial stack");
         }

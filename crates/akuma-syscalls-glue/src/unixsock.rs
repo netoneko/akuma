@@ -123,6 +123,28 @@ fn fd_parts(fd: u32) -> Option<(u32, u32, u32)> {
     }
 }
 
+/// Live AF_UNIX table entries and `SCM_RIGHTS` descriptors in flight, for
+/// `/proc/health`.
+#[must_use]
+pub fn unix_live_counts() -> (usize, usize) {
+    (with_table(|t| t.len()), with_in_flight(|m| m.len()))
+}
+
+/// `ioctl(fd, FIONREAD)` on a unix socket: `None` if `fd` is not one. A
+/// pre-table pipe pair (`sock == 0`) is a byte stream.
+#[must_use]
+pub fn unix_bytes_readable(fd: u32) -> Option<usize> {
+    let (rx, _, sock) = fd_parts(fd)?;
+    if rx == 0 {
+        return Some(0);
+    }
+    let buffered = super::pipe::pipe_bytes_available(rx);
+    let ty = if sock == 0 { None } else { with_table(|t| t.get(sock).map(|s| s.ty)) };
+    Some(ty.map_or(buffered, |ty| {
+        akuma_net_unix::bytes_readable(ty, buffered, with_table(|t| t.front_record(rx)))
+    }))
+}
+
 /// The table id behind an fd.
 ///
 /// `None` covers two different situations that must not be conflated by the
@@ -237,13 +259,26 @@ pub fn unix_sock_close(sock: u32) {
     if sock == 0 {
         return;
     }
-    let orphans = with_table(|t| t.close(sock));
+    // The socket's own receive queue, if this close tears it down: nobody can
+    // read it again, so the descriptors queued there go now (Linux purges the
+    // queue in `unix_release_sock`), not when the pipe dies.
+    let (orphans, unread) = with_table(|t| {
+        let rx = t.get(sock).map_or(0, |s| s.rx);
+        let orphans = t.close(sock);
+        let unread = if rx != 0 && t.get(sock).is_none() { t.discard_unread(rx) } else { Vec::new() };
+        (orphans, unread)
+    });
+    scm_release(unread);
     for orphan in orphans {
-        // A queued-but-never-accepted server endpoint. Its client is parked or
-        // will find the connection dead; drop the entry so neither the socket
-        // nor its name outlives the listener.
-        let more = with_table(|t| t.close(orphan));
-        debug_assert!(more.is_empty(), "server endpoint had a backlog");
+        // A queued-but-never-accepted server endpoint. `connect` took the pipe
+        // references its accepted fd would have owned (`accept` adopts them
+        // without a clone), so it is released exactly as that fd's close would
+        // be: both pipe ends, then the entry. Closing only the entry leaked two
+        // pipes per unaccepted connection (FIREFOX_KIOSK_PIPE_LEAKS.md).
+        let Some((rx, tx)) = with_table(|t| t.get(orphan).map(|s| (s.rx, s.tx))) else {
+            continue;
+        };
+        akuma_exec::process::release_fd_entry(u32::MAX, FileDescriptor::UnixSocket { rx, tx, sock: orphan }, 0);
     }
     // Anything parked in accept() on this listener must be woken to discover
     // the listener is gone, or it sleeps forever on a queue nobody will fill.
@@ -251,6 +286,43 @@ pub fn unix_sock_close(sock: u32) {
     {
         ACCEPT_WAITERS.lock().remove(&sock);
     };
+    // An fd closed but the socket survived: what keeps it may be nothing but
+    // messages queued where nobody can receive them (its own queue). That is
+    // the moment it can become garbage, so collect then.
+    if with_table(|t| t.get(sock).is_some()) && with_in_flight(|m| !m.is_empty()) {
+        unix_gc();
+    }
+}
+
+/// Free sockets that only unreceivable queued messages keep alive
+/// ([`akuma_net_unix::UnixTable::collect_garbage`], Linux's `unix_gc`).
+///
+/// The token-to-socket map is a snapshot of [`IN_FLIGHT`] taken before the
+/// table lock (the two locks are never held together). A token sent after the
+/// snapshot is unknown to it and so counts as "not a socket", which only makes
+/// its socket look externally referenced: the snapshot can make a pass collect
+/// less, never more. Releasing a garbage token closes sockets, and that close
+/// comes back here; the guard turns the nested call into a no-op, since the
+/// outer pass already released everything it found.
+fn unix_gc() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::Acquire) {
+        return;
+    }
+    let sockets: BTreeMap<u32, u32> = with_in_flight(|m| {
+        m.iter()
+            .filter_map(|(&t, fd)| match fd {
+                FileDescriptor::UnixSocket { sock, .. } if *sock != 0 => Some((t, *sock)),
+                _ => None,
+            })
+            .collect()
+    });
+    if !sockets.is_empty() {
+        let tokens = with_table(|t| t.collect_garbage(|tok| sockets.get(&tok).copied()));
+        scm_release(tokens);
+    }
+    RUNNING.store(false, Ordering::Release);
 }
 
 /// Take one reference. Registered as `ExecRuntime::unix_sock_clone_ref`.
@@ -830,7 +902,7 @@ pub fn sys_getpeername(fd: u32, addr_ptr: UserAddr, addrlen_ptr: UserAddr) -> u6
 /// makes the *local* side report it consistently through `read` and the
 /// readiness syscalls.
 pub fn sys_shutdown(fd: u32, how: i32) -> u64 {
-    let Some((_, tx, sock)) = fd_parts(fd) else {
+    let Some((rx, tx, sock)) = fd_parts(fd) else {
         // Non-socket fds keep the old permissive success: nothing in the tree
         // half-closes a pipe, and failing them now would be a new error where
         // there has never been one.
@@ -855,6 +927,14 @@ pub fn sys_shutdown(fd: u32, how: i32) -> u64 {
     // goes away — the state above is bookkeeping, this is the wire effect.
     if state.wr && tx != 0 {
         super::pipe::pipe_close_write(tx);
+    }
+    // `SHUT_RD` changes nothing in the pipe, so nothing in the pipe wakes a thread already parked in `recv` on it,
+    // and that thread must now see EOF. Firefox stops its `SandboxReporter` thread exactly this way and then joins
+    // it; without the wake the join hung shutdown (`docs/archive/FIREFOX_PIPE2_NONBLOCK.md`). The flag is set
+    // above, before the wake, and the receive loop re-reads it after registering, so a shutdown landing between
+    // its check and its park is seen either way.
+    if state.rd && rx != 0 {
+        super::pipe::pipe_wake_all(rx);
     }
     0
 }
@@ -1317,6 +1397,11 @@ pub fn unix_recv_anc(fd: u32, buf: &mut [u8], dontwait: bool, peek: bool) -> (u6
         }
         let tid = akuma_exec::threading::current_thread_id();
         if !super::pipe::pipe_check_set_reader(rx, tid) {
+            // Registered: a `shutdown(SHUT_RD)` from here on wakes this thread. One that landed before the
+            // registration is caught by this re-read instead.
+            if with_table(|t| t.get(sock).is_some_and(|s| s.shutdown.rd)) {
+                return (0, false, Vec::new(), None);
+            }
             akuma_exec::threading::park_indefinitely();
         }
     }

@@ -21,6 +21,18 @@ Source: `src/syscall/proc.rs`. For signal delivery see
 | `SIGCHLD` (low byte 0x11) / bare fork | `fork_process` (`COW_FORK_ENABLED`) | full CoW fork, new `tgid`, deep-copied fd table (pipe refs bumped, EpollFd stripped) |
 | anything else | `ENOSYS` | garbage-flag guard below |
 
+**A fork's child starts on `child_stack` when one is given** (`akuma_syscalls_proc::clone::Kind::Fork { child_stack }`,
+every kernel), on its copy of the parent's stack when it is 0, as on Linux. Firefox's sandboxed launch is
+`clone(CLONE_NEW*|SIGCHLD, small stack)` whose child runs a callee there and `longjmp`s back; amd64 and the tokio
+kernels dropped the stack, the child ran the parent's frames, and Firefox's fork server died on `MOZ_CRASH(failed to
+fork)` ([`FIREFOX_FORKSERVER_CLONE_STACK.md`](../../../archive/FIREFOX_FORKSERVER_CLONE_STACK.md)).
+
+**The process table holds every thread, so it is as large as the thread slots**
+(`akuma_exec::process::table::MAX_PROCESSES` = `akuma_primitives::preempt::MAX_THREADS`: 512 on amd64, 256 elsewhere).
+A full table is `EAGAIN` from `clone`/`fork` ("Process table full" in the log). Its arrays on a 32 KiB kernel stack stay
+near 6 KiB at 512 (parallel arrays, `u32` tids), and the `collect_*` helpers reserve a `Vec` before the scan instead of
+using one; keep it that way before raising the size again.
+
 **Garbage-flag guard:** Go's `rawVforkSyscall` leaks register state into x0.
 The guard rejects `flags >> 32 != 0` (catches `-38`/`-11`/`-22` leaked as
 flags) with `ENOSYS` before any routing.
@@ -210,6 +222,15 @@ on Linux. Note that libcap-ng reads the *capabilities themselves* from
 `capget` reports root's full set regardless, which is the pinned divergence
 Chromium's zygote child (`capset` to nothing, then no `capget`) never
 notices.
+
+### `PR_SET_PDEATHSIG` is delivered at the parent's process exit
+
+`prctl(PR_SET_PDEATHSIG, sig)` stores `sig` (0..=64, else `EINVAL`) in `Process::pdeathsig`; `PR_GET_PDEATHSIG` writes
+it back. A `fork` child starts at 0 and `execve` keeps it. `akuma_exec::process::reparent_children_to`, the one place
+both kernels move an exiting process's children to init, pends it to each moved child like `kill(2)`, after the move
+(a handler's `getppid` reads 1). It fires when the parent **process** exits, not when the creating thread does: glue
+reparents a whole thread group at `exit_group`. `bwrap --die-with-parent` depends on it
+([`PDEATHSIG_IGNORED.md`](../../../archive/PDEATHSIG_IGNORED.md)).
 
 ### The capability *number* is bounded, even though the capability *set* is full
 

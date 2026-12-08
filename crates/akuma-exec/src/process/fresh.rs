@@ -119,6 +119,7 @@ impl Process {
             // Set when spawned by another process.
             spawner_pid: None,
             ctty: AtomicU32::new(0),
+            pdeathsig: AtomicU32::new(0),
             terminal_state,
             box_id: 0,
             creds: Arc::new(SharedCreds::new(creds)),

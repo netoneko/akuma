@@ -1,0 +1,37 @@
+[package]
+name = "copypaste"
+version = "0.1.0"
+edition = "2024"
+
+# `copypaste` — a clipboard for a box with no Wayland compositor: `wl-copy`
+# and `wl-paste` that keep the text in a file, and `herdr-paste`, which types it
+# into herdr's focused pane. The clipboard is userland's: the kernel only
+# reports Super+key (`akuma_keys::csiu`). Binaries, not scripts
+# (docs/reference/userspace-layout.md).
+#
+# `--no-default-features` drops libakuma so `cargo test --lib` links against a
+# std host (same arrangement as powersaved/klogd).
+[lints]
+workspace = true
+
+[features]
+default = ["akuma"]
+akuma = ["dep:libakuma"]
+
+[[bin]]
+name = "wl-copy"
+path = "src/bin/wl-copy.rs"
+required-features = ["akuma"]
+
+[[bin]]
+name = "wl-paste"
+path = "src/bin/wl-paste.rs"
+required-features = ["akuma"]
+
+[[bin]]
+name = "herdr-paste"
+path = "src/bin/herdr-paste.rs"
+required-features = ["akuma"]
+
+[dependencies]
+libakuma = { path = "../libakuma", optional = true }

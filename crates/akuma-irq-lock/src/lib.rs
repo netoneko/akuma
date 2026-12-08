@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 //! A spinlock that masks local IRQs as part of acquiring.
 //!

@@ -340,6 +340,7 @@ fn directories_nest_and_remove() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~336 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn directory_grows_past_one_cluster() {
     for (kind, mib) in [(FatKind::Fat16, 64), (FatKind::Fat32, 64)] {
         let (ram, fs) = make(kind, mib);
@@ -365,6 +366,7 @@ fn directory_grows_past_one_cluster() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~40 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn fixed_root_fills_up() {
     let (_, fs) = make(FatKind::Fat16, 64);
     let mut created = 0;

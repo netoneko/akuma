@@ -65,6 +65,11 @@ const MOD_CAPS: u8 = 1 << 2;
 const MOD_E0: u8 = 1 << 3;
 /// Either Alt held (left `0x38`, right `E0 38`).
 const MOD_ALT: u8 = 1 << 4;
+/// Either Super held (`E0 5B` left, `E0 5C` right).
+const MOD_SUPER: u8 = 1 << 5;
+/// The Super keys' extended codes.
+const SC_LMETA: u8 = 0x5B;
+const SC_RMETA: u8 = 0x5C;
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
@@ -298,6 +303,11 @@ impl Kbd {
         let released = sc & SC_BREAK != 0;
         let code = sc & !SC_BREAK;
 
+        // Super exists only as an extended code.
+        if extended && (code == SC_LMETA || code == SC_RMETA) {
+            self.mods = if released { mods & !MOD_SUPER } else { mods | MOD_SUPER };
+            return None;
+        }
         // Modifiers, on both the plain and the extended (right-hand) codes.
         match code {
             SC_LSHIFT | SC_RSHIFT => {
@@ -352,6 +362,25 @@ impl Kbd {
         let idx = code as usize;
         if idx >= PLAIN.len() {
             return None;
+        }
+        // Super+key: `CSI <unshifted key> ; <mods> u`, the encoder the USB
+        // decoder uses (`akuma_keys::csiu`), so both keyboards say it the same way.
+        if mods & MOD_SUPER != 0 {
+            use akuma_keys::csiu;
+            let key = PLAIN[idx];
+            if key == 0 {
+                return None;
+            }
+            let mut m = csiu::MOD_SUPER;
+            for (have, bit) in [(MOD_SHIFT, csiu::MOD_SHIFT), (MOD_ALT, csiu::MOD_ALT), (MOD_CTRL, csiu::MOD_CTRL)] {
+                if mods & have != 0 {
+                    m |= bit;
+                }
+            }
+            let mut seq = [0u8; csiu::MAX];
+            let n = csiu::encode(key, m, &mut seq);
+            self.q_push(&seq[1..n]);
+            return Some(seq[0]);
         }
         let shift = mods & MOD_SHIFT != 0;
         let mut c = if shift { SHIFTED[idx] } else { PLAIN[idx] };

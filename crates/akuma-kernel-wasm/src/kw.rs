@@ -76,6 +76,10 @@ pub struct Cpu {
     raw: *mut RawCpu,
 }
 
+// SAFETY: the wasm module is single-threaded (no shared memory, no threads), so the `Cpu` and the storage its
+// pointer names are only ever touched by the one thread; `Send` is what lets the kernel keep it in a static.
+unsafe impl Send for Cpu {}
+
 impl Cpu {
     /// Initialises the emulator on the static storage. `None` if the linked kwemu speaks another ABI, or if the
     /// CPU was already taken.

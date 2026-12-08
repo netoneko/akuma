@@ -42,7 +42,7 @@ use akuma_mt7925::bringup::{Error as CardError, Stage};
 use akuma_mt7925::join::{self, Ap, Band, Key, Phase, StaState};
 use akuma_mt7925::mcu::uni;
 use akuma_mt7925::scan;
-use akuma_mt7925::station::{Reconnect, Wanted};
+use akuma_mt7925::station::{RESCANS_FOR_5GHZ, Reconnect, Wanted};
 use akuma_mt7925::tx::Txd;
 use akuma_net::queued::FRAME_MAX;
 use akuma_wifi::cmd::{Command, CommandSlot};
@@ -448,13 +448,13 @@ extern "C" fn daemon() -> ! {
         let req = REQUEST.lock().begin();
         match req {
             Some(Command::Scan { .. }) => st.scan(card, true),
-            Some(Command::Connect { ssid, psk, bssid, .. }) => {
+            Some(Command::Connect { ssid, psk, bssid, prefer_5ghz, .. }) => {
                 // Joined already: leave first, or the access point still
                 // holds the old association and ignores the new
                 // authentication (yoga7: "auth: tx acked, no answer" x3).
                 st.leave(card);
                 st.clear_peer();
-                st.reconnect.connect(Wanted { ssid, psk, bssid });
+                st.reconnect.connect(Wanted { ssid, psk, bssid, prefer_5ghz });
                 with_status(|s| s.start_connect(ssid));
                 st.join_wanted(card);
             }
@@ -618,6 +618,25 @@ impl Station {
         self.reconnect.select_ap(status.as_ref()?.results())
     }
 
+    fn wants_5ghz_rescan(&self, picked: Option<&Bss>) -> bool {
+        let status = STATUS.lock();
+        status.as_ref().is_some_and(|s| self.reconnect.wants_5ghz_rescan(s.results(), picked))
+    }
+
+    /// The network prefers 5 GHz but the scan saw it only on 2.4 GHz: look
+    /// again (`RESCANS_FOR_5GHZ` times) before settling for `ap`.
+    fn look_for_5ghz(&mut self, card: &mut Card, mut ap: Option<Bss>) -> Option<Bss> {
+        for _ in 0..RESCANS_FOR_5GHZ {
+            if stopped() || !self.wants_5ghz_rescan(ap.as_ref()) {
+                break;
+            }
+            serial::puts("[mt7925] join: only 2.4 GHz seen; rescanning for 5 GHz\n");
+            self.scan(card, false);
+            ap = self.select_ap().or(ap);
+        }
+        ap
+    }
+
     fn join_wanted(&mut self, card: &mut Card) {
         let Some(w) = self.reconnect.wanted() else { return };
         with_status(|s| s.link = Link::Associating);
@@ -625,6 +644,7 @@ impl Station {
             self.scan(card, false);
             self.select_ap()
         });
+        let ap = self.look_for_5ghz(card, ap);
         let result = ap.ok_or(JoinError::NotFound).and_then(|bss| self.join(card, &w, bss));
         match result {
             Ok(()) => self.reconnect.connected(),

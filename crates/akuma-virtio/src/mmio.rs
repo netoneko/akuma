@@ -49,17 +49,13 @@ impl Transport {
         if slot >= crate::probe::num_slots() {
             return None;
         }
-        let base = crate::probe::slot_addr(slot);
-        let len = akuma_primitives::addr::virtio_stride();
-        if base == 0 || len < reg::CONFIG + 8 {
+        // The slot's window, carved out of the one the kernel mapped
+        // (`akuma_primitives::addr::set_virtio_window`), so every register
+        // access below reaches only this slot's device.
+        let win = akuma_primitives::addr::virtio_slot_window(slot)?;
+        if win.len() < reg::CONFIG + 8 {
             return None;
         }
-        // SAFETY: `base` is slot `slot` of the virtio-mmio window the kernel
-        // mapped as device memory before any driver runs (`set_virtio_window`),
-        // `len` is the slot stride the same call recorded, and the base is page-
-        // or stride-aligned, so every naturally aligned register access inside it
-        // reaches only this slot's device.
-        let win = unsafe { MmioWindow::new(base, len) };
         let t = Self { win, slot };
         (reg::is_modern(t.r(reg::MAGIC_VALUE), t.r(reg::VERSION)) && t.device_id() != 0).then_some(t)
     }
@@ -163,6 +159,17 @@ impl Transport {
         self.w(reg::STATUS, s | status::FAILED);
     }
 
+    /// A handle that acknowledges this slot's interrupt, for IRQ context.
+    ///
+    /// `Copy` and lock-free, so a driver can record it before the device moves
+    /// behind a lock the IRQ path must not take. It reaches only the two
+    /// interrupt registers of this slot's window, which the transport already
+    /// validated.
+    #[must_use]
+    pub const fn interrupt_ack(&self) -> InterruptAck {
+        InterruptAck { win: self.win }
+    }
+
     /// Tell the device queue `q` has new buffers.
     pub fn notify(&self, q: u16) {
         self.w(reg::QUEUE_NOTIFY, u32::from(q));
@@ -185,6 +192,24 @@ impl Transport {
             if self.r(reg::CONFIG_GENERATION) == g {
                 return u64::from(hi) << 32 | u64::from(lo);
             }
+        }
+    }
+}
+
+/// Acknowledges one virtio-mmio slot's interrupt: read `InterruptStatus`, write
+/// it back to `InterruptACK`, all the spec asks to de-assert a level-triggered
+/// line. Made by [`Transport::interrupt_ack`].
+#[derive(Clone, Copy, Debug)]
+pub struct InterruptAck {
+    win: MmioWindow,
+}
+
+impl InterruptAck {
+    /// Acknowledge whatever is pending.
+    pub fn ack(&self) {
+        let pending = self.win.read::<u32>(reg::INTERRUPT_STATUS);
+        if pending != 0 {
+            self.win.write::<u32>(reg::INTERRUPT_ACK, pending);
         }
     }
 }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Akuma contributors
 //! The wasm host's boot-image buffer and the frame backend for akuma-rootfs.
 
-use crate::mem::Global;
+use crate::mem::{Global, Guard, TakeOnce};
 use akuma_primitives::addr::PhysAddr;
 use akuma_rootfs::{Frames, Kind, ROOT, RootFs};
 use akuma_vfs::dev::{self, DevProbe};
@@ -15,7 +15,10 @@ pub const DEV_TTY: u64 = 4;
 /// Largest image the host may hand over.
 pub const ROOTFS_MAX: usize = 48 << 20;
 
-static BLOB: Global<[u8; ROOTFS_MAX]> = Global::new([0; ROOTFS_MAX]);
+/// The archive's storage. Mounted for the program's life, so it is lent once ([`buf`] takes it) and parked in
+/// [`ARCHIVE`] while the host writes into it, until [`mount`] makes it the file system's `&'static [u8]`.
+static BLOB: TakeOnce<[u8; ROOTFS_MAX]> = TakeOnce::new([0; ROOTFS_MAX]);
+static ARCHIVE: Global<Option<&'static mut [u8; ROOTFS_MAX]>> = Global::new(None);
 static LEN: Global<usize> = Global::new(0);
 static ROOTFS: Global<RootFs<'static, WasmFrames>> = Global::new(RootFs::EMPTY);
 
@@ -35,7 +38,7 @@ impl Frames for WasmFrames {
     fn write_bytes(&self, at: PhysAddr, data: &[u8]) -> bool { akuma_mmu::copy_to_phys(at.get() as usize, data) }
 }
 
-pub fn disk() -> &'static mut RootFs<'static, WasmFrames> {
+pub fn disk() -> Guard<'static, RootFs<'static, WasmFrames>> {
     ROOTFS.get()
 }
 
@@ -45,12 +48,24 @@ pub fn buf(len: usize) -> usize {
         return 0;
     }
     *LEN.get() = len;
-    BLOB.addr()
+    let mut archive = ARCHIVE.get();
+    if archive.is_none() {
+        *archive = BLOB.take();
+    }
+    archive.as_ref().map_or(0, |b| b.as_ptr() as usize)
 }
 
 pub fn mount(now: u64) -> usize {
-    let fs = disk();
-    let made = fs.mount(&BLOB.get()[..*LEN.get()], now) + devices(fs, now);
+    let len = *LEN.get();
+    let archive: &'static [u8] = match ARCHIVE.get().take() {
+        Some(b) => {
+            let b: &'static [u8] = b;
+            &b[..len.min(b.len())]
+        }
+        None => &[],
+    };
+    let mut fs = disk();
+    let made = fs.mount(archive, now) + devices(&mut fs, now);
     // The mount point `ls /` shows; what is under it is `crate::procfs`'s.
     if fs.lookup(ROOT, b"proc").is_none() {
         let _ = fs.create(ROOT, b"proc", Kind::Dir, 0o555, now);

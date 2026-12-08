@@ -4,181 +4,211 @@
       "one-line block",
       "fn f() {\n    unsafe { g() };\n}\n",
       1,
-      1
+      1,
+      [0, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "multi-line block counts its body",
       "fn f() {\n    unsafe {\n        a();\n        b();\n    }\n}\n",
       1,
-      4
+      4,
+      [0, 0, 6, 0, 0, 0, 1, 0, 4, 0, 0, 0, 0, 0]
     ],
     [
       "blank and comment lines inside a block are not code",
       "fn f() {\n    unsafe {\n        // why\n\n        a();\n    }\n}\n",
       1,
-      3
+      3,
+      [1, 1, 5, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe fn body is NOT an unsafe context (edition 2024)",
       "unsafe fn f() {\n    a();\n    b();\n}\n",
       1,
-      1
+      1,
+      [0, 0, 4, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "but an inner block inside an unsafe fn is",
       "unsafe fn f() {\n    unsafe {\n        a();\n    }\n}\n",
       2,
-      4
+      4,
+      [0, 0, 5, 0, 0, 0, 2, 0, 4, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe impl is one line",
       "unsafe impl Send for X {}\n",
       1,
-      1
+      1,
+      [0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe trait is one line",
       "unsafe trait T {\n    fn a();\n}\n",
       1,
-      1
+      1,
+      [0, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "an unsafe fn-pointer type in a cast is not a site",
       "fn f() {\n    let a = g as unsafe fn(&X) -> ! as usize;\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "nor is an unsafe extern fn-pointer type",
       "struct S {\n    f: unsafe extern \"C\" fn(u64) -> u64,\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "but an unsafe extern fn declaration is",
       "unsafe extern \"C\" fn f() {\n    a();\n}\n",
       1,
-      1
+      1,
+      [0, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe extern block declares, it does not execute",
       "unsafe extern \"C\" {\n    fn a();\n}\n",
       1,
-      1
+      1,
+      [0, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "#[unsafe(..)] attribute is a declaration marker, not a site",
       "#[unsafe(no_mangle)]\nfn f() {\n    a();\n}\n",
       0,
-      0
+      0,
+      [0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "nested blocks do not double-count lines",
       "fn f() {\n    unsafe {\n        unsafe { a() };\n    }\n}\n",
       2,
-      3
+      3,
+      [0, 0, 5, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0, 0]
     ],
     [
       "the word in a line comment is not a site",
       "fn f() {\n    // unsafe { }\n}\n",
       0,
-      0
+      0,
+      [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "the word in a block comment is not a site",
       "fn f() {\n    /* unsafe */\n}\n",
       0,
-      0
+      0,
+      [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "the word in a string is not a site",
       "fn f() {\n    p(\"unsafe { }\");\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "the word in a raw string is not a site",
       "fn f() {\n    p(r#\"unsafe { }\"#);\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe_code is one identifier, not `unsafe`",
       "#![forbid(unsafe_code)]\nfn f() {}\n",
       0,
-      0
+      0,
+      [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "a test-gated block is charged to test, not production",
       "#[cfg(test)]\nmod t {\n    fn f() {\n        unsafe { a() };\n    }\n}\n",
       0,
-      0
+      0,
+      [0, 0, 0, 0, 0, 6, 0, 1, 0, 1, 0, 0, 0, 0]
     ],
     [
       "a quote inside a char literal does not open a string",
       "fn f() {\n    let q = '\"';\n    unsafe { a() };\n}\n",
       1,
-      1
+      1,
+      [0, 0, 4, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "a lifetime is not an unterminated char literal",
       "fn f<'a>(x: &'a u8) {\n    unsafe { a(x) };\n}\n",
       1,
-      1
+      1,
+      [0, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "an escaped quote does not end the string early",
       "fn f() {\n    p(\"say \\\"unsafe\\\" loudly\");\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "the word in a byte string is not a site",
       "fn f() {\n    p(b\"unsafe\");\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "a hashed raw string is not a site",
       "fn f() {\n    p(r##\"unsafe { \"x\" }\"##);\n}\n",
       0,
-      0
+      0,
+      [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "block comments nest, so the inner close does not reopen code",
       "fn f() {\n    /* /* unsafe */ */\n    a();\n}\n",
       0,
-      0
+      0,
+      [0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "the word in an inner doc comment is not a site",
       "//! see `unsafe { }`\nfn f() {}\n",
       0,
-      0
+      0,
+      [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "unsafe as part of a longer identifier is not the keyword",
       "fn f() {\n    let my_unsafe = 1;\n    let unsafely = 2;\n    let r#unsafe = 3;\n}\n",
       0,
-      0
+      0,
+      [0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "a compound test cfg still charges to test",
       "#[cfg(all(test, feature = \"x\"))]\nfn f() {\n    unsafe { a() };\n}\n",
       0,
-      0
+      0,
+      [0, 0, 0, 0, 0, 4, 0, 1, 0, 1, 0, 0, 0, 0]
     ],
     [
       "cfg(not(test)) is production, not test",
       "#[cfg(not(test))]\nfn f() {\n    unsafe { a() };\n}\n",
       1,
-      1
+      1,
+      [0, 0, 4, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ],
     [
       "a non-test feature gate is production",
       "#[cfg(feature = \"bkl-smp\")]\nfn f() {\n    unsafe { a() };\n}\n",
       1,
-      1
+      1,
+      [0, 0, 4, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]
     ]
   ],
   "copy_mut": [
@@ -186,43 +216,50 @@
       "method calls count",
       "fn f(a: &V) -> V {\n    let b = a.clone();\n    b.to_vec(); x.cloned(); s.to_string(); t.to_owned();\n    b\n}\n",
       5,
-      0
+      0,
+      [0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0]
     ],
     [
       "`Clone::clone(&x)` counts",
       "fn f() { let y = Clone::clone(&x); }\n",
       1,
-      0
+      0,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
     ],
     [
       "a field or binding named clone does not",
       "fn f() { let clone = s.clone; g(clone); }\n",
       0,
-      0
+      0,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "words in strings and comments do not",
       "// x.clone() and let mut\nfn f() { p(\"a.clone() mut\"); }\n",
       0,
-      0
+      0,
+      [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     ],
     [
       "fd copiers: calls count, the definition does not",
       "fn get_fd(&self, fd: u32) -> Option<F> { None }\nfn g(p: &P) { p.get_fd(3); table_get(4); }\n",
       2,
-      0
+      0,
+      [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]
     ],
     [
       "every `mut` keyword counts",
       "fn f(mut a: u8, b: &mut u8) { let mut c = 0; static mut D: u8 = 0; }\n",
       0,
-      4
+      4,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0]
     ],
     [
       "test-gated code is not production",
       "#[cfg(test)]\nmod tests {\n    fn t() { let mut v = x.clone(); }\n}\n",
       0,
-      0
+      0,
+      [0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 1, 0, 1]
     ]
   ]
 }

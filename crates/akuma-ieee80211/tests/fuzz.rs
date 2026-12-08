@@ -228,6 +228,7 @@ fn exercise(f: &[u8]) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~34 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn parsers_survive_mutated_and_random_frames() {
     let corpus = corpus();
     for f in &corpus {

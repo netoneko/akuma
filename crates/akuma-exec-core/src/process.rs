@@ -370,6 +370,12 @@ pub struct KernelFile {
     /// together with `inode` in [`KernelFile::with_inode`] so the two cannot
     /// drift apart.
     pin: akuma_primitives::InodePin,
+    /// The file's seals (`F_ADD_SEALS`), for a memfd; `None` for every other file, which has none to add or read
+    /// (`EINVAL`, as for a non-shmem file on Linux).
+    ///
+    /// Shared like `position`: seals belong to the file, so the `dup`, `fork` and `SCM_RIGHTS` copies of the
+    /// memfd's descriptor must all see one set. Decisions: `akuma_syscalls_mem::seals`.
+    seals: Option<alloc::sync::Arc<core::sync::atomic::AtomicU32>>,
 }
 
 impl KernelFile {
@@ -383,7 +389,51 @@ impl KernelFile {
             inode: 0,
             mount_id: 0,
             pin: akuma_primitives::InodePin::none(),
+            seals: None,
         }
+    }
+
+    /// Make this descriptor's file sealable, starting with `initial` seals (`memfd_create`). Fails with `ENOMEM`
+    /// when the cell cannot be allocated.
+    ///
+    /// # Errors
+    /// The allocation failed; the descriptor is unchanged.
+    pub fn enable_seals(&mut self, initial: u32) -> Result<(), akuma_primitives::errno::Errno> {
+        let cell = alloc::sync::Arc::try_new(core::sync::atomic::AtomicU32::new(initial))
+            .map_err(|_| akuma_primitives::errno::Errno::ENOMEM)?;
+        self.seals = Some(cell);
+        Ok(())
+    }
+
+    /// Share `other`'s seal set: a reopen of the same file (`/proc/self/fd/N`) is the same memfd, so its seals are
+    /// the same set, not a copy.
+    #[must_use]
+    pub fn with_seals_of(mut self, other: &Self) -> Self {
+        self.seals.clone_from(&other.seals);
+        self
+    }
+
+    /// The file's seals, or `None` for a file that cannot be sealed.
+    #[must_use]
+    pub fn seals(&self) -> Option<u32> {
+        self.seals.as_ref().map(|s| s.load(core::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Replace the file's seals by `update(current)` atomically (`F_ADD_SEALS`). `None` for a file that cannot be
+    /// sealed; otherwise what `update` answered for the value it last saw.
+    pub fn update_seals(&self, update: impl Fn(u32) -> Result<u32, u64>) -> Option<Result<u32, u64>> {
+        use core::sync::atomic::Ordering;
+        let cell = self.seals.as_ref()?;
+        let mut cur = cell.load(Ordering::Acquire);
+        Some(loop {
+            match update(cur) {
+                Err(e) => break Err(e),
+                Ok(new) => match cell.compare_exchange(cur, new, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => break Ok(new),
+                    Err(seen) => cur = seen,
+                },
+            }
+        })
     }
 
     /// The current file offset.

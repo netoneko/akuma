@@ -145,7 +145,6 @@ use akuma_exec_core::process::KernelFile;
 #[cfg(not(feature = "no-tests"))]
 use akuma_selftest::Suite;
 use alloc::vec::Vec;
-use spinning_top::Spinlock;
 
 use crate::fs;
 use crate::serial;
@@ -281,9 +280,9 @@ pub const MAX_FDS: usize = akuma_syscalls_linux::proc::rlimit::NOFILE_LIMIT as u
 /// the suite closes what it opens — which is exactly the lifetime the kernel
 /// row had.
 static KERNEL_TABLE: akuma_exec::process::SharedFdTable = akuma_exec::process::SharedFdTable {
-    table: Spinlock::new(akuma_fdtable::Names::new()),
-    cloexec: Spinlock::new(akuma_fdtable::FlagSet::new()),
-    nonblock: Spinlock::new(akuma_fdtable::FlagSet::new()),
+    table: akuma_exec::process::AssistedSpinlock::new(akuma_fdtable::Names::new()),
+    cloexec: akuma_exec::process::AssistedSpinlock::new(akuma_fdtable::FlagSet::new()),
+    nonblock: akuma_exec::process::AssistedSpinlock::new(akuma_fdtable::FlagSet::new()),
 };
 
 /// The table a syscall resolves its descriptors against.
@@ -2391,9 +2390,16 @@ pub fn smoke_test(t: &mut Suite, have_fs: bool) {
     // (That fall-through is why this was never a *live* defect on this target
     // — apk's probe was refused by the neighbouring guard. It becomes one the
     // moment a folded `akuma-syscalls-glue` arm owns the refusal.)
+    // Writable, it is Linux's "this filesystem has no tmpfile" (`EOPNOTSUPP`,
+    // what Rust's `tempfile` falls back on); read-only, `EINVAL`.
     t.check_eq(
-        "fd: O_TMPFILE is EINVAL, not EISDIR",
+        "fd: O_TMPFILE is EOPNOTSUPP, not EISDIR",
         sys_openat(0, etc.as_ptr() as u64, O_RDWR | O_TMPFILE_X86, 0),
+        errno::EOPNOTSUPP,
+    );
+    t.check_eq(
+        "fd: read-only O_TMPFILE is EINVAL",
+        sys_openat(0, etc.as_ptr() as u64, O_TMPFILE_X86, 0),
         errno::EINVAL,
     );
 

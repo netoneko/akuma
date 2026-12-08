@@ -193,6 +193,7 @@ pub fn seed_from_rtc() {
         }
         Err(e) => {
             serial::puts(match e {
+                akuma_cmos_rtc::Error::Absent => "  clock: no CMOS RTC; waiting for SNTP\n",
                 akuma_cmos_rtc::Error::UpdateNeverEnded => "  clock: CMOS RTC never finished updating; waiting for SNTP\n",
                 akuma_cmos_rtc::Error::Unstable => "  clock: CMOS RTC reads never agreed; waiting for SNTP\n",
                 akuma_cmos_rtc::Error::Malformed

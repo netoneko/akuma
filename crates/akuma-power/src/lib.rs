@@ -14,7 +14,9 @@
 //! an `OperationRegion (ERAM, SystemMemory, …)`. So this crate does the two
 //! small things that are enough: [`aml::find_region`] reads that one declaration
 //! out of the table bytes, and [`ec::Reading::decode`] turns the window into
-//! numbers. Per-machine knowledge is confined to the field layout in [`ec`].
+//! numbers. Per-machine knowledge is confined to the field layouts: [`ec`] (a fixed
+//! block, the IdeaPad) and [`ecmm`] (a header-indexed 4 KiB mirror, the Yoga
+//! Slim 7, whose `ERAM` is in EmbeddedControl space and so is not a window).
 //!
 //! # No allocation, no I/O, no `unsafe`
 //!
@@ -29,6 +31,7 @@ pub mod aml;
 pub mod backlight;
 pub mod ctl;
 pub mod ec;
+pub mod ecmm;
 pub mod ecq;
 pub mod ledger;
 pub mod render;

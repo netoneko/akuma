@@ -80,6 +80,14 @@ pub struct Socket {
 const DG_FREE: Dgram = Dgram { len: 0, peer: SocketAddrV4::new([0; 4], 0), data: [0; DGRAM_MAX] };
 
 impl Socket {
+    /// The local port, allocated on first use (an unbound socket that sends or is asked its name).
+    fn bind_ephemeral(&mut self) -> u16 {
+        if self.local_port == 0 {
+            self.local_port = alloc_ephemeral_port();
+        }
+        self.local_port
+    }
+
     const EMPTY: Self = Self {
         dgram: false,
         state: Conn::Unconnected,
@@ -117,15 +125,17 @@ impl Socket {
 
 static SOCKETS: Global<SocketTable<Socket, NSOCK>> = Global::new(SocketTable::EMPTY);
 
-fn sock(id: u8) -> &'static mut Socket {
-    SOCKETS.get().get_mut(usize::from(id)).expect("open socket descriptor")
+#[track_caller]
+fn sock(id: u8) -> crate::mem::Mapped<'static, Socket> {
+    crate::mem::Guard::map(SOCKETS.get(), |t| t.get_mut(usize::from(id)).expect("open socket descriptor"))
 }
 
 // ---- the host's side ----
 
 /// The host reports a connection's progress: `EV_CONNECTED`, `EV_ERROR` (with an errno), `EV_EOF`.
 pub fn event(id: u32, kind: u32, arg: u32) {
-    let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
+    let mut table = SOCKETS.get();
+    let Some(s) = table.get_mut(id as usize) else { return };
     match kind {
         EV_CONNECTED => {
             if s.state == Conn::Connecting {
@@ -146,7 +156,8 @@ pub fn event(id: u32, kind: u32, arg: u32) {
 /// Where the host writes the next bytes (a stream's ring tail, contiguous; a datagram's staging area).
 #[must_use]
 pub fn rx_buf(id: u32) -> usize {
-    let Some(s) = SOCKETS.get().get_mut(id as usize) else { return 0 };
+    let mut table = SOCKETS.get();
+    let Some(s) = table.get_mut(id as usize) else { return 0 };
     if s.dgram {
         s.dgs[(s.dg_head + s.dg_count) % DGRAM_SLOTS].data.as_ptr() as usize
     } else {
@@ -158,13 +169,15 @@ pub fn rx_buf(id: u32) -> usize {
 /// How many bytes the host may write at `rx_buf` now (0: full, retry later).
 #[must_use]
 pub fn rx_space(id: u32) -> usize {
-    let Some(s) = SOCKETS.get().get(id as usize) else { return 0 };
+    let table = SOCKETS.get();
+    let Some(s) = table.get(id as usize) else { return 0 };
     s.rx_space()
 }
 
 /// The host has written `n` bytes at `rx_buf` (a datagram, with `ip:port` its source: set by `akuma_net_peer`).
 pub fn rx_commit(id: u32, n: usize) {
-    let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
+    let mut table = SOCKETS.get();
+    let Some(s) = table.get_mut(id as usize) else { return };
     if s.dgram {
         if s.dg_count < DGRAM_SLOTS && n <= DGRAM_MAX {
             let slot = (s.dg_head + s.dg_count) % DGRAM_SLOTS;
@@ -179,7 +192,8 @@ pub fn rx_commit(id: u32, n: usize) {
 
 /// Sets the source of the datagram the host is about to commit.
 pub fn rx_peer(id: u32, ip: u32, port: u32) {
-    let Some(s) = SOCKETS.get().get_mut(id as usize) else { return };
+    let mut table = SOCKETS.get();
+    let Some(s) = table.get_mut(id as usize) else { return };
     if s.dgram && s.dg_count < DGRAM_SLOTS {
         let slot = (s.dg_head + s.dg_count) % DGRAM_SLOTS;
         s.dgs[slot].peer = SocketAddrV4::new(ip.to_be_bytes(), port as u16);
@@ -195,12 +209,12 @@ pub fn open_sockets() -> usize {
 // ---- descriptors ----
 
 pub fn retain(id: u8) {
-    let s = sock(id);
+    let mut s = sock(id);
     s.refs = s.refs.saturating_add(1);
 }
 
 pub fn release(id: u8) {
-    let table = SOCKETS.get();
+    let mut table = SOCKETS.get();
     let Some(s) = table.get_mut(usize::from(id)) else { return };
     s.refs = s.refs.saturating_sub(1);
     if s.refs == 0 {
@@ -288,7 +302,7 @@ pub fn connect(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
-    let s = sock(id);
+    let mut s = sock(id);
     if s.connect_pending {
         // The restart of a blocking connect.
         if s.state == Conn::Connected {
@@ -344,11 +358,7 @@ pub fn bind(k: &mut Kernel, fd: u64, addr: VirtAddr, len: u64) -> u64 {
 }
 
 fn ephemeral(id: u8) -> u16 {
-    let s = sock(id);
-    if s.local_port == 0 {
-        s.local_port = alloc_ephemeral_port();
-    }
-    s.local_port
+    sock(id).bind_ephemeral()
 }
 
 pub fn getsockname(k: &mut Kernel, fd: u64, addr: VirtAddr, len: VirtAddr) -> u64 {
@@ -377,7 +387,7 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
-    let s = sock(id);
+    let mut s = sock(id);
     let mut chunk = [0u8; DGRAM_MAX];
     if s.dgram {
         let peer = if dest != 0 {
@@ -394,7 +404,7 @@ pub fn send(k: &mut Kernel, fd: u64, buf: u64, len: u64, dest: u64, dlen: u64) -
         if !k.me().space.copy_in(gva(buf), &mut chunk[..n]) {
             return neg_errno(EFAULT);
         }
-        ephemeral(id);
+        s.bind_ephemeral();
         host::net_udp(u32::from(id), u32::from_be_bytes(peer.ip), peer.port, &chunk[..n]);
         return n as u64;
     }
@@ -419,7 +429,7 @@ pub fn recv(k: &mut Kernel, fd: u64, buf: u64, len: u64, from: u64, fromlen: u64
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
-    let s = sock(id);
+    let mut s = sock(id);
     if s.dgram {
         if s.dg_count > 0 {
             let d = s.dgs[s.dg_head];
@@ -490,7 +500,7 @@ pub fn getsockopt(k: &mut Kernel, fd: u64, level: u64, name: u64, out: u64, outl
         Ok(i) => i,
         Err(e) => return neg_errno(e),
     };
-    let s = sock(id);
+    let mut s = sock(id);
     let val: u32 = if level == SOL_SOCKET && name == SO_ERROR {
         core::mem::take(&mut s.error) as u32
     } else if level == SOL_SOCKET && name == SO_TYPE {

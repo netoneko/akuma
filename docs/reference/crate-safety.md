@@ -1,6 +1,17 @@
 # Crate safety: which crates forbid `unsafe`
 
-**Grade: A** — regenerated 2026-11-16 with `python3 scripts/cloc_akuma.py src crates`:
+**Grade: A** — regenerated 2026-12-05 with `scripts/akuma-cloc src crates`:
+**120 of 159 crates** forbid `unsafe`, holding 91.3% of the production lines under `crates/`.
+146798 of 147815 production lines (99.3%) sit outside any `unsafe` block; **332 production sites**
+(424 with tests), 0 inside enforced crates. Three crates took the ban since the run before:
+`akuma-net-nic` (8 -> 0: the virtio receive buffer is a `FrameLease` the device holds,
+[`AKUMA_NET_NIC_FORBID.md`](../archive/AKUMA_NET_NIC_FORBID.md)), `akuma-virtio` (3 -> 0: slot windows
+cut from the `MmioWindow` the mapper produced, same doc) and `akuma-kernel-wasm-core` (2 -> 0: kernel
+statics are checked cells, [`AKUMA_KERNEL_WASM_CORE_FORBID.md`](../archive/AKUMA_KERNEL_WASM_CORE_FORBID.md)).
+The work follows [`UNSAFE_BOUNDARIES.md`](../archive/UNSAFE_BOUNDARIES.md), whose Status section lists
+what is done and what is open.
+
+The run before, 2026-11-16 (`python3 scripts/cloc_akuma.py src crates`, since retired):
 **107 of 146 crates** forbid `unsafe`. 127459 of 128467 production lines (99.2%) sit outside any
 `unsafe` block; **329 production sites** across `crates/` (427 with tests), 0 inside enforced crates.
 367 -> 329 is a consolidation pass: where several blocks each vouched for the same fact, one checked
@@ -518,6 +529,9 @@ host-test.
 | `akuma-syscalls-sync` | the futex family: op decode, waiter table, deadline algebra, `WAKE_OP`, wait-loop outcome |
 | `akuma-syscalls-poll` | the epoll/poll/select family: the fd-state → event-bits readiness map, the interest list and its `epoll_ctl` errno set, the `EPOLLET` armed-state decision, the `ppoll`/`pselect6` wire marshalling |
 | `akuma-tty` | termios vocabulary, session line discipline, Unix98 pty state machine |
+| `akuma-net-nic` | the NIC: DMA frame arenas, the virtio-net wrapper, the Realtek and rump glue, smoltcp's `Device` impls (since 2026-12-05) |
+| `akuma-virtio` | the virtio-mmio transport and the blk/net/rng drivers over slot windows (since 2026-12-05) |
+| `akuma-kernel-wasm-core` | the whole wasm64 kernel without its machine: processes, files, pipes, sockets, signals, the terminal (since 2026-12-05) |
 | `akuma-syscalls-time` | time syscalls + the boot-time SNTP client |
 | `akuma-vfs` | the `Filesystem` trait and common FS types |
 | `akuma-net` | the smoltcp stack (`smoltcp_net/`, 14 modules), the AF_INET socket table, DNS |
@@ -814,14 +828,9 @@ HOST=$(rustc -vV | sed -n 's/^host: //p')
 cargo build --release --manifest-path userspace/devtools/Cargo.toml --target $HOST
 userspace/devtools/target/$HOST/release/akuma-cloc src crates   # "Unsafe by crate" section, in seconds
 userspace/devtools/target/$HOST/release/akuma-cloc --self-test  # before trusting a surprising number
-python3 scripts/cloc_akuma.py src crates      # the reference implementation (minutes); what the gate's ratchets run
-python3 scripts/cloc_akuma.py --self-test
 ```
 
-`akuma-cloc` (`userspace/devtools/cloc`) is the Rust port of `cloc_akuma.py`: same arguments, same `--json`
-(identical field for field over `src crates taoxichuan/src`, 2026-12-01), about 50x faster. Everything below that
-names `cloc_akuma.py` applies to both; a change to the counting rules goes into both, and the budget scripts keep
-the Python one until `userspace/devtools/README.md` says otherwise.
+The safety ratchets run the same Rust counter via `scripts/akuma-cloc`. Older measurements below name the retired Python implementation.
 
 **Pass exactly `src crates`, and no narrower path alongside them.** Until
 2026-08-31 the walker appended every file under every root argument with no
@@ -860,11 +869,9 @@ crates and a long tail holding one obligation each.
 | crate | sites | why it is irreducible |
 |---|---:|---|
 | `akuma-slot-table` | 9 | the lock-free per-slot `*mut Process` store under the process table — FREE/ACTIVE/RETIRED state, the reuse generation, the retire timestamp, and every deref of those pointers. Generic `SlotTable<T, N>`, never names `Process`. One stated contract at the top of `lib.rs`: a slot's `Box<T>` is dropped only by `reclaim_retired` after a cooldown that outlasts any held stale pointer, and within a generation the pointer is immutable. The shape `akuma-locks-rw-cell`/`akuma-gic` use |
-| `akuma-exceptions` | 29 | the vector table, the EL0/EL1 trap handlers and the fault repair behind them. Irreducible in the strongest sense on this list: `forbid` rejects `global_asm!` and `#[unsafe(no_mangle)]` outright, and this crate is a vector table plus the five handlers it `bl`s. One stated contract at the top of `lib.rs` covers all of them, the shape `akuma-net-nic` and `akuma-gic` use. Was 80 in an older run, 38 just before 2026-10-21, when the nine call-site `unsafe` blocks around `map_user_page` left with the mmu facade ([`AKUMA_MMU_SAFE_FACADE.md`](../archive/AKUMA_MMU_SAFE_FACADE.md)) |
+| `akuma-exceptions` | 29 | the vector table, the EL0/EL1 trap handlers and the fault repair behind them. Irreducible in the strongest sense on this list: `forbid` rejects `global_asm!` and `#[unsafe(no_mangle)]` outright, and this crate is a vector table plus the five handlers it `bl`s. One stated contract at the top of `lib.rs` covers all of them, the shape `akuma-gic` uses. Was 80 in an older run, 38 just before 2026-10-21, when the nine call-site `unsafe` blocks around `map_user_page` left with the mmu facade ([`AKUMA_MMU_SAFE_FACADE.md`](../archive/AKUMA_MMU_SAFE_FACADE.md)) |
 | `akuma-mmu` | 20 | page tables, `UserAddressSpace`, ASIDs, the per-core TTBR free gate. Was 64; the `oof-part-2` branch moved ~6 raw-pointer sites in as safe helpers for `akuma-exec` (`write_phys`, `read_current_user_val`, `with_phys_bytes_mut`, `write_current_user_val`, and 2026-09-02 `UserAddressSpace::demote_range_to_ro`, walking `self.l0_frame`, so `akuma-exec`'s CoW-fork path holds no `unsafe`). Was 71 until 2026-10-21: the facade made the free `map_user_page{,_no_flush}` safe (`#[must_use]` obligations, not `unsafe`), deleted the raw-pointer free `demote_range_to_ro` and the `usize → fn` shootdown transmutes, and merged the TTBR0 installs into one leaf ([`AKUMA_MMU_SAFE_FACADE.md`](../archive/AKUMA_MMU_SAFE_FACADE.md)). What remains: the one walk `unsafe` (`table`/`table_phys`), the TTBR0 and CR3 leaves, linker symbols, and the named user-access helpers' internals |
-| `akuma-virtio` | 38 | MMIO and DMA by definition |
 | `akuma-cpu` | 32 | `asm!` is unconditionally unsafe; the crate exists so ~160 tree-wide sites don't each have to say so |
-| `akuma-net-nic` | 23 | DMA-visible frame arenas, virtio descriptor rings, the NIC MMIO doorbell, and smoltcp's `Device` impls |
 | `akuma-alloc` | 20 | the `GlobalAlloc` impl, raw span claiming into Talc, and the canary reads/writes either side of every user pointer. **Deliberately quarantined rather than reduced** — see below |
 | `src` (bin) | 3 | not a crate and never `forbid`-able as a whole: `akuma_fdt::locate` plus one `unsafe extern "C"` linker-symbol block each in `src/main.rs` and `src/smp_shared.rs`. **Only the first is an operation.** Was 91 before the exception path left, 11 before the boot-entry cleanup. Its two enforced *subtrees* (`src/syscall/`, `src/console.rs`) read 0 |
 | `akuma-locks-rw-cell` | 8 | the `UnsafeCell<T>` derefs that turn an `akuma-locks-rw` ticket into `&T` / `&mut T`, plus the two `Send`/`Sync` impls that let the cell cross cores. Stable Rust cannot mint `&mut T` from `&self` without them, which is exactly why `akuma-locks-rw` carries no value and this crate exists. Irreducible *and* deliberately tiny: 206 lines, generic over `T`, so the obligation is discharged once for every consumer — the same bargain `lock_api` makes |
@@ -921,6 +928,11 @@ that is *only* the device, and `akuma-net` now carries `forbid`. The lesson
 generalises: "irreducible" is a property of a body of code, not of a crate, and
 a crate is irreducible only until someone draws the seam in the right place.
 See [`AKUMA_NET_SPLIT.md`](../archive/AKUMA_NET_SPLIT.md) §5.1c.
+
+**`akuma-net-nic` and `akuma-virtio` left it on 2026-12-05**, listed until then as "DMA-visible frame
+arenas ..." and "MMIO and DMA by definition". Neither turned out to be: each `unsafe` vouched for a
+fact some owner could hold as a value (a leased DMA slot, a validated MMIO window), and once the owner
+held it the callers were safe ([`AKUMA_NET_NIC_FORBID.md`](../archive/AKUMA_NET_NIC_FORBID.md)).
 | `akuma-syscalls-linux` | 12 | `transmute` layout assertions that pin `repr(C)` ABI types against Linux headers — **all 12 are in `#[test]` bodies**; the production half is unsafe-free (see above) |
 | `akuma-timer` | ~8 | `mrs`/`msr` on CNTV/PL031 |
 | `akuma-pmm` | ~6 | volatile reads/writes to physical frames |

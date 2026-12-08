@@ -4,6 +4,9 @@ use crate::BlockDevice;
 use crate::Ext2Filesystem;
 use akuma_vfs::{Filesystem, FsError};
 
+mod hard_links;
+mod htree;
+
 /// In-memory block device backed by a `Vec<u8>`.
 pub struct MemBlockDevice {
     data: spinning_top::Spinlock<Vec<u8>>,
@@ -1646,6 +1649,10 @@ impl RecordingDevice {
         extern crate std;
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        Self::from_bytes(bytes)
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Self {
         Self {
             inner: spinning_top::Spinlock::new(bytes),
             reads: AtomicU64::new(0),
@@ -2566,8 +2573,9 @@ fn guest_image_cache_write_and_rename() {
     assert_eq!(back, body);
 }
 
-/// `ftruncate`'s extend half must actually extend: allocate zero blocks, zero
-/// the tail of the old EOF's block, and update the inode size.
+/// `ftruncate`'s extend half must actually extend: zero the tail of the old
+/// EOF's block, leave the rest a hole (no block allocated), and update the
+/// inode size.
 ///
 /// The silent no-op this pins shut answered `Ok(())` for every extension ("not
 /// implemented; bun only shrinks") — and then parity-db called `set_len`
@@ -2601,13 +2609,34 @@ fn ftruncate_extends_with_zero_blocks() {
     assert_eq!(n, 4);
     assert_eq!(&small[..4], b"head");
 
-    // Extend again past the shrink: the same zero-block rule, from a hole.
+    // Extend again past the shrink: the same zero rule, from a hole.
     fs.truncate("/grow", 9 * 1024 + 512).unwrap();
     let mut buf = vec![0u8; 9 * 1024 + 512];
     let n = fs.read_at("/grow", 0, &mut buf).unwrap();
     assert_eq!(n, 9 * 1024 + 512);
     assert_eq!(&buf[..4], b"head");
     assert!(buf[4..].iter().all(|&b| b == 0));
+}
+
+/// A grow allocates nothing: `memfd_create` + `ftruncate(1 MiB)` allocated and
+/// zero-wrote 256 blocks (~455 ms on virtio). A write into the hole then
+/// allocates just its own block, and the rest still reads zero.
+#[test]
+fn ftruncate_extend_is_sparse() {
+    let fs = mount_empty();
+    fs.write_file("/sparse", b"").unwrap();
+    let before = fs.stats().unwrap().free_blocks;
+    fs.truncate("/sparse", 1 << 20).unwrap();
+    assert_eq!(fs.stats().unwrap().free_blocks, before, "a grow must leave a hole");
+    assert_eq!(fs.metadata("/sparse").unwrap().size, 1 << 20);
+
+    fs.write_at("/sparse", 300 * 1024, b"mid").unwrap();
+    assert!(before - fs.stats().unwrap().free_blocks <= 3, "one data block (plus an indirect one)");
+    let mut buf = vec![0xAAu8; 1 << 20];
+    assert_eq!(fs.read_at("/sparse", 0, &mut buf).unwrap(), 1 << 20);
+    assert_eq!(&buf[300 * 1024..300 * 1024 + 3], b"mid");
+    buf[300 * 1024..300 * 1024 + 3].fill(0);
+    assert!(buf.iter().all(|&b| b == 0), "every other byte is a hole and reads zero");
 }
 
 /// `ftruncate` shrink must free the blocks it drops and must not let them come
@@ -3055,6 +3084,7 @@ fn fsck_style_check(dev: &UsbLatencyDevice) -> Result<(), alloc::string::String>
 /// Oracles: the same mount's view after each round, a fresh mount's view (the
 /// disk's truth), and `e2fsck -fn` on the final image.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~72 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn pinned_unlink_deferred_free_and_concurrent_rewrite_keep_blocks_apart() {
     extern crate std;
     use std::sync::Barrier;

@@ -42,7 +42,7 @@ struct Model<'a> {
 
 impl Model<'_> {
     fn task(&self, pid: u32) -> Option<&Process> {
-        self.tasks.iter().find(|t| t.state != State::Free && t.pid.cast_unsigned() == pid)
+        self.tasks.iter().find(|t| t.holder && t.state != State::Free && t.pid.cast_unsigned() == pid)
     }
 }
 
@@ -61,7 +61,7 @@ impl ProcModel for Model<'_> {
     fn for_each_pid(&self, f: &mut dyn FnMut(u32)) {
         let mut pids = [u32::MAX; NTASK];
         for (slot, t) in pids.iter_mut().zip(self.tasks.iter()) {
-            if t.state != State::Free {
+            if t.holder && t.state != State::Free {
                 *slot = t.pid.cast_unsigned();
             }
         }
@@ -335,7 +335,7 @@ fn render(k: &Kernel, node: Node, out: &mut [u8; FILE_MAX]) -> usize {
 }
 
 fn slot_of(k: &Kernel, pid: u32) -> usize {
-    (0..NTASK).find(|&i| k.tasks[i].state != State::Free && k.tasks[i].pid.cast_unsigned() == pid).unwrap_or(k.cur)
+    (0..NTASK).find(|&i| k.tasks[i].holder && k.tasks[i].state != State::Free && k.tasks[i].pid.cast_unsigned() == pid).unwrap_or(k.cur)
 }
 
 fn mounts(w: &mut FmtBuf<'_>) -> core::fmt::Result {

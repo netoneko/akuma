@@ -2651,37 +2651,22 @@ fn test_parallel_processes() -> bool {
 pub fn test_waker_mechanism() -> bool {
     use core::future::Future;
     use core::pin::Pin;
-    use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    use core::task::{Context, Poll, Waker};
     use core::sync::atomic::{AtomicUsize, Ordering};
     
     console::print("\n[TEST] Waker mechanism\n");
     
-    // Counters to track waker activity
-    static WAKE_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static CLONE_COUNT: AtomicUsize = AtomicUsize::new(0);
-    
-    // Reset counters
-    WAKE_COUNT.store(0, Ordering::SeqCst);
-    CLONE_COUNT.store(0, Ordering::SeqCst);
-    
-    // Create a waker vtable that tracks calls
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(
-        // clone
-        |_| {
-            CLONE_COUNT.fetch_add(1, Ordering::SeqCst);
-            RawWaker::new(core::ptr::null(), &VTABLE)
-        },
-        // wake
-        |_| {
-            WAKE_COUNT.fetch_add(1, Ordering::SeqCst);
-        },
-        // wake_by_ref
-        |_| {
-            WAKE_COUNT.fetch_add(1, Ordering::SeqCst);
-        },
-        // drop
-        |_| {},
-    );
+    // A waker that counts its wakes: `alloc::task::Wake` on an `Arc`, so no hand-built vtable.
+    struct Counter(AtomicUsize);
+    impl alloc::task::Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let counter = Arc::new(Counter(AtomicUsize::new(0)));
     
     // Create a simple future that returns Pending once, then Ready
     struct TestFuture {
@@ -2706,8 +2691,7 @@ pub fn test_waker_mechanism() -> bool {
     let mut future = core::pin::pin!(TestFuture { polled_once: false });
     
     // Create waker
-    let raw_waker = RawWaker::new(core::ptr::null(), &VTABLE);
-    let waker = unsafe { Waker::from_raw(raw_waker) };
+    let waker = Waker::from(counter.clone());
     let mut cx = Context::from_waker(&waker);
     
     // First poll - should return Pending and call wake_by_ref
@@ -2717,7 +2701,7 @@ pub fn test_waker_mechanism() -> bool {
                            if pending { "Pending" } else { "Ready" });
     
     // Check wake was called
-    let wakes_after_first = WAKE_COUNT.load(Ordering::SeqCst);
+    let wakes_after_first = counter.0.load(Ordering::SeqCst);
     crate::safe_print!(96, "  Wake count after first poll: {} (expected 1)\n", wakes_after_first);
     
     // Second poll - should return Ready
@@ -3568,7 +3552,7 @@ fn make_test_process(
         dynamic_page_tables: Vec::new(), mmap_regions: akuma_exec::process::AssistedSpinlock::new(Vec::new()),
         fds: alloc::sync::Arc::new(akuma_exec::process::SharedFdTable::new()),
         fault_mutex: Spinlock::new(BTreeMap::new()),
-        thread_id: akuma_exec::process::OptTidCell::new(None), spawner_pid: None, ctty: core::sync::atomic::AtomicU32::new(0),
+        thread_id: akuma_exec::process::OptTidCell::new(None), spawner_pid: None, ctty: core::sync::atomic::AtomicU32::new(0), pdeathsig: core::sync::atomic::AtomicU32::new(0),
         terminal_state: alloc::sync::Arc::new(Spinlock::new(
             akuma_tty::TerminalState::default(),
         )),

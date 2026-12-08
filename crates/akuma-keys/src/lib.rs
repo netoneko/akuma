@@ -14,6 +14,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod csiu;
 pub mod hid;
 pub mod set1;
 

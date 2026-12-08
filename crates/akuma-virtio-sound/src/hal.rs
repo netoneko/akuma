@@ -57,13 +57,10 @@ unsafe impl Hal for VirtioHal {
         // virtio-drivers) and a valid power-of-two alignment.
         let virt = unsafe { alloc_zeroed(layout) };
 
-        assert!(!virt.is_null(), "DMA allocation failed");
+        let ptr = NonNull::new(virt).expect("DMA allocation failed");
 
         // `PhysAddr` is `u64` as of virtio-drivers 0.13 (was `usize`).
         let phys = virt_to_phys(virt as usize) as PhysAddr;
-        // SAFETY: just asserted non-null.
-        let ptr = unsafe { NonNull::new_unchecked(virt) };
-
         (phys, ptr)
     }
 

@@ -325,7 +325,15 @@ pub fn reparent_children_to(dying: Pid, new_parent: Pid) -> usize {
     // all of them — and `Vec::new` does not allocate until something is pushed,
     // so the common exit path stays allocation-free.
     for orphan in crate::process::collect_pids(|p| p.parent_pid.get() == dying) {
-        crate::process::with_process(orphan, |p| p.parent_pid.set(new_parent));
+        let sig = crate::process::with_process(orphan, |p| {
+            p.parent_pid.set(new_parent);
+            p.pdeathsig.load(core::sync::atomic::Ordering::Relaxed)
+        });
+        // `prctl(PR_SET_PDEATHSIG)`: the orphan asked to hear of this exit. Pended like `kill(2)`, after the move, so
+        // a handler that calls `getppid` already sees init, as on Linux.
+        if let Some(sig) = sig.filter(|&s| s != 0) {
+            let _ = crate::process::pend_signal_to_group(orphan, sig);
+        }
     }
     moved
 }

@@ -133,8 +133,17 @@ things follow:
   `write_state` drains when that count has moved since the mount last drained
   (`archive/UNLINKED_FILE_SPACE_RETURNED_LATE.md`).
 - **`inode == 0` means "read by path"**, and that is the path every filesystem
-  without inode addressing takes — procfs, `MemoryFilesystem`, synthetic nodes —
-  plus `/etc/mtab`, which must stay a resolve-time synthetic.
+  without inode addressing takes — procfs, synthetic nodes, a `MemoryFilesystem`
+  *directory* — plus `/etc/mtab`, which must stay a resolve-time synthetic.
+- **`MemoryFilesystem` (tmpfs) files are inodes** with ext2's contract: a number
+  that survives `rename`, the by-inode operations, an identity from the shared
+  `text_busy::next_fs_identity`, and an unlink that keeps a pinned inode as an
+  orphan until its last pin goes (freed at the next operation on that mount).
+  Its numbers start at `0x4000_0000`, clear of ext2's, because pins are keyed on
+  the number alone. Data is a heap `Vec` per file; growth is fallible (`NoSpace`).
+- **The host mounts a `MemoryFilesystem` at `/dev/shm`** on every Akuma kernel
+  (`akuma_vfs_glue::fs::mount_dev_shm`), and `memfd_create` makes its files there
+  ([`syscalls/mem.md`](syscalls/mem.md) § memfd seals).
 - **The fd names its mount, so the path is not re-resolved.** `KernelFile` carries
   the mount id next to the inode, and `vfs::fs_for_mount_id` finds the filesystem
   by identity — searching spawn override, then the process's namespace, then the
@@ -277,6 +286,26 @@ umount2".
   refuses `O_WRONLY`/`O_RDWR`/`O_TRUNC` on it. Unlink and rename-over stay allowed. A process holds the mark (`TextPin`) from before its
   image is read until it exits (`Process::set_text`/`release_text` on the Akuma kernels, the task record on the tokio kernels):
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
+- **Growing a file with `truncate` leaves a hole.** Only an existing partial last block has its bytes past the old EOF zeroed; no
+  block is allocated, and a hole reads as zeros on every read path. A write into the hole allocates its block. Every ext2 write is
+  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is why memfds live on `/dev/shm`:
+  [`../../archive/MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md).
+
+### Indexed directories (`dir_index`)
+
+Akuma's ext2 keeps directories linear and does not maintain htree indexes. Every directory edit clears
+`EXT2_INDEX_FL` on that directory, because a linear insert may land on top of the index: the index root lives in
+the slack of block 0's `..` entry. The directory stays valid as a linear one, and Linux re-indexes it when it next
+grows. Never set or keep that flag on a directory this driver has written
+([`EXT2_HTREE_INDEX_FLAG.md`](../../archive/EXT2_HTREE_INDEX_FLAG.md)).
+
+### Images built offline: hard links need their count
+
+An image builder that makes a hard link with `debugfs ln` must also raise the inode's `links_count`:
+`debugfs ln` adds only the directory entry. Use `scripts/debugfs-link.sh`, which does both and checks each step.
+An undercounted inode is freed by the first unlink or rename-over of any one of its names, and the kernel is right
+to do so. `e2fsck -fn` reports "ref count is 1, should be N". Incident:
+[`MKDISK_BUSYBOX_LINK_COUNT.md`](../../archive/MKDISK_BUSYBOX_LINK_COUNT.md).
 
 ## procfs
 
@@ -288,6 +317,7 @@ umount2".
 | `/proc/<pid>/status` | human-readable; includes `Uid`/`Gid` (always 0) and `CapInh`/`CapPrm`/`CapEff`/`CapBnd`/`CapAmb` |
 | `/proc/<pid>/cmdline` | argv |
 | `/proc/<pid>/fd/` | fd listing + `/proc/<pid>/fd/<n>` symlinks |
+| `/proc/<pid>/syscall` | **amd64 only.** The call that thread is in: number (x86-64 numbering) and six arguments in `0x` hex, then `0x0 0x0` for sp/pc, or `running`. Recorded at syscall entry (`akuma_threading::note_syscall_entry`), formatted by `akuma_procfs::render_syscall`. Each Akuma thread is its own pid, so `for p in /proc/[0-9]*; do cat $p/syscall; done` shows where every thread is parked ([`FIREFOX_PIPE2_NONBLOCK`](../../archive/FIREFOX_PIPE2_NONBLOCK.md)) |
 | `/proc/self/…` | resolves to the calling process's pid (see below) |
 | `/proc/cores` | one `N online bsp\|ap` row per core the kernel brought up — was a static `0 online bsp` until 2026-09-26, and amd64 additionally never forwarded `akuma-vfs-glue/smp-shared`, so its `/proc/stat` had one `cpu0` row on a four-core box |
 | `/proc/boxes` | box listing |
@@ -297,7 +327,7 @@ umount2".
 | `/proc/stat` | `cpu`/`cpuN` lines + `processes`/`procs_running`/`procs_blocked` — added 2026-08-25, what busybox `top` reads (unconditionally; missing this file makes `top` refuse to start at all) |
 | `/proc/uptime` | `uptime_seconds idle_seconds`, Linux SMP semantics (idle summed across cores) — added 2026-08-25 |
 | `/proc/loadavg` | `runnable/total` and `last_pid` are real; the three load-average figures are always `0.00` — no decaying run-queue average is tracked — added 2026-08-25 |
-| `/proc/health` | `key value` per line, all decimal — counters for machinery that heals or sheds load **silently**: `bkl_recoveries`, `bkl_lost_ticket_recoveries` (must stay 0), `bkl_stuck_suppressed`, `bkl_max_wait_spins`, `trampoline_bails` (0 healthy), `pressure_reclaimed_pages`, `socket_slots_reclaimed`, plus the pipe table (`pipes_live`; amd64 adds `pipes_high_water`/`pipes_refused`/`pipes_cap`, which tell a leak — high-water climbing across a workload that ends — from demand). Added 2026-10-18 (`docs/archive/POST_AMD64_CODE_AUDIT.md` §1.3). A file rather than a periodic console line: on the bare-metal boxes the console is the channel of last resort. Always present, every viewer. Kernels append lines through `akuma_vfs_glue::set_health_extra`, for state `akuma-vfs-glue` cannot name |
+| `/proc/health` | `key value` per line, all decimal — counters for machinery that heals or sheds load **silently**: `bkl_recoveries`, `bkl_lost_ticket_recoveries` (must stay 0), `bkl_stuck_suppressed`, `bkl_max_wait_spins`, `trampoline_bails` (0 healthy), `pressure_reclaimed_pages`, `socket_slots_reclaimed`, plus the pipe table (`pipes_live`; amd64 adds `pipes_high_water`/`pipes_refused`/`pipes_cap`, which tell a leak — high-water climbing across a workload that ends — from demand; and the leak's *holder*: `pipes_open_both_ends`/`pipes_reader_only`/`pipes_writer_only`/`pipes_no_ends` by which ends still have references, `unix_socks_live` and `unix_fds_in_flight` (`SCM_RIGHTS` descriptors sent and not yet received). After every process exits, a reader-only + writer-only pipe per socket with `unix_socks_live` = `unix_fds_in_flight` is a socket kept alive only by a queued message, [`FIREFOX_KIOSK_PIPE_LEAKS`](../../archive/FIREFOX_KIOSK_PIPE_LEAKS.md)). Added 2026-10-18 (`docs/archive/POST_AMD64_CODE_AUDIT.md` §1.3). A file rather than a periodic console line: on the bare-metal boxes the console is the channel of last resort. Always present, every viewer. Kernels append lines through `akuma_vfs_glue::set_health_extra`, for state `akuma-vfs-glue` cannot name |
 | `/etc/mtab` | not procfs, but the same idea and the same renderer: a virtual file, intercepted in `src/vfs/mod.rs` before any real filesystem is touched — see "Mount table" above |
 
 **`/proc/stat`'s `cpu`/`cpuN` lines and `/proc/<pid>/stat`'s `utime` field are

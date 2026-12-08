@@ -87,6 +87,7 @@ pub fn print_external(kernel_gate: bool, all: bool) {
             "taoxichuan",
             "x86_64-unknown-none",
         ),
+        ("wasm", "Cargo.toml", "akuma-kernel-wasm", "wasm64-unknown-unknown"),
     ] {
         if !Path::new(manifest).exists() {
             continue;

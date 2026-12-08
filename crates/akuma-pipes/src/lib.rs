@@ -362,6 +362,13 @@ impl<W> PipeTable<W> {
         (CloseResult { destroyed }, wakes)
     }
 
+    /// Wake every waiter on `id` without changing the pipe: an event that lives outside the pipe's own state and
+    /// that each of them must re-test. `shutdown(SHUT_RD)` on the AF_UNIX socket built on this pipe is the one user:
+    /// the pipe still has bytes-or-not and a writer, yet a reader parked in `recvmsg` must now see EOF.
+    pub fn wake_all(&mut self, id: PipeId) -> Wakes<W> {
+        self.pipes.get_mut(&id).map_or_else(Wakes::none, Entry::take_pollers)
+    }
+
     /// "Is there something to read, and if not, register me" — in one step.
     ///
     /// Returns `true` if the caller must **not** block. The two-step spelling

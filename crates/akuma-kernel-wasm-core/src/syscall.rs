@@ -45,7 +45,10 @@ pub fn dispatch(k: &mut Kernel) {
     let cur = k.cur;
     let ret = match n {
         nr::EXIT | nr::EXIT_GROUP => {
-            k.me().exit = Some(i32::from(a[0] as u8));
+            use akuma_syscalls_proc::exit::{Scope, scope};
+            let p = k.me();
+            p.thread_exit = scope(n == nr::EXIT_GROUP, p.tid != p.pid) == Scope::Thread;
+            p.exit = Some(i32::from(a[0] as u8));
             return;
         }
         nr::WRITE => write(k, a[0], a[1], a[2]),
@@ -104,14 +107,15 @@ pub fn dispatch(k: &mut Kernel) {
         nr::PIPE2 => pipe::pipe2(k, a[0], a[1]),
         nr::DUP => k.dup(a[0], 0, false),
         nr::DUP3 => k.dup3(a[0], a[1], a[2]),
-        nr::CLONE => k.fork(a[0], a[1]),
+        nr::CLONE => k.clone(a),
         nr::WAIT4 => k.wait4(a[0], a[1], a[2]),
         nr::EXECVE => k.execve(a[0], a[1], a[2]),
         nr::SCHED_YIELD => {
             k.yield_now = true;
             0
         }
-        nr::FUTEX | nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::MADVISE => 0,
+        nr::FUTEX => crate::futex::futex(k, a),
+        nr::SET_ROBUST_LIST | nr::SIGALTSTACK | nr::MADVISE => 0,
         nr::RT_SIGRETURN => {
             // The frame restores every register, `x0` included: nothing is stored over it.
             let p = k.me();
@@ -155,7 +159,13 @@ pub fn dispatch(k: &mut Kernel) {
             k.me().regs.tpidr_el0 = a[0];
             0
         }
-        nr::SET_TID_ADDRESS | nr::GETPID | nr::GETTID => k.me().pid as u64,
+        nr::SET_TID_ADDRESS => {
+            let p = k.me();
+            p.clear_tid = a[0];
+            p.tid as u64
+        }
+        nr::GETTID => k.me().tid as u64,
+        nr::GETPID => k.me().pid as u64,
         nr::GETPPID => k.me().ppid as u64,
         nr::GETUID | nr::GETEUID | nr::GETGID | nr::GETEGID => 0,
         nr::BRK => {
@@ -195,11 +205,12 @@ pub fn dispatch(k: &mut Kernel) {
         nr::UNAME => uname(k.me(), a[0]),
         nr::SYSLOG => syslog(k.me(), a[0], a[1], a[2]),
         nr::SYSINFO => sysinfo(k, a[0]),
-        nr::KILL | nr::TKILL => k.kill(a[0], a[1]),
-        nr::TGKILL => k.kill(a[1], a[2]),
+        nr::KILL => k.kill(a[0], a[1]),
+        nr::TKILL => k.tgkill(0, a[0], a[1]),
+        nr::TGKILL => k.tgkill(a[0], a[1], a[2]),
         _ => {
             // Once per number: a program that falls back (`cat` without `sendfile`) would otherwise fill the console.
-            let seen = UNIMPLEMENTED.get();
+            let mut seen = UNIMPLEMENTED.get();
             if n < 512 && seen[n as usize / 64] & (1 << (n % 64)) == 0 {
                 seen[n as usize / 64] |= 1 << (n % 64);
                 host::print(format_args!("[akuma] unimplemented syscall {n}\n"));
@@ -448,7 +459,7 @@ static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
 fn syslog(p: &mut Process, action: u64, buf: u64, len: u64) -> u64 {
     use akuma_dmesg::Action;
     let Some(action) = Action::decode(action) else { return neg_errno(EINVAL) };
-    let klog = host::KLOG.get();
+    let mut klog = host::KLOG.get();
     match action {
         Action::ConsoleOff => *crate::process::TRACE.get() |= host::TRACE_QUIET,
         Action::ConsoleOn => *crate::process::TRACE.get() &= !host::TRACE_QUIET,

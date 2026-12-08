@@ -66,7 +66,7 @@ impl Fake {
             rows,
             viewer_box: 0,
             me,
-            features: Features { power: true, sysvipc: true, syscall_log: true },
+            features: Features { power: true, sysvipc: true, syscall_log: true, syscall_entry: true },
             logs: Vec::new(),
         }
     }
@@ -356,6 +356,7 @@ fn health_is_always_there() {
 /// retained logs — each walked from every viewer. A tiny LCG keeps this
 /// deterministic and dependency-free.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~42 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn random_process_tables_walk_clean() {
     let mut seed: u64 = 0x5eed_1234;
     let mut next = move |n: u64| {
@@ -390,7 +391,7 @@ fn random_process_tables_walk_clean() {
             pid += next(3) as u32;
         }
         let mut m = Fake::new(rows.clone());
-        m.features = Features { power: next(2) == 0, sysvipc: next(2) == 0, syscall_log: next(2) == 0 };
+        m.features = Features { power: next(2) == 0, sysvipc: next(2) == 0, syscall_log: next(2) == 0, syscall_entry: next(2) == 0 };
         // Logs for some live pids and some pids beyond the table.
         m.logs = (1..pid + 3).filter(|_| next(6) == 0).collect();
         for viewer in 0..3 {

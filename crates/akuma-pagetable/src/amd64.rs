@@ -246,10 +246,7 @@ pub unsafe fn load_cr3(root: u64) {
 #[cfg(target_arch = "x86_64")]
 pub fn activate<M: PhysMap>(root: u64) {
     assert!(root != 0 && root.trailing_zeros() >= 12 && root >> 52 == 0, "activate: not a page-aligned physical address");
-    let live: u64;
-    // SAFETY: reading CR3 has no side effects.
-    unsafe { core::arch::asm!("mov {}, cr3", out(reg) live, options(nomem, nostack, preserves_flags)) };
-    let live = live & pte::ADDR_MASK;
+    let live = akuma_cpu::ctlreg::cr3() & pte::ADDR_MASK;
     if root != live {
         let stack_probe = 0u8;
         let here = activate::<M> as *const () as usize;
@@ -288,6 +285,198 @@ pub fn init_root<M: PhysMap>(root_frame: u64, kernel_root: u64, shared: &[usize]
 /// only lower-half slot `boot.s` filled.
 pub fn clear_root_slot<M: PhysMap>(root: u64, i: usize) {
     frame_table::<M>(root).set(i, 0);
+}
+
+/// The walkers above, over an owner borrow ([`crate::root`]) instead of a bare root.
+///
+/// The tree cannot be freed or edited elsewhere while a handle or a slot from one is alive. The integer-root
+/// forms stay until their callers move (`docs/archive/UNSAFE_PAGETABLE_LIFETIME_RESEARCH.md` § 4).
+pub mod owned {
+    use super::{Lookup, lookup};
+    use crate::root::{EditRoot, EditSlot, LiveRoot, ReadSlot, TableMemory};
+
+    /// As [`super::translate`].
+    #[must_use]
+    pub fn translate<O: TableMemory + ?Sized>(root: LiveRoot<'_, O>, va: usize) -> Option<u64> {
+        super::translate::<O::Map>(root.pa(), va)
+    }
+
+    /// The present 4 KiB leaf for `va`, with the U/S and R/W accumulated over the whole path:
+    /// `(entry, us_all, rw_all)`. `None` for a hole or a large page.
+    #[must_use]
+    pub fn leaf<O: TableMemory + ?Sized>(root: LiveRoot<'_, O>, va: usize) -> Option<(u64, bool, bool)> {
+        match lookup::<O::Map>(root.pa(), va) {
+            Lookup::Leaf { entry, us_all, rw_all, .. } => Some((entry, us_all, rw_all)),
+            _ => None,
+        }
+    }
+
+    /// As [`super::leaf_slot`], readable for as long as `root`'s owner borrow.
+    #[must_use]
+    pub fn leaf_slot<O: TableMemory + ?Sized>(root: LiveRoot<'_, O>, va: usize) -> Option<ReadSlot<'_>> {
+        super::leaf_slot::<O::Map>(root.pa(), va).map(ReadSlot::new)
+    }
+
+    /// As [`super::leaf_slot`], editable for as long as the exclusive borrow of `root`.
+    #[must_use]
+    pub fn leaf_slot_mut<'b, O: TableMemory + ?Sized>(root: &'b mut EditRoot<'_, O>, va: usize) -> Option<EditSlot<'b>> {
+        super::leaf_slot::<O::Map>(root.pa(), va).map(EditSlot::new)
+    }
+
+    /// As [`super::leaf_table_slot`] (present or not), editable for as long as the exclusive borrow of `root`.
+    #[must_use]
+    pub fn leaf_table_slot_mut<'b, O: TableMemory + ?Sized>(root: &'b mut EditRoot<'_, O>, va: usize) -> Option<EditSlot<'b>> {
+        super::leaf_table_slot::<O::Map>(root.pa(), va).map(EditSlot::new)
+    }
+
+    /// As [`super::read_user`].
+    #[must_use]
+    pub fn read_user<O: TableMemory + ?Sized>(root: LiveRoot<'_, O>, va: usize, out: &mut [u8]) -> bool {
+        super::read_user::<O::Map>(root.pa(), va, out)
+    }
+
+    /// As [`super::map_leaf`]; each missing table comes from the owner's [`TableMemory::alloc_table`].
+    pub fn map_leaf<O: TableMemory + ?Sized>(root: &mut EditRoot<'_, O>, va: usize, entry: u64, user: bool) -> bool {
+        let pa = root.pa();
+        super::map_leaf::<O::Map>(pa, va, entry, user, || root.alloc_table())
+    }
+
+    /// As [`super::unmap`].
+    #[must_use = "the frame is the caller's to free, and None means nothing was mapped"]
+    pub fn unmap<O: TableMemory + ?Sized>(root: &mut EditRoot<'_, O>, va: usize) -> Option<u64> {
+        super::unmap::<O::Map>(root.pa(), va)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        //! A tree owned by a value: frames are heap blocks, "physical" addresses are their addresses (an identity
+        //! physmap), and dropping the owner frees them and says how many.
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use akuma_pte_amd64::{self as pte, MemAttr, PteProt};
+
+        use super::*;
+        use crate::PhysMap;
+
+        #[repr(C, align(4096))]
+        struct Frame([u8; 4096]);
+
+        fn frame() -> Box<Frame> {
+            Box::new(Frame([0; 4096]))
+        }
+
+        struct Identity;
+        impl PhysMap for Identity {
+            fn table_addr(pa: u64) -> usize {
+                pa as usize
+            }
+        }
+
+        /// Owns its root and every table it linked; counts the frames its `Drop` releases.
+        struct Space {
+            root: Box<Frame>,
+            tables: Vec<Box<Frame>>,
+            freed: Arc<AtomicUsize>,
+        }
+
+        impl Space {
+            fn new(freed: &Arc<AtomicUsize>) -> Self {
+                Self { root: frame(), tables: Vec::new(), freed: freed.clone() }
+            }
+        }
+
+        // SAFETY: the root and every table are heap blocks this value owns (clause 1, 4), freed only by its `Drop`
+        // (clause 2); the tests map only frames that outlive the space (clause 3).
+        unsafe impl TableMemory for Space {
+            type Map = Identity;
+            fn root(&self) -> u64 {
+                core::ptr::from_ref::<Frame>(&self.root) as u64
+            }
+            fn alloc_table(&mut self) -> Option<u64> {
+                let t = frame();
+                let pa = core::ptr::from_ref::<Frame>(&t) as u64;
+                self.tables.push(t);
+                Some(pa)
+            }
+        }
+
+        impl Drop for Space {
+            fn drop(&mut self) {
+                self.freed.fetch_add(1 + self.tables.len(), Ordering::SeqCst);
+            }
+        }
+
+        const VA: usize = 0x7f12_3456_7000;
+
+        fn leaf_for(data: &Frame) -> u64 {
+            pte::leaf(core::ptr::from_ref(data) as u64, PteProt::USER_RW, MemAttr::WriteBack, false)
+        }
+
+        #[test]
+        fn map_read_edit_and_unmap_through_the_owner() {
+            let freed = Arc::new(AtomicUsize::new(0));
+            let mut data = frame();
+            data.0[0x10..0x14].copy_from_slice(b"akum");
+            let data_pa = core::ptr::from_ref::<Frame>(&data) as u64;
+            let mut space = Space::new(&freed);
+
+            assert!(map_leaf(&mut EditRoot::of(&mut space), VA, leaf_for(&data), true));
+            assert_eq!(space.tables.len(), 3, "PDPT, PD and PT, recorded by the owner");
+            let live = LiveRoot::of(&space);
+            assert_eq!(translate(live, VA + 0x10), Some(data_pa + 0x10));
+            assert_eq!(leaf(live, VA), Some((leaf_for(&data), true, true)));
+            let mut out = [0u8; 4];
+            assert!(read_user(live, VA + 0x10, &mut out));
+            assert_eq!(&out, b"akum");
+            assert!(!read_user(live, VA + 0xFFE, &mut out), "a copy crossing the page is refused");
+
+            let mut edit = EditRoot::of(&mut space);
+            let mut slot = leaf_slot_mut(&mut edit, VA).unwrap();
+            let e = slot.get();
+            slot.set(e | pte::COW);
+            assert!(pte::is_cow(leaf_slot(edit.live(), VA).unwrap().get()));
+            assert_eq!(unmap(&mut edit, VA), Some(data_pa));
+            assert!(leaf_slot_mut(&mut edit, VA).is_none());
+            assert!(leaf_table_slot_mut(&mut edit, VA).is_some(), "the leaf table stays");
+            drop(space);
+            assert_eq!(freed.load(Ordering::SeqCst), 4);
+            drop(data);
+        }
+
+        #[test]
+        fn shared_view_keeps_root_and_tables_alive() {
+            let freed = Arc::new(AtomicUsize::new(0));
+            let data = frame();
+            let mut space = Space::new(&freed);
+            assert!(map_leaf(&mut EditRoot::of(&mut space), VA, leaf_for(&data), true));
+            let owner = Arc::new(space);
+            let view = owner.clone();
+            drop(owner);
+            assert_eq!(freed.load(Ordering::SeqCst), 0, "a view keeps the tree");
+            assert_eq!(translate(LiveRoot::of(&*view), VA), Some(core::ptr::from_ref::<Frame>(&data) as u64));
+            drop(view);
+            assert_eq!(freed.load(Ordering::SeqCst), 4, "the last one frees the root and its three tables");
+        }
+
+        #[test]
+        fn teardown_waits_for_last_mapping_pin() {
+            let freed = Arc::new(AtomicUsize::new(0));
+            let data = frame();
+            let mut space = Space::new(&freed);
+            assert!(map_leaf(&mut EditRoot::of(&mut space), VA, leaf_for(&data), true));
+            let a = Arc::new(space);
+            let b = a.clone();
+            let pin = leaf_slot(LiveRoot::of(&*b), VA).unwrap();
+            drop(a);
+            assert_eq!(pin.get(), leaf_for(&data), "the pin still reads its entry");
+            assert_eq!(freed.load(Ordering::SeqCst), 0);
+            // `drop(b)` here would not compile: `pin` borrows it (the compile_fail cases in `crate::root`).
+            let _ = pin;
+            drop(b);
+            assert_eq!(freed.load(Ordering::SeqCst), 4);
+        }
+    }
 }
 
 #[cfg(test)]

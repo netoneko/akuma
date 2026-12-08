@@ -59,6 +59,36 @@ static BOX_NAMESPACES: Spinlock<BTreeMap<u64, Arc<Namespace>>> = Spinlock::new(B
 /// When set, `with_fs` uses this namespace instead of the calling process's.
 static SPAWN_NS_OVERRIDE: Spinlock<BTreeMap<usize, Arc<Namespace>>> = Spinlock::new(BTreeMap::new());
 
+/// Threads resolving through the host mount table, whatever their process's
+/// namespace or `chroot` ([`with_host_view`]). One flag per thread slot, so
+/// entering and leaving allocates nothing.
+static HOST_VIEW: [core::sync::atomic::AtomicBool; akuma_primitives::preempt::MAX_THREADS] =
+    [const { core::sync::atomic::AtomicBool::new(false) }; akuma_primitives::preempt::MAX_THREADS];
+
+/// Run `f` with this thread's path lookups resolved in the host's mount table,
+/// absolute paths only (no cwd, no `chroot`, no private namespace).
+///
+/// For an object the kernel backs with a file the caller never names:
+/// `memfd_create` makes an unlinked file under the host's `/tmp`. A sandbox
+/// (bwrap's `--unshare-all` with no `/tmp` bound in, which is how glycin runs
+/// its image loaders) has no such directory, so the memfd failed `ENOENT`.
+/// Once open, the descriptor is served by its inode (`FileKey`), which needs
+/// no path in any namespace.
+pub fn with_host_view<R>(f: impl FnOnce() -> R) -> R {
+    use core::sync::atomic::Ordering;
+    let tid = akuma_exec::threading::current_thread_id();
+    let Some(flag) = HOST_VIEW.get(tid) else { return f() };
+    let was = flag.swap(true, Ordering::Relaxed);
+    let r = f();
+    flag.store(was, Ordering::Relaxed);
+    r
+}
+
+fn in_host_view() -> bool {
+    let tid = akuma_exec::threading::current_thread_id();
+    HOST_VIEW.get(tid).is_some_and(|f| f.load(core::sync::atomic::Ordering::Relaxed))
+}
+
 /// Set a namespace override for the current thread. All `with_fs` calls
 /// on this thread will resolve through the given namespace until cleared.
 pub fn set_spawn_namespace(ns: Arc<Namespace>) {
@@ -153,6 +183,20 @@ pub fn private_ns_unmount(tok: akuma_primitives::NsCreator, path: &str) -> Resul
 #[cfg(feature = "sc-private-ns")]
 pub fn private_ns_remount(tok: akuma_primitives::NsCreator, path: &str, flags: u64) -> Result<(), FsError> {
     private_ns_of(tok)?.mount.lock().remount(path, flags)
+}
+
+/// `mount_setattr` in a private namespace: [`MountSet::set_readonly`] on the namespace's own mounts.
+///
+/// # Errors
+/// As `set_readonly`; `NotFound` also if the namespace is gone.
+#[cfg(feature = "sc-private-ns")]
+pub fn private_ns_set_readonly(
+    tok: akuma_primitives::NsCreator,
+    path: &str,
+    rdonly: Option<bool>,
+    recursive: bool,
+) -> Result<usize, FsError> {
+    private_ns_of(tok)?.mount.lock().set_readonly(path, rdonly, recursive)
 }
 
 /// What a bind mount's source is.
@@ -601,6 +645,17 @@ pub fn mount_with(
 /// Replace the flags of an existing global mount (`MS_REMOUNT` leg of
 /// `mount(2)`; only the `MS_RDONLY` bit is kept).
 ///
+/// `mount_setattr` by the host: [`MountSet::set_readonly`] on the global table.
+///
+/// # Errors
+/// As `set_readonly`; `NotInitialized` before the table exists.
+#[cfg(feature = "sc-containers")]
+pub fn set_readonly(path: &str, rdonly: Option<bool>, recursive: bool) -> Result<usize, FsError> {
+    let mut table = MOUNT_TABLE.lock();
+    let table = table.as_mut().ok_or(FsError::NotInitialized)?;
+    table.set_readonly(path, rdonly, recursive)
+}
+
 /// Only consumed by `syscall::container::sys_mount`, so it follows the same gate.
 #[cfg(feature = "sc-containers")]
 pub fn remount(path: &str, flags: u64) -> Result<(), FsError> {
@@ -643,6 +698,12 @@ pub fn get_root_fs() -> Option<Arc<dyn Filesystem>> {
 /// Locks are held for the resolution only (the `Arc` outlives them), so no I/O
 /// or allocation happens under a mount-table lock.
 fn resolve_mount(path: &str) -> Option<ResolvedMount> {
+    if in_host_view() {
+        let normalized = resolve_without_cwd(path);
+        let table = MOUNT_TABLE.lock();
+        return table.as_ref()?.resolve_arc_full(&normalized);
+    }
+
     // Check spawn namespace override (set during container ELF loading).
     {
         let tid = akuma_exec::threading::current_thread_id();

@@ -19,7 +19,7 @@
 /// demand-paging half stayed: [`lazy_prefault`].
 pub use akuma_user_access as user_access;
 mod seccomp;
-pub use seccomp::Seccomp;
+pub use seccomp::{Seccomp, Tsync};
 pub mod lazy_prefault;
 pub mod address_space;
 pub mod maps_rows;
@@ -838,6 +838,10 @@ pub struct Process {
     /// rather than someone else's terminal. Atomic because `TIOCSCTTY` and
     /// `setsid` set it on `&self` while peers read it for `/dev/tty`.
     pub ctty: AtomicU32,
+    /// `prctl(PR_SET_PDEATHSIG)`: the signal this process gets when its parent exits, 0 for none. Cleared in a `fork`
+    /// child and kept across `execve`, as on Linux; sent by [`reparent_children_to`] at the parent's exit, which is the
+    /// whole process's exit rather than the creating thread's. `bwrap --die-with-parent` is built on it.
+    pub pdeathsig: AtomicU32,
     pub terminal_state: Arc<Spinlock<terminal::TerminalState>>,
     pub box_id: u64,
     /// uid/gid/groups/umask, shared by the thread group (`Arc`, like `fds`):
@@ -1038,6 +1042,7 @@ impl Process {
             stdout: parent.stdout.clone(), // shared
             spawner_pid: parent.spawner_pid,
             ctty: AtomicU32::new(parent.ctty.load(Ordering::Relaxed)),
+            pdeathsig: AtomicU32::new(0),
             terminal_state: parent.terminal_state.clone(),
             box_id: parent.box_id,
             namespace: parent.namespace.clone(),
@@ -4272,7 +4277,7 @@ pub fn make_test_process(pid: u32) -> alloc::boxed::Box<Process> {
         dynamic_page_tables: Vec::new(), mmap_regions: AssistedSpinlock::new(Vec::new()),
         fds: Arc::new(SharedFdTable::new()),
         fault_mutex: Spinlock::new(alloc::collections::BTreeMap::new()),
-        thread_id: OptTidCell::new(None), spawner_pid: None, ctty: AtomicU32::new(0),
+        thread_id: OptTidCell::new(None), spawner_pid: None, ctty: AtomicU32::new(0), pdeathsig: AtomicU32::new(0),
         terminal_state: Arc::new(Spinlock::new(akuma_tty::TerminalState::default())),
         box_id: 0, namespace: akuma_isolation::global_namespace(),
         creds: Arc::new(SharedCreds::new(Creds::ROOT)),

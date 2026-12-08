@@ -1042,6 +1042,12 @@ pub(super) fn sys_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
         return 0;
     }
 
+    // `SO_PEERPIDFD` names an fd, so the default arm's "0" below would hand the
+    // caller fd 0 to own and close. Only AF_UNIX (above) has a peer process.
+    if level == SOL_SOCKET && optname == 77 {
+        return ENODATA;
+    }
+
     if (len as usize) < 4 || !validate_user_ptr(optval, 4) { return EFAULT; }
 
     let val: i32 = if level == SOL_SOCKET {
@@ -1198,6 +1204,7 @@ pub(super) fn unix_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, op
     const SOL_SOCKET: i32 = 1;
     const SO_TYPE: i32 = 3;
     const SO_PEERCRED: i32 = 17;
+    const SO_PEERPIDFD: i32 = 77;
     if level != SOL_SOCKET {
         return None;
     }
@@ -1229,6 +1236,41 @@ pub(super) fn unix_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, op
                 return Some(EFAULT);
             }
             if write_user_val(optval, &out).is_err() || write_user_val(optlen, &(sz as u32)).is_err() {
+                return Some(EFAULT);
+            }
+            Some(0)
+        }
+        // `SO_PEERPIDFD` (Linux 6.5): a new pidfd for the peer captured at connect,
+        // close-on-exec. zbus reads it into `ConnectionCredentials.process_fd`; the
+        // generic path below used to answer it 0, so zbus "owned" fd 0 and closed
+        // it — the process's stdin, or in Firefox the IPC socket that reused fd 0
+        // (FIREFOX_KIOSK_PIPE_LEAKS.md).
+        // A kernel built without pidfds (`sc-pidfd`, off in the tokio runtimes) does not know the option: Linux says
+        // ENOPROTOOPT, and `EOPNOTSUPP` is the nearest name this errno table has (as `SO_PEERCRED` below).
+        #[cfg(not(feature = "sc-pidfd"))]
+        SO_PEERPIDFD => Some(EOPNOTSUPP),
+        #[cfg(feature = "sc-pidfd")]
+        SO_PEERPIDFD => {
+            let cred = super::unixsock::peer_cred_of(fd)?;
+            if (len as usize) < 4 || !validate_user_ptr(optval, 4) {
+                return Some(EINVAL);
+            }
+            if cred.pid == 0 {
+                return Some(ENODATA);
+            }
+            if akuma_exec::process::lookup_process_shared(cred.pid).is_none() {
+                return Some(ESRCH);
+            }
+            let Some(proc) = akuma_exec::process::current_process_shared() else {
+                return Some(ESRCH);
+            };
+            let pidfd = proc.alloc_fd(akuma_exec::process::FileDescriptor::PidFd(
+                super::pidfd::pidfd_create(cred.pid),
+            ));
+            proc.set_cloexec(pidfd);
+            let v = pidfd as i32;
+            if write_user_val(optval, &v).is_err() || write_user_val(optlen, &4u32).is_err() {
+                let _ = super::fs::sys_close(pidfd);
                 return Some(EFAULT);
             }
             Some(0)
@@ -2311,6 +2353,36 @@ pub(super) fn dispatch_recvmsg(fd: u32, msg_ptr: UserAddr, flags: i32) -> u64 {
         let _ = (fd, msg_ptr, flags);
         super::net_enetdown()
     }
+}
+
+/// The most messages one `sendmmsg` sends: see [`sys_sendmmsg`].
+pub(super) const SENDMMSG_PER_CALL: u32 = 64;
+
+/// `sendmmsg(fd, msgvec, vlen, flags)`: [`sys_sendmsg`] for each `struct mmsghdr` in turn.
+///
+/// Each entry is a `msghdr` followed by the `u32` `msg_len` this call fills in with that message's byte count.
+/// An error on the first message is the call's error; an error later ends the call with the count sent so far.
+///
+/// At most [`SENDMMSG_PER_CALL`] messages go per call, where Linux takes up to `UIO_MAXIOV` (1024): this call runs
+/// under the BKL like `sendmsg` (not on the opt-out list), so the cap bounds one hold to 64 sends instead of 1024.
+/// A short count is the call's documented result and callers resend the rest; glibc's resolver does. glibc's resolver sends its A and AAAA queries with one
+/// `sendmmsg`, so without it every name lookup in a glibc program failed (`docs/archive/SENDMMSG_MISSING.md`).
+pub(super) fn sys_sendmmsg(fd: u32, vec: UserAddr, vlen: u32, flags: i32) -> u64 {
+    const HDR: u64 = core::mem::size_of::<MsgHdr>() as u64;
+    let base = vec.get();
+    let mut sent = 0u32;
+    while sent < vlen.min(SENDMMSG_PER_CALL) {
+        let entry = base + u64::from(sent) * (HDR + 8);
+        let r = sys_sendmsg(fd, UserAddr::new(entry), flags);
+        if (r as i64) < 0 {
+            return if sent > 0 { u64::from(sent) } else { r };
+        }
+        if write_user_val(entry + HDR, &(r as u32)).is_err() {
+            return if sent > 0 { u64::from(sent) } else { EFAULT };
+        }
+        sent += 1;
+    }
+    u64::from(sent)
 }
 
 /// `getsockopt(2)`.

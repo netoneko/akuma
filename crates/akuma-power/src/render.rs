@@ -45,9 +45,9 @@ impl Write for Buf<'_> {
     }
 }
 
-/// Render into `out`, returning bytes written. `raw` is the undecoded window,
-/// printed as `ec_raw=` so a reader can check the decode against another OS
-/// without a rebuild.
+/// Render into `out`, returning bytes written. `raw` is the undecoded window in
+/// [`crate::ec`]'s layout, printed as `ec_raw=` so a reader can check the decode
+/// against another OS without a rebuild.
 ///
 /// `energy_mwh` is the running integrated total from
 /// [`crate::ledger::Ledger`] when a battery is being sampled — absent with the
@@ -58,13 +58,26 @@ pub fn render(
     raw: Option<&[u8; BLOCK_LEN]>,
     energy_mwh: Option<u64>,
 ) -> usize {
+    if let Some(raw) = raw {
+        return render_reading(out, source, &Reading::decode(raw), raw, energy_mwh);
+    }
+    let mut w = Buf { buf: out, pos: 0 };
+    let _ = writeln!(w, "source={}\nac=unknown\nbattery=0", source.as_str());
+    w.pos
+}
+
+/// [`render`] for a reading already decoded, from any layout (`ec`, `ecmm`).
+/// `raw` is the sample it was decoded from, whatever its length, printed as
+/// `ec_raw=`.
+pub fn render_reading(
+    out: &mut [u8],
+    source: Source,
+    r: &Reading,
+    raw: &[u8],
+    energy_mwh: Option<u64>,
+) -> usize {
     let mut w = Buf { buf: out, pos: 0 };
     let _ = writeln!(w, "source={}", source.as_str());
-    let Some(raw) = raw else {
-        let _ = writeln!(w, "ac=unknown\nbattery=0");
-        return w.pos;
-    };
-    let r = Reading::decode(raw);
     let _ = writeln!(w, "ac={}", u8::from(r.ac));
     let _ = writeln!(w, "battery={}", u8::from(r.battery_present));
     let valid = r.validate();

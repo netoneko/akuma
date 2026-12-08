@@ -213,6 +213,46 @@ fn trace_cstr(ptr: u64, buf: &mut [u8; 256]) -> &str {
     core::str::from_utf8(&buf[..n]).unwrap_or("")
 }
 
+/// How many memory refusals this boot has logged; see [`memory_refusal_logged`].
+static MEMORY_REFUSAL_LOGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Memory refusals logged per boot with no `strace_err`.
+const MEMORY_REFUSAL_LOG_CAP: u32 = 64;
+
+/// Whether this call is a refused memory request that gets an `[sc!]` line even
+/// without `strace_err`, for the first [`MEMORY_REFUSAL_LOG_CAP`] of a boot:
+/// `mmap`/`mprotect`/`mremap` failing **with any errno**, or `brk` declining to
+/// move (it reports that by returning the old break, below the one asked for).
+///
+/// One expected failure is left out: `mremap` growing in place without
+/// `MREMAP_MAYMOVE` answers `ENOMEM` when the next page is taken, as on Linux.
+/// Bun (Claude Code) probes its stack that way page by page, and in yoga7 boot
+/// 34 those probes took 61 of the 64 lines.
+///
+/// ENOMEM-only until 2026-12-06: in that boot `hx meow.py` died at startup
+/// with `memory allocation of 131072 bytes failed` (a size musl's malloc serves
+/// with `mmap`) and nothing was logged, so the refusal was another errno.
+///
+/// Added 2026-12-04: helix on yoga7 aborted with `memory allocation of 296
+/// bytes failed` and `tree-sitter failed to allocate 320 bytes` fourteen times
+/// in one boot with 14 GB free, and nothing in the kernel log named the call
+/// that refused (`docs/archive/YOGA7_HX_ALLOC_FAILURES.md`). A healthy boot has
+/// none of these, hence no flag.
+fn memory_refusal_logged(nr: u64, a1: u64, a4: u64, r: u64) -> bool {
+    const ENOMEM: u64 = 0u64.wrapping_sub(12);
+    const MREMAP_MAYMOVE: u64 = 1;
+    let failed = r >= 0u64.wrapping_sub(4095);
+    let refused = match nr {
+        // mremap growing in place, refused because the next page is taken: expected.
+        25 if r == ENOMEM && a4 & MREMAP_MAYMOVE == 0 => false,
+        // mmap, mprotect, mremap
+        9 | 10 | 25 => failed,
+        // brk: `brk(0)` is a query; a refused move returns the old break.
+        12 => a1 != 0 && r < a1,
+        _ => false,
+    };
+    refused && MEMORY_REFUSAL_LOGS.fetch_add(1, Ordering::Relaxed) < MEMORY_REFUSAL_LOG_CAP
+}
+
 /// The `[sc!]` line for a failed syscall — see [`SYSCALL_TRACE_ERRORS`] — or
 /// for any call of a number named by `strace_nr=` ([`SYSCALL_TRACE_NRS`]).
 /// A successful `readlink`/`readlinkat` also shows the target it returned.
@@ -245,7 +285,7 @@ fn trace_error(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, r: u64) {
     let (sign, val) = if failed { ("-", r.wrapping_neg()) } else { ("", r) };
     akuma_primitives::tprint!(
         1024,
-        "[sc!] pid={pid} task={task} nr={nr} a1=0x{a1:x} a2=0x{a2:x} a3=0x{a3:x} -> {sign}{val}{}{s1}{}{}{s2}{}{}{target}{}\n",
+        "[sc!] pid={pid} task={task} nr={nr} a1=0x{a1:x} a2=0x{a2:x} a3=0x{a3:x} a4=0x{a4:x} -> {sign}{val}{}{s1}{}{}{s2}{}{}{target}{}\n",
         if p1.is_some() { " \"" } else { "" },
         if p1.is_some() { "\"" } else { "" },
         if p2.is_some() { " -> \"" } else { "" },
@@ -282,6 +322,36 @@ pub static WRITE_CPU: [AtomicU64; 32] = [const { AtomicU64::new(u64::MAX) }; 32]
 /// than the read limit turns a legitimate write into `EFAULT` halfway through
 /// an output line.
 const MAX_WRITE: u64 = 64 * 1024;
+
+/// One console `write` at a time, across the whole call — what the BKL used to
+/// give the console arm of [`sys_write`] implicitly, now that its output runs
+/// with the BKL dropped.
+///
+/// Taken **only inside a dropped-BKL window**, so a waiter never holds the BKL
+/// and the holder re-taking the BKL for its next user copy cannot invert
+/// against it. A waiter spins: holds are bounded by `MAX_WRITE` bytes of
+/// output, and the BKL is free meanwhile, so the rest of the machine runs.
+static CONSOLE_WRITER: AtomicBool = AtomicBool::new(false);
+
+struct ConsoleWriter;
+
+impl ConsoleWriter {
+    fn acquire() -> Self {
+        while CONSOLE_WRITER
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for ConsoleWriter {
+    fn drop(&mut self) {
+        CONSOLE_WRITER.store(false, Ordering::Release);
+    }
+}
 
 /// Leave ring 3 from an exception handler because signal `sig`'s default
 /// action says to, as if the program had called `exit_group(-sig)`.
@@ -399,6 +469,24 @@ fn enter_user(entry: u64, stack: u64, forked: bool) -> u64 {
     })
 }
 
+/// The number `[PSTATS]` and the BKL holder tag record for x86_64 syscall `nr`: its **aarch64** number.
+///
+/// Both are named by one table, `akuma_exec::process::syscall_name`, which is asm-generic. Recording the raw x86_64
+/// number made every amd64 `[PSTATS]` line lie: x86_64 281 (`epoll_pwait`, an IPC thread's idle wait) printed as
+/// `memfd_create`, 46 (`sendmsg`) as `ftruncate`, 202 (`futex`) as `accept`
+/// (`docs/archive/MEMFD_FTRUNCATE_SPARSE.md`). A legacy spelling records its modern one (`open` as `openat`); a call
+/// with no asm-generic number at all (`arch_prctl`, ...) records [`AMD64_ONLY_STATS_NR`].
+fn stats_nr(nr: u64, args: [u64; 6]) -> u64 {
+    if let Some(call) = Syscall::from_x86_64(nr) {
+        return call.to_aarch64();
+    }
+    akuma_syscalls_abi::legacy::fold(nr, args).map_or(AMD64_ONLY_STATS_NR, |(call, _)| call.to_aarch64())
+}
+
+/// The `[PSTATS]` bucket for x86_64-only syscalls; `syscall_name` calls it `amd64_only`. No asm-generic number is this
+/// high, and it stays below 500, where the BKL profiler's reserved holder tags start (`akuma_bkl::sync::HOLD_TAG_FAULT`).
+pub const AMD64_ONLY_STATS_NR: u64 = 499;
+
 /// The kernel side of a `syscall`.
 ///
 /// Runs on the dedicated syscall stack with interrupts off. Returns the value
@@ -422,16 +510,17 @@ extern "C" fn syscall_handler(
     // for good — that path returns into kernel code (`run_process`) which
     // expects to hold it.
     crate::smp::bkl_enter();
+    let snr = stats_nr(nr, [a1, a2, a3, a4, a5, a6]);
     // BKL-hold attribution (the AArch64 glue does this at every kernel entry;
     // amd64 never had it, so every `[BKL] stuck` line on the metal read
     // `tag=511` and named nothing — the profiler was on, the announcement
     // was not). Holding the BKL implies passing through here or through a
     // fault, so this one line is what makes `tag=` name the holder's syscall.
-    akuma_bkl::sync::set_holder_tag(crate::smp::cpu_index_u32(), nr);
+    akuma_bkl::sync::set_holder_tag(crate::smp::cpu_index_u32(), snr);
     // Per-slot, for `sched::dump_slot_table`: the pair `(thread state, this)`
     // says where a parked thread is parked, which the `[BKL]` tag above cannot
     // — that one is per *core* and names whoever last held the lock.
-    crate::sched::note_syscall_entry(nr);
+    crate::sched::note_syscall_entry(nr, [a1, a2, a3, a4, a5, a6]);
     // `ring0-preempt`: the syscall body runs with interrupts on, so the tick can switch
     // it out of a dropped-BKL window (`sched::ring0_preemptible`). `IA32_FMASK` cleared
     // `IF` on entry, which is what kept the stub's user-`rsp` window atomic; that window
@@ -465,7 +554,7 @@ extern "C" fn syscall_handler(
     // rule `tsc_uptime_us` itself follows.
     let stats_t0 = crate::lapic::tsc_uptime_us();
     if let Some(p) = current_process() {
-        p.syscall_stats.inc(nr);
+        p.syscall_stats.inc(snr);
     }
     let trace = SYSCALL_TRACE.load(Ordering::Relaxed) && {
         let only = SYSCALL_TRACE_PID.load(Ordering::Relaxed);
@@ -587,7 +676,7 @@ extern "C" fn syscall_handler(
     if let (Some(t0), Some(t1)) = (stats_t0, crate::lapic::tsc_uptime_us())
         && let Some(p) = current_process()
     {
-        p.syscall_stats.add_time_us(nr, t1.saturating_sub(t0));
+        p.syscall_stats.add_time_us(snr, t1.saturating_sub(t0));
     }
     // Linux's error convention: `-4095..=-1`. Anything else is a value (an
     // `mmap` address is "negative" as an `i64` and is not a failure).
@@ -597,6 +686,7 @@ extern "C" fn syscall_handler(
         && SYSCALL_TRACE_ERRORS.load(Ordering::Relaxed)
         && !matches!(r.wrapping_neg(), 4 | 11 | 110))
         || trace_nr_selected(nr)
+        || memory_refusal_logged(nr, a1, a4, r)
     {
         trace_error(nr, a1, a2, a3, a4, r);
     }
@@ -625,6 +715,7 @@ extern "C" fn syscall_handler(
     // Costs one relaxed load of this thread's pending word when nothing is
     // pending, which is every syscall but a handful per boot.
     let r = if trap_delivered { r } else { crate::signal::deliver_pending(r) };
+    crate::sched::note_syscall_exit();
     let leaving = crate::sched::read_current_uctx(|u| u.leave != 0).unwrap_or(false);
     if !leaving {
         crate::smp::bkl_leave();
@@ -693,46 +784,6 @@ fn sys_writev(fd: u64, iov: u64, cnt: u64) -> u64 {
     // glue-amd64's loop, with this kernel's `write` per entry so the console
     // and its devices are reached the way a plain `write` reaches them.
     akuma_syscalls_glue_amd64::vectored(fd, iov, cnt, sys_write)
-}
-
-/// `memfd_create(name, flags)`: an unlinked file under `/tmp`, so `ftruncate` and a `MAP_SHARED` mmap
-/// (twice, at adjacent addresses, as Firecracker's ring buffers do) behave as on a memfd. The name is
-/// only a debugging label on Linux and is not read here. Costs ext2 blocks, not a tmpfs page.
-fn sys_memfd_create(flags: u64) -> u64 {
-    use crate::fd::errno;
-    use core::sync::atomic::{AtomicU32, Ordering};
-    const MFD_CLOEXEC: u64 = 1;
-    static SEQ: AtomicU32 = AtomicU32::new(0);
-    let mut path = [0u8; 40];
-    let prefix = b"/tmp/.memfd-";
-    path[..prefix.len()].copy_from_slice(prefix);
-    let mut n = prefix.len();
-    let mut num = u64::from(SEQ.fetch_add(1, Ordering::Relaxed)) | u64::from(crate::smp::cpu_index() as u32) << 32;
-    let mut digits = [0u8; 20];
-    let mut d = digits.len();
-    loop {
-        d -= 1;
-        digits[d] = b'0' + (num % 10) as u8;
-        num /= 10;
-        if num == 0 {
-            break;
-        }
-    }
-    path[n..n + digits.len() - d].copy_from_slice(&digits[d..]);
-    n += digits.len() - d;
-    let Ok(p) = core::str::from_utf8(&path[..n]) else { return errno::EINVAL };
-    const O_RDWR: u32 = 2;
-    const O_CREAT: u32 = 0o100;
-    const O_EXCL: u32 = 0o200;
-    const O_CLOEXEC: u32 = 0o200_0000;
-    let oflags = O_RDWR | O_CREAT | O_EXCL | if flags & MFD_CLOEXEC != 0 { O_CLOEXEC } else { 0 };
-    match akuma_syscalls_glue::fs::openat_path(-100, p, oflags, 0o600) {
-        Ok(fd) => {
-            let _ = akuma_vfs_glue::fs::remove_file(p);
-            fd
-        }
-        Err(e) => e.ret(),
-    }
 }
 
 /// The task slot `tid` names for the affinity calls: 0 is the caller; otherwise a process id
@@ -1026,9 +1077,16 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
         return akuma_syscalls_glue_amd64::write(fd, buf, len);
     }
     // An unbound 1 or 2, or a bound `Stdout`/`Stderr`: the console, full stop.
-    if len > MAX_WRITE {
-        return EFAULT;
-    }
+    //
+    // A write past `MAX_WRITE` is a **short write**, not `EFAULT` — the clamp
+    // `fd::MAX_IO` already gives files, and what `write(2)` promises: the
+    // caller gets the count back and loops for the rest. Refusing it froze
+    // herdr on yoga7 (2026-12-01 19:07): a full repaint of a 1920x1200
+    // truecolor tab is more than 64 KiB in one `write`, every present failed
+    // `Bad address`, and since the frame never landed each retry was the same
+    // full frame, so the panel kept its last good frame until the client was
+    // killed. Repro: `dd if=/dev/zero bs=65537 count=1` at the console shell.
+    let len = len.min(MAX_WRITE);
     // Fault-safe since 2026-09-05: a bad `buf` is EFAULT, not a halt. Chunked
     // through a stack buffer so the copy is one `rep movsb` per 256 bytes rather
     // than a recovered fault per byte, and so nothing here allocates.
@@ -1039,13 +1097,34 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
     // everything else on the console channel (the shell and what it runs) is
     // shown. When no shell is running nothing is quiet and both paths are the
     // same, so `init=/bin/sh` still prints.
+    //
+    // **The output runs with the BKL dropped.** Each byte is a `dmesg` push, a
+    // framebuffer glyph (and a scroll at a line end), and on a machine with a
+    // UART a spin on the transmit register — ~17 s for 64 KiB at QEMU's serial
+    // pace, and on yoga7 every herdr frame. Under the BKL that was the whole
+    // machine's kernel entry queued behind one write: the `[bkls>]` storms on
+    // yoga7, `[BKL] stuck owner=<writer>` on a KVM guest. Nothing on the output
+    // path needs it: `serial::LOCK`, `KLOG`, the splash's `LINES` and fbcon's
+    // `CONSOLE` are each their own lock. The user copy stays BKL-held (as
+    // before), so the window is opened per chunk around the output alone.
+    //
+    // What the BKL *did* give is a whole `write` reaching the screen unbroken by
+    // another console writer — two TUIs' escape sequences spliced mid-sequence
+    // garble both. [`ConsoleWriter`] keeps that: one writer at a time across the
+    // whole call, taken only inside a dropped window (never while holding the
+    // BKL, so it cannot invert against it).
     let to_tv = current_pid() != 1;
     let mut chunk = [0u8; 256];
     let mut done = 0u64;
+    let mut writer: Option<ConsoleWriter> = None;
     while done < len {
         let n = ((len - done) as usize).min(chunk.len());
         if !crate::uaccess::read_bytes(buf + done, &mut chunk[..n]) {
             return if done == 0 { EFAULT } else { done };
+        }
+        akuma_bkl::bkl::dropped_window_open();
+        if writer.is_none() {
+            writer = Some(ConsoleWriter::acquire());
         }
         for &byte in &chunk[..n] {
             if to_tv {
@@ -1054,8 +1133,10 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
                 serial::putb(byte);
             }
         }
+        akuma_bkl::bkl::dropped_window_close();
         done += n as u64;
     }
+    drop(writer);
     let n = WRITE_SEQ_LEN.fetch_add(1, Ordering::Relaxed) as usize;
     if let Some(slot) = WRITE_SEQ.get(n) {
         slot.store(crate::sched::current_task() as u64, Ordering::Relaxed);
@@ -2860,12 +2941,13 @@ impl akuma_syscalls_glue::execve::ExecArch for Amd64Exec {
 ///
 /// Returns the child pid in the parent; the child never returns from here.
 fn sys_fork() -> u64 {
-    sys_fork_into(None)
+    sys_fork_into(0, None)
 }
 
-/// [`sys_fork`], with the child born into `into` (`clone(CLONE_NEWNS)`'s private namespace) when given.
+/// [`sys_fork`], with the child starting on `child_stack` when it is non-zero (`clone` without `CLONE_VM`, as on
+/// Linux) and born into `into` (`clone(CLONE_NEWNS)`'s private namespace) when given.
 #[allow(clippy::needless_pass_by_value)] // the namespace is consumed only by the cfg-gated arms
-fn sys_fork_into(into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>)>) -> u64 {
+fn sys_fork_into(child_stack: u64, into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>)>) -> u64 {
     use crate::fd::errno;
 
     // **The fold.** Everything this function used to do by hand —
@@ -2908,7 +2990,7 @@ fn sys_fork_into(into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>
     // the same question asked of the authoritative table.
     crate::drivers::hypervisor_note_fork();
     let child_pid = alloc_pid();
-    match akuma_syscalls_glue::proc::retry_while_full(|| akuma_exec::process::fork_process_into(child_pid, UserAddr::new(0), into.clone())) {
+    match akuma_syscalls_glue::proc::retry_while_full(|| akuma_exec::process::fork_process_into(child_pid, UserAddr::new(child_stack), into.clone())) {
         Ok(pid) => u64::from(pid),
         Err(e) => {
             // Named, not swallowed. Every failure inside `fork_process` is a

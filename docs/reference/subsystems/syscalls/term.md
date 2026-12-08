@@ -30,8 +30,11 @@ duplicated here.
 
 **fd-agnostic ioctls** (work on any fd, checked first):
 `FIONBIO` (toggle O_NONBLOCK on the fd), `FIONREAD` (bytes available —
-branches on the `FileDescriptor` variant: pipe, socket, eventfd, timerfd,
-stdin, or file-size-minus-position), `FIOCLEX`/`FIONCLEX` (set/clear
+branches on the `FileDescriptor` variant: pipe, socket, AF_UNIX socket
+(every queued byte for a stream, the next record's length when framed —
+`akuma_net_unix::bytes_readable`), eventfd, timerfd, stdin, or
+file-size-minus-position; an unlisted kind answers 0, which a caller that reads only
+after `FIONREAD` says bytes are waiting takes as "nothing ever arrives"), `FIOCLEX`/`FIONCLEX` (set/clear
 close-on-exec), `TIOCSWINSZ` (see below), the OSS `/dev/dsp` ioctls
 (`SNDCTL_DSP_*`, `ENOTTY` off a non-`DevDsp` fd), and (rump builds)
 `TUNSETIFF` (accepted as a no-op on the one tap device, `ENOTTY`

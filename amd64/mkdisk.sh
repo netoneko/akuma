@@ -106,6 +106,14 @@ for prog in paws httpd herd hget wall box wifi klogd powersaved; do
     fi
 done
 
+# copypaste — `wl-copy`, `wl-paste` and `herdr-paste`: a userland clipboard for
+# the console, which has no compositor (userspace/copypaste/README.md). One
+# package, three binaries, so it is not in the loop above.
+COPYPASTE=
+if (cd userspace && cargo build -q -p copypaste --target x86_64-unknown-none --release 2>/dev/null); then
+    COPYPASTE=userspace/target/x86_64-unknown-none/release
+fi
+
 # ruststd — the Rust `std` probe (2026-09-06).
 #
 # The odd one out in every way that matters, and each way is the point:
@@ -242,6 +250,13 @@ done
 # belong to the ryzen image's service set, which overlays/ryzen stages.
 [ -n "$KLOGD" ] && "$DEBUGFS" -w -R "write $KLOGD bin/klogd" "$IMG" >/dev/null 2>&1
 [ -n "$POWERSAVED" ] && "$DEBUGFS" -w -R "write $POWERSAVED bin/powersaved" "$IMG" >/dev/null 2>&1
+# `copypaste`: herdr and hx find them through WAYLAND_DISPLAY, which the console
+# service below sets.
+if [ -n "$COPYPASTE" ]; then
+    for b in wl-copy wl-paste herdr-paste; do
+        "$DEBUGFS" -w -R "write $COPYPASTE/$b bin/$b" "$IMG" >/dev/null 2>&1
+    done
+fi
 # `ruststd`: the Rust std probe. Run it with `INIT=/bin/ruststd`.
 [ -n "$RUSTSTD" ] && "$DEBUGFS" -w -R "write $RUSTSTD bin/ruststd" "$IMG" >/dev/null 2>&1
 
@@ -513,7 +528,7 @@ if [ -f "$BB" ]; then
     # `busybox --list | sort -u` against a fresh `$BB` if the pinned
     # `BB_VER` above ever changes.
     # Grow /bin FIRST. `debugfs ln` does not expand a full directory (only
-    # `write` does, through its own retry), and every link here discards its
+    # `write` does, through its own retry), and the old loop discarded its
     # errors, so once /bin's first 4 KiB block filled — about 270 entries,
     # crossed when this list went to all 400 applets on 2026-09-19 — every
     # later name silently failed: everything from `pwd` on, **including
@@ -571,10 +586,16 @@ if [ -f "$BB" ]; then
         unshare unxz unzip uptime users usleep uudecode uuencode vconfig vi \
         vlock volname w watch watchdog wc wget which who whoami whois xargs \
         xxd xz xzcat yes zcat zcip; do
-        "$DEBUGFS" -w -R "ln /bin/busybox /bin/$applet" "$IMG" >/dev/null 2>&1
+        # Keep dedicated binaries already staged above (for example klogd).
+        if "$DEBUGFS" -R "stat /bin/$applet" "$IMG" 2>/dev/null | grep -q '^Inode:'; then
+            continue
+        fi
+        # debugfs ln does not increment i_links_count. Leaving it at 1 lets
+        # apk's first replacement free BusyBox beneath every other applet.
+        sh scripts/debugfs-link.sh "$DEBUGFS" "$IMG" /bin/busybox "/bin/$applet"
     done
     # The one link nothing works without: sshd's exec shell and every script.
-    # Checked, not assumed — the loop above cannot report a failure.
+    # Checked independently of the link creation and count updates above.
     if ! "$DEBUGFS" -R "stat /bin/sh" "$IMG" 2>/dev/null | grep -q "Inode:"; then
         echo "mkdisk: /bin/sh was not linked into $IMG — /bin is probably full (debugfs ln cannot expand it)" >&2
         exit 1
@@ -673,7 +694,7 @@ if [ -n "$HERD" ]; then
     # is; a tree without it stages no console service rather than one that
     # fails and restarts forever.
     if [ -f "$BB" ]; then
-        printf 'command = /bin/sh\nconsole = true\nrestart = true\nrestart_delay = 1000\nenv = TERM=xterm-256color\nenv = HOME=/root\nenv = ENV=/etc/console.rc\n' > "$TMP/herd-console.conf"
+        printf 'command = /bin/sh\nconsole = true\nrestart = true\nrestart_delay = 1000\nenv = TERM=xterm-256color\nenv = HOME=/root\nenv = ENV=/etc/console.rc\nenv = WAYLAND_DISPLAY=akuma-console\n' > "$TMP/herd-console.conf"
         # Sourced by the console shell (ash reads $ENV when interactive). The place
         # to choose the printing area on the TV: `stty cols N rows M` narrows it to
         # the top-left N x M cells and programs lay out for that.

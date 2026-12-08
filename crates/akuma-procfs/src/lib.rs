@@ -317,6 +317,33 @@ pub fn render_statm(
     pos
 }
 
+/// `/proc/<pid>/syscall` — the system call a thread is inside, in `proc(5)`'s format.
+///
+/// The number and six arguments, then the user stack pointer and program counter, in lower-case `0x` hex; or
+/// `running` when the thread is not in one.
+///
+/// The number is the architecture's own (`x86_64` `futex` is 202), which is what a reader matches against its own
+/// `<asm/unistd.h>`. Akuma does not record the user `sp`/`pc` at entry, so both read `0x0`; the field count is kept
+/// so a parser that splits on spaces finds the arguments where it expects them.
+///
+/// It is a snapshot for a human or a hang watchdog — a thread can leave the call between the read and the print.
+pub fn render_syscall(entry: Option<(u64, [u64; 6])>, buf: &mut [u8]) -> usize {
+    let mut pos = 0usize;
+    let mut w = FmtBuf { buf, pos: &mut pos };
+    let _ = match entry {
+        None => w.write_str("running\n"),
+        Some((nr, a)) => writeln!(
+            w,
+            "{nr} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} 0x0 0x0",
+            a[0], a[1], a[2], a[3], a[4], a[5]
+        ),
+    };
+    pos
+}
+
+/// A buffer size [`render_syscall`] can never overflow: a decimal, eight `0x`-hex words, separators and a newline.
+pub const SYSCALL_MAX: usize = 20 + 8 * 19 + 9;
+
 /// A buffer size [`render_statm`] can never overflow: seven `u64` decimals,
 /// six separators and a newline.
 pub const STATM_MAX: usize = 7 * 20 + 7;

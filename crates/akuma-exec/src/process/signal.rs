@@ -465,17 +465,24 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // check below needs both** — see `slot_still_owned_by`.
     // The third field is the recorded `ThreadRef`: the two effects below (interrupt, pend) happen after the ownership check,
     // so they go through `with_live` and cannot land on a slot recycled in between.
-    let mut all_tids = [(0usize, 0 as Pid, threading::ThreadRef::from_raw(0)); table::MAX_PROCESSES];
+    //
+    // Two parallel arrays, 12 bytes an entry, not one of `(tid, pid, ref)`
+    // tuples (24 with padding, and the tid is `r.tid()`): at 512 slots the
+    // tuples were 12 KiB of a 32 KiB kernel stack, this is 6 KiB.
+    let mut owners = [0 as Pid; table::MAX_PROCESSES];
+    let mut refs = [threading::ThreadRef::from_raw(0); table::MAX_PROCESSES];
     let mut tid_count = 0;
     if let Some(r) = proc.thread_id.live_ref() {
-        all_tids[tid_count] = (r.tid(), pid, r);
+        owners[tid_count] = pid;
+        refs[tid_count] = r;
         tid_count += 1;
     }
     table::for_each_process(|p| {
         if p.pid != pid && p.tgid == tgid
             && let Some(r) = p.thread_id.live_ref()
-            && tid_count < all_tids.len() {
-                all_tids[tid_count] = (r.tid(), p.pid, r);
+            && tid_count < refs.len() {
+                owners[tid_count] = p.pid;
+                refs[tid_count] = r;
                 tid_count += 1;
             }
     });
@@ -505,13 +512,13 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // `slot_still_owned_by` prints when it fires, so the next one says so.
     let mut kept = 0;
     for i in 0..tid_count {
-        let (tid, owner, r) = all_tids[i];
-        if slot_still_owned_by(tid, owner) {
-            all_tids[kept] = (tid, owner, r);
+        let r = refs[i];
+        if slot_still_owned_by(r.tid(), owners[i]) {
+            refs[kept] = r;
             kept += 1;
         }
     }
-    let all_tids = &all_tids[..kept];
+    let all_tids = &refs[..kept];
 
     // Set ALL interrupted flags FIRST — before any wake() call. This prevents
     // a race where a thread wakes from schedule_blocking, checks
@@ -526,7 +533,7 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
         idx >= MAX_SIGNALS || signal_can_act(proc.signal_actions.actions.lock()[idx].handler, sig)
     };
     if interrupts {
-        for &(_, _, r) in all_tids {
+        for &r in all_tids {
             let _ = r.with_live(crate::process::interrupt_thread);
         }
     }
@@ -534,7 +541,7 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // NOW pend signals and wake. pend_signal_for_thread calls wake() internally.
     // The interrupted flag is already set, so when the thread wakes and checks
     // is_current_interrupted(), it sees true.
-    for &(_, _, r) in all_tids {
+    for &r in all_tids {
         let _ = r.with_live(|tid| threading::pend_signal_for_thread(tid, sig));
     }
 

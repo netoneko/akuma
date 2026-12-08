@@ -9,7 +9,7 @@
 use akuma_net_rtl8169::desc;
 use akuma_net_rtl8169::model::{FakeChip, MODEL_MAC, Port, RX_LEN, TX_LEN};
 use akuma_net_rtl8169::ring::{MAX_FRAME, MIN_FRAME};
-use akuma_net_rtl8169::{Error, Model, Nic, Rings, TxError, regs, Desc};
+use akuma_net_rtl8169::{CpuSlot, Error, Model, Nic, Rings, TxError, regs, Desc};
 
 #[test]
 fn probe_identifies_the_chip_and_reads_its_address() {
@@ -458,14 +458,14 @@ impl Rings for TightTx<'_> {
     fn rx_desc(&self, i: usize) -> Desc {
         self.inner.rx_desc(i)
     }
-    fn set_rx_desc(&mut self, i: usize, d: Desc) {
-        self.inner.set_rx_desc(i, d);
+    fn set_rx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        self.inner.set_rx_desc(slot, d);
     }
     fn tx_desc(&self, i: usize) -> Desc {
         self.inner.tx_desc(i)
     }
-    fn set_tx_desc(&mut self, i: usize, d: Desc) {
-        self.inner.set_tx_desc(i, d);
+    fn set_tx_desc(&mut self, slot: CpuSlot, d: Desc) {
+        self.inner.set_tx_desc(slot, d);
     }
     fn rx_buf_phys(&self, i: usize) -> u64 {
         self.inner.rx_buf_phys(i)
@@ -473,14 +473,14 @@ impl Rings for TightTx<'_> {
     fn tx_buf_phys(&self, i: usize) -> u64 {
         self.inner.tx_buf_phys(i)
     }
-    fn rx_buf_read(&self, i: usize, len: usize, dst: &mut [u8]) -> usize {
-        self.inner.rx_buf_read(i, len, dst)
+    fn rx_buf_read(&self, slot: &CpuSlot, len: usize, dst: &mut [u8]) -> usize {
+        self.inner.rx_buf_read(slot, len, dst)
     }
-    fn tx_buf_write(&mut self, i: usize, src: &[u8]) -> usize {
-        self.inner.tx_buf_write(i, src)
+    fn tx_buf_write(&mut self, slot: &CpuSlot, src: &[u8]) -> usize {
+        self.inner.tx_buf_write(slot, src)
     }
-    fn tx_buf_zero(&mut self, i: usize, from: usize, to: usize) {
-        self.inner.tx_buf_zero(i, from, to);
+    fn tx_buf_zero(&mut self, slot: &CpuSlot, from: usize, to: usize) {
+        self.inner.tx_buf_zero(slot, from, to);
     }
     fn tx_buf_len(&self, _i: usize) -> usize {
         64

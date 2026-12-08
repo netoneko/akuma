@@ -517,7 +517,9 @@ pub fn copy_from_user_str(ptr: u64, max_len: usize) -> Result<String, Errno> {
 /// existing const — see `akuma_syscalls::IdentitySource` and the note on
 /// `EPILOGUE_IDENTITY` below.
 const EXCURSION_HOOKS: akuma_syscalls::HookConfig = akuma_syscalls::HookConfig {
-    process_stats: akuma_config::PROCESS_SYSCALL_STATS,
+    // Not on x86_64: the amd64 kernel's own entry already counts every syscall (in aarch64 numbering,
+    // `usermode::stats_nr`), and the calls it forwards here were counted a second time.
+    process_stats: akuma_config::PROCESS_SYSCALL_STATS && !cfg!(target_arch = "x86_64"),
     proc_log: akuma_config::PROC_SYSCALL_LOG_ENABLED,
     debug_io: akuma_config::SYSCALL_DEBUG_IO_ENABLED,
     errno_diag: akuma_config::SYSCALL_ERRNO_DIAG_ENABLED,
@@ -763,6 +765,8 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::PIPE2 => pipe::sys_pipe2(UserAddr::new(args[0]), args[1] as u32),
         nr::BRK => mem::sys_brk(args[0] as usize),
         nr::OPENAT => flat(fs::sys_openat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32, args[3] as u32)),
+        nr::SENDFILE => fs::sys_sendfile(args[0] as u32, args[1] as u32, UserAddr::new(args[2]), args[3] as usize),
+        nr::OPENAT2 => flat(fs::sys_openat2(args[0] as i32, UserAddr::new(args[1]), UserAddr::new(args[2]), args[3] as usize)),
         nr::CLOSE => fs::sys_close(args[0] as u32),
         nr::LSEEK => fs::sys_lseek(args[0] as u32, args[1] as i64, args[2] as i32),
         nr::FSTAT => fs::sys_fstat(args[0] as u32, UserAddr::new(args[1])),
@@ -806,6 +810,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         // proxied-syscall replies). Gating it to net_enetdown() breaks rump entirely.
         nr::SENDMSG => net::sys_sendmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as i32),
         nr::RECVMSG => net::dispatch_recvmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as i32),
+        nr::SENDMMSG => net::sys_sendmmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as u32, args[3] as i32),
         nr::MREMAP => mem::sys_mremap(args[0] as usize, args[1] as usize, args[2] as usize, args[3] as u32),
         nr::MMAP => mem::sys_mmap(args[0] as usize, args[1] as usize, args[2] as u32, args[3] as u32, args[4] as i32, args[5] as usize),
         nr::MUNMAP => mem::sys_munmap(args[0] as usize, args[1] as usize),
@@ -969,6 +974,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
             time::sys_setitimer(args[0] as u32, UserAddr::new(args[1]), UserAddr::new(args[2]))
         }
         nr::MEMBARRIER => mem::membarrier_cmd(args[0] as u32),
+        nr::MEMFD_CREATE => mem::sys_memfd_create(args[1]),
         nr::SECCOMP => seccomp::syscall(args[0] as u32, args[1] as u32, args[2]),
         nr::PRCTL => proc::sys_prctl(args[0] as i32, args[1], args[2], args[3], args[4]),
         nr::TIMES => time::sys_times(UserAddr::new(args[0])),
@@ -1139,6 +1145,14 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::MOUNT => flat(container::sys_mount(UserAddr::new(args[0]), UserAddr::new(args[1]), UserAddr::new(args[2]), args[3], UserAddr::new(args[4]))),
         #[cfg(feature = "sc-private-ns")]
         nr::PIVOT_ROOT => flat(container::sys_pivot_root(UserAddr::new(args[0]), UserAddr::new(args[1]))),
+        #[cfg(feature = "sc-containers")]
+        nr::MOUNT_SETATTR => flat(container::sys_mount_setattr(
+            args[0] as i32,
+            UserAddr::new(args[1]),
+            args[2] as u32,
+            UserAddr::new(args[3]),
+            args[4] as usize,
+        )),
         #[cfg(feature = "sc-containers")]
         nr::UMOUNT2 => flat(container::sys_umount2(UserAddr::new(args[0]), args[1] as i32)),
         #[cfg(feature = "sc-containers")]
@@ -1358,7 +1372,7 @@ impl core::fmt::Display for MmapFlagsFmt {
 ///
 /// Deliberately small, and it stayed small because each candidate was *resolved*
 /// before a hook was written for it — `crate::audio` turned out to be a
-/// re-export of `akuma_virtio::audio`, `crate::fs` and `crate::pmm` moved into
+/// re-export of the audio driver, `crate::fs` and `crate::pmm` moved into
 /// the crates that own what they wrap, and `crate::config` became a crate of
 /// `const`s. What is left is genuinely binary-local: the rump sysproxy (whose
 /// state lives in `src/rump_proxy.rs`), the wall clock (which needs the binary's

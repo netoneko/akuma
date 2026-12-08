@@ -518,7 +518,7 @@ pub fn clone<M: Proc>(flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64) ->
         Err(cl::Invalid) => e(22),
         Ok(Kind::Thread) => thread::<M>(flags, stack, ptid, ctid, tls),
         Ok(Kind::SpawnFork { child_stack }) => fork::<M>(child_stack),
-        Ok(Kind::Fork) => fork::<M>(0),
+        Ok(Kind::Fork { child_stack }) => fork::<M>(child_stack),
     }
 }
 

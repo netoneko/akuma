@@ -262,21 +262,22 @@ def make_jobs(no_build, with_jvm=False):
         log = logpath("prep:akuma-root")
         if os.path.exists(AKUMA_ROOT):
             os.remove(AKUMA_ROOT)
-        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log, timeout=600)
+        # mkdisk builds the userspace programs with cargo: ~8 min alone on a cold cache (2026-12-08), past 600 s
+        # beside the gate's parallel kernel builds.
+        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log, timeout=1500)
         for c in (f"write {PROBE_BIN} /bin/gateprobe", "set_inode_field /bin/gateprobe mode 0100755"):
             run(["debugfs", "-w", "-R", c, AKUMA_ROOT], log)
 
-    add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=700)
+    add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=1600)
 
     # static
-    # `check_unsafe_budget` and `check_budgets` both need `cloc_akuma.py --json` over the whole tree (minutes, one
-    # core): run it once and give both the file, instead of each lexing the tree on its own.
+    # Both budget checks consume the same production counts.
     CLOC_JSON = os.path.join(GATE, "cloc.json")
 
     def cloc_once():
         log = logpath("prep:cloc")
         with open(CLOC_JSON + ".tmp", "wb") as out:
-            out.write(subprocess.run([sys.executable, "scripts/cloc_akuma.py", "--json", "src", "crates",
+            out.write(subprocess.run(["scripts/akuma-cloc", "--json", "src", "crates",
                                       os.path.join("taoxichuan", "src")], cwd=REPO, capture_output=True, check=True).stdout)
         os.replace(CLOC_JSON + ".tmp", CLOC_JSON)
         open(log, "ab").write(b"cloc.json written\n")
@@ -304,6 +305,10 @@ def make_jobs(no_build, with_jvm=False):
         for c in crates:
             if c not in skip:
                 pk += ["-p", c]
+                # The gate runs the slow tests the pre-commit hook leaves ignored (FUTURE_WORK.md G3).
+                with open(os.path.join(REPO, "crates", c, "Cargo.toml")) as f:
+                    if re.search(r"^slow-tests\s*=", f.read(), re.M):
+                        pk += ["--features", f"{c}/slow-tests"]
         # One cargo invocation, so shared crates are compiled once; failures name the test binary.
         run(["cargo", "test", "--target", host, "--no-fail-fast"] + pk, log,
             env={"CARGO_TARGET_DIR": os.path.join(GATE, "target", "host")}, timeout=HOST_TESTS_TIMEOUT)

@@ -64,6 +64,8 @@ pub struct ProcInfo {
 }
 
 /// The build-time and hardware switches that add or remove whole entries.
+// Independent on/off switches, one per optional entry; a state machine would have nothing to encode.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features {
     /// `/proc/power` — the kernel registered a battery/AC renderer.
@@ -72,6 +74,8 @@ pub struct Features {
     pub sysvipc: bool,
     /// `/proc/<pid>/syscalls` and the retained logs of exited pids.
     pub syscall_log: bool,
+    /// `/proc/<pid>/syscall` — the kernel records each thread's current syscall and arguments.
+    pub syscall_entry: bool,
 }
 
 /// What the tree needs to know about the machine, and nothing else.
@@ -328,11 +332,14 @@ pub enum PidFile {
     /// than empty, like `maps` (PHASE-2-PROCFS).
     Auxv,
     Syscalls,
+    /// `syscall`: the call a thread is blocked in (`proc(5)`), when the kernel records one
+    /// (`Features::syscall_entry`).
+    Syscall,
 }
 
 impl PidFile {
     /// Listing order inside a pid directory (after `fd` and `task`).
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Cmdline,
         Self::Status,
         Self::Stat,
@@ -349,6 +356,7 @@ impl PidFile {
         Self::Statm,
         Self::Auxv,
         Self::Syscalls,
+        Self::Syscall,
     ];
 
     #[must_use]
@@ -370,6 +378,7 @@ impl PidFile {
             Self::Statm => "statm",
             Self::Auxv => "auxv",
             Self::Syscalls => "syscalls",
+            Self::Syscall => "syscall",
         }
     }
 
@@ -386,6 +395,7 @@ impl PidFile {
         let visible = visible(m, view.pid);
         match self {
             Self::Syscalls => m.features().syscall_log && m.has_syscall_log(view.pid),
+            Self::Syscall => visible && m.features().syscall_entry,
             Self::Maps | Self::Statm => visible && m.has_address_space(view.pid),
             Self::Auxv => visible && m.has_pid_auxv(view.pid),
             _ => visible,

@@ -36,9 +36,10 @@ AF_UNIX `socketpair` exclusion.
 | `recvfrom` | 207 | `sys_recvfrom` | always (AF_UNIX path always compiled) |
 | `setsockopt` | 208 | `sys_setsockopt` | requires `smoltcp`; else `ENETDOWN` |
 | `getsockopt` | 209 | `sys_getsockopt` | requires `smoltcp`; else `ENETDOWN` |
-| `shutdown` | 210 | `sys_shutdown` | always (no-op stub, returns `0`) |
+| `shutdown` | 210 | `sys_shutdown` | AF_INET: `akuma_net::socket::socket_shutdown`. AF_UNIX: `unixsock::sys_shutdown` — `SHUT_WR` closes the send pipe's write end (the peer reads EOF); `SHUT_RD` records the state **and wakes every thread parked in `recv` on the socket**, which then reads EOF once the buffered bytes are gone ([`FIREFOX_PIPE2_NONBLOCK`](../../../archive/FIREFOX_PIPE2_NONBLOCK.md)). Closing a listener releases every queued, never-accepted connection exactly as closing its accepted fd would (both pipe ends, then the entry: `connect` took the references `accept` adopts). Tearing a socket down (its last reference) releases the descriptors queued unread on its receive queue at once (`UnixTable::discard_unread`, Linux's `unix_release_sock`), and a close that leaves a socket alive while descriptors are in flight runs the garbage collector (`UnixTable::collect_garbage`, Linux's `unix_gc`): sockets that only unreceivable queued messages keep alive are freed ([`FIREFOX_KIOSK_PIPE_LEAKS`](../../../archive/FIREFOX_KIOSK_PIPE_LEAKS.md)) |
 | `sendmsg` | 211 | `sys_sendmsg` | always (AF_UNIX path always compiled) |
 | `recvmsg` | 212 | `sys_recvmsg` | requires `smoltcp` for AF_INET; AF_UNIX path always compiled |
+| `sendmmsg` | 269 (x86_64 307) | `sys_sendmmsg` | `sys_sendmsg` per `struct mmsghdr` (64 bytes: the `msghdr`, then the `u32` `msg_len` it fills); at most 64 messages per call (Linux: 1024), because the call runs under the BKL like `sendmsg` and the cap bounds one hold; an error on the first entry is the call's, a later one ends it with the count so far ([`SENDMMSG_MISSING`](../../../archive/SENDMMSG_MISSING.md)). No `recvmmsg` |
 | `accept4` | 242 | `sys_accept4` | requires `smoltcp`; else `ENETDOWN` |
 | `resolve_host` (Akuma-specific) | 300 | `sys_resolve_host` | requires `smoltcp`; else `ENETDOWN` |
 
@@ -198,6 +199,11 @@ an fd, stream), identical on Linux and the amd64 kernel. Host tests: the
   `ENOPROTOOPT`. For the 4-byte integer options `getsockopt` writes back an
   `optlen` of `4` and requires the caller's buffer to be at least 4 bytes;
   anything smaller → `EFAULT`.
+- **`SO_PEERPIDFD` (77) is never answered by that default**: its value is an fd, and "0" made zbus own and close
+  fd 0. AF_UNIX returns a new close-on-exec pidfd for the peer captured at connect (`ENODATA` with no peer,
+  `ESRCH` once it is gone); every other socket `ENODATA`, as on Linux. Before adding an option to the "0"
+  default, check its value is not an fd, a length or a pointer
+  ([`GLYCIN_FD0_SO_PEERPIDFD.md`](../../../archive/GLYCIN_FD0_SO_PEERPIDFD.md)).
 - **`SO_RCVTIMEO` (20) / `SO_SNDTIMEO` (21) are the exception to that no-op
   rule, and they are the reason the rule is dangerous.** Both are real:
   the value is a 16-byte AArch64 `struct timeval` (`{i64 tv_sec; i64

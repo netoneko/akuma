@@ -383,7 +383,33 @@ impl BootKeyboardDecoder {
     /// before 2026-10-05 — Alt+S arrived as a bare `s`. Navigation keys keep
     /// their plain sequences: their Alt forms are xterm's `ESC [1;3A`, which no
     /// console program here asks for.
+    ///
+    /// **Super is reported, not dropped**: a key held with either GUI key goes
+    /// out as `CSI <key> ; <mods> u` (`akuma_keys::csiu`, shared with the i8042
+    /// driver so the two stay byte-identical), the program deciding what
+    /// Super+V means. Navigation keys keep their plain sequences.
     fn emit_key(usage: u8, mods: u8, caps: bool, emit: &mut impl FnMut(u8)) -> bool {
+        if mods & (keymap::MOD_LGUI | keymap::MOD_RGUI) != 0
+            && keymap::usage_to_sequence(usage).is_none()
+        {
+            let Some(key) = keymap::usage_to_ascii(usage, false, false, false) else { return false };
+            let mut m = akuma_keys::csiu::MOD_SUPER;
+            if mods & keymap::MOD_SHIFT != 0 {
+                m |= akuma_keys::csiu::MOD_SHIFT;
+            }
+            if mods & keymap::MOD_ALT != 0 {
+                m |= akuma_keys::csiu::MOD_ALT;
+            }
+            if mods & keymap::MOD_CTRL != 0 {
+                m |= akuma_keys::csiu::MOD_CTRL;
+            }
+            let mut buf = [0u8; akuma_keys::csiu::MAX];
+            let n = akuma_keys::csiu::encode(key, m, &mut buf);
+            for &b in &buf[..n] {
+                emit(b);
+            }
+            return true;
+        }
         if let Some(seq) = keymap::usage_to_sequence(usage) {
             for &b in seq {
                 emit(b);

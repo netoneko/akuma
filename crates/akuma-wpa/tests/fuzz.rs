@@ -180,6 +180,7 @@ fn mutate(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~68 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn key_parse_and_supplicant_survive_mutated_messages() {
     let (mut sta, mut ap) = fresh();
     complete(&mut sta, &mut ap);

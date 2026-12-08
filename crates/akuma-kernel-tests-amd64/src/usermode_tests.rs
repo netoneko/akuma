@@ -1533,6 +1533,8 @@ pub fn dispatch_smoke_test(t: &mut Suite, have_fs: bool) {
     t.check("dispatch: fallocate 285 -> 47", hop(Syscall::Fallocate, 285, nr::FALLOCATE));
     t.check("dispatch: faccessat2 439 -> 439", hop(Syscall::Faccessat2, 439, nr::FACCESSAT2));
     t.check("dispatch: close_range 436 -> 436", hop(Syscall::CloseRange, 436, nr::CLOSE_RANGE));
+    t.check("dispatch: sendfile 40 -> 71", hop(Syscall::Sendfile, 40, nr::SENDFILE));
+    t.check("dispatch: sendmmsg 307 -> 269", hop(Syscall::Sendmmsg, 307, nr::SENDMMSG));
 
     let d = |nr_x86: u64| syscall_dispatch(nr_x86, 0, 0, 0, 0, 0, 0);
     t.check_eq("dispatch: glue answers getuid 0", d(102), 0);

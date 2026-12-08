@@ -222,6 +222,10 @@ pub fn syscall_dispatch(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6
         // `pidfd_open(pid, flags)` — 434 on both x86_64 and asm-generic.
         434 if NO_PIDFD.load(Ordering::Relaxed) => return (-38i64) as u64,
         434 => return to_glue_raw(akuma_syscalls_linux::nr::PIDFD_OPEN, [a1, a2, 0, 0, 0, 0]),
+        // `openat2`: shared number, but `struct open_how` carries `open(2)` flags, four of which permute.
+        437 => return akuma_syscalls_glue_amd64::openat2(a1, a2, a3, a4),
+        // `mount_setattr`: shared number, and its `AT_*` flags and `struct mount_attr` are the same on both ABIs.
+        442 => return to_glue_raw(akuma_syscalls_linux::nr::MOUNT_SETATTR, [a1, a2, a3, a4, a5, 0]),
         // `pidfd_send_signal(pidfd, sig, info, flags)` — 424 on both. `info`
         // is not decoded here or in glue — see `sys_pidfd_send_signal`'s own
         // doc comment for why the siginfo payload has nowhere to land.
@@ -530,7 +534,7 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         Syscall::Pwritev2 => to_glue(call, [a1, a2, a3, a4, a5, a6]),
         Syscall::Linkat => to_glue(call, [a1, a2, a3, a4, a5, 0]),
         Syscall::Fchownat => to_glue(call, [a1, a2, a3, a4, a5, 0]),
-        Syscall::MemfdCreate => sys_memfd_create(a2),
+        Syscall::MemfdCreate => to_glue(call, [a1, a2, 0, 0, 0, 0]),
         Syscall::Umask => to_glue(call, [a1, 0, 0, 0, 0, 0]),
         Syscall::Fsync | Syscall::Fdatasync => to_glue(call, [a1, 0, 0, 0, 0, 0]),
         // `sync(2)` takes no arguments; `syncfs(fd)` scopes the flush to the
@@ -618,6 +622,8 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // `close_range(first, last, flags)`: glue frees the descriptors and calls
         // `crate::chardev::close` for each device among them.
         Syscall::CloseRange => to_glue(call, [a1, a2, a3, 0, 0, 0]),
+        // `sendfile(out_fd, in_fd, offset, count)`: 40 here, 71 under asm-generic; glue's arm.
+        Syscall::Sendfile => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         // `dup(fd)` — x86_64 32. `apk` dups a reopened index fd during
         // signature-verification I/O setup; `ENOSYS` here made it report
         // `UNTRUSTED signature` over a fetch that was fine (see
@@ -713,6 +719,23 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         Syscall::IoSubmit => to_glue(call, [a1, a2, a3, 0, 0, 0]),
         Syscall::IoCancel => to_glue(call, [a1, a2, a3, 0, 0, 0]),
         Syscall::IoGetevents => to_glue(call, [a1, a2, a3, a4, a5, 0]),
+        // The xattr family (x86_64 188-199): glue's one range arm, which
+        // answers `EOPNOTSUPP`, as on AArch64. Was `ENOSYS` (no rows), and
+        // CPython's `shutil.copystat` lets `ENOSYS` from `listxattr` escape:
+        // `shutil.copy2`, `copytree` and so every `pip` sdist build failed
+        // with "Function not implemented" (PYTHON_PIP_XATTR_ENOSYS.md).
+        Syscall::Setxattr
+        | Syscall::Lsetxattr
+        | Syscall::Fsetxattr
+        | Syscall::Getxattr
+        | Syscall::Lgetxattr
+        | Syscall::Fgetxattr
+        | Syscall::Listxattr
+        | Syscall::Llistxattr
+        | Syscall::Flistxattr
+        | Syscall::Removexattr
+        | Syscall::Lremovexattr
+        | Syscall::Fremovexattr => to_glue(call, [a1, a2, a3, a4, a5, 0]),
         _ => return None,
     })
 }
@@ -876,6 +899,7 @@ fn net(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // Glue's carry `SCM_RIGHTS` for AF_UNIX (Chromium's IPC passes 600+ fds
         // loading one page) and the full iovec walk for AF_INET.
         Syscall::Sendmsg | Syscall::Recvmsg => to_glue(call, [a1, a2, a3, 0, 0, 0]),
+        Syscall::Sendmmsg => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         _ => return None,
     })
 }
@@ -1041,15 +1065,17 @@ fn process(call: Syscall, a: [u64; 6]) -> Option<u64> {
                 // with `RCX = RIP` (`docs/archive/AMD64_FORK_VS_THREADS_SEGV.md`).
                 return Some(sys_spawn_clone(child_stack));
             }
+            // No `CLONE_VM`: a fork, on `child_stack` when one is given.
+            let fork_stack = if let Kind::Fork { child_stack } = kind { child_stack } else { 0 };
             // `CLONE_NEWNS`: the child is born into a private mount namespace (glue's `private_ns`, shared with the
             // AArch64 kernel). The other `CLONE_NEW*` bits are accepted and change nothing.
             #[cfg(feature = "sc-private-ns")]
             match akuma_syscalls_glue::private_ns::clone_namespace(a1) {
-                Ok(Some(into)) => return Some(sys_fork_into(Some(into))),
+                Ok(Some(into)) => return Some(sys_fork_into(fork_stack, Some(into))),
                 Ok(None) => {}
                 Err(errno) => return Some(errno),
             }
-            sys_fork()
+            sys_fork_into(fork_stack, None)
         }
         // `gettid` — x86_64 186. Its own tid for a thread, its pid for a main
         // thread. Rust's `std` prints it in a panic message, which is how its

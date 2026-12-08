@@ -77,6 +77,16 @@ Everything in stage 2, and the console attach, exists for a console a person
 types into. The `server` image (`docs/reference/build-profiles.md` § amd64
 images) leaves it out.
 
+## amd64: delays at bring-up
+
+Every boot-time hardware wait on amd64 is in **microseconds of the calibrated clock**
+(`akuma_lapic_amd64::delay_us`, or the TSC), never a raw LAPIC count: the APIC timer's
+input is 1 GHz under QEMU/KVM and 24 MHz on the yoga7, so a count that is 16 ms in a VM is
+667 ms on metal, and AP bring-up pays it once per core. A port that reads `0xFF` is an
+absent device, not a busy one: give up after one read (`akuma_cmos_rtc::Error::Absent`)
+rather than polling, since each read is a VM exit under a hypervisor.
+[`archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md`](../../archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md)
+
 ## HVF vs TCG; GIC selection
 
 - **Default:** runner auto-selects HVF on Darwin/arm64; `HVF=0` forces TCG.

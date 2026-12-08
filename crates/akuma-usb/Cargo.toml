@@ -8,6 +8,7 @@ description = "Pure USB parsing for the amd64 bare-metal target: standard descri
 workspace = true
 
 [dependencies]
+akuma-keys = { path = "../akuma-keys" }
 
 [features]
 default = []

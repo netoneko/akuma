@@ -45,8 +45,10 @@ fn commands_round_trip_through_their_text() {
     for c in [
         Command::Scan { iface: wlan0() },
         Command::Disconnect { iface: wlan0() },
-        Command::Connect { iface: wlan0(), ssid, psk: None, bssid: None },
-        Command::Connect { iface: wlan0(), ssid, psk: Some(SIM_WPA2_PSK), bssid: Some([2, 0, 0, 0, 0, 2]) },
+        Command::Connect { iface: wlan0(), ssid, psk: None, bssid: None, prefer_5ghz: true },
+        Command::Connect { iface: wlan0(), ssid, psk: Some(SIM_WPA2_PSK), bssid: Some([2, 0, 0, 0, 0, 2]), prefer_5ghz: true },
+        Command::Connect { iface: wlan0(), ssid, psk: None, bssid: None, prefer_5ghz: false },
+        Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 2]), prefer_5ghz: false },
     ] {
         assert_eq!(cmd::parse(&line(&c)), Ok(c), "{}", std::string::String::from_utf8_lossy(&line(&c)));
     }
@@ -54,8 +56,28 @@ fn commands_round_trip_through_their_text() {
 
 #[test]
 fn connect_line_is_what_the_doc_says() {
-    let c = Command::Connect { iface: wlan0(), ssid: Ssid::new(b"ab").unwrap(), psk: None, bssid: None };
-    assert_eq!(line(&c), b"connect wlan0 6162 -\n");
+    let c = Command::Connect { iface: wlan0(), ssid: Ssid::new(b"ab").unwrap(), psk: None, bssid: None, prefer_5ghz: true };
+    assert_eq!(line(&c), b"connect wlan0 6162 -\n", "the 5 GHz preference is the default and goes unwritten");
+    let any = Command::Connect { iface: wlan0(), ssid: Ssid::new(b"ab").unwrap(), psk: None, bssid: None, prefer_5ghz: false };
+    assert_eq!(line(&any), b"connect wlan0 6162 - band=any\n");
+}
+
+#[test]
+fn connect_band_word_in_either_order() {
+    let pin = Some([2, 0, 0, 0, 0, 2]);
+    let want = |bssid, prefer_5ghz| {
+        Ok(Command::Connect { iface: wlan0(), ssid: Ssid::new(b"a").unwrap(), psk: None, bssid, prefer_5ghz })
+    };
+    assert_eq!(cmd::parse(b"connect wlan0 61 - band=any 02:00:00:00:00:02"), want(pin, false));
+    assert_eq!(cmd::parse(b"connect wlan0 61 - 02:00:00:00:00:02 band=5ghz"), want(pin, true));
+    assert_eq!(cmd::parse(b"connect wlan0 61 - band=5ghz"), want(None, true));
+    assert_eq!(cmd::parse(b"connect wlan0 61 - band=2ghz"), Err(CmdError::BadBand));
+    assert_eq!(cmd::parse(b"connect wlan0 61 - band=any band=any"), Err(CmdError::TooManyArguments));
+    assert_eq!(
+        cmd::parse(b"connect wlan0 61 - 02:00:00:00:00:02 02:00:00:00:00:02"),
+        Err(CmdError::TooManyArguments)
+    );
+    assert_eq!(cmd::parse(b"connect wlan0 61 - band=any 02:00:00:00:00:02 x"), Err(CmdError::TooManyArguments));
 }
 
 #[test]
@@ -109,6 +131,7 @@ fn status_round_trips_and_fits_4k() {
         ssid: Ssid::new(b"akuma-sim-wpa2").unwrap(),
         psk: Some(SIM_WPA2_PSK),
         bssid: None,
+        prefer_5ghz: true,
     });
     let s = *r.status();
     let mut buf = [0u8; 4096];
@@ -169,7 +192,7 @@ fn disconnect_cancels_an_in_flight_lossy_sim_join() {
     let iface = wlan0();
     let mut r = SimRadio::new_lossy(iface, 1);
     for _ in 0..100 {
-        r.apply(&Command::Connect { iface, ssid: Ssid::new(b"akuma-sim-open").unwrap(), psk: None, bssid: None });
+        r.apply(&Command::Connect { iface, ssid: Ssid::new(b"akuma-sim-open").unwrap(), psk: None, bssid: None, prefer_5ghz: true });
         if r.status().link == Link::Associating {
             r.apply(&Command::Disconnect { iface });
             for _ in 0..10 {
@@ -185,7 +208,7 @@ fn disconnect_cancels_an_in_flight_lossy_sim_join() {
 // ---------------------------------------------------------------- sim
 
 fn connect(r: &mut SimRadio, ssid: &[u8], psk: Option<[u8; 32]>) -> (Link, Error) {
-    r.apply(&Command::Connect { iface: wlan0(), ssid: Ssid::new(ssid).unwrap(), psk, bssid: None });
+    r.apply(&Command::Connect { iface: wlan0(), ssid: Ssid::new(ssid).unwrap(), psk, bssid: None, prefer_5ghz: true });
     (r.status().link, r.status().error)
 }
 
@@ -221,8 +244,8 @@ fn sim_connect_rules() {
 fn sim_bssid_pin() {
     let mut r = SimRadio::new(wlan0());
     let ssid = Ssid::new(b"akuma-sim-open").unwrap();
-    r.apply(&Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 9]) });
+    r.apply(&Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 9]), prefer_5ghz: true });
     assert_eq!(r.status().error, Error::NotFound, "wrong BSSID");
-    r.apply(&Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 1]) });
+    r.apply(&Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 1]), prefer_5ghz: true });
     assert_eq!(r.status().link, Link::Connected);
 }

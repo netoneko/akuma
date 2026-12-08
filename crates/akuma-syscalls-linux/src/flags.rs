@@ -106,8 +106,30 @@ pub mod fcntl {
     pub const F_SETOWN: u32 = 8;
     pub const F_GETOWN: u32 = 9;
     pub const F_DUPFD_CLOEXEC: u32 = 1030;
+    /// Add file seals (`arg` is a set of [`seal`] bits). Only a sealable memfd has any.
+    pub const F_ADD_SEALS: u32 = 1033;
+    /// Read the file's seals.
+    pub const F_GET_SEALS: u32 = 1034;
     /// The one `F_SETFD` bit that exists.
     pub const FD_CLOEXEC: u32 = 1;
+
+    /// File seal bits (`F_ADD_SEALS`/`F_GET_SEALS`).
+    pub mod seal {
+        /// No further seal may be added.
+        pub const F_SEAL_SEAL: u32 = 0x01;
+        /// The file may not shrink.
+        pub const F_SEAL_SHRINK: u32 = 0x02;
+        /// The file may not grow.
+        pub const F_SEAL_GROW: u32 = 0x04;
+        /// The contents may not be written (nor mapped shared-writable).
+        pub const F_SEAL_WRITE: u32 = 0x08;
+        /// Like `F_SEAL_WRITE`, except that writable mappings made before it stay writable.
+        pub const F_SEAL_FUTURE_WRITE: u32 = 0x10;
+        /// The mode's execute bits may not change.
+        pub const F_SEAL_EXEC: u32 = 0x20;
+        /// Every seal bit Linux defines.
+        pub const ALL: u32 = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE | F_SEAL_EXEC;
+    }
 
     /// `struct flock::l_type` values (`F_RDLCK`, `F_WRLCK`, `F_UNLCK`).
     pub const F_RDLCK: i16 = 0;
@@ -130,6 +152,23 @@ pub mod fcntl {
         use super::open::{O_ACCMODE, O_APPEND, O_NONBLOCK};
         (open_flags & (O_ACCMODE | O_APPEND)) | if nonblock { O_NONBLOCK } else { 0 }
     }
+}
+
+/// `memfd_create(2)` `flags`.
+pub mod memfd {
+    pub const MFD_CLOEXEC: u32 = 0x01;
+    /// The memfd accepts seals; without it the memfd starts sealed with `F_SEAL_SEAL`.
+    pub const MFD_ALLOW_SEALING: u32 = 0x02;
+    pub const MFD_HUGETLB: u32 = 0x04;
+    /// Not executable, sealed so (`F_SEAL_EXEC`); implies `MFD_ALLOW_SEALING`.
+    pub const MFD_NOEXEC_SEAL: u32 = 0x08;
+    pub const MFD_EXEC: u32 = 0x10;
+}
+
+/// `fallocate(2)` `mode` bits this kernel reads.
+pub mod falloc {
+    pub const FALLOC_FL_KEEP_SIZE: i32 = 0x01;
+    pub const FALLOC_FL_PUNCH_HOLE: i32 = 0x02;
 }
 
 /// `mmap(2)` `flags`. Values match Linux aarch64.
@@ -432,6 +471,97 @@ mod tests {
             assert_eq!(f.count_ones(), 1);
             assert_eq!(seen & f, 0);
             seen |= f;
+        }
+    }
+}
+
+/// `openat2(2)`: `struct open_how` and the `RESOLVE_*` flags.
+pub mod openat2 {
+    /// `struct open_how`, the `openat2(2)` argument block.
+    ///
+    /// Versioned by its size, like `clone_args`: a caller passes `sizeof` from its own headers, the kernel reads the
+    /// fields it knows and requires every byte beyond them to be zero (`E2BIG` otherwise).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct OpenHow {
+        /// The `open(2)` flag word, widened to 64 bits; a set upper half is `EINVAL`.
+        pub flags: u64,
+        pub mode: u64,
+        pub resolve: u64,
+    }
+    akuma_pod::pod!(OpenHow { flags: u64, mode: u64, resolve: u64 });
+
+    /// `OPEN_HOW_SIZE_VER0`: the smallest `size` accepted.
+    pub const OPEN_HOW_SIZE_VER0: usize = 24;
+    /// The largest `size` read before refusing with `E2BIG` (Linux: one page).
+    pub const OPEN_HOW_SIZE_MAX: usize = 4096;
+
+    pub const RESOLVE_NO_XDEV: u64 = 0x01;
+    pub const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    pub const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+    pub const RESOLVE_BENEATH: u64 = 0x08;
+    pub const RESOLVE_IN_ROOT: u64 = 0x10;
+    pub const RESOLVE_CACHED: u64 = 0x20;
+    /// Every flag Linux defines; any other bit is `EINVAL`.
+    pub const RESOLVE_ALL: u64 = 0x3f;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn open_how_is_three_words() {
+            assert_eq!(core::mem::size_of::<OpenHow>(), OPEN_HOW_SIZE_VER0);
+            assert_eq!(core::mem::offset_of!(OpenHow, flags), 0);
+            assert_eq!(core::mem::offset_of!(OpenHow, mode), 8);
+            assert_eq!(core::mem::offset_of!(OpenHow, resolve), 16);
+        }
+    }
+}
+
+/// `mount_setattr(2)`: `struct mount_attr` and the `MOUNT_ATTR_*` bits.
+pub mod mount_attr {
+    /// `struct mount_attr`, the `mount_setattr(2)` argument block.
+    ///
+    /// Versioned by size like `open_how`: unknown trailing bytes must be zero.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct MountAttr {
+        pub attr_set: u64,
+        pub attr_clr: u64,
+        pub propagation: u64,
+        pub userns_fd: u64,
+    }
+    akuma_pod::pod!(MountAttr { attr_set: u64, attr_clr: u64, propagation: u64, userns_fd: u64 });
+
+    /// `MOUNT_ATTR_SIZE_VER0`: the smallest `size` accepted.
+    pub const MOUNT_ATTR_SIZE_VER0: usize = 32;
+
+    pub const MOUNT_ATTR_RDONLY: u64 = 0x1;
+    pub const MOUNT_ATTR_NOSUID: u64 = 0x2;
+    pub const MOUNT_ATTR_NODEV: u64 = 0x4;
+    pub const MOUNT_ATTR_NOEXEC: u64 = 0x8;
+    /// The access-time field (`RELATIME` 0, `NOATIME` 0x10, `STRICTATIME` 0x20).
+    pub const MOUNT_ATTR__ATIME: u64 = 0x70;
+    pub const MOUNT_ATTR_NODIRATIME: u64 = 0x80;
+    pub const MOUNT_ATTR_IDMAP: u64 = 0x10_0000;
+    pub const MOUNT_ATTR_NOSYMFOLLOW: u64 = 0x20_0000;
+    /// Every bit Linux defines; any other is `EINVAL`.
+    pub const MOUNT_ATTR_ALL: u64 = MOUNT_ATTR_RDONLY
+        | MOUNT_ATTR_NOSUID
+        | MOUNT_ATTR_NODEV
+        | MOUNT_ATTR_NOEXEC
+        | MOUNT_ATTR__ATIME
+        | MOUNT_ATTR_NODIRATIME
+        | MOUNT_ATTR_IDMAP
+        | MOUNT_ATTR_NOSYMFOLLOW;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn mount_attr_is_four_words() {
+            assert_eq!(core::mem::size_of::<MountAttr>(), MOUNT_ATTR_SIZE_VER0);
+            assert_eq!(core::mem::offset_of!(MountAttr, propagation), 16);
         }
     }
 }

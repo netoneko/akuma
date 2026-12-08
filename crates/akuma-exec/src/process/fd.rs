@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use spinning_top::Spinlock;
+use super::AssistedSpinlock as Spinlock;
 
 use akuma_fdtable::{FdTable, FlagSet, Names};
 
@@ -20,6 +20,11 @@ use super::Process;
 /// *performs* ([`clone_fd_refs`] on copies, [`release_fd_entry`] on removals).
 /// The name table and both flag sets deref to their plain collections, so
 /// read-side callers keep their map/set code.
+///
+/// The three locks are [`AssistedSpinlock`](super::AssistedSpinlock)s: they are taken with interrupts off from
+/// syscalls that run without the BKL (the console readiness probe in `poll` among them), and a core spinning on one
+/// must still acknowledge a TLB shootdown, or the BKL holder that broadcast it waits forever. A plain spinlock here
+/// froze a 4-core guest running Firefox (`docs/archive/FD_TABLE_SHOOTDOWN_DEADLOCK.md`).
 pub struct SharedFdTable {
     pub table: Spinlock<Names<FileDescriptor>>,
     pub cloexec: Spinlock<FlagSet>,

@@ -2,11 +2,14 @@
 //!
 //! ```text
 //! scan <if>
-//! connect <if> <ssid-hex> <psk-hex | -> [<bssid aa:bb:cc:dd:ee:ff>]
+//! connect <if> <ssid-hex> <psk-hex | -> [<bssid aa:bb:cc:dd:ee:ff>] [band=any | band=5ghz]
 //! disconnect <if>
 //! ```
 //!
-//! `-` for the key joins an open network. SSIDs and keys are hex because an
+//! `-` for the key joins an open network. `band=` is the station's band
+//! preference among the SSID's access points: absent or `band=5ghz` means
+//! prefer 5 GHz (the default, `prefer_5ghz` below), `band=any` means signal
+//! alone. The two optional words may come in either order. SSIDs and keys are hex because an
 //! SSID is up to 32 arbitrary bytes, not a string. The key is the 32-byte WPA2
 //! PSK, never the passphrase: the kernel does no PBKDF2.
 
@@ -15,7 +18,16 @@ use crate::{Bssid, IfName, PSK_LEN, Ssid, hex};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     Scan { iface: IfName },
-    Connect { iface: IfName, ssid: Ssid, psk: Option<[u8; PSK_LEN]>, bssid: Option<Bssid> },
+    Connect {
+        iface: IfName,
+        ssid: Ssid,
+        psk: Option<[u8; PSK_LEN]>,
+        bssid: Option<Bssid>,
+        /// Prefer a 5 GHz access point of the SSID over a stronger 2.4 GHz
+        /// one, and look again before settling for 2.4 GHz. A station may
+        /// ignore it (rtw89 does).
+        prefer_5ghz: bool,
+    },
     Disconnect { iface: IfName },
 }
 
@@ -72,6 +84,8 @@ pub enum CmdError {
     /// Not exactly 64 hex digits (or `-`).
     BadKey,
     BadBssid,
+    /// A `band=` word other than `band=any` / `band=5ghz`.
+    BadBand,
 }
 
 /// Parse one line (a trailing `\n` / `\r\n` is allowed).
@@ -103,11 +117,27 @@ pub fn parse(line: &[u8]) -> Result<Command, CmdError> {
                 }
                 Some(k)
             };
-            let bssid = match words.next() {
-                Some(b) => Some(hex::decode_mac(b).ok_or(CmdError::BadBssid)?),
-                None => None,
-            };
-            Command::Connect { iface, ssid, psk, bssid }
+            let mut bssid = None;
+            let mut band = None;
+            for _ in 0..2 {
+                let Some(w) = words.next() else { break };
+                if let Some(b) = w.strip_prefix(b"band=") {
+                    if band.is_some() {
+                        return Err(CmdError::TooManyArguments);
+                    }
+                    band = Some(match b {
+                        b"any" => false,
+                        b"5ghz" => true,
+                        _ => return Err(CmdError::BadBand),
+                    });
+                } else {
+                    if bssid.is_some() {
+                        return Err(CmdError::TooManyArguments);
+                    }
+                    bssid = Some(hex::decode_mac(w).ok_or(CmdError::BadBssid)?);
+                }
+            }
+            Command::Connect { iface, ssid, psk, bssid, prefer_5ghz: band.unwrap_or(true) }
         }
         _ => return Err(CmdError::UnknownVerb),
     };
@@ -139,7 +169,7 @@ pub fn write(cmd: &Command, out: &mut [u8]) -> Option<usize> {
             w.str("disconnect ")?;
             w.str(iface.as_str())?;
         }
-        Command::Connect { iface, ssid, psk, bssid } => {
+        Command::Connect { iface, ssid, psk, bssid, prefer_5ghz } => {
             w.str("connect ")?;
             w.str(iface.as_str())?;
             w.str(" ")?;
@@ -152,6 +182,11 @@ pub fn write(cmd: &Command, out: &mut [u8]) -> Option<usize> {
             if let Some(b) = bssid {
                 w.str(" ")?;
                 w.mac(b)?;
+            }
+            // The default goes unwritten, so the line an older kernel reads
+            // is unchanged unless the preference is turned off.
+            if !prefer_5ghz {
+                w.str(" band=any")?;
             }
         }
     }

@@ -75,6 +75,7 @@ fn random_status(rng: &mut Rng) -> Status {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~82 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn every_status_round_trips_through_4k() {
     let mut rng = Rng(0x0123_4567_89ab_cdef);
     let mut buf = [0u8; 4096];
@@ -117,6 +118,7 @@ fn status_parser_survives_random_text() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~32 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn command_parser_survives_random_lines_and_round_trips() {
     let mut rng = Rng(0xabad_1dea_0000_0001);
     let words: [&[u8]; 14] = [
@@ -148,6 +150,7 @@ fn command_parser_survives_random_lines_and_round_trips() {
                         ssid: random_name(&mut rng),
                         psk: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
                         bssid: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
+                        prefer_5ghz: rng.below(2) == 0,
                     },
                 };
                 let n = cmd::write(&c, &mut line).unwrap();
@@ -190,6 +193,7 @@ fn hex_decoders_survive_anything() {
 /// The simulated radio takes any sequence of commands without complaint and
 /// its status always fits a snapshot.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~29 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
 fn simulated_radio_survives_any_command_sequence() {
     let mut rng = Rng(77);
     let mut radio = SimRadio::new(wlan0());
@@ -203,6 +207,7 @@ fn simulated_radio_survives_any_command_sequence() {
                 ssid: if rng.below(2) == 0 { Ssid::new(b"akuma-sim-wpa2").unwrap() } else { random_ssid(&mut rng) },
                 psk: (rng.below(2) == 0).then(|| core::array::from_fn(|_| rng.byte())),
                 bssid: (rng.below(3) == 0).then(|| core::array::from_fn(|_| rng.byte())),
+                prefer_5ghz: rng.below(2) == 0,
             },
         };
         radio.apply(&c);
@@ -215,7 +220,7 @@ fn simulated_radio_survives_any_command_sequence() {
 /// line the parser cannot read back (two blanks, which it skips).
 #[test]
 fn empty_ssid_has_no_spelling() {
-    let c = Command::Connect { iface: wlan0(), ssid: Ssid::EMPTY, psk: None, bssid: None };
+    let c = Command::Connect { iface: wlan0(), ssid: Ssid::EMPTY, psk: None, bssid: None, prefer_5ghz: true };
     assert_eq!(cmd::write(&c, &mut [0u8; 256]), None);
     // The parser skips the blank word, so `-` is read as the SSID.
     assert_eq!(cmd::parse(b"connect wlan0  -\n"), Err(cmd::CmdError::BadSsid));

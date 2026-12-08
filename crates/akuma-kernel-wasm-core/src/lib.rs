@@ -13,11 +13,13 @@
 //! kernel (`akuma-kernel-wasm`) supplies all three from unkernel's kwemu and the JavaScript host, and is otherwise
 //! only its exports (`docs/reference/subsystems/wasm.md`). Split out of it 2026-11-26.
 #![no_std]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
 pub mod eventfd;
 pub mod fs;
+pub mod futex;
 pub mod host;
 pub mod kernel;
 pub mod machine;
@@ -45,15 +47,13 @@ static INTERP: Global<[u8; INTERP_MAX]> = Global::new([0; INTERP_MAX]);
 static ARGS: Global<[u8; ARGS_MAX]> = Global::new([0; ARGS_MAX]);
 
 /// Where an interpreter written by the guest is gathered while a program is being loaded.
-#[must_use]
-pub fn interp_scratch() -> &'static mut [u8] {
-    &mut INTERP.get()[..]
+pub(crate) fn interp_scratch() -> mem::Guard<'static, [u8; INTERP_MAX]> {
+    INTERP.get()
 }
 
 /// The image buffer once the boot image has been loaded: `execve` gathers a file written by the guest into it.
-#[must_use]
-pub fn image_scratch() -> &'static mut [u8] {
-    &mut IMAGE.get()[..]
+pub(crate) fn image_scratch() -> mem::Guard<'static, [u8; IMAGE_MAX]> {
+    IMAGE.get()
 }
 
 /// Where the host writes the boot ELF image, or 0 when `len` does not fit.

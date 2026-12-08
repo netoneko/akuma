@@ -272,7 +272,8 @@ fn refusal(e: CmdError) -> u64 {
         | CmdError::TooManyArguments
         | CmdError::BadSsid
         | CmdError::BadKey
-        | CmdError::BadBssid => errno::EINVAL,
+        | CmdError::BadBssid
+        | CmdError::BadBand => errno::EINVAL,
     }
 }
 

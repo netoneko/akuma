@@ -16,6 +16,7 @@ uevent. Three sources, selected at boot:
 |---|---|---|
 | `none` | default | no EC window found — a desktop or a VM. `ac=unknown`, `battery=0` |
 | `ec` | the DSDT's `ERAM` region, or `ecram=0x<pa>` | the laptop's embedded controller, mapped uncached, read byte-wide |
+| `ec` | failing that, an `EMMT` `SystemMemory` region | the EC's 4 KiB mirror page, read through its header's section offsets (`akuma_power::ecmm`; Yoga Slim 7) |
 | `sim` | `powersim` | `akuma_power::sim`: a 120 s discharge/charge cycle in real EC bytes, for machines with no battery |
 
 Decode, render and integration live in `akuma-power`
@@ -23,6 +24,14 @@ Decode, render and integration live in `akuma-power`
 on the real machine); `crates/akuma-kernel-amd64/src/power.rs` is only the physmap scan, the
 device mapping and the volatile reads. The field map and its Linux ground
 truth: [`archive/AKUMA_ACPI_POWER.md`](../../archive/AKUMA_ACPI_POWER.md).
+
+Two layouts, one `Reading`. `ec` is a fixed block at `ERAM + 0x80` (the IdeaPad).
+`ecmm` is a page whose header (`ENVS` at +0x10, `ETBY` at +0x12) locates the battery block
+(`ETBY + 0x40`) and the AC bit (`ENVS + 0xA3` bit 7); the header is reread on every sample and
+not followed when it points outside the page. **Only a `SystemMemory` region is a window**:
+an `ERAM` in EmbeddedControl space (the yoga7's) is the EC's port-0x62/0x66 address space and
+is never mapped. Field map and Linux ground truth for the second layout:
+[`archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md`](../../archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md) §1.
 
 `energy_mwh=` is the running total the **ledger** integrates
 (`crates/akuma-power/src/ledger.rs`). It accumulates between reads — the

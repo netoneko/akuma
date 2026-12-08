@@ -1090,6 +1090,14 @@ pub fn idle_loop() -> ! {
                             n,
                             ns(crate::idt::FAULT_STATS[1].load(Ordering::Relaxed)),
                             ns(crate::idt::FAULT_STATS[2].load(Ordering::Relaxed)));
+                        // The window's worst fault, then the since-boot service histogram (bucket i: under 2^i us).
+                        let us = |c: u64| c / (hz / 1_000_000).max(1);
+                        let h = |i: usize| crate::idt::FAULT_SERVICE_HIST[i].load(Ordering::Relaxed);
+                        akuma_primitives::safe_print!(256,
+                            "[FAULTSTAT] max_wait={}us max_service={}us hist <1us:{} <2:{} <4:{} <8:{} <16:{} <32:{} <64:{} <128:{} <256:{} <512:{} <1ms:{} <2ms:{} <4ms:{} <8ms:{} <16ms:{} more:{}\n",
+                            us(crate::idt::FAULT_MAX[0].swap(0, Ordering::Relaxed)),
+                            us(crate::idt::FAULT_MAX[1].swap(0, Ordering::Relaxed)),
+                            h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8), h(9), h(10), h(11), h(12), h(13), h(14), h(15));
                         let nf = crate::mm::FILE_DEMAND_FAULTS.load(Ordering::Relaxed);
                         if nf > 0 {
                             let fc = crate::mm::FILE_FAULT_CYCLES.load(Ordering::Relaxed);
@@ -1511,17 +1519,26 @@ fn reset_slot_counters(slot: usize) {
         LAST_CORE[slot].store(NO_CPU, Ordering::Relaxed);
         LAST_SYSCALL[slot].store(u32::MAX, Ordering::Relaxed);
         SYSCALL_ENTRIES[slot].store(0, Ordering::Relaxed);
+        akuma_exec::threading::note_syscall_exit(slot);
     }
 }
 
 /// Record that the running slot has entered syscall `nr`. Two relaxed stores on
 /// the syscall entry path; see [`LAST_SYSCALL`] for why this is worth them.
-pub fn note_syscall_entry(nr: u64) {
+pub fn note_syscall_entry(nr: u64, args: [u64; 6]) {
     let slot = smp::current_task();
     if slot < MAX_TASKS {
         LAST_SYSCALL[slot].store(nr as u32, Ordering::Relaxed);
         SYSCALL_ENTRIES[slot].fetch_add(1, Ordering::Relaxed);
+        // `/proc/<pid>/syscall`: which call a parked thread is in, readable from ring 3 without a reboot into a
+        // tracing kernel. Seven relaxed stores.
+        akuma_exec::threading::note_syscall_entry(slot, nr, args);
     }
+}
+
+/// The running slot is leaving its syscall (see [`note_syscall_entry`]).
+pub fn note_syscall_exit() {
+    akuma_exec::threading::note_syscall_exit(smp::current_task());
 }
 
 /// Every live slot, with the four facts that separate the ways a task can fail

@@ -201,6 +201,172 @@ pub fn under_root(root: &str, absolute: &str) -> Option<String> {
     Some(out)
 }
 
+/// How [`resolve_scoped`] treats the directory it starts in: `openat2`'s `RESOLVE_IN_ROOT` and `RESOLVE_BENEATH`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// `root` is `/` for the walk: an absolute path, an absolute symlink target and `..` at the top all stay in it.
+    InRoot,
+    /// The walk may not leave `root`: an absolute path, an absolute symlink target or `..` above it is
+    /// [`ScopedError::Xdev`].
+    Beneath,
+}
+
+/// Why [`resolve_scoped`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedError {
+    /// `EXDEV`: the walk would have left a [`Scope::Beneath`] root.
+    Xdev,
+    /// `ELOOP`: a symlink where `no_symlinks` forbids one, a `/proc` link where `no_magiclinks` does, or more than
+    /// `max_hops` expansions.
+    Loop,
+}
+
+/// The rules of one [`resolve_scoped`] walk.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedRules {
+    pub scope: Scope,
+    /// Follow a symlink in the last component (no `O_NOFOLLOW`, and not `O_CREAT|O_EXCL`).
+    pub follow_last: bool,
+    /// `RESOLVE_NO_SYMLINKS`.
+    pub no_symlinks: bool,
+    /// `RESOLVE_NO_MAGICLINKS`: refuse to follow a link under `/proc`.
+    pub no_magiclinks: bool,
+    pub max_hops: usize,
+}
+
+/// Resolve `path` under the absolute directory `root` and return the absolute path it names.
+///
+/// Symlinks are followed **physically**: a `..` after a link leaves the link's target, as on Linux. These are
+/// `openat2`'s scoped lookups; with `root = "/"` and [`Scope::InRoot`] it is a plain lookup that can refuse symlinks.
+///
+/// `read_link(abs)` answers whether the absolute path `abs` is a symlink and where it points. A relative target is
+/// spliced in at the link's directory; an absolute one restarts at `root` (`InRoot`) or is refused (`Beneath`).
+/// Every lookup is of a path at or under `root`, so the walk never consults the filesystem outside it.
+pub fn resolve_scoped<F>(root: &str, path: &str, rules: ScopedRules, mut read_link: F) -> Result<String, ScopedError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let join = |stack: &[String]| {
+        let mut out = String::from(root.trim_end_matches('/'));
+        for c in stack {
+            out.push('/');
+            out.push_str(c);
+        }
+        if out.is_empty() {
+            out.push('/');
+        }
+        out
+    };
+    // `pending` holds the components still to walk, **last first**, so the next one is a `pop`.
+    let push_front = |pending: &mut alloc::vec::Vec<String>, text: &str| {
+        for c in text.rsplit('/') {
+            if !c.is_empty() {
+                pending.push(String::from(c));
+            }
+        }
+    };
+    if path.starts_with('/') && rules.scope == Scope::Beneath {
+        return Err(ScopedError::Xdev);
+    }
+    let mut stack: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    let mut pending: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    push_front(&mut pending, path);
+    let mut hops = 0usize;
+    while let Some(comp) = pending.pop() {
+        match comp.as_str() {
+            "." => {}
+            ".." => {
+                if stack.pop().is_none() && rules.scope == Scope::Beneath {
+                    return Err(ScopedError::Xdev);
+                }
+            }
+            name => {
+                let last = pending.is_empty();
+                stack.push(String::from(name));
+                if last && !rules.follow_last {
+                    break;
+                }
+                let probe = join(&stack);
+                let Some(target) = read_link(&probe) else { continue };
+                if rules.no_symlinks || (rules.no_magiclinks && probe.starts_with("/proc/")) {
+                    return Err(ScopedError::Loop);
+                }
+                hops += 1;
+                if hops > rules.max_hops {
+                    return Err(ScopedError::Loop);
+                }
+                stack.pop();
+                if target.starts_with('/') {
+                    if rules.scope == Scope::Beneath {
+                        return Err(ScopedError::Xdev);
+                    }
+                    stack.clear();
+                }
+                push_front(&mut pending, &target);
+            }
+        }
+    }
+    Ok(join(&stack))
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+    use alloc::collections::BTreeMap;
+
+    fn walk(root: &str, path: &str, scope: Scope, links: &[(&str, &str)]) -> Result<String, ScopedError> {
+        let table: BTreeMap<String, String> = links.iter().map(|(a, b)| (String::from(*a), String::from(*b))).collect();
+        let rules = ScopedRules { scope, follow_last: true, no_symlinks: false, no_magiclinks: false, max_hops: 16 };
+        resolve_scoped(root, path, rules, |p| table.get(p).cloned())
+    }
+
+    #[test]
+    fn in_root_keeps_absolute_paths_dotdot_and_absolute_links_inside() {
+        assert_eq!(walk("/r", "/etc/x", Scope::InRoot, &[]), Ok(String::from("/r/etc/x")));
+        assert_eq!(walk("/r", "../../etc", Scope::InRoot, &[]), Ok(String::from("/r/etc")));
+        assert_eq!(walk("/r", "a/c", Scope::InRoot, &[("/r/a", "/b")]), Ok(String::from("/r/b/c")));
+        assert_eq!(walk("/r", "a", Scope::InRoot, &[("/r/a", "../../../y")]), Ok(String::from("/r/y")));
+        assert_eq!(walk("/r", "", Scope::InRoot, &[]), Ok(String::from("/r")));
+        assert_eq!(walk("/", "a/../b", Scope::InRoot, &[]), Ok(String::from("/b")));
+    }
+
+    #[test]
+    fn dotdot_after_a_link_leaves_the_target_not_the_link() {
+        // /r/d/l -> /x/y (in root: /r/x/y); l/.. is /r/x, where Linux lands too.
+        assert_eq!(walk("/r", "d/l/../z", Scope::InRoot, &[("/r/d/l", "/x/y")]), Ok(String::from("/r/x/z")));
+    }
+
+    #[test]
+    fn beneath_refuses_every_way_out() {
+        assert_eq!(walk("/r", "/etc", Scope::Beneath, &[]), Err(ScopedError::Xdev));
+        assert_eq!(walk("/r", "../x", Scope::Beneath, &[]), Err(ScopedError::Xdev));
+        assert_eq!(walk("/r", "a", Scope::Beneath, &[("/r/a", "/b")]), Err(ScopedError::Xdev));
+        assert_eq!(walk("/r", "a", Scope::Beneath, &[("/r/a", "../../b")]), Err(ScopedError::Xdev));
+        assert_eq!(walk("/r", "a/x", Scope::Beneath, &[("/r/a", "b")]), Ok(String::from("/r/b/x")));
+    }
+
+    #[test]
+    fn no_symlinks_no_magiclinks_last_component_and_loops() {
+        let table: BTreeMap<String, String> = [("/r/a", "b"), ("/proc/self", "1"), ("/r/l", "l")]
+            .iter()
+            .map(|(a, b)| (String::from(*a), String::from(*b)))
+            .collect();
+        let rules = |no_symlinks, no_magiclinks, follow_last| ScopedRules {
+            scope: Scope::InRoot,
+            follow_last,
+            no_symlinks,
+            no_magiclinks,
+            max_hops: 16,
+        };
+        let r = |root, path, ru| resolve_scoped(root, path, ru, |p: &str| table.get(p).cloned());
+        assert_eq!(r("/r", "a", rules(true, false, true)), Err(ScopedError::Loop));
+        assert_eq!(r("/r", "a", rules(true, false, false)), Ok(String::from("/r/a")));
+        assert_eq!(r("/", "proc/self/fd", rules(false, true, true)), Err(ScopedError::Loop));
+        assert_eq!(r("/", "proc/self/fd", rules(false, false, true)), Ok(String::from("/proc/1/fd")));
+        assert_eq!(r("/r", "l", rules(false, false, true)), Err(ScopedError::Loop));
+    }
+}
+
 #[cfg(test)]
 mod under_root_tests {
     use super::*;
