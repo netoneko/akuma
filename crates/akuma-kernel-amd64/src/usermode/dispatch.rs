@@ -1058,15 +1058,17 @@ fn process(call: Syscall, a: [u64; 6]) -> Option<u64> {
                 // with `RCX = RIP` (`docs/archive/AMD64_FORK_VS_THREADS_SEGV.md`).
                 return Some(sys_spawn_clone(child_stack));
             }
+            // No `CLONE_VM`: a fork, on `child_stack` when one is given.
+            let fork_stack = if let Kind::Fork { child_stack } = kind { child_stack } else { 0 };
             // `CLONE_NEWNS`: the child is born into a private mount namespace (glue's `private_ns`, shared with the
             // AArch64 kernel). The other `CLONE_NEW*` bits are accepted and change nothing.
             #[cfg(feature = "sc-private-ns")]
             match akuma_syscalls_glue::private_ns::clone_namespace(a1) {
-                Ok(Some(into)) => return Some(sys_fork_into(Some(into))),
+                Ok(Some(into)) => return Some(sys_fork_into(fork_stack, Some(into))),
                 Ok(None) => {}
                 Err(errno) => return Some(errno),
             }
-            sys_fork()
+            sys_fork_into(fork_stack, None)
         }
         // `gettid` — x86_64 186. Its own tid for a thread, its pid for a main
         // thread. Rust's `std` prints it in a panic message, which is how its

@@ -21,6 +21,12 @@ Source: `src/syscall/proc.rs`. For signal delivery see
 | `SIGCHLD` (low byte 0x11) / bare fork | `fork_process` (`COW_FORK_ENABLED`) | full CoW fork, new `tgid`, deep-copied fd table (pipe refs bumped, EpollFd stripped) |
 | anything else | `ENOSYS` | garbage-flag guard below |
 
+**A fork's child starts on `child_stack` when one is given** (`akuma_syscalls_proc::clone::Kind::Fork { child_stack }`,
+every kernel), on its copy of the parent's stack when it is 0, as on Linux. Firefox's sandboxed launch is
+`clone(CLONE_NEW*|SIGCHLD, small stack)` whose child runs a callee there and `longjmp`s back; amd64 and the tokio
+kernels dropped the stack, the child ran the parent's frames, and Firefox's fork server died on `MOZ_CRASH(failed to
+fork)` ([`FIREFOX_FORKSERVER_CLONE_STACK.md`](../../../archive/FIREFOX_FORKSERVER_CLONE_STACK.md)).
+
 **Garbage-flag guard:** Go's `rawVforkSyscall` leaks register state into x0.
 The guard rejects `flags >> 32 != 0` (catches `-38`/`-11`/`-22` leaked as
 flags) with `ENOSYS` before any routing.

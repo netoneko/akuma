@@ -2994,12 +2994,13 @@ impl akuma_syscalls_glue::execve::ExecArch for Amd64Exec {
 ///
 /// Returns the child pid in the parent; the child never returns from here.
 fn sys_fork() -> u64 {
-    sys_fork_into(None)
+    sys_fork_into(0, None)
 }
 
-/// [`sys_fork`], with the child born into `into` (`clone(CLONE_NEWNS)`'s private namespace) when given.
+/// [`sys_fork`], with the child starting on `child_stack` when it is non-zero (`clone` without `CLONE_VM`, as on
+/// Linux) and born into `into` (`clone(CLONE_NEWNS)`'s private namespace) when given.
 #[allow(clippy::needless_pass_by_value)] // the namespace is consumed only by the cfg-gated arms
-fn sys_fork_into(into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>)>) -> u64 {
+fn sys_fork_into(child_stack: u64, into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>)>) -> u64 {
     use crate::fd::errno;
 
     // **The fold.** Everything this function used to do by hand —
@@ -3042,7 +3043,7 @@ fn sys_fork_into(into: Option<(u64, alloc::sync::Arc<akuma_isolation::Namespace>
     // the same question asked of the authoritative table.
     crate::drivers::hypervisor_note_fork();
     let child_pid = alloc_pid();
-    match akuma_syscalls_glue::proc::retry_while_full(|| akuma_exec::process::fork_process_into(child_pid, UserAddr::new(0), into.clone())) {
+    match akuma_syscalls_glue::proc::retry_while_full(|| akuma_exec::process::fork_process_into(child_pid, UserAddr::new(child_stack), into.clone())) {
         Ok(pid) => u64::from(pid),
         Err(e) => {
             // Named, not swallowed. Every failure inside `fork_process` is a
