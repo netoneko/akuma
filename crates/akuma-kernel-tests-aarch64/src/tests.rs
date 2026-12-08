@@ -3552,7 +3552,7 @@ fn make_test_process(
         dynamic_page_tables: Vec::new(), mmap_regions: akuma_exec::process::AssistedSpinlock::new(Vec::new()),
         fds: alloc::sync::Arc::new(akuma_exec::process::SharedFdTable::new()),
         fault_mutex: Spinlock::new(BTreeMap::new()),
-        thread_id: akuma_exec::process::OptTidCell::new(None), spawner_pid: None, ctty: core::sync::atomic::AtomicU32::new(0),
+        thread_id: akuma_exec::process::OptTidCell::new(None), spawner_pid: None, ctty: core::sync::atomic::AtomicU32::new(0), pdeathsig: core::sync::atomic::AtomicU32::new(0),
         terminal_state: alloc::sync::Arc::new(Spinlock::new(
             akuma_tty::TerminalState::default(),
         )),

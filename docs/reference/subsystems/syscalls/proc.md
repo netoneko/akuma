@@ -223,6 +223,15 @@ on Linux. Note that libcap-ng reads the *capabilities themselves* from
 Chromium's zygote child (`capset` to nothing, then no `capget`) never
 notices.
 
+### `PR_SET_PDEATHSIG` is delivered at the parent's process exit
+
+`prctl(PR_SET_PDEATHSIG, sig)` stores `sig` (0..=64, else `EINVAL`) in `Process::pdeathsig`; `PR_GET_PDEATHSIG` writes
+it back. A `fork` child starts at 0 and `execve` keeps it. `akuma_exec::process::reparent_children_to`, the one place
+both kernels move an exiting process's children to init, pends it to each moved child like `kill(2)`, after the move
+(a handler's `getppid` reads 1). It fires when the parent **process** exits, not when the creating thread does: glue
+reparents a whole thread group at `exit_group`. `bwrap --die-with-parent` depends on it
+([`PDEATHSIG_IGNORED.md`](../../../archive/PDEATHSIG_IGNORED.md)).
+
 ### The capability *number* is bounded, even though the capability *set* is full
 
 `prctl(PR_CAPBSET_READ, cap)` answers 1 for every capability that exists and

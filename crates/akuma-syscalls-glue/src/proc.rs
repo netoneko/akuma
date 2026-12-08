@@ -2124,15 +2124,26 @@ pub(super) fn sys_prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64)
                 }
             0
         }
-        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_VMA => {
+        PR_SET_PDEATHSIG => {
+            // Sent by `reparent_children_to` when the parent exits (`bwrap --die-with-parent`). It was accepted and
+            // ignored, so every glycin loader outlived the kiosk that started it.
+            if arg2 > 64 {
+                return EINVAL;
+            }
+            akuma_exec::process::with_current_process(|p| p.pdeathsig.store(arg2 as u32, Ordering::Relaxed));
+            0
+        }
+        PR_SET_DUMPABLE | PR_SET_VMA => {
             // Accept but ignore these settings
             0
         }
         PR_GET_PDEATHSIG => {
-            // Return 0 (no signal set)
-            if arg2 != 0 && validate_user_ptr(arg2, 4) {
-                let zero: i32 = 0;
-                let _ = write_user_val(arg2, &zero);
+            let sig = akuma_exec::process::with_current_process(|p| p.pdeathsig.load(Ordering::Relaxed)).unwrap_or(0);
+            if arg2 == 0 || !validate_user_ptr(arg2, 4) {
+                return EFAULT;
+            }
+            if write_user_val(arg2, &(sig as i32)).is_err() {
+                return EFAULT;
             }
             0
         }
