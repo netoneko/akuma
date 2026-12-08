@@ -277,6 +277,10 @@ umount2".
   refuses `O_WRONLY`/`O_RDWR`/`O_TRUNC` on it. Unlink and rename-over stay allowed. A process holds the mark (`TextPin`) from before its
   image is read until it exits (`Process::set_text`/`release_text` on the Akuma kernels, the task record on the tokio kernels):
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
+- **Growing a file with `truncate` leaves a hole.** Only an existing partial last block has its bytes past the old EOF zeroed; no
+  block is allocated, and a hole reads as zeros on every read path. A write into the hole allocates its block. Every ext2 write is
+  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is what a memfd pays:
+  [`../../archive/MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md).
 
 ### Indexed directories (`dir_index`)
 

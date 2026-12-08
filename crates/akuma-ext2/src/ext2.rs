@@ -3982,33 +3982,23 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         let kept_blocks = u32::try_from(current_size.div_ceil(block_size)).unwrap_or(u32::MAX);
         let result: Result<(), FsError> = (|| {
             if length > current_size {
-                // **Extend.** The bytes between the old EOF and the first new
-                // block boundary (if the old EOF sat mid-block) read as zeros
-                // by contract; a pre-existing partial block keeps its old
-                // bytes before that gap, so the tail of it is zeroed in place
-                // rather than left as whatever a previous life of the file
-                // left there. Every *new* block comes from
-                // `ensure_block(_, true)` — a fresh zeroed allocation —
-                // **including** a partial block that does not exist yet (a
-                // hole): its leading bytes are file bytes that must read zero,
-                // and a non-zeroing allocation would hand back the block's
-                // previous contents.
-                let mut size = current_size;
-                if size % block_size != 0 {
-                    let block_off = (size % block_size) as usize;
-                    let zero_len =
-                        core::cmp::min(length - size, block_size - size % block_size) as usize;
-                    let logical = (size / block_size) as u32;
-                    let blk = self.ensure_block(state, &mut inode, logical, true)?;
-                    let mut data = self.read_block(state, blk)?;
-                    data[block_off..block_off + zero_len].fill(0);
-                    self.write_block(state, blk, &data)?;
-                    size += zero_len as u64;
-                }
-                while size < length {
-                    let logical = (size / block_size) as u32;
-                    self.ensure_block(state, &mut inode, logical, true)?;
-                    size += block_size;
+                // **Extend** leaves a hole, as on Linux: a block that does not
+                // exist reads as zeros (`read_at`), and a write into it
+                // allocates it then. Only a partial last block that *exists*
+                // needs work — its bytes past the old EOF must read zero, so
+                // they are zeroed in place rather than left as whatever a
+                // previous life of the file left there. Allocating and
+                // zero-writing every new block cost ~455 ms per MiB on virtio
+                // and made each glycin `memfd_create` + `ftruncate` a visible
+                // stall (`docs/archive/MEMFD_FTRUNCATE_SPARSE.md`).
+                if current_size % block_size != 0 {
+                    let block_off = (current_size % block_size) as usize;
+                    let logical = (current_size / block_size) as u32;
+                    if let Some(blk) = self.get_block_num(state, &inode, logical)? {
+                        let mut data = self.read_block(state, blk)?;
+                        data[block_off..].fill(0);
+                        self.write_block(state, blk, &data)?;
+                    }
                 }
             } else if length < current_size {
                 // **Shrink.** Free what lies wholly past the new EOF, then
