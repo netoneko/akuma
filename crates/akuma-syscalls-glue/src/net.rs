@@ -2355,18 +2355,23 @@ pub(super) fn dispatch_recvmsg(fd: u32, msg_ptr: UserAddr, flags: i32) -> u64 {
     }
 }
 
+/// The most messages one `sendmmsg` sends: see [`sys_sendmmsg`].
+pub(super) const SENDMMSG_PER_CALL: u32 = 64;
+
 /// `sendmmsg(fd, msgvec, vlen, flags)`: [`sys_sendmsg`] for each `struct mmsghdr` in turn.
 ///
 /// Each entry is a `msghdr` followed by the `u32` `msg_len` this call fills in with that message's byte count.
-/// `vlen` is capped at `UIO_MAXIOV` (1024), as on Linux. An error on the first message is the call's error; an
-/// error later ends the call with the count sent so far. glibc's resolver sends its A and AAAA queries with one
+/// An error on the first message is the call's error; an error later ends the call with the count sent so far.
+///
+/// At most [`SENDMMSG_PER_CALL`] messages go per call, where Linux takes up to `UIO_MAXIOV` (1024): this call runs
+/// under the BKL like `sendmsg` (not on the opt-out list), so the cap bounds one hold to 64 sends instead of 1024.
+/// A short count is the call's documented result and callers resend the rest; glibc's resolver does. glibc's resolver sends its A and AAAA queries with one
 /// `sendmmsg`, so without it every name lookup in a glibc program failed (`docs/archive/SENDMMSG_MISSING.md`).
 pub(super) fn sys_sendmmsg(fd: u32, vec: UserAddr, vlen: u32, flags: i32) -> u64 {
-    const UIO_MAXIOV: u32 = 1024;
     const HDR: u64 = core::mem::size_of::<MsgHdr>() as u64;
     let base = vec.get();
     let mut sent = 0u32;
-    while sent < vlen.min(UIO_MAXIOV) {
+    while sent < vlen.min(SENDMMSG_PER_CALL) {
         let entry = base + u64::from(sent) * (HDR + 8);
         let r = sys_sendmsg(fd, UserAddr::new(entry), flags);
         if (r as i64) < 0 {

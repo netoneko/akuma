@@ -23,6 +23,11 @@ the count sent. `nr::SENDMMSG = 269`, the abi row (`Sendmmsg => SENDMMSG = 307`)
 boot-suite check that 307 hops to 269. `recvmmsg` is still absent: it needs `MSG_DONTWAIT` honoured per message
 (`MSG_WAITFORONE`), which `sys_sendmsg`/`recvmsg` do not read.
 
+**Cap (same day, follow-up commit):** `sendmmsg` is not on the BKL opt-out list (neither is `sendmsg`, whose AF_UNIX
+path must stay BKL-held), so the whole call holds the BKL except while a send is parked. With Linux's 1024 entries of
+64 KB that is ~64 MB of copying in one hold. The call now sends at most 64 (`SENDMMSG_PER_CALL`) and returns the short
+count, which callers must already handle.
+
 ## Verified
 
 A static probe (`sendmmsg.c`: two datagrams over UDP loopback in one call, `msg_len` per entry, both datagrams intact
