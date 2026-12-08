@@ -63,12 +63,15 @@ showed akuma.sh and stayed up with no `[sig!]` or `[Fault]` line.
 
 ## Still open
 
-- Akuma reset to Pop twice after kiosk runs that had exhausted the table, minutes later, with no log that survived.
-  Not seen since the fix; watch for it.
 - amd64's `/proc/<pid>/maps` has no path column, `/proc/<pid>/status` reports `Threads: 1`, and a process's `comm`
   is its full path (`pgrep -x kiosk` never matches).
 - `gfxtest` (Firefox's graphics probe) reads address 0 in a library it does not `dlopen`.
 - glycin's loaders spend about 600 ms in each `memfd_create` (`[PSTATS]`: 30 calls, 12.3 s).
+
+## Aside
+
+The yoga7's `libxul.so` matched Alpine's `firefox-dbg` by build ID, so the crash addresses symbolized against a
+641 MB debug file. The user's note on seeing it again: libxul brings back memories.
 
 ## Background
 
