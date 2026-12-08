@@ -262,11 +262,13 @@ def make_jobs(no_build, with_jvm=False):
         log = logpath("prep:akuma-root")
         if os.path.exists(AKUMA_ROOT):
             os.remove(AKUMA_ROOT)
-        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log, timeout=600)
+        # mkdisk builds the userspace programs with cargo: ~8 min alone on a cold cache (2026-12-08), past 600 s
+        # beside the gate's parallel kernel builds.
+        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log, timeout=1500)
         for c in (f"write {PROBE_BIN} /bin/gateprobe", "set_inode_field /bin/gateprobe mode 0100755"):
             run(["debugfs", "-w", "-R", c, AKUMA_ROOT], log)
 
-    add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=700)
+    add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=1600)
 
     # static
     # Both budget checks consume the same production counts.
