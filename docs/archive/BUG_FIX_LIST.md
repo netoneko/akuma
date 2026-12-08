@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1729
-- **Docs contributing at least one fix:** 515
+- **Total distinct fixes counted:** 1757
+- **Docs contributing at least one fix:** 531
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 264 | 15.3% | 46 |
-| Memory & Virtual Memory | 206 | 11.9% | 74 |
-| Scheduler & Process Management | 161 | 9.3% | 55 |
-| SMP & Locking | 142 | 8.2% | 61 |
-| Networking | 107 | 6.2% | 41 |
+| Syscall / ABI Compatibility Audits | 273 | 15.5% | 51 |
+| Memory & Virtual Memory | 206 | 11.7% | 74 |
+| Scheduler & Process Management | 164 | 9.3% | 57 |
+| SMP & Locking | 144 | 8.2% | 63 |
+| Networking | 111 | 6.3% | 42 |
 | Userspace Apps & Libraries | 66 | 3.8% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.6% | 15 |
+| Toolchain & Self-Hosting | 97 | 5.5% | 15 |
 | SSH | 56 | 3.2% | 23 |
-| VFS & Filesystem | 150 | 8.7% | 49 |
-| Boot & Drivers | 160 | 9.3% | 31 |
+| VFS & Filesystem | 154 | 8.8% | 51 |
+| Boot & Drivers | 161 | 9.2% | 32 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
-| Misc / Cross-cutting | 98 | 5.7% | 28 |
+| Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.8% | 24 |
-| Containers | 79 | 4.6% | 15 |
-| **Total** | **1729** | **100.0%** | **515** |
+| Containers | 81 | 4.6% | 16 |
+| **Total** | **1757** | **100.0%** | **531** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (264 fixes, 46 docs)
+## Syscall / ABI Compatibility Audits (273 fixes, 51 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -375,6 +375,25 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 
 ### docs/archive/CODEX_CODE_MODE_HOST_KEEPALIVE.md
 - `getrandom(buf, 0)` returned `EFAULT` for the dangling pointer (address 1) Rust passes for an empty slice, because `sys_getrandom` validated `buf` before looking at `len`; Linux answers 0, so a zero-length request now returns 0 first (codex-code-mode-host's runtime process hit it)
+
+### docs/archive/SENDFILE_MISSING.md
+- `sendfile` did not exist on either kernel (no `nr`, no x86_64 row, no glue arm: `ENOSYS`); it now reads the regular `in_fd` through the `pread64` path and writes each chunk with `write(2)`'s own body (`fs::write_from`, a `WriteSrc` that is user memory or a kernel slice), so `out_fd` is anything `write` serves, with Linux's refusals.
+
+### docs/archive/SENDMMSG_MISSING.md
+- `sendmmsg` did not exist (x86_64 307 `ENOSYS`), so glibc's stub resolver, which sends A and AAAA in one call, failed every lookup with `EAI_AGAIN` (a static glibc MicroPython could not resolve); it is now `sendmsg` per `struct mmsghdr`, filling each `msg_len`.
+- The first `sendmmsg` took Linux's 1024 entries under one BKL hold (it is not on the opt-out list); it now sends at most 64 per call and returns the short count.
+
+### docs/archive/FIREFOX_MEMFD_SEALS.md
+- `F_ADD_SEALS` stored nothing and `F_GET_SEALS` reported no seals (and a `/proc/self/fd/N` reopen built a new file that would have lost them), so every Firefox child refused the parent's shared memory (`Shared memory PlatformHandle is not safe to map`) and `MOZ_CRASH`ed; seals are now one set per inode with Linux's decisions (`akuma_syscalls_mem::seals`).
+- `seccomp` refused `SECCOMP_FILTER_FLAG_TSYNC` with `EINVAL`, so Firefox fell back to signalling each thread to install its filter, the threads never answered, and the sandbox killed its children as unresponsive; `TSYNC` now makes the new filter every compatible thread's chain under one install lock.
+
+### docs/archive/FIREFOX_PIPE2_NONBLOCK.md
+- `pipe2` dropped `O_NONBLOCK`, so the last `read` of Firefox's shutdown drain blocked on an empty pipe and the parent waited for children that never got reaped.
+- `shutdown(SHUT_RD)` on an AF_UNIX socket recorded the state but did not wake a thread parked in `recvmsg`, so Firefox's IO thread never returned and shutdown never finished; it now wakes every reader.
+
+### docs/archive/GLYCIN_FD0_SO_PEERPIDFD.md
+- `memfd_create` created its file in the calling sandbox's `/tmp`, so it failed inside bubblewrap without one (glycin's image loaders); it moved to the host's `/tmp` (later a RAM filesystem, `MEMFD_FTRUNCATE_SPARSE.md`).
+- `getsockopt(SO_PEERPIDFD)` wrote 0 as the pidfd, so zbus took fd 0 as its peer's pidfd and closed stdin; AF_UNIX now answers with a real close-on-exec pidfd of the peer captured at connect.
 
 ## Memory & Virtual Memory (206 fixes, 74 docs)
 
@@ -734,7 +753,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - `akuma-mmu` range checks wrapped `va_start + len + PAGE_SIZE - 1`; `page_span` treats a wrapping range as not mapped
 - `prefault_user_range` and `madvise(WILLNEED)` rounded unchecked; `checked_add` plus `page_ceil`
 
-## Scheduler & Process Management (161 fixes, 55 docs)
+## Scheduler & Process Management (164 fixes, 57 docs)
 
 ### docs/archive/GO_FORK_EXEC_FIXES.md
 - 1: PROCESS_INFO_ADDR overwritten by `cow_share_range`
@@ -1011,7 +1030,14 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/TOKIO_EXEC_LEADER_SLOT_REUSE.md
 - `execve` from a non-leader thread stopped the leader without holding its ring slot, so the new image's first `clone` took it and the image's `exit_group` published its status on the caller's thread record while the real parent waited on the leader's pid: every threaded exec target (`scala-cli run` of a program that exits) hung at exit on the tokio kernels; `exec_strs` now takes `hold_exited_thread_slot` before `kill_siblings`, as `task_exit_code` does
 
-## SMP & Locking (142 fixes, 61 docs)
+### docs/archive/FIREFOX_FORKSERVER_CLONE_STACK.md
+- `clone` without `CLONE_VM` ignored `child_stack` and started the child on the parent's stack pointer, so Firefox's fork server (which clones onto its own stack) failed with "failed to fork".
+- The process table held fewer entries than the thread slots (Firefox ran out at about 240 threads); it is now as large as the thread table (512 on amd64).
+
+### docs/archive/PDEATHSIG_IGNORED.md
+- `prctl(PR_SET_PDEATHSIG)` was accepted and stored nowhere, so bubblewrap's `--die-with-parent` did nothing and glycin's loaders outlived the kiosk; the signal is stored per process and sent when the parent dies and the child is reparented.
+
+## SMP & Locking (144 fixes, 63 docs)
 
 ### docs/archive/AKUMA_EXEC_AUDIT.md
 (The `akuma-exec` -> `#![forbid(unsafe_code)]` campaign is a refactor and is not counted — see `AKUMA_EXEC_FORBID_UNSAFE.md`; these are the soundness defects it surfaced and fixed. §5b's triplicated `FrameSource` enum + converters is a duplication cleanup with no bug and is not counted; §6.E group 3 turned out to be non-problems and is not counted.)
@@ -1287,7 +1313,13 @@ aren't recorded anywhere else.)
 ### docs/archive/TYPE_SAFETY_DEFECTS_2026_11_17.md
 - xHCI `KEYS` deadlocked one core (unmasked reader preempted onto the pump spinning on the masked producer's lock); now an `IrqSpinlock`
 
-## Networking (107 fixes, 41 docs)
+### docs/archive/FD_TABLE_SHOOTDOWN_DEADLOCK.md
+- A core spinning on a process's fd-table lock with interrupts masked never acknowledged a TLB shootdown, while the core holding the BKL waited for that acknowledgement forever (a 4-core Firefox guest froze); the fd-table locks now service pending shootdowns while they spin.
+
+### docs/archive/UNSAFE_BOUNDARIES.md
+- `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
+
+## Networking (111 fixes, 42 docs)
 
 ### docs/archive/YOGA7_WIFI_PREFER_5GHZ.md
 - yoga7 joined its home network on 2.4 GHz (ch 11), where the link stopped transmitting, because the join's one scan missed the 5 GHz AP on DFS ch 56; nothing looked again while a 2.4 GHz candidate existed. Fixed by a per-network `prefer_5ghz` switch (default on, `connect ... band=any` turns it off) and `Reconnect::wants_5ghz_rescan`, which rescans up to twice before settling for 2.4 GHz
@@ -1478,6 +1510,12 @@ aren't recorded anywhere else.)
 
 ### docs/archive/AMD64_SOCKET_WAIT_STARVATION.md
 - the main amd64 kernel's socket wait halted without yielding while another thread was READY, and ring 0 is not preempted there: with more waiting threads than cores (loopback echo client, server and reader) the peer a waiter needed never ran until an unrelated timeout, so `tcp_loopback` stalled for 20 s in about 1 boot in 8; `SocketWait::yield_before_relax` now yields when `runnable_exists()`
+
+### docs/archive/FIREFOX_KIOSK_PIPE_LEAKS.md
+- `ioctl(FIONREAD)` on an AF_UNIX socket answered 0 regardless of queued bytes.
+- A writable `O_TMPFILE` answered `EINVAL`, so callers did not fall back; it is now `EOPNOTSUPP`, Linux's answer for a filesystem without tmpfile.
+- Closing a listener leaked both pipes of every queued, never-accepted connection (about 200 pipes per Firefox run).
+- Sockets kept alive only by descriptors queued unread on their own receive queues were never freed; a socket's teardown now discards its unread descriptors and a garbage collector frees unreachable cycles.
 
 ## Userspace Apps & Libraries (66 fixes, 26 docs)
 
@@ -1878,7 +1916,7 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (150 fixes, 49 docs)
+## VFS & Filesystem (154 fixes, 51 docs)
 
 ### docs/archive/AKUMA_EXT2_CLEANUP.md
 - §2.3: `read_inode` heap over-read (UB) — a rev-1 superblock's `inode_size` was taken off disk with no minimum check, so an image with `inode_size < 128` blitted a whole `Inode` out of a smaller allocation
@@ -2130,7 +2168,15 @@ aren't recorded anywhere else.)
 ### docs/archive/DEVFS_KVM_NODES_NOT_LISTED.md
 - `/dev/kvm0` and `/dev/kvm` were opened by the kernel's own `openat` arm but never in the devfs table, so `ls /dev` and `stat` showed neither and the hypervisor looked unwired; `DevProbe` gained `kvm_ctl`/`kvm_api` and the table the two root-only nodes (boxes still see neither)
 
-## Boot & Drivers (160 fixes, 31 docs)
+### docs/archive/MEMFD_FTRUNCATE_SPARSE.md
+- `ftruncate` growing an ext2 file wrote zeros through every new block (455 ms per 1 MiB memfd); it now leaves a hole.
+- memfds and `/dev/shm` lived on the ext2 disk; tmpfs files are now inodes of a RAM filesystem, `/dev/shm` is mounted on every Akuma kernel and there is one `memfd_create`.
+- amd64 `[PSTATS]` recorded x86_64 syscall numbers and named them from the asm-generic table (`epoll_pwait` printed as `memfd_create`) and counted forwarded calls twice; it now records the aarch64 number once.
+
+### docs/archive/EXT2_HTREE_INDEX_FLAG.md
+- Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
+
+## Boot & Drivers (161 fixes, 32 docs)
 
 ### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
 - AP bring-up waited a raw 1 000 000 LAPIC counts after INIT, 16 ms on QEMU but 667 ms per core on the yoga7's 24 MHz APIC (7.3 s of a 12-core boot); the waits are now 10 ms in the PIT-calibrated unit (`akuma_lapic_amd64::delay_us`)
@@ -2356,6 +2402,9 @@ aren't recorded anywhere else.)
 - a `mouse0` read also popped the pad queue the console bridge pops, so the kiosk won the race and saw raw finger motion meant for herdr; while the bridge runs `mouse0` returns only routed records
 - the kiosk kept drawing its cursor after the pointer left its pane, beside the console's marker; the router sends a `LEAVE` record and the kiosk hides its cursor
 
+### docs/archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md
+- The yoga7 reported no battery or AC state (`/proc/power` `source=none`), so herdr's power entry never showed; the battery is now read from the EC's memory-mapped mirror page (`akuma_power::ecmm`).
+
 ## Signals & Exceptions (51 fixes, 21 docs)
 
 ### docs/archive/CTRL_C_SIGINT_DELIVERY.md
@@ -2452,7 +2501,7 @@ aren't recorded anywhere else.)
 ### docs/archive/DENVER_SCALA_CLI_CRASHES.md
 - The fault-signal `rt_sigreturn` resumed through `sysretq`, which loads `rcx`/`r11` with `rip`/`rflags` (`0x246`), so HotSpot read `0x246` as an object reference after a null-check or safepoint SIGSEGV in compiled code; the exit now leaves by `iretq` with the interrupted `rcx`/`r11`.
 
-## Misc / Cross-cutting (98 fixes, 28 docs)
+## Misc / Cross-cutting (101 fixes, 30 docs)
 
 ### docs/archive/AKUMA_KVM.md
 (The SVM phases — trivial guest, permission maps + AP hook, the 12-probe consistency ladder, the long-mode metal PASS, the two-level translation phase — are capability, not fixes; the ladder is an instrument, not a defect. These are the two defects the phases surfaced.)
@@ -2631,6 +2680,13 @@ aren't recorded anywhere else.)
 - `Process::auxv` (`procfs-diag`) was assigned through the shared `&Process` that `with_process` hands out, so the tokio kernels' init and exec retention did not compile; it is a `Spinlock<Option<..>>` with its clone, init and two readers updated
 - glue's no-smoltcp `sendto`/`recvfrom` unwrapped the `UserAddr` and passed the `u64` to `unix_send_user`/`unix_recv_user`, which take the typed address, so the rump devbox build did not compile; found by the first run of `scripts/premerge_build.sh`
 
+### docs/archive/MKDISK_BUSYBOX_LINK_COUNT.md
+- `amd64/mkdisk.sh` gave BusyBox's ~400 applet names with `debugfs ln`, which does not raise `i_links_count`, so one inode carried 400 names and a count of 1, so apk's first BusyBox replacement freed the inode under every other name; it now counts the links.
+
+### docs/archive/AKUMA_KERNEL_WASM_CORE_FORBID.md
+- The wasm kernel's `net::send` on a datagram socket took a second `&mut` to the socket it already held to allocate an ephemeral port (undefined behaviour the old cell hid); the port is now bound through the held borrow.
+- The wasm kernel's `fs::openat` held a borrow of the disk in a `match` scrutinee across arms that borrowed it again; the value is now bound first.
+
 ## Console & Terminal (66 fixes, 24 docs)
 
 ### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
@@ -2749,7 +2805,7 @@ aren't recorded anywhere else.)
 ### docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md
 - amd64 `setpgid` outside a pty session was a no-op, so `^C` on the serial console reached an empty foreground group; the shared spawn gives each child a group and amd64 uses glue's `setpgid`/`getpgid`
 
-## Containers (79 fixes, 15 docs)
+## Containers (81 fixes, 16 docs)
 
 ### docs/archive/BOX_DOCKER_COMPAT.md
 - `bootstrap/bin/tar` was never deployed by `userspace/build.sh`, so `/bin/tar` was a busybox applet whose hardlinks go through `link()` — which `sys_linkat` implements as a full file copy that also loses the mode — turning a 1.9 MB busybox layer into 467.7 MB of `0644` copies that a shell's `PATH` search then refused with "Permission denied"; fixed by linking in `akuma_tar`, which applies the archived mode bits (layer store 467.7 MB → 4.1 MB)
@@ -2862,6 +2918,10 @@ aren't recorded anywhere else.)
 - `mkdir` of an existing directory on a read-only mount answered `EROFS` because `create_dir` tested the mount's read-only flag before whether the name existed, which broke `bwrap --dev /dev` over `--ro-bind / /` (Linux answers `EEXIST`); the name is looked up first
 - `ProcFilesystem::write_file`/`write_at` matched the path before canonicalising `self/`, so a write to `/proc/self/setgroups` (or `oom_score_adj`) was `ENOENT` while the read of the same path worked; both write paths canonicalise as `read_at` did
 
+### docs/archive/BWRAP_013_OPENAT2.md
+- `openat2` did not exist, so bubblewrap 0.13 (built with no fallback) opened no bind source (`ENOSYS`); it now resolves `RESOLVE_BENEATH`/`IN_ROOT`/`NO_SYMLINKS`/`NO_MAGICLINKS` with a scoped component walk (`akuma_vfs::resolve_scoped`).
+- `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
+
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
 
 Also scanned 2026-12-04 (`minor-adjustments`, yoga7). No counted fix: YOGA7_HX_ALLOC_FAILURES is **open** by its own header (hx aborts on small allocations; the kernel gained a bounded log of memory-syscall refusals to find the cause, which is a diagnostic, not a fix).
@@ -2943,3 +3003,5 @@ Also scanned 2026-11-23 (`investigate-codex-code-mode-host`): counted GATE_AND_H
 Also scanned 2026-12-01 (`kiosk-rs-fb`: kiosk-rs on `/dev/fb0` through wgpu, `/dev/input/kbd0`, fb0 regions and the herdr pointer, kami retired, yoga7 wifi on all cores, the Rust line counter). Counted above: NETLINK_POLL_SPIN (Syscall / ABI, 1), KIOSK_HERDR_POINTER (Boot & Drivers, 5) and YOGA_WIFI_ALL_CORES (Boot & Drivers, 2; the daemon stall and the AP's silence after a rejoin are open and uncounted). No counted fix: KIOSK_RS_WGPU_FRAMEBUFFER (a feature; its open items are flaky connectivity and ASCII art), AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (a review; it proposes changes and makes none), KAMI and KAMI_HANDOFF_ROUND4/5 (kami's README and handoffs, moved into the archive when kami was removed). The kiosk's frame pacing (`f2e91c62`: the fake vblank timed from frame start, 42 -> 61 fps; the raster pool's spin) and `cc30fdc8`'s damage-only presents are performance work in the kiosk-rs and akuma-cli-wgpu submodules, recorded in `proposals/KIOSK_SPEEDUPS.md`, and not counted.
 
 Also scanned 2026-12-01 (`yoga7-power-wifi`, merged into main as `94563890`: MT7925 beacon loss, the wifi command slot and reconnect policy, powersaved's device I/O). Counted above: AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (Userspace Apps & Libraries, 7; its proposals landed, so the "no counted fix" in the paragraph above is superseded) and AKUMA_WIFI_MT7925 (Boot & Drivers, 4). The station's reconnect backoff and alternate-BSSID retries are a new policy, not a fix, and are not counted. The merge's one conflict (`mt7925_sta.rs`, main's deauth-before-rejoin and heartbeat over the branch's command slot) introduced no fix of its own.
+
+Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the yoga7 kiosk, bubblewrap 0.13, MicroPython with TLS, the unsafe-boundary rounds, yoga7 power, wifi and console). Counted above: SENDFILE_MISSING (1), SENDMMSG_MISSING (2), FIREFOX_MEMFD_SEALS (2), FIREFOX_PIPE2_NONBLOCK (2), GLYCIN_FD0_SO_PEERPIDFD (2), FIREFOX_FORKSERVER_CLONE_STACK (2), PDEATHSIG_IGNORED (1), FD_TABLE_SHOOTDOWN_DEADLOCK (1), UNSAFE_BOUNDARIES (1, the `OnceCopy` race), FIREFOX_KIOSK_PIPE_LEAKS (4), MEMFD_FTRUNCATE_SPARSE (3), EXT2_HTREE_INDEX_FLAG (1), AKUMA_YOGA7_MORE_IMPROVEMENTS (1, battery; its backlight and copy/paste sections are a check and a feature), MKDISK_BUSYBOX_LINK_COUNT (1), AKUMA_KERNEL_WASM_CORE_FORBID (2), BWRAP_013_OPENAT2 (2). Already counted before this pass: YOGA7_SLOW_BOOT_AND_CONSOLE_RESET, YOGA7_WIFI_PREFER_5GHZ, PYTHON_PIP_XATTR_ENOSYS, YOGA7_ALPINE_PURGE_AND_HELIX_VIM. Zero fixes: FIREFOX_ON_AKUMA, CHROMIUM_ON_AKUMA and MICROPYTHON_TLS_ON_AKUMA (indexes of fixes counted elsewhere), AKUMA_NET_NIC_FORBID (unsafe removal, no bug), UNSAFE_PAGETABLE_LIFETIME_RESEARCH and WASM_KERNEL_TCC_RESEARCH (research), YOGA7_HX_ALLOC_FAILURES (open; only logging changed). Fix commits with no archive doc, uncounted: `8902cacd` (`SO_PEERPIDFD` without `sc-pidfd` broke the tokio runtime's build; the branch's own regression), `4ebe640e` (amd64 console write past 64 KiB answered `EFAULT`, now a short write), `2516c754` (fbcon: RIS clears every program mode), `2ddd5d20` (a shared address-space view keeps its page-table tree alive), `cdd84c01` (aarch64 self-tests read a terminated thread's slot after reuse), `c8b77cdf` (clippy).
