@@ -1245,6 +1245,101 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
     }
 }
 
+/// `sendfile(out_fd, in_fd, offset, count)`: copy up to `count` bytes from the regular file `in_fd` to `out_fd`.
+///
+/// Read through the same open-file path as `pread64`, 64 KiB at a time, and written with [`write_from`], so
+/// `out_fd` may be anything `write` serves (a socket, pipe, terminal, pty or file). With `offset` non-null the copy
+/// starts at `*offset`, `*offset` is advanced and `in_fd`'s position is not; with it null the copy starts at, and
+/// advances, `in_fd`'s position. A short write ends the call. `in_fd` not a regular file, or `out_fd` opened
+/// `O_APPEND`, is `EINVAL`; `in_fd` not readable is `EBADF`; a negative `*offset` is `EINVAL`.
+pub fn sys_sendfile(out_fd: u32, in_fd: u32, offset_ptr: UserAddr, count: usize) -> u64 {
+    use akuma_exec::process::FileDescriptor;
+    const MAX_RW_COUNT: usize = 0x7fff_f000;
+    let offset_ptr = offset_ptr.get();
+    let count = count.min(MAX_RW_COUNT);
+    let (f, out_append) = {
+        let Some(proc) = akuma_exec::process::current_process_shared() else { return EBADF };
+        let f = match proc.get_fd(in_fd) {
+            Some(FileDescriptor::File(f)) => f,
+            Some(_) => return EINVAL,
+            None => return EBADF,
+        };
+        let out_append = match proc.get_fd(out_fd) {
+            Some(FileDescriptor::File(o)) => o.flags & akuma_exec::process::open_flags::O_APPEND != 0,
+            Some(_) => false,
+            None => return EBADF,
+        };
+        (f, out_append)
+    };
+    if !akuma_syscalls_linux::flags::open::may_read(f.flags) {
+        return EBADF;
+    }
+    if out_append {
+        return EINVAL;
+    }
+    let mut pos = if offset_ptr != 0 {
+        let mut off = 0i64;
+        if copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut off)), offset_ptr).is_err() {
+            return EFAULT;
+        }
+        if off < 0 {
+            return EINVAL;
+        }
+        off as usize
+    } else {
+        f.pos()
+    };
+    let mut buf = alloc::vec::Vec::new();
+    if buf.try_reserve_exact(count.min(64 * 1024)).is_err() {
+        return ENOMEM;
+    }
+    buf.resize(count.min(64 * 1024), 0);
+    let mut total = 0usize;
+    let mut failure = 0u64;
+    while total < count {
+        let want = (count - total).min(buf.len());
+        let read = {
+            let _vfs_bkl = VfsBklGuard::new();
+            akuma_vfs_glue::fs::read_at_open_file(&f.path, f.file_key(), pos, &mut buf[..want])
+        };
+        let n = match read {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                failure = fs_error_to_errno(e).ret();
+                break;
+            }
+        };
+        let w = write_from(u64::from(out_fd), WriteSrc::Kernel(&buf[..n]), n);
+        if (w as i64) < 0 {
+            failure = w;
+            break;
+        }
+        let w = w as usize;
+        total += w;
+        pos += w;
+        if w < n {
+            break;
+        }
+    }
+    if total == 0 && failure != 0 {
+        return failure;
+    }
+    if offset_ptr != 0 {
+        let off = pos as i64;
+        if copy_to_user(offset_ptr, as_user_bytes(core::slice::from_ref(&off))).is_err() {
+            return EFAULT;
+        }
+    } else if let Some(proc) = akuma_exec::process::current_process_shared() {
+        proc.update_fd(in_fd, |entry| {
+            if let FileDescriptor::File(file) = entry {
+                file.advance(total);
+            }
+        });
+    }
+    total as u64
+}
+
 /// `write(fd, buf, count)`.
 ///
 /// `pub` since the amd64 `write` preamble delegates to it (4b batch 3a), behind
@@ -1255,6 +1350,36 @@ pub(super) fn sys_pwrite64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset:
 pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     let buf_ptr = buf_ptr.get();
     if !validate_user_ptr(buf_ptr, count) { return EFAULT; }
+    write_from(fd_num, WriteSrc::User(buf_ptr), count)
+}
+
+/// Where a `write`'s bytes come from: the caller's memory, or a kernel buffer (`sendfile`'s, read from its `in_fd`).
+#[derive(Clone, Copy)]
+pub(crate) enum WriteSrc<'a> {
+    /// A user address already validated for the whole count.
+    User(u64),
+    /// Kernel bytes, at least as many as the count.
+    Kernel(&'a [u8]),
+}
+
+impl WriteSrc<'_> {
+    /// Fill `dst` from `off` bytes into the source; `false` if a user copy faulted.
+    pub(crate) fn copy_into(self, off: usize, dst: &mut [u8]) -> bool {
+        match self {
+            Self::User(p) => copy_from_user(dst, p + off as u64).is_ok(),
+            Self::Kernel(b) => {
+                dst.copy_from_slice(&b[off..off + dst.len()]);
+                true
+            }
+        }
+    }
+}
+
+/// `write(2)` on `fd_num` from `src`: every descriptor kind `write` serves, for `write` itself and for `sendfile`.
+///
+/// A kernel-served character device takes only user memory: from a kernel source it is `EINVAL`, Linux's answer
+/// for an `out_fd` that cannot take the transfer.
+pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
     // Scoped for the same reason as `sys_read`'s: the Stdout/pipe/unix arms below park in
     // `schedule_blocking(u64::MAX)` inside the per-chunk loop, and a `&'static Process`
     // may not outlive a park (BKL_PHASE7F_OPTOUT_LIST.md §4.2). Keep the pid as a scalar
@@ -1281,12 +1406,18 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
 
     // Pseudo-terminals: see the matching arm in `sys_read`.
     // A device its kernel serves itself (`chardev`).
-    if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
-        return r;
+    match src {
+        WriteSrc::User(buf_ptr) => {
+            if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
+                return r;
+            }
+        }
+        WriteSrc::Kernel(_) if super::chardev::is_chardev(&fd) => return EINVAL,
+        WriteSrc::Kernel(_) => {}
     }
     match fd {
-        akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::write(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),
-        akuma_exec::process::FileDescriptor::PtySlave(n) => return super::pty::write(fd_num as u32, n, false, UserAddr::new(buf_ptr), count),
+        akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::write(fd_num as u32, n, true, src, count),
+        akuma_exec::process::FileDescriptor::PtySlave(n) => return super::pty::write(fd_num as u32, n, false, src, count),
         _ => {}
     }
 
@@ -1335,7 +1466,7 @@ pub fn sys_write(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
         let remaining = count - total_written;
         let this_chunk = remaining.min(chunk_size);
         
-        if copy_from_user(&mut kernel_buf[..this_chunk], buf_ptr + total_written as u64).is_err() {
+        if !src.copy_into(total_written, &mut kernel_buf[..this_chunk]) {
             if total_written > 0 { return total_written as u64; }
             return EFAULT;
         }

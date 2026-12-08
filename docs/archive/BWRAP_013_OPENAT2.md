@@ -54,4 +54,4 @@ amd64 boot suite 770/0 (four spawn checks skip when the child exits before its t
 ## Still open
 
 - `RESOLVE_NO_XDEV` answers `EINVAL`; `NOSUID`/`NODEV`/`NOEXEC` are accepted and not stored.
-- x86_64 `sendfile` (40) has no table row on amd64 (`ENOSYS`), seen once in the same run.
+- x86_64 `sendfile` (40) answered `ENOSYS`: fixed, [`SENDFILE_MISSING.md`](SENDFILE_MISSING.md).

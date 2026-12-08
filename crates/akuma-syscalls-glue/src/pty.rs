@@ -400,20 +400,16 @@ fn read_slave(fd_num: u32, n: u32, buf_ptr: UserAddr, count: usize) -> u64 {
 }
 
 /// `write(2)` on either side.
-pub fn write(fd_num: u32, n: u32, master: bool, buf_ptr: UserAddr, count: usize) -> u64 {
-    let buf_ptr = buf_ptr.get();
+pub(crate) fn write(fd_num: u32, n: u32, master: bool, src: super::fs::WriteSrc<'_>, count: usize) -> u64 {
     if count == 0 {
         return 0;
-    }
-    if !validate_user_ptr(buf_ptr, count) {
-        return EFAULT;
     }
     let nonblock = super::net::fd_is_nonblock(fd_num);
     let mut chunk = [0u8; CHUNK];
     let mut total = 0usize;
     while total < count {
         let len = (count - total).min(CHUNK);
-        if copy_from_user(&mut chunk[..len], buf_ptr + total as u64).is_err() {
+        if !src.copy_into(total, &mut chunk[..len]) {
             return if total > 0 { total as u64 } else { EFAULT };
         }
         // `accepted` bytes of this chunk went in; `signals` were raised by them.

@@ -622,6 +622,8 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // `close_range(first, last, flags)`: glue frees the descriptors and calls
         // `crate::chardev::close` for each device among them.
         Syscall::CloseRange => to_glue(call, [a1, a2, a3, 0, 0, 0]),
+        // `sendfile(out_fd, in_fd, offset, count)`: 40 here, 71 under asm-generic; glue's arm.
+        Syscall::Sendfile => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         // `dup(fd)` — x86_64 32. `apk` dups a reopened index fd during
         // signature-verification I/O setup; `ENOSYS` here made it report
         // `UNTRUSTED signature` over a fetch that was fine (see

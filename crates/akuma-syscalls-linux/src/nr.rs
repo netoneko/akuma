@@ -243,6 +243,7 @@ pub const PIDFD_SEND_SIGNAL: u64 = 424;
 pub const CLOSE_RANGE: u64 = 436;
 /// Same number on x86_64 (rule 3 of `akuma-syscalls-abi`'s module doc).
 pub const OPENAT2: u64 = 437;
+pub const SENDFILE: u64 = 71;
 /// Same number on x86_64 (rule 3 of `akuma-syscalls-abi`'s module doc).
 pub const MOUNT_SETATTR: u64 = 442;
 pub const SYSINFO: u64 = 179;

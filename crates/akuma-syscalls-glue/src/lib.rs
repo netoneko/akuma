@@ -765,6 +765,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::PIPE2 => pipe::sys_pipe2(UserAddr::new(args[0]), args[1] as u32),
         nr::BRK => mem::sys_brk(args[0] as usize),
         nr::OPENAT => flat(fs::sys_openat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32, args[3] as u32)),
+        nr::SENDFILE => fs::sys_sendfile(args[0] as u32, args[1] as u32, UserAddr::new(args[2]), args[3] as usize),
         nr::OPENAT2 => flat(fs::sys_openat2(args[0] as i32, UserAddr::new(args[1]), UserAddr::new(args[2]), args[3] as usize)),
         nr::CLOSE => fs::sys_close(args[0] as u32),
         nr::LSEEK => fs::sys_lseek(args[0] as u32, args[1] as i64, args[2] as i32),

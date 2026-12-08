@@ -162,6 +162,16 @@ For a real path:
 bubblewrap 0.13 opens every bind source with `RESOLVE_IN_ROOT|RESOLVE_NO_MAGICLINKS` and is built without a
 fallback, so without this call no bind mount works ([`BWRAP_013_OPENAT2.md`](../../../archive/BWRAP_013_OPENAT2.md)).
 
+## `sendfile`
+
+`fs::sys_sendfile` (asm-generic 71; x86_64 40 through the `akuma-syscalls-abi` row). `in_fd` must be a regular file
+opened for reading (`EINVAL` / `EBADF`); it is read through the `pread64` path, 64 KiB at a time, and each chunk is
+written by `fs::write_from`, the body of `write(2)` with a `WriteSrc` that is user memory for `write` and a kernel
+buffer here. So `out_fd` is anything `write` serves; a kernel-served character device (`chardev`) takes only user
+memory and answers `EINVAL`, and an `O_APPEND` `out_fd` is `EINVAL` as on Linux. A short write ends the call. A
+non-null `offset` is read, advanced and written back and `in_fd`'s position is untouched; a null one starts at and
+advances the position ([`SENDFILE_MISSING.md`](../../../archive/SENDFILE_MISSING.md)).
+
 ## `read` / `write` / `pread64` / `pwrite64` — the refusals
 
 - A `File` descriptor not opened for the call is `EBADF`: `read`/`pread64` need access

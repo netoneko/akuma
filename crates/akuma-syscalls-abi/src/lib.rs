@@ -312,6 +312,7 @@ syscall_table! {
     /// `close_range(first, last, flags)` — Linux 5.9. With it `ENOSYS`, every child spawn
     /// walked the whole fd limit with `fcntl` (9111 `EBADF` calls in one Claude Code run).
     CloseRange => CLOSE_RANGE = 436, nr::CLOSE_RANGE;
+    Sendfile   => SENDFILE   = 40,  nr::SENDFILE;
     Newfstatat => NEWFSTATAT = 262, nr::NEWFSTATAT;
     Unlinkat   => UNLINKAT   = 263, nr::UNLINKAT;
     Renameat   => RENAMEAT   = 264, nr::RENAMEAT;
