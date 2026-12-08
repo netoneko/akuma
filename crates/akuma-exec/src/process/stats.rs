@@ -211,7 +211,7 @@ pub fn syscall_name(nr: usize) -> &'static str {
         301 => "spawn",
         435 => "clone3", 439 => "faccessat2",
         // The amd64 kernel's bucket for x86_64-only calls (`arch_prctl`, ...).
-        510 => "amd64_only",
+        499 => "amd64_only",
         _ => "",
     }
 }

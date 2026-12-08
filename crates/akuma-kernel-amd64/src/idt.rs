@@ -104,6 +104,26 @@ pub static USER_DEMAND_FAULTS: AtomicU64 = AtomicU64::new(0);
 /// and how much of it is waiting for the lock) had no instrument.
 pub static FAULT_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// The longest BKL wait (`[0]`) and the longest service (`[1]`) of one demand fault, in TSC cycles, since the 30 s
+/// sweep last printed and cleared them. A mean cannot tell "every fault costs 300 us" from "one fault held the BKL
+/// for seconds"; these and [`FAULT_SERVICE_HIST`] can.
+pub static FAULT_MAX: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Demand-fault service times since boot, by power of two of microseconds: bucket `i` counts services below `2^i`
+/// us (bucket 0 below 1 us), the last bucket everything from `2^(N-2)` us up.
+pub const FAULT_HIST_BUCKETS: usize = 16;
+pub static FAULT_SERVICE_HIST: [AtomicU64; FAULT_HIST_BUCKETS] = [const { AtomicU64::new(0) }; FAULT_HIST_BUCKETS];
+
+/// Record one demand fault's lock wait and service, in TSC cycles, into [`FAULT_MAX`] and [`FAULT_SERVICE_HIST`].
+fn note_fault_cost(wait: u64, service: u64) {
+    FAULT_MAX[0].fetch_max(wait, Ordering::Relaxed);
+    FAULT_MAX[1].fetch_max(service, Ordering::Relaxed);
+    let per_us = (crate::polltime::tsc_hz() / 1_000_000).max(1);
+    let us = service / per_us;
+    let bucket = if us == 0 { 0 } else { (64 - us.leading_zeros()) as usize };
+    FAULT_SERVICE_HIST[bucket.min(FAULT_HIST_BUCKETS - 1)].fetch_add(1, Ordering::Relaxed);
+}
+
 #[inline]
 fn tsc() -> u64 {
     akuma_cpu::tsc::rdtsc()
@@ -628,6 +648,7 @@ fn page_fault_trap(t: &mut Trap<'_>) {
         FAULT_STATS[0].fetch_add(1, Ordering::Relaxed);
         FAULT_STATS[1].fetch_add(t_held.wrapping_sub(t_wait), Ordering::Relaxed);
         FAULT_STATS[2].fetch_add(t_done.wrapping_sub(t_held), Ordering::Relaxed);
+        note_fault_cost(t_held.wrapping_sub(t_wait), t_done.wrapping_sub(t_held));
         USER_DEMAND_FAULTS.fetch_add(1, Ordering::Relaxed);
         if took_bkl {
             crate::smp::bkl_leave();

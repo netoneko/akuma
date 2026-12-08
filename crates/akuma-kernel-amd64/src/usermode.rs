@@ -484,8 +484,8 @@ fn stats_nr(nr: u64, args: [u64; 6]) -> u64 {
 }
 
 /// The `[PSTATS]` bucket for x86_64-only syscalls; `syscall_name` calls it `amd64_only`. No asm-generic number is this
-/// high.
-pub const AMD64_ONLY_STATS_NR: u64 = 510;
+/// high, and it stays below 500, where the BKL profiler's reserved holder tags start (`akuma_bkl::sync::HOLD_TAG_FAULT`).
+pub const AMD64_ONLY_STATS_NR: u64 = 499;
 
 /// The kernel side of a `syscall`.
 ///

@@ -1090,6 +1090,14 @@ pub fn idle_loop() -> ! {
                             n,
                             ns(crate::idt::FAULT_STATS[1].load(Ordering::Relaxed)),
                             ns(crate::idt::FAULT_STATS[2].load(Ordering::Relaxed)));
+                        // The window's worst fault, then the since-boot service histogram (bucket i: under 2^i us).
+                        let us = |c: u64| c / (hz / 1_000_000).max(1);
+                        let h = |i: usize| crate::idt::FAULT_SERVICE_HIST[i].load(Ordering::Relaxed);
+                        akuma_primitives::safe_print!(256,
+                            "[FAULTSTAT] max_wait={}us max_service={}us hist <1us:{} <2:{} <4:{} <8:{} <16:{} <32:{} <64:{} <128:{} <256:{} <512:{} <1ms:{} <2ms:{} <4ms:{} <8ms:{} <16ms:{} more:{}\n",
+                            us(crate::idt::FAULT_MAX[0].swap(0, Ordering::Relaxed)),
+                            us(crate::idt::FAULT_MAX[1].swap(0, Ordering::Relaxed)),
+                            h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8), h(9), h(10), h(11), h(12), h(13), h(14), h(15));
                         let nf = crate::mm::FILE_DEMAND_FAULTS.load(Ordering::Relaxed);
                         if nf > 0 {
                             let fc = crate::mm::FILE_FAULT_CYCLES.load(Ordering::Relaxed);

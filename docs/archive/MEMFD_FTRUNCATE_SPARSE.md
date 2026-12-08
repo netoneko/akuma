@@ -99,7 +99,7 @@ number names another file (`SELFHOST_ZERO_PAGE_HUNT.md` §15).
 `io_setup`. Glue also counted the calls amd64 forwards to it, a second time in asm-generic numbering.
 
 The amd64 entry now records `usermode::stats_nr(nr)`: the call's aarch64 number via `akuma_syscalls_abi`
-(a legacy spelling as its modern one, an x86_64-only call in bucket 510, `amd64_only`), and glue's
+(a legacy spelling as its modern one, an x86_64-only call in bucket 499, `amd64_only`), and glue's
 `process_stats` is off on x86_64. The table's own `memfd_create` entry was 281 (`execveat` on aarch64); it is 279.
 
 The yoga7 run that exposed it: Firefox's content-process `IPC I/O Child` showed 29,790 "`memfd_create`" calls

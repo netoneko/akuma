@@ -17,7 +17,7 @@ process gets its own small, bounded history.
 
 The per-process counters behind `[PSTATS]` (`akuma_exec::process::syscall_stats`) and the BKL holder tag are keyed by
 **asm-generic (aarch64) syscall numbers on both kernels** and named by `akuma_exec::process::syscall_name`. The amd64
-entry translates (`usermode::stats_nr`, through `akuma-syscalls-abi`; x86_64-only calls land in bucket 510,
+entry translates (`usermode::stats_nr`, through `akuma-syscalls-abi`; x86_64-only calls land in bucket 499,
 `amd64_only`) and glue's `process_stats` is off on x86_64 so a forwarded call is counted once. Never record a raw
 x86_64 number there ([`MEMFD_FTRUNCATE_SPARSE.md`](../../../archive/MEMFD_FTRUNCATE_SPARSE.md) fix 3).
 
