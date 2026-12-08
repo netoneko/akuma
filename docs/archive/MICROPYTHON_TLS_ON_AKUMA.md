@@ -137,6 +137,30 @@ musl's parent blocks on a close-on-exec pipe until the child execs. Threads stay
 `tests/spawn_clone.rs` (the child runs on its stack; a thread clone is `ENOSYS`). The kernel was rebuilt with
 `unkernel/poc/akuma/build.sh --akuma <this checkout> build` into a scratch `OUT`; `public/` was not touched.
 
+### meow.py end to end (a real model call)
+
+With a z.ai key in `OPENAI_API_KEY` and the prompt "Run uname -a with the Bash tool and tell me what kernel this is,
+in one sentence." on stdin:
+
+- **amd64 Akuma under KVM** (`801f6517`, the x86_64 static MicroPython, `apk add bash`): works in 7.3 s. meow.py
+  called the Bash tool (`uname -a` -> `Akuma akuma 0.0.9 801f6517-release-smp-shared x86_64 Linux`, exit 0) and
+  answered "This is the **Akuma** kernel, version 0.0.9 ...".
+- **The wasm kernel under Node**: `OSError: [Errno 11] EAGAIN` at meow.py line 250,
+  `_thread.start_new_thread`. The wasm kernel has no threads (`clone(CLONE_VM | CLONE_THREAD ...)` is refused), and
+  meow.py's main loop runs `Meow.tick` on a second thread. The test suite never starts a thread, which is why it
+  passes there. A live meow.py session in the browser needs threads in `akuma-kernel-wasm-core` (wasm.md's "Threads"
+  item) or a MicroPython built without `_thread` plus a single-threaded main loop in meow.py (the user's call).
+
+### Size
+
+| | tar | gzip -9 |
+|---|---|---|
+| published `rootfs.tar` | 18.7 MB | 8.9 MB |
+| with MicroPython, bash and meow.py | 26.8 MB | 10.9 MB |
+
+The 8.1 MB added: MicroPython 3.4 MB (unstripped: no aarch64 strip on this host), bash with readline, ncurses and
+terminfo 4.4 MB, meow.py and the two `mip` libraries 43 KB.
+
 ### For the recording
 
 - Needs a live.akuma.sh rebuild from a commit with the `posix_spawn` fix (`./build.sh kernel`), and a rootfs with
