@@ -39,6 +39,7 @@ pub const GETSOCKOPT: u64 = 209;
 pub const SHUTDOWN: u64 = 210;
 pub const SENDMSG: u64 = 211;
 pub const RECVMSG: u64 = 212;
+pub const SENDMMSG: u64 = 269;
 pub const CLONE: u64 = 220;
 pub const EXECVE: u64 = 221;
 pub const MUNMAP: u64 = 215;

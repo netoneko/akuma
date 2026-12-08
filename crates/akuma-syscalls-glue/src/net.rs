@@ -2355,6 +2355,31 @@ pub(super) fn dispatch_recvmsg(fd: u32, msg_ptr: UserAddr, flags: i32) -> u64 {
     }
 }
 
+/// `sendmmsg(fd, msgvec, vlen, flags)`: [`sys_sendmsg`] for each `struct mmsghdr` in turn.
+///
+/// Each entry is a `msghdr` followed by the `u32` `msg_len` this call fills in with that message's byte count.
+/// `vlen` is capped at `UIO_MAXIOV` (1024), as on Linux. An error on the first message is the call's error; an
+/// error later ends the call with the count sent so far. glibc's resolver sends its A and AAAA queries with one
+/// `sendmmsg`, so without it every name lookup in a glibc program failed (`docs/archive/SENDMMSG_MISSING.md`).
+pub(super) fn sys_sendmmsg(fd: u32, vec: UserAddr, vlen: u32, flags: i32) -> u64 {
+    const UIO_MAXIOV: u32 = 1024;
+    const HDR: u64 = core::mem::size_of::<MsgHdr>() as u64;
+    let base = vec.get();
+    let mut sent = 0u32;
+    while sent < vlen.min(UIO_MAXIOV) {
+        let entry = base + u64::from(sent) * (HDR + 8);
+        let r = sys_sendmsg(fd, UserAddr::new(entry), flags);
+        if (r as i64) < 0 {
+            return if sent > 0 { u64::from(sent) } else { r };
+        }
+        if write_user_val(entry + HDR, &(r as u32)).is_err() {
+            return if sent > 0 { u64::from(sent) } else { EFAULT };
+        }
+        sent += 1;
+    }
+    u64::from(sent)
+}
+
 /// `getsockopt(2)`.
 pub(super) fn dispatch_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, optlen: u64) -> u64 {
     if let Some(r) = unix_getsockopt(fd, level, optname, optval, optlen) {

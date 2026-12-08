@@ -647,6 +647,7 @@ syscall_table! {
     Recvfrom   => RECVFROM   = 45,  nr::RECVFROM;
     Sendmsg    => SENDMSG    = 46,  nr::SENDMSG;
     Recvmsg    => RECVMSG    = 47,  nr::RECVMSG;
+    Sendmmsg   => SENDMMSG   = 307, nr::SENDMMSG;
     /// A connected pair of AF_UNIX endpoints. Added 2026-09-12 for the amd64
     /// port, where it was the last thing between the guest's `rustc` and a
     /// linked binary — and where it failed nowhere near the linker.

@@ -899,6 +899,7 @@ fn net(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // Glue's carry `SCM_RIGHTS` for AF_UNIX (Chromium's IPC passes 600+ fds
         // loading one page) and the full iovec walk for AF_INET.
         Syscall::Sendmsg | Syscall::Recvmsg => to_glue(call, [a1, a2, a3, 0, 0, 0]),
+        Syscall::Sendmmsg => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         _ => return None,
     })
 }

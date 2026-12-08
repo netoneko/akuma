@@ -810,6 +810,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         // proxied-syscall replies). Gating it to net_enetdown() breaks rump entirely.
         nr::SENDMSG => net::sys_sendmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as i32),
         nr::RECVMSG => net::dispatch_recvmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as i32),
+        nr::SENDMMSG => net::sys_sendmmsg(args[0] as u32, UserAddr::new(args[1]), args[2] as u32, args[3] as i32),
         nr::MREMAP => mem::sys_mremap(args[0] as usize, args[1] as usize, args[2] as usize, args[3] as u32),
         nr::MMAP => mem::sys_mmap(args[0] as usize, args[1] as usize, args[2] as u32, args[3] as u32, args[4] as i32, args[5] as usize),
         nr::MUNMAP => mem::sys_munmap(args[0] as usize, args[1] as usize),
