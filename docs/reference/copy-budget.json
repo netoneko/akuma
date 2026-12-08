@@ -11,6 +11,7 @@
   "crates/akuma-kernel-amd64": 14,
   "crates/akuma-kernel-core": 1,
   "crates/akuma-kernel-glue": 12,
+  "crates/akuma-kernel-wasm-core": 1,
   "crates/akuma-kvm-amd64": 5,
   "crates/akuma-locks-rw": 12,
   "crates/akuma-mmap": 3,

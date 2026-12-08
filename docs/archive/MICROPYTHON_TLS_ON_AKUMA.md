@@ -145,11 +145,14 @@ in one sentence." on stdin:
 - **amd64 Akuma under KVM** (`801f6517`, the x86_64 static MicroPython, `apk add bash`): works in 7.3 s. meow.py
   called the Bash tool (`uname -a` -> `Akuma akuma 0.0.9 801f6517-release-smp-shared x86_64 Linux`, exit 0) and
   answered "This is the **Akuma** kernel, version 0.0.9 ...".
-- **The wasm kernel under Node**: `OSError: [Errno 11] EAGAIN` at meow.py line 250,
-  `_thread.start_new_thread`. The wasm kernel has no threads (`clone(CLONE_VM | CLONE_THREAD ...)` is refused), and
-  meow.py's main loop runs `Meow.tick` on a second thread. The test suite never starts a thread, which is why it
-  passes there. A live meow.py session in the browser needs threads in `akuma-kernel-wasm-core` (wasm.md's "Threads"
-  item) or a MicroPython built without `_thread` plus a single-threaded main loop in meow.py (the user's call).
+- **The wasm kernel under Node**: at first `OSError: [Errno 11] EAGAIN` at meow.py line 250,
+  `_thread.start_new_thread`: meow.py runs `Meow.tick` on a second thread and the wasm kernel had no threads (the
+  test suite never starts one, which is why it passed). The kernel gained threads and real futexes the same day
+  (wasm.md § Threads; host test `tests/threads.rs`). Then, same prompt: **works in 27 s** -
+  `executing bash with arguments {'command': 'uname -a'}`, `Akuma akuma 0.0.9 e4d56350-release-wasm64 aarch64
+  Linux`, exit 0, and the model's one-sentence answer. A MicroPython check with four `_thread` workers, a lock and
+  `gc.collect()` (its GC signals each thread with `SIGUSR1` through `tgkill`) also passes, and so do the 16 tests
+  and unkernel's `poc/akuma/build.sh test`.
 
 ### Size
 
@@ -163,10 +166,10 @@ terminfo 4.4 MB, meow.py and the two `mip` libraries 43 KB.
 
 ### For the recording
 
-- Needs a live.akuma.sh rebuild from a commit with the `posix_spawn` fix (`./build.sh kernel`), and a rootfs with
+- Needs a live.akuma.sh rebuild from a commit with the `posix_spawn` fix and threads (`./build.sh kernel`), and a rootfs with
   `bash`, MicroPython and the two `mip` libraries (`PACKAGES=bash ./build.sh rootfs`, then append the files above).
-- meow.py proper needs `OPENAI_API_KEY` and makes real API calls; only its test suite (network mocked) and a plain
-  HTTPS GET were run here.
+- meow.py proper needs `OPENAI_API_KEY` and makes real API calls (run here with a z.ai key from the environment, never
+  printed). The user plans a `/bin/sh` fallback when `bash` is absent, which would drop bash's 4.4 MB.
 - In the browser the guest's TCP goes through the page's relay (`config.json` `proxy`); under Node it is this
   machine's own sockets.
 

@@ -19,6 +19,7 @@ extern crate alloc;
 
 pub mod eventfd;
 pub mod fs;
+pub mod futex;
 pub mod host;
 pub mod kernel;
 pub mod machine;

@@ -12,6 +12,8 @@
 //! `akuma-syscalls-glue` would need to run as written; `docs/reference/subsystems/wasm.md` weighs the two.)
 //!
 //! `fork` copies the address space eagerly (no copy-on-write); `execve` loads from the root file system archive.
+//! Threads (`clone(CLONE_VM | CLONE_THREAD ..)`) are slots of one group sharing a holder's process fields
+//! ([`Process`]'s comment); [`Kernel::run_task`] moves those fields into a thread before it runs it.
 
 use akuma_primitives::errno::{
     E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ESRCH, neg_errno,
@@ -133,6 +135,8 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
         let init = &mut kern.tasks[0];
         init.state = State::Ready;
         init.pid = 1;
+        init.tid = 1;
+        init.holder = true;
         init.ppid = 0;
         init.space = space;
         let mut interp_buf = crate::interp_scratch();
@@ -186,6 +190,42 @@ impl Kernel {
         (&mut *self.cpu, &mut self.tasks[self.cur])
     }
 
+    /// The slot holding the process fields of slot `i`'s thread group (`i` itself unless it is a thread that is not
+    /// running).
+    #[must_use]
+    pub fn holder(&self, i: usize) -> usize {
+        if self.tasks[i].holder {
+            return i;
+        }
+        let pid = self.tasks[i].pid;
+        (0..NTASK).find(|&j| self.tasks[j].holder && self.tasks[j].pid == pid && self.tasks[j].state != State::Free).unwrap_or(i)
+    }
+
+    /// The live slots of slot `i`'s thread group, `i` included.
+    fn members(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let pid = self.tasks[i].pid;
+        (0..NTASK).filter(move |&j| self.tasks[j].pid == pid && matches!(self.tasks[j].state, State::Ready | State::Blocked(_)))
+    }
+
+    /// Moves the process fields of slot `i`'s group into `i` (a no-op for the holder).
+    fn take_shared(&mut self, i: usize) {
+        let h = self.holder(i);
+        if h == i {
+            return;
+        }
+        let (a, b) = if h < i {
+            let (lo, hi) = self.tasks.split_at_mut(i);
+            (&mut lo[h], &mut hi[0])
+        } else {
+            let (lo, hi) = self.tasks.split_at_mut(h);
+            (&mut lo[i], &mut hi[0])
+        };
+        Process::swap_shared(a, b);
+        if self.active == Some(h) {
+            self.active = Some(i); // the same page tables, now in slot `i`
+        }
+    }
+
     fn switch_to(&mut self, i: usize) {
         if self.active != Some(i) {
             self.tasks[i].space.activate(&mut *self.cpu);
@@ -196,6 +236,9 @@ impl Kernel {
     /// True if slot `i` can run now; a blocked process whose condition holds becomes ready.
     fn wake(&mut self, i: usize) -> bool {
         if matches!(self.tasks[i].state, State::Blocked(_)) && crate::signal::deliverable(&self.tasks[i]) {
+            if matches!(self.tasks[i].state, State::Blocked(Wait::Futex { .. })) {
+                crate::futex::forget(i);
+            }
             self.tasks[i].interrupted = true;
             self.tasks[i].state = State::Ready;
             return true;
@@ -207,6 +250,13 @@ impl Kernel {
                 zombie.is_some() || !any
             }
             State::Blocked(Wait::Until(at)) => host::now_ns() >= at,
+            State::Blocked(Wait::Futex { deadline }) => {
+                let expired = deadline != 0 && host::now_ns() >= deadline;
+                if expired {
+                    crate::futex::forget(i);
+                }
+                expired
+            }
             State::Blocked(Wait::Event { seen, deadline }) => generation() != seen || (deadline != 0 && host::now_ns() >= deadline),
             State::Blocked(Wait::Signal) | State::Free | State::Zombie => false,
         };
@@ -218,7 +268,8 @@ impl Kernel {
 
     fn is_child_of(&self, parent: usize, j: usize, sel: i32) -> bool {
         let t = &self.tasks[j];
-        j != parent && t.state != State::Free && t.ppid == self.tasks[parent].pid && (sel <= 0 || t.pid == sel)
+        // One entry per child process: its holder (a thread group's other slots are not children).
+        j != parent && t.holder && t.state != State::Free && t.ppid == self.tasks[parent].pid && (sel <= 0 || t.pid == sel)
     }
 
     fn children(&self, parent: usize, sel: i32) -> (bool, Option<usize>) {
@@ -260,6 +311,7 @@ impl Kernel {
         for t in self.tasks.iter() {
             match t.state {
                 State::Blocked(Wait::Until(at)) => next = Some(next.map_or(at, |n| n.min(at))),
+                State::Blocked(Wait::Futex { deadline }) if deadline != 0 => next = Some(next.map_or(deadline, |n| n.min(deadline))),
                 State::Blocked(Wait::Signal) => external |= crate::net::open_sockets() > 0 || crate::tty::attached(),
                 State::Blocked(Wait::Event { deadline, .. }) => {
                     if deadline != 0 {
@@ -280,10 +332,9 @@ impl Kernel {
 
     /// `Done` once pid 1 has exited.
     fn init_done(&self) -> Option<Step> {
-        if self.tasks[0].state != State::Zombie {
-            return None;
-        }
-        let code = self.tasks[0].exit.unwrap_or(0);
+        // pid 1's zombie is in whichever of its slots ran last (a thread may end the process).
+        let init = self.tasks.iter().find(|t| t.pid == 1 && t.state == State::Zombie)?;
+        let code = init.exit.unwrap_or(0);
         let status = if code < 0 { 128 - code } else { code };
         self.report(status);
         Some(Step::Done(status))
@@ -306,13 +357,16 @@ impl Kernel {
     /// Runs slot `i` until it blocks, exits or has had its slice.
     fn run_task(&mut self, i: usize) {
         self.cur = i;
+        self.take_shared(i);
         self.switch_to(i);
+        // An exclusive monitor belongs to the thread that set it: another slot's `stxr` must not succeed on it.
+        self.cpu.clear_reservation();
         let start = self.cpu.icount();
         loop {
             // Every return to user mode: pending signals act first (`crate::signal`).
             crate::signal::deliver(self, i);
             if self.tasks[i].exit.is_some() {
-                self.exit_task(i);
+                self.end(i);
                 return;
             }
             let ev = self.cpu.run(&mut self.tasks[i].regs, SLICE);
@@ -352,7 +406,7 @@ impl Kernel {
                 Event::Unknown(k) => self.tasks[i].die(SIGILL, format_args!("unknown kwemu event {k}")),
             }
             if self.tasks[i].exit.is_some() {
-                self.exit_task(i);
+                self.end(i);
                 return;
             }
             if core::mem::take(&mut self.yield_now) || self.tasks[i].state != State::Ready || self.cpu.icount() - start >= SLICE {
@@ -446,6 +500,50 @@ impl Kernel {
 
     // ---- process lifecycle ----
 
+    /// Slot `i` (running, so the holder) has an exit status: a thread's own `exit` ends the thread while others of
+    /// its group live, anything else (`exit_group`, a fatal signal, the last thread) ends the process.
+    fn end(&mut self, i: usize) {
+        let other = self.members(i).find(|&j| j != i);
+        match other {
+            Some(m) if self.tasks[i].thread_exit => self.exit_thread(i, m),
+            _ => {
+                let pid = self.tasks[i].pid;
+                for (j, t) in self.tasks.iter_mut().enumerate() {
+                    if j != i && t.pid == pid && t.state != State::Free {
+                        crate::futex::forget(j);
+                        *t = Process::EMPTY;
+                    }
+                }
+                crate::futex::forget(i);
+                self.exit_task(i);
+            }
+        }
+    }
+
+    /// Ends thread slot `i`, handing the process fields to `heir`: `CLONE_CHILD_CLEARTID`'s zero and wake, then the
+    /// slot is free (a thread leaves no zombie).
+    fn exit_thread(&mut self, i: usize, heir: usize) {
+        let ctid = self.tasks[i].clear_tid;
+        if ctid != 0 && self.tasks[i].space.copy_out(gva(ctid), &0u32.to_le_bytes()) {
+            let tgid = self.tasks[i].pid;
+            crate::futex::wake_one(self, tgid, ctid);
+        }
+        crate::futex::forget(i);
+        let (a, b) = if heir < i {
+            let (lo, hi) = self.tasks.split_at_mut(i);
+            (&mut hi[0], &mut lo[heir])
+        } else {
+            let (lo, hi) = self.tasks.split_at_mut(heir);
+            (&mut lo[i], &mut hi[0])
+        };
+        Process::swap_shared(a, b);
+        if self.active == Some(i) {
+            self.active = Some(heir);
+        }
+        self.tasks[i] = Process::EMPTY;
+        bump();
+    }
+
     /// Ends slot `i`: closes its files, frees its memory, hands its children to pid 1, becomes a zombie.
     fn exit_task(&mut self, i: usize) {
         for (_, f) in self.tasks[i].table().close_range(0, u32::MAX) {
@@ -461,8 +559,8 @@ impl Kernel {
         bump();
         let pid = self.tasks[i].pid;
         let ppid = self.tasks[i].ppid;
-        if let Some(parent) = (0..NTASK).find(|&j| j != i && self.tasks[j].pid == ppid) {
-            crate::signal::post(self, parent, u64::from(SIGCHLD), true);
+        if let Some(parent) = (0..NTASK).find(|&j| j != i && self.tasks[j].pid == ppid && self.tasks[j].holder) {
+            self.post_process(parent, u64::from(SIGCHLD), true);
         }
         for (j, t) in self.tasks.iter_mut().enumerate() {
             if j != i && t.ppid == pid && t.state != State::Free {
@@ -475,21 +573,68 @@ impl Kernel {
         }
     }
 
-    /// `clone` that makes a process: a plain `fork` (`SIGCHLD`, optionally a new stack), or musl's `posix_spawn`
-    /// child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack), which `akuma_syscalls_proc::clone::decode` names
-    /// `SpawnFork`. Both are served by an eager copy that enters on `stack` when it is non-zero: the spawn child only
-    /// calls `execve` or `_exit`, and its parent waits on musl's close-on-exec pipe, not on vfork's suspension.
-    /// Threads and any other flag are `ENOSYS`.
-    pub fn fork(&mut self, flags: u64, stack: u64) -> u64 {
+    /// `clone(flags, stack, parent_tid, tls, child_tid)`, as `akuma_syscalls_proc::clone::decode` reads the flags:
+    /// a thread ([`Kernel::clone_thread`]), or a process: a plain `fork` (`SIGCHLD`, optionally a new stack) or
+    /// musl's `posix_spawn` child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack), both an eager copy entering on
+    /// `stack` when it is non-zero (the spawn child only calls `execve` or `_exit`, and its parent waits on musl's
+    /// close-on-exec pipe, not on vfork's suspension). Other flags are `ENOSYS`.
+    pub fn clone(&mut self, a: [u64; 6]) -> u64 {
         use akuma_syscalls_proc::clone::{Kind as Clone, decode};
+        let [flags, stack, ptid, tls, ctid, _] = a;
+        match decode(flags, stack) {
+            Ok(Clone::Thread) => return self.clone_thread(flags, stack, ptid, tls, ctid),
+            Err(_) => return neg_errno(EINVAL),
+            Ok(_) => {}
+        }
         let served = CLONE_VM | CLONE_VFORK | 0xff;
-        let ok = flags & 0xff == u64::from(SIGCHLD)
-            && flags & !served == 0
-            && matches!(decode(flags, stack), Ok(Clone::Fork { .. } | Clone::SpawnFork { .. }));
-        if !ok {
-            host::print(format_args!("[akuma] clone flags {flags:#x} are not supported (fork and posix_spawn only)\n"));
+        if flags & 0xff != u64::from(SIGCHLD) || flags & !served != 0 {
+            host::print(format_args!("[akuma] clone flags {flags:#x} are not supported\n"));
             return neg_errno(ENOSYS);
         }
+        self.fork(stack)
+    }
+
+    /// A new thread of the running process: its own slot, tid, registers (`x0` 0, `sp` = `stack`, `tpidr_el0` =
+    /// `tls` under `CLONE_SETTLS`) and signal mask; everything else is the group's. The flags musl's
+    /// `pthread_create` passes are served; `CLONE_FILES`/`CLONE_FS`/`CLONE_SYSVSEM` are implied (a thread here always
+    /// shares them).
+    fn clone_thread(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64) -> u64 {
+        use akuma_syscalls_linux::proc::clone_flags::{CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_PARENT_SETTID, CLONE_SETTLS};
+        let cur = self.cur;
+        let Some(ci) = (0..NTASK).find(|j| self.tasks[*j].state == State::Free) else { return neg_errno(EAGAIN) };
+        let tid = self.next_pid;
+        let tid_bytes = tid.to_le_bytes();
+        let p = &mut self.tasks[cur];
+        if flags & CLONE_PARENT_SETTID != 0 && !p.space.copy_out(gva(ptid), &tid_bytes) {
+            return neg_errno(EFAULT);
+        }
+        if flags & CLONE_CHILD_SETTID != 0 && !p.space.copy_out(gva(ctid), &tid_bytes) {
+            return neg_errno(EFAULT);
+        }
+        self.next_pid += 1;
+        let mut regs = p.regs;
+        regs.x[0] = 0;
+        regs.sp = stack;
+        if flags & CLONE_SETTLS != 0 {
+            regs.tpidr_el0 = tls;
+        }
+        let child = Process {
+            state: State::Ready,
+            pid: p.pid,
+            tid,
+            ppid: p.ppid,
+            holder: false,
+            clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
+            regs,
+            sig_mask: p.sig_mask,
+            ..Process::EMPTY
+        };
+        self.tasks[ci] = child;
+        tid as u64
+    }
+
+    /// A new process, an eager copy of the running one entering on `stack` when it is non-zero.
+    fn fork(&mut self, stack: u64) -> u64 {
         let cur = self.cur;
         let Some(ci) = (0..NTASK).find(|j| self.tasks[*j].state == State::Free) else { return neg_errno(EAGAIN) };
         let Some(space) = self.tasks[cur].space.fork() else { return neg_errno(ENOMEM) };
@@ -505,6 +650,8 @@ impl Kernel {
         let child = Process {
             state: State::Ready,
             pid,
+            tid: pid,
+            holder: true,
             ppid: p.pid,
             space,
             regs,
@@ -534,7 +681,7 @@ impl Kernel {
     }
 
     /// `kill(pid, sig)`: `pid > 0` one process; 0 and -1 (there is one process group) every live process, -1 without
-    /// pid 1 and the caller.
+    /// pid 1 and the caller. A process-directed signal goes to one thread of it ([`Kernel::post_process`]).
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // `pid` is a C `int` in a 64-bit register
     pub fn kill(&mut self, pid: u64, sig: u64) -> u64 {
         if sig > 64 {
@@ -550,18 +697,44 @@ impl Kernel {
                 -1 => t.pid != 1 && t.pid != me,
                 _ => true,
             };
-            if hit && matches!(t.state, State::Ready | State::Blocked(_)) {
+            if hit && t.holder && matches!(t.state, State::Ready | State::Blocked(_)) {
                 found = true;
-                crate::signal::post(self, j, sig, false);
+                self.post_process(j, sig, false);
             }
         }
         if found { 0 } else { neg_errno(ESRCH) }
     }
 
+    /// `tkill(tid, sig)` and `tgkill(tgid, tid, sig)` (`tgid` 0: any): to that one thread.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // C `int`s in 64-bit registers
+    pub fn tgkill(&mut self, tgid: u64, tid: u64, sig: u64) -> u64 {
+        if sig > 64 || tid as i32 <= 0 {
+            return neg_errno(EINVAL);
+        }
+        let Some(j) = (0..NTASK).find(|&j| {
+            let t = &self.tasks[j];
+            t.tid == tid as i32 && (tgid == 0 || t.pid == tgid as i32) && matches!(t.state, State::Ready | State::Blocked(_))
+        }) else {
+            return neg_errno(ESRCH);
+        };
+        crate::signal::post(self, j, sig, false);
+        0
+    }
+
+    /// A signal for the process slot `j` belongs to: to one thread of it that does not block it (the holder if all
+    /// do), as Linux picks one.
+    fn post_process(&mut self, j: usize, sig: u64, from_kernel: bool) {
+        let bit = akuma_syscalls_signal::bit(sig);
+        let target = self.members(j).find(|&m| self.tasks[m].sig_mask & bit == 0).unwrap_or_else(|| self.holder(j));
+        crate::signal::post(self, target, sig, from_kernel);
+    }
+
     /// A terminal signal (`^C`, `^\\`) from the console's line discipline: to every process (the one group).
     pub fn signal_all(&mut self, sig: u64) {
         for j in 0..NTASK {
-            crate::signal::post(self, j, sig, true);
+            if self.tasks[j].holder {
+                self.post_process(j, sig, true);
+            }
         }
     }
 
@@ -665,6 +838,15 @@ impl Kernel {
             return neg_errno(ENOEXEC);
         }
         drop(old);
+        // The other threads end with the old image; the caller becomes the process's only thread, with its pid as tid.
+        for j in 0..NTASK {
+            if j != i && self.tasks[j].pid == self.tasks[i].pid && self.tasks[j].state != State::Free {
+                crate::futex::forget(j);
+                self.tasks[j] = Process::EMPTY;
+            }
+        }
+        self.tasks[i].tid = self.tasks[i].pid;
+        self.tasks[i].clear_tid = 0;
         self.tasks[i].sigs.reset_for_exec();
         self.tasks[i].set_cmdline(av);
         // The name as executed (`/bin/cat`, not the `busybox` it links to): what Linux's `comm` is cut from.
