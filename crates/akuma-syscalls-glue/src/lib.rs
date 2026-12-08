@@ -1144,6 +1144,14 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         #[cfg(feature = "sc-private-ns")]
         nr::PIVOT_ROOT => flat(container::sys_pivot_root(UserAddr::new(args[0]), UserAddr::new(args[1]))),
         #[cfg(feature = "sc-containers")]
+        nr::MOUNT_SETATTR => flat(container::sys_mount_setattr(
+            args[0] as i32,
+            UserAddr::new(args[1]),
+            args[2] as u32,
+            UserAddr::new(args[3]),
+            args[4] as usize,
+        )),
+        #[cfg(feature = "sc-containers")]
         nr::UMOUNT2 => flat(container::sys_umount2(UserAddr::new(args[0]), args[1] as i32)),
         #[cfg(feature = "sc-containers")]
         nr::MOUNT_IN_NS => flat(container::sys_mount_in_ns(args[0], UserAddr::new(args[1]), args[2] as usize, UserAddr::new(args[3]), args[4] as usize, UserAddr::new(args[5]))),

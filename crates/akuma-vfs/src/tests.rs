@@ -256,6 +256,27 @@ mod path_tests {
     }
 
     #[test]
+    fn set_readonly_one_mount_or_the_tree_below_it() {
+        let mut mt = MountTable::new();
+        mt.mount_with("/", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/a", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/a/b", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        mt.mount_with("/ab", None, 0, Arc::new(MemoryFilesystem::new())).unwrap();
+        let ro = |mt: &MountTable, p: &str| mt.resolve_arc_with_flags(p).unwrap().2 & MS_RDONLY != 0;
+        // Not recursive: /a only.
+        assert_eq!(mt.set_readonly("/a", Some(true), false), Ok(1));
+        assert!(ro(&mt, "/a/x") && !ro(&mt, "/a/b/x") && !ro(&mt, "/ab/x"));
+        // Recursive: /a and /a/b, but not /ab, which only shares the prefix text.
+        assert_eq!(mt.set_readonly("/a", Some(true), true), Ok(2));
+        assert!(ro(&mt, "/a/b/x") && !ro(&mt, "/ab/x"));
+        assert_eq!(mt.set_readonly("/", Some(false), true), Ok(4));
+        assert!(!ro(&mt, "/a/b/x") && !ro(&mt, "/x"));
+        // None: a mount point is required, nothing changes.
+        assert_eq!(mt.set_readonly("/a", None, true), Ok(0));
+        assert!(matches!(mt.set_readonly("/a/x", Some(true), false), Err(FsError::NotFound)));
+    }
+
+    #[test]
     fn copy_mounts_into_truncates_to_buffer() {
         let mut mt = MountTable::new();
         mt.mount("/", Arc::new(MemoryFilesystem::new())).unwrap();

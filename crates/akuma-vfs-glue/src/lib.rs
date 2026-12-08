@@ -185,6 +185,20 @@ pub fn private_ns_remount(tok: akuma_primitives::NsCreator, path: &str, flags: u
     private_ns_of(tok)?.mount.lock().remount(path, flags)
 }
 
+/// `mount_setattr` in a private namespace: [`MountSet::set_readonly`] on the namespace's own mounts.
+///
+/// # Errors
+/// As `set_readonly`; `NotFound` also if the namespace is gone.
+#[cfg(feature = "sc-private-ns")]
+pub fn private_ns_set_readonly(
+    tok: akuma_primitives::NsCreator,
+    path: &str,
+    rdonly: Option<bool>,
+    recursive: bool,
+) -> Result<usize, FsError> {
+    private_ns_of(tok)?.mount.lock().set_readonly(path, rdonly, recursive)
+}
+
 /// What a bind mount's source is.
 #[cfg(feature = "sc-private-ns")]
 pub enum BindSource {
@@ -631,6 +645,17 @@ pub fn mount_with(
 /// Replace the flags of an existing global mount (`MS_REMOUNT` leg of
 /// `mount(2)`; only the `MS_RDONLY` bit is kept).
 ///
+/// `mount_setattr` by the host: [`MountSet::set_readonly`] on the global table.
+///
+/// # Errors
+/// As `set_readonly`; `NotInitialized` before the table exists.
+#[cfg(feature = "sc-containers")]
+pub fn set_readonly(path: &str, rdonly: Option<bool>, recursive: bool) -> Result<usize, FsError> {
+    let mut table = MOUNT_TABLE.lock();
+    let table = table.as_mut().ok_or(FsError::NotInitialized)?;
+    table.set_readonly(path, rdonly, recursive)
+}
+
 /// Only consumed by `syscall::container::sys_mount`, so it follows the same gate.
 #[cfg(feature = "sc-containers")]
 pub fn remount(path: &str, flags: u64) -> Result<(), FsError> {

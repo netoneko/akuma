@@ -164,6 +164,38 @@ impl<const MAX: usize> MountSet<MAX> {
         Ok(())
     }
 
+    /// `mount_setattr`'s read-only change: set (`Some(true)`) or clear (`Some(false)`) `MS_RDONLY` on the mount at
+    /// `path`, and with `recursive` on every mount below it. Returns how many mounts changed.
+    ///
+    /// `None` changes nothing but still requires `path` to be a mount point. All or nothing: clearing it where a
+    /// filesystem is itself read-only fails before any mount changes. Unlike [`Self::remount`], other stored bits
+    /// are kept.
+    ///
+    /// # Errors
+    /// `NotFound` if nothing is mounted at `path`; `ReadOnly` if a mount in scope cannot be made writable.
+    pub fn set_readonly(&mut self, path: &str, rdonly: Option<bool>, recursive: bool) -> Result<usize, FsError> {
+        let in_scope = |p: &str| {
+            p == path || (recursive && (path == "/" || p.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))))
+        };
+        if !self.mounts.iter().any(|m| m.path == path) {
+            return Err(FsError::NotFound);
+        }
+        let Some(ro) = rdonly else { return Ok(0) };
+        if !ro && self.mounts.iter().any(|m| in_scope(&m.path) && m.fs.is_read_only()) {
+            return Err(FsError::ReadOnly);
+        }
+        let mut changed = 0;
+        for m in self.mounts.iter_mut().filter(|m| in_scope(&m.path)) {
+            if ro {
+                m.flags |= MS_RDONLY;
+            } else {
+                m.flags &= !MS_RDONLY;
+            }
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
     /// # Errors
     /// `NotFound` if nothing is mounted at `path`.
     pub fn unmount(&mut self, path: &str) -> Result<(), FsError> {

@@ -2139,26 +2139,32 @@ fn own_proc_fd_number(path: &str) -> Option<u32> {
 /// on Linux, so a caller asking for a feature this kernel lacks is refused rather than silently ignored. The flag
 /// word is returned as the caller wrote it: the x86_64 entry re-encodes it before [`openat2_how`].
 pub fn read_open_how(how_ptr: UserAddr, size: usize) -> Result<akuma_syscalls_linux::flags::openat2::OpenHow, Errno> {
-    use akuma_syscalls_linux::flags::openat2::{OPEN_HOW_SIZE_MAX, OPEN_HOW_SIZE_VER0, OpenHow};
-    if size < OPEN_HOW_SIZE_VER0 {
+    read_extensible(how_ptr, size)
+}
+
+/// Copy in a size-versioned argument struct (`open_how`, `mount_attr`): `size` below `T`'s is `EINVAL`, above a page
+/// `E2BIG`, and a non-zero byte past `T` is `E2BIG`.
+pub(crate) fn read_extensible<T: akuma_pod::Pod + Default>(ptr: UserAddr, size: usize) -> Result<T, Errno> {
+    let known = core::mem::size_of::<T>();
+    if size < known {
         return Err(Errno::EINVAL);
     }
-    if size > OPEN_HOW_SIZE_MAX {
+    if size > akuma_syscalls_linux::flags::openat2::OPEN_HOW_SIZE_MAX {
         return Err(Errno::E2BIG);
     }
-    let mut how = OpenHow::default();
-    copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut how)), how_ptr.get()).map_err(|_| Errno::EFAULT)?;
-    let mut off = OPEN_HOW_SIZE_VER0;
+    let mut v = T::default();
+    copy_from_user(as_user_bytes_mut(core::slice::from_mut(&mut v)), ptr.get()).map_err(|_| Errno::EFAULT)?;
+    let mut off = known;
     let mut chunk = [0u8; 64];
     while off < size {
         let n = (size - off).min(chunk.len());
-        copy_from_user(&mut chunk[..n], how_ptr.get() + off as u64).map_err(|_| Errno::EFAULT)?;
+        copy_from_user(&mut chunk[..n], ptr.get() + off as u64).map_err(|_| Errno::EFAULT)?;
         if chunk[..n].iter().any(|&b| b != 0) {
             return Err(Errno::E2BIG);
         }
         off += n;
     }
-    Ok(how)
+    Ok(v)
 }
 
 /// `openat2(dirfd, path, how, size)`, `how.flags` in the asm-generic encoding.

@@ -177,6 +177,68 @@ fn mount_errno(e: akuma_vfs_glue::FsError) -> Errno {
     }
 }
 
+/// `mount_setattr(dirfd, path, flags, attr, size)`.
+///
+/// The read-only bit is the one attribute this VFS stores, and it goes where `mount(MS_REMOUNT)` puts it: the
+/// caller's private namespace for its builder, the global table for the host, `EPERM` for anyone else. With
+/// `AT_RECURSIVE` it applies to every mount below the target too. `NOSUID`, `NODEV`, `NOEXEC`, the access-time
+/// bits and `NOSYMFOLLOW` are accepted and not stored (no mount here records them; devices are served by path).
+/// `MOUNT_ATTR_IDMAP` is `EINVAL`. A propagation type is accepted (a private namespace shares no subtree).
+/// bubblewrap 0.13 sets its bind mounts' flags this way, with no fallback (`docs/archive/BWRAP_013_OPENAT2.md`).
+pub(super) fn sys_mount_setattr(dirfd: i32, path_ptr: UserAddr, flags: u32, attr_ptr: UserAddr, size: usize) -> SysResult {
+    use akuma_syscalls_linux::flags::mount_attr::{MOUNT_ATTR_ALL, MOUNT_ATTR_IDMAP, MOUNT_ATTR_RDONLY, MountAttr};
+    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+    const AT_NO_AUTOMOUNT: u32 = 0x800;
+    const AT_EMPTY_PATH: u32 = 0x1000;
+    const AT_RECURSIVE: u32 = 0x8000;
+    const PROPAGATION: [u64; 5] = [0, 1 << 17, 1 << 18, 1 << 19, 1 << 20];
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | AT_RECURSIVE) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let attr: MountAttr = super::fs::read_extensible(attr_ptr, size)?;
+    if (attr.attr_set | attr.attr_clr) & !MOUNT_ATTR_ALL != 0
+        || attr.attr_set & MOUNT_ATTR_IDMAP != 0
+        || !PROPAGATION.contains(&attr.propagation)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let raw = copy_from_user_str(path_ptr.get(), 4096)?;
+    if raw.is_empty() && flags & AT_EMPTY_PATH == 0 {
+        return Err(Errno::ENOENT);
+    }
+    let mut target = super::fs::resolve_path_at(dirfd, &raw)?;
+    if flags & AT_SYMLINK_NOFOLLOW == 0 {
+        target = akuma_vfs_glue::resolve_symlinks(&target);
+    }
+    let rdonly = if attr.attr_set & MOUNT_ATTR_RDONLY != 0 {
+        Some(true)
+    } else if attr.attr_clr & MOUNT_ATTR_RDONLY != 0 {
+        Some(false)
+    } else {
+        None
+    };
+    let recursive = flags & AT_RECURSIVE != 0;
+    let result = if mount_permit().is_some() {
+        akuma_vfs_glue::set_readonly(&target, rdonly, recursive)
+    } else {
+        #[cfg(feature = "sc-private-ns")]
+        let ns = akuma_exec::process::ns_creator()
+            .map(|tok| akuma_vfs_glue::private_ns_set_readonly(tok, &target, rdonly, recursive));
+        #[cfg(not(feature = "sc-private-ns"))]
+        let ns = None;
+        match ns {
+            Some(r) => r,
+            None => return Err(Errno::EPERM),
+        }
+    };
+    match result {
+        Ok(_) => Ok(0),
+        // Linux: the target is not a mount point.
+        Err(akuma_vfs_glue::FsError::NotFound) => Err(Errno::EINVAL),
+        Err(e) => Err(mount_errno(e)),
+    }
+}
+
 pub(super) fn sys_mount(
     source_ptr: UserAddr,
     target_ptr: UserAddr,

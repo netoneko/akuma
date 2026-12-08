@@ -517,3 +517,51 @@ pub mod openat2 {
         }
     }
 }
+
+/// `mount_setattr(2)`: `struct mount_attr` and the `MOUNT_ATTR_*` bits.
+pub mod mount_attr {
+    /// `struct mount_attr`, the `mount_setattr(2)` argument block.
+    ///
+    /// Versioned by size like `open_how`: unknown trailing bytes must be zero.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct MountAttr {
+        pub attr_set: u64,
+        pub attr_clr: u64,
+        pub propagation: u64,
+        pub userns_fd: u64,
+    }
+    akuma_pod::pod!(MountAttr { attr_set: u64, attr_clr: u64, propagation: u64, userns_fd: u64 });
+
+    /// `MOUNT_ATTR_SIZE_VER0`: the smallest `size` accepted.
+    pub const MOUNT_ATTR_SIZE_VER0: usize = 32;
+
+    pub const MOUNT_ATTR_RDONLY: u64 = 0x1;
+    pub const MOUNT_ATTR_NOSUID: u64 = 0x2;
+    pub const MOUNT_ATTR_NODEV: u64 = 0x4;
+    pub const MOUNT_ATTR_NOEXEC: u64 = 0x8;
+    /// The access-time field (`RELATIME` 0, `NOATIME` 0x10, `STRICTATIME` 0x20).
+    pub const MOUNT_ATTR__ATIME: u64 = 0x70;
+    pub const MOUNT_ATTR_NODIRATIME: u64 = 0x80;
+    pub const MOUNT_ATTR_IDMAP: u64 = 0x10_0000;
+    pub const MOUNT_ATTR_NOSYMFOLLOW: u64 = 0x20_0000;
+    /// Every bit Linux defines; any other is `EINVAL`.
+    pub const MOUNT_ATTR_ALL: u64 = MOUNT_ATTR_RDONLY
+        | MOUNT_ATTR_NOSUID
+        | MOUNT_ATTR_NODEV
+        | MOUNT_ATTR_NOEXEC
+        | MOUNT_ATTR__ATIME
+        | MOUNT_ATTR_NODIRATIME
+        | MOUNT_ATTR_IDMAP
+        | MOUNT_ATTR_NOSYMFOLLOW;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn mount_attr_is_four_words() {
+            assert_eq!(core::mem::size_of::<MountAttr>(), MOUNT_ATTR_SIZE_VER0);
+            assert_eq!(core::mem::offset_of!(MountAttr, propagation), 16);
+        }
+    }
+}

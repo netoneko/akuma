@@ -170,6 +170,18 @@ trigger the `with_fs` global-table fallback hazard documented in
 `_data_ptr` on `sys_mount` is still accepted but unused — bind mounts and
 loopback devices are not implemented.
 
+## mount_setattr
+
+`container::sys_mount_setattr` (442 on both ABIs; amd64 forwards it untranslated). The read-only bit is the one
+attribute stored, through `MountSet::set_readonly`: the builder of a private namespace changes its own namespace
+(`private_ns_set_readonly`), the host the global table (`set_readonly`), anyone else gets `EPERM`. `AT_RECURSIVE`
+covers every mount below the target (by path component: `/a` covers `/a/b`, not `/ab`). The target must be a mount
+point (`EINVAL` otherwise); clearing read-only where a filesystem is itself read-only is `EROFS`, before any mount
+changes. `NOSUID`, `NODEV`, `NOEXEC`, the atime bits and `NOSYMFOLLOW` are accepted and not stored;
+`MOUNT_ATTR_IDMAP`, unknown bits, an unknown propagation type or unknown `AT_*` flags are `EINVAL`. `struct
+mount_attr` follows the size rules of `open_how` (`fs::read_extensible`). bubblewrap 0.13 needs it with no fallback
+([`BWRAP_013_OPENAT2.md`](../../../archive/BWRAP_013_OPENAT2.md)).
+
 ## mount_in_ns
 
 `sys_mount_in_ns(box_id, target, target_len, fstype, fstype_len, data)` is the
