@@ -438,13 +438,15 @@ The decisions are `akuma_syscalls_mem::seals`:
 
 **Never answer a seal command without the shared cell.** A stub that returned 0 is what made Firefox's children
 refuse every shared-memory region. Two divergences are pinned in the module: `F_SEAL_WRITE` does not check for
-existing writable mappings (`EBUSY` on Linux), and `mprotect` does not consult seals. Only the amd64 kernel has
-`memfd_create`. Incident: [`FIREFOX_MEMFD_SEALS.md`](../../../archive/FIREFOX_MEMFD_SEALS.md).
+existing writable mappings (`EBUSY` on Linux), and `mprotect` does not consult seals. `memfd_create` is one implementation for both
+Akuma kernels, `akuma_syscalls_glue::mem::sys_memfd_create`. Incident: [`FIREFOX_MEMFD_SEALS.md`](../../../archive/FIREFOX_MEMFD_SEALS.md).
 
-**A memfd is made in the host's `/tmp`, whatever the caller's namespace or `chroot`**
-(`akuma_vfs_glue::with_host_view`): a sandbox with no `/tmp` (bwrap `--unshare-all`) must still get one. After
-the open it is served by inode, never by path
-([`GLYCIN_FD0_SO_PEERPIDFD.md`](../../../archive/GLYCIN_FD0_SO_PEERPIDFD.md)).
+**A memfd is RAM: an unlinked file on the host's `/dev/shm`** (a `MemoryFilesystem`), made there whatever the
+caller's namespace or `chroot` (`akuma_vfs_glue::with_host_view`), so a sandbox with no `/tmp` or `/dev/shm`
+(bwrap `--unshare-all`) still gets one. After the open it is served by inode, never by path, and the fd's
+`InodePin` keeps it alive. A kernel with no `/dev/shm` falls back to the host's `/tmp`, i.e. ext2, where every
+write is synchronous ([`GLYCIN_FD0_SO_PEERPIDFD.md`](../../../archive/GLYCIN_FD0_SO_PEERPIDFD.md),
+[`MEMFD_FTRUNCATE_SPARSE.md`](../../../archive/MEMFD_FTRUNCATE_SPARSE.md)).
 
 ## Placement: one placer, over the region list
 

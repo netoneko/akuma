@@ -64,6 +64,16 @@ const fn key(fs: u32, inode: u32) -> u64 {
     ((fs as u64) << 32) | inode as u64
 }
 
+/// The next `Filesystem::identity` for a new filesystem instance: one counter for every filesystem kind, so an ext2 and a memory
+/// filesystem never share an identity (each used to be able to start its own count at 1). Starts at 1: `0` is "no identity".
+static NEXT_FS_IDENTITY: AtomicU32 = AtomicU32::new(1);
+
+/// Mint a filesystem identity (see [`NEXT_FS_IDENTITY`]). Never `0`, never repeated for the life of the kernel.
+#[must_use]
+pub fn next_fs_identity() -> u32 {
+    NEXT_FS_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Is inode `inode` of filesystem `fs` being executed by some process? Lock-free; the filesystem asks this on every data write and
 /// truncate.
 #[must_use]

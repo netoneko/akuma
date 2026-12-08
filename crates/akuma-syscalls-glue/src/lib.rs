@@ -969,6 +969,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
             time::sys_setitimer(args[0] as u32, UserAddr::new(args[1]), UserAddr::new(args[2]))
         }
         nr::MEMBARRIER => mem::membarrier_cmd(args[0] as u32),
+        nr::MEMFD_CREATE => mem::sys_memfd_create(args[1]),
         nr::SECCOMP => seccomp::syscall(args[0] as u32, args[1] as u32, args[2]),
         nr::PRCTL => proc::sys_prctl(args[0] as i32, args[1], args[2], args[3], args[4]),
         nr::TIMES => time::sys_times(UserAddr::new(args[0])),

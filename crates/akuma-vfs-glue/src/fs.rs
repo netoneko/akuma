@@ -140,6 +140,8 @@ pub fn init() -> Result<(), FsError> {
 
     log("[FS] Procfs mounted at /proc\n");
 
+    mount_dev_shm();
+
     // Verify by listing root directory
     match crate::list_dir("/") {
         Ok(entries) => {
@@ -355,4 +357,17 @@ pub fn file_size(path: &str) -> Result<u64, FsError> {
 
 fn log(msg: &str) {
     akuma_primitives::console::print_str(msg);
+}
+
+/// Mount a memory filesystem at `/dev/shm` in the host namespace, as Linux does.
+///
+/// It is `shm_open`'s home, and where `memfd_create` puts its files (`akuma_syscalls_glue::mem::sys_memfd_create`), so a memfd is RAM, not an ext2 file whose
+/// every write is synchronous (`docs/archive/MEMFD_FTRUNCATE_SPARSE.md`). Every Akuma kernel calls this once its root is up;
+/// a second call (`AlreadyExists`) is not a failure.
+pub fn mount_dev_shm() {
+    let shm = alloc::sync::Arc::new(akuma_vfs::MemoryFilesystem::new());
+    match crate::mount_with(akuma_primitives::HostRoot::kernel_boot(), "/dev/shm", Some("tmpfs"), 0, shm) {
+        Ok(()) | Err(akuma_vfs::FsError::AlreadyExists) => {}
+        Err(e) => akuma_primitives::safe_print!(64, "[FS] WARN: /dev/shm mount failed: {}\n", e),
+    }
 }

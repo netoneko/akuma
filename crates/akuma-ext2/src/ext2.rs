@@ -45,7 +45,6 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spinning_top::Spinlock;
 
 use akuma_locks_rw_cell::RecoverableCell;
-use akuma_primitives::Registered;
 use akuma_vfs::{DirEntry, Filesystem, FsError, FsStats, Metadata, path_components, split_path};
 use crate::BlockDevice;
 
@@ -104,8 +103,6 @@ fn deny_if_text_busy(fs: u32, inode_num: u32) -> Result<(), FsError> {
     if akuma_primitives::text_busy::is_busy(fs, inode_num) { Err(FsError::TextBusy) } else { Ok(()) }
 }
 
-/// The next [`Filesystem::identity`]: starts at 1 so `0` stays "no identity".
-static NEXT_FS_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 /// Set the upper bound (bytes) on the ext2 block cache backing store.
 ///
@@ -519,43 +516,10 @@ pub fn deferred_free_pending() -> usize {
 /// `akuma_primitives::preempt::current_tid()` inside the lock, and liveness is
 /// never *asked*: the runtime *reports* a death by calling
 /// [`Ext2Filesystem::abandon_tid`]. This crate no longer names a tid at all.
-/// Kernel callback invoked when an inode number is returned to the allocator.
-///
-/// The kernel's `file_page_cache` is keyed on **`(inode, file_offset)`**, so a
-/// recycled inode number silently inherits the previous file's cached pages
-/// unless they are dropped at the moment the number is released. Path-keyed
-/// invalidation at `unlink` is not enough: a mapping of an unlinked file goes on
-/// faulting and publishing pages under that number right up until its last
-/// reference drops.
-///
-/// This was not hypothetical. Deferring the free (so unlinked-but-mapped files
-/// keep their data) removed an *accidental* protection: before it, those fills
-/// hit the truncated inode, returned `Ok(0)` and were withheld from the cache by
-/// `fill_complete`. Once they started succeeding, the stale entries became
-/// reachable and the next file to take the number read the dead file's bytes —
-/// which showed up as `rust-lld: ELF section name out of range` on a freshly
-/// built `libsyn.rlib`. See `docs/archive/SELFHOST_ZERO_PAGE_HUNT.md` §15.
-#[derive(Clone, Copy)]
-struct InodeFreedHook {
-    invalidate_pages: fn(u32),
-}
-
-static INODE_FREED_HOOK: Registered<InodeFreedHook> =
-    Registered::new("akuma-ext2: InodeFreedHook not registered");
-
-/// Register the "this inode number is being reissued" callback.
-///
-/// Called once by the kernel at boot; unregistered (host tests, early boot)
-/// degrades to a no-op, which is correct because neither has a page cache.
-pub fn init_inode_freed_hook(invalidate_pages: fn(u32)) {
-    INODE_FREED_HOOK.register(InodeFreedHook { invalidate_pages });
-}
-
-fn on_inode_freed(inode: u32) {
-    if let Some(h) = INODE_FREED_HOOK.get() {
-        (h.invalidate_pages)(inode);
-    }
-}
+// The "this inode number is being reissued" callback is `akuma_vfs::inode_freed` since 2026-12-08: the memory
+// filesystem reissues numbers too. Re-exported here so every kernel's registration call is unchanged.
+use akuma_vfs::inode_freed::on_inode_freed;
+pub use akuma_vfs::inode_freed::init_inode_freed_hook;
 
 // ============================================================================
 // Constants
@@ -1614,7 +1578,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             state: Box::new(RecoverableCell::new(state)),
             block_cache: Spinlock::new(make_block_cache(block_size, cache_cap_bytes)),
             deferred: DeferredFrees::new(),
-            id: NEXT_FS_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            id: akuma_primitives::text_busy::next_fs_identity(),
             #[cfg(test)]
             counters: WorkCounters::default(),
         };

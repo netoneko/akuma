@@ -1,6 +1,6 @@
-# memfd cost on ext2: a sparse `ftruncate`, and the write-back still open (2026-12-08)
+# memfd cost on ext2: a sparse `ftruncate`, then memfds moved to a memory filesystem (2026-12-08)
 
-**Status:** the `ftruncate` half is fixed and verified. The write-back half is measured and open.
+**Status:** both halves fixed: ext2 grows sparsely, and memfds no longer live on ext2 (fix 2).
 
 ## Symptom
 
@@ -48,15 +48,50 @@ reads zero). This also lets a truncate grow an extent-mapped (ext4) file, which 
   then `sync`. `e2fsck -fn` is clean, and `debugfs dump` matches the guest's md5: a 9 MB file using 24 KiB of
   blocks, zero past its first 5000 bytes.
 
+## Fix (2): memfds in RAM
+
+`akuma-vfs`'s `MemoryFilesystem` (tmpfs) could not hold a memfd: a file's inode number was a hash of its path and nothing
+could address it, so an unlinked file was simply gone. Rather than add a second in-memory filesystem, it was given ext2's
+contract: files are inodes in a table that directory entries name, the by-inode operations, `truncate`/`fallocate` (it
+had neither, so `ftruncate` on tmpfs failed), a filesystem identity (one counter shared with ext2 now,
+`text_busy::next_fs_identity`; ext2 had its own), and an unlink that keeps a pinned inode as an orphan until the
+`InodePin` of the last fd or mapping drops. Every Akuma kernel mounts one at `/dev/shm`
+(`akuma_vfs_glue::fs::mount_dev_shm`).
+
+`memfd_create` moved from the amd64 kernel into `akuma_syscalls_glue::mem::sys_memfd_create`, so AArch64 has it too
+(it had none). It creates in the host's `/dev/shm`, falling back to `/tmp` on a kernel with no `/dev/shm` (the tokio
+kernels).
+
+Same probe, amd64 under KVM, 10 rounds:
+
+| step | Linux | ext2 (before) | `/dev/shm` |
+|---|---|---|---|
+| `memfd_create` | 1.2 ms | 280 ms | 3.9 ms |
+| `ftruncate` 1 MiB | 0.9 ms | 4,552 ms | 48 ms |
+| map, touch, `munmap` | 255 ms | 27,874 ms | 180 ms |
+| 4 KiB `pwrite` x 256 | 5.6 ms | 577 ms | 8.6 ms |
+
+After 40 memfds `/dev/shm` shows 0 bytes used and `MemFree` is unchanged: orphans are freed once their fd closes.
+
+**Verified:** `cargo test -p akuma-vfs` 84 (new: inodes outlive their name while pinned, max-size growth),
+`akuma-isolation` 111, `akuma-primitives` 95; amd64 boot suite 770/0 (the mount-count check now expects `/dev/shm`).
+AArch64 under TCG (`SMP=1`, the gate runbook's recipe) with a Rust probe as init: 10 rounds of memfd, `ftruncate`,
+shared map, write, `munmap`, `pread` back, all bytes correct, `/dev/shm` empty after (`MEMFDPROBE PASS`); the boot's
+own tests 297 passed, one TCG latency check (`test_epoll_socket_waker`) over its bound.
+
+**Size:** the AArch64 image was 23.9 KB under `mkbin.sh`'s 4 MB cap. A `BTreeMap` of inodes put it 672 bytes over;
+the slab (`Vec<Option<FileInode>>`) brought it to 4,182,688 bytes (+12.3 KB, 11.6 KB of room left).
+
+A freed memfs inode number is reissued (lowest free slot), so `free` calls the inode-freed hook, which moved from
+`akuma-ext2` to `akuma_vfs::inode_freed` (ext2 re-exports it): the page caches drop a dead file's pages before its
+number names another file (`SELFHOST_ZERO_PAGE_HUNT.md` §15).
+
 ## Still open
 
-- **The write-back.** 2.7 s to `munmap` 1 MiB of dirty shared pages. Linux backs a memfd with shmem and never
-  writes it anywhere. The candidates are a RAM-backed memfd (an in-memory filesystem that supports unlinked,
-  pinned inodes; the one in `akuma-vfs` is path-based and does not), or skipping the per-write `flush_meta` for an
-  unlinked inode. Neither is started.
-- Whether Firefox's scrolling goes through memfds (Wayland `wl_shm` buffers) is not measured yet. Count
-  `memfd_create`, `munmap` and `msync` time in `[PSTATS]` during a scroll on the yoga7 before choosing.
-- `memfd_create` itself is 14–44 ms per call (create and unlink, each flushed).
+- Whether Firefox's scrolling goes through memfds (Wayland `wl_shm` buffers) is not measured. The yoga7 run will say.
+- A file's data is one heap `Vec`: a 9 MB `wl_shm` buffer is 9 MB of kernel heap plus the shared mapping's frames.
+  Page-granular storage (or serving the shared frames directly) would halve that.
+- `memfd_create` falls back to ext2 on the tokio kernels, which mount no `/dev/shm`.
 
 ## Background
 

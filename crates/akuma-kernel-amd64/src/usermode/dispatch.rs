@@ -530,7 +530,7 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         Syscall::Pwritev2 => to_glue(call, [a1, a2, a3, a4, a5, a6]),
         Syscall::Linkat => to_glue(call, [a1, a2, a3, a4, a5, 0]),
         Syscall::Fchownat => to_glue(call, [a1, a2, a3, a4, a5, 0]),
-        Syscall::MemfdCreate => sys_memfd_create(a2),
+        Syscall::MemfdCreate => to_glue(call, [a1, a2, 0, 0, 0, 0]),
         Syscall::Umask => to_glue(call, [a1, 0, 0, 0, 0, 0]),
         Syscall::Fsync | Syscall::Fdatasync => to_glue(call, [a1, 0, 0, 0, 0, 0]),
         // `sync(2)` takes no arguments; `syncfs(fd)` scopes the flush to the

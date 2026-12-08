@@ -133,8 +133,17 @@ things follow:
   `write_state` drains when that count has moved since the mount last drained
   (`archive/UNLINKED_FILE_SPACE_RETURNED_LATE.md`).
 - **`inode == 0` means "read by path"**, and that is the path every filesystem
-  without inode addressing takes — procfs, `MemoryFilesystem`, synthetic nodes —
-  plus `/etc/mtab`, which must stay a resolve-time synthetic.
+  without inode addressing takes — procfs, synthetic nodes, a `MemoryFilesystem`
+  *directory* — plus `/etc/mtab`, which must stay a resolve-time synthetic.
+- **`MemoryFilesystem` (tmpfs) files are inodes** with ext2's contract: a number
+  that survives `rename`, the by-inode operations, an identity from the shared
+  `text_busy::next_fs_identity`, and an unlink that keeps a pinned inode as an
+  orphan until its last pin goes (freed at the next operation on that mount).
+  Its numbers start at `0x4000_0000`, clear of ext2's, because pins are keyed on
+  the number alone. Data is a heap `Vec` per file; growth is fallible (`NoSpace`).
+- **The host mounts a `MemoryFilesystem` at `/dev/shm`** on every Akuma kernel
+  (`akuma_vfs_glue::fs::mount_dev_shm`), and `memfd_create` makes its files there
+  ([`syscalls/mem.md`](syscalls/mem.md) § memfd seals).
 - **The fd names its mount, so the path is not re-resolved.** `KernelFile` carries
   the mount id next to the inode, and `vfs::fs_for_mount_id` finds the filesystem
   by identity — searching spawn override, then the process's namespace, then the
@@ -279,7 +288,7 @@ umount2".
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
 - **Growing a file with `truncate` leaves a hole.** Only an existing partial last block has its bytes past the old EOF zeroed; no
   block is allocated, and a hole reads as zeros on every read path. A write into the hole allocates its block. Every ext2 write is
-  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is what a memfd pays:
+  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is why memfds live on `/dev/shm`:
   [`../../archive/MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md).
 
 ### Indexed directories (`dir_index`)

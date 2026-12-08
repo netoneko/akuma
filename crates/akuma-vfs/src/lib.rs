@@ -15,6 +15,7 @@
 extern crate alloc;
 
 pub mod dev;
+pub mod inode_freed;
 mod memfs;
 mod mount;
 mod path;
