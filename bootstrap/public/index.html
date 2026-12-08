@@ -152,7 +152,7 @@ fn main(kernel: akuma_tokio_kernel::Kernel) -&gt; ! {
     <div>
     <h2>A computer you can understand.</h2>
     <p>Akuma is a small, hackable operating system written in Rust. It runs in the cloud, under KVM, and on bare-metal personal computers. It has enough of a development environment to build itself—and a stack a single engineer can explore, understand, extend, and adjust for their own needs.</p>
-    <p>Akuma is built from crates, so you can compose a kernel for the job and leave out what you don’t need. At roughly 140,000 lines of production Rust, it offers a more approachable codebase to study and audit than a general-purpose system built over decades. It provides an easy path to building custom kernels for the workloads you want to run—whether that’s Scala, Rust, Go, Python, or something more fun and niche like Clojure—with a kernel ELF of just a couple of megabytes.</p>
+    <p>Akuma is built from crates, so you can compose a kernel for the job and leave out what you don’t need. At roughly 150,000 lines of production Rust, it offers a more approachable codebase to study and audit than a general-purpose system built over decades. It provides an easy path to building custom kernels for the workloads you want to run—whether that’s Scala, Rust, Go, Python, or something more fun and niche like Clojure—with a kernel ELF of just a couple of megabytes.</p>
     <p>You don’t have to abandon your favorite tools: thanks to <a href="https://github.com/netoneko/akuma/blob/main/docs/reference/abi/linux-compat.md">Linux ABI compatibility</a> on aarch64 and amd64, you can run familiar <a href="https://github.com/netoneko/akuma/blob/main/docs/runbooks/add-apk-package.md">Alpine packages</a> and <a href="https://github.com/netoneko/akuma/blob/main/docs/runbooks/run-docker-image.md">Docker images</a>. If you like source-based distros, try it with <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/AKUMA_GENTOO.md">Gentoo</a>.</p>
     <p>Linux is a mature and vastly more capable operating system. Akuma is an experiment in a different direction: <strong>how much of a useful computer can we build, understand, and maintain ourselves?</strong></p>
     </div>
@@ -278,14 +278,14 @@ _/                                    \_     Beans System Debauchery:
   <section class="section" aria-labelledby="stats-title">
     <div class="section-head"><div><span class="label">02 / by the numbers</span><h2 id="stats-title">Stats</h2></div><p>A snapshot of the code and the bugs we have found along the way.</p></div>
     <div class="stats-grid">
-      <div class="stat"><strong>136,200</strong><p>production Rust code lines in <code>src/</code>, <code>crates/</code> and <code>taoxichuan/src/</code>. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
-      <div class="stat"><strong>73,890</strong><p>test Rust code lines in the same source scope, counted separately from production. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
-      <div class="stat"><strong class="open-models">99.25%</strong><p>of production Rust code lines are outside <code>unsafe</code> blocks in that scope. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
-      <div class="stat"><strong>330</strong><p>production <code>unsafe</code> sites counted across the same Rust source scope. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
+      <div class="stat"><strong>149,471</strong><p>production Rust code lines in <code>src/</code>, <code>crates/</code> and <code>taoxichuan/src/</code>. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
+      <div class="stat"><strong>77,563</strong><p>test Rust code lines in the same source scope, counted separately from production. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
+      <div class="stat"><strong class="open-models">99.3%</strong><p>of production Rust code lines are outside <code>unsafe</code> blocks in that scope. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
+      <div class="stat"><strong>333</strong><p>production <code>unsafe</code> sites counted across the same Rust source scope. <a href="https://github.com/netoneko/akuma/blob/main/scripts/cloc_akuma.py">Line counter ↗</a></p></div>
       <div class="stat"><strong class="open-models">3 / 4</strong><p>kernels initially built with mostly <span class="open-models">open models</span>: Denver, Taoxichuan and Shanghai.</p></div>
-      <div class="stat"><strong>1,695</strong><p>distinct fixes recorded in the Akuma bug-fix audit. <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/BUG_FIX_LIST.md">Bug-fix list ↗</a></p></div>
+      <div class="stat"><strong>1,758</strong><p>distinct fixes recorded in the Akuma bug-fix audit. <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/BUG_FIX_LIST.md">Bug-fix list ↗</a></p></div>
       <div class="stat"><strong>142</strong><p>distinct Taoxichuan fixes recorded in its separate audit. <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/TAOXICHUAN_BUG_FIX_LIST.md">Bug-fix list ↗</a></p></div>
-      <div class="stat"><strong>500+</strong><p>investigation documents contribute fixes to the Akuma bug-fix audit. <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/BUG_FIX_LIST.md">Bug-fix list ↗</a></p></div>
+      <div class="stat"><strong>532</strong><p>investigation documents contribute fixes to the Akuma bug-fix audit. <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/BUG_FIX_LIST.md">Bug-fix list ↗</a></p></div>
     </div>
   </section>
 </main>

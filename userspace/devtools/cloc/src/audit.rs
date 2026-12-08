@@ -76,6 +76,8 @@ fn kernel(name: &str) -> Result<ResultSet, String> {
         "taoxichuan-aarch64" => ("taoxichuan/Cargo.toml", "taoxichuan", "aarch64-unknown-none", "no-tests", &[], &[]),
         "akuma-amd64" => ("Cargo.toml", "akuma", "x86_64-unknown-none", "no-tests", &[], &[]),
         "akuma-aarch64" => ("Cargo.toml", "akuma", "aarch64-unknown-none", "no-tests", &[], &[]),
+        // Denver: the KVM/SVM JVM gate kernel; amd64-only, default features.
+        "denver-amd64" => ("denver/Cargo.toml", "denver", "x86_64-unknown-none", "", &[], &[]),
         // As unkernel's poc/akuma/build.sh builds it; its tests are host-only (`tests/`), so there is no gate feature.
         "akuma-wasm" => (
             "Cargo.toml",
@@ -309,6 +311,8 @@ pub fn run(names: &[String], json_output: bool, top: usize) -> Result<(), String
             "akuma-amd64" => &["akuma-amd64"],
             "akuma-aarch64" => &["akuma-aarch64"],
             "akuma-wasm" | "wasm" => &["akuma-wasm"],
+            "denver" => &["denver-amd64"],
+            "denver-amd64" => &["denver-amd64"],
             _ => return Err(format!("unknown audit target {n}")),
         };
         for name in names {

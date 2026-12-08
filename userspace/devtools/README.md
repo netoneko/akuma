@@ -32,7 +32,8 @@ source line rustc read for it. KERNEL is `akuma` (both architectures),
 `akuma-amd64`, `akuma-aarch64`, `taoxichuan` (or one arch), or `wasm`
 (`akuma-wasm`: `akuma-kernel-wasm` for `wasm64-unknown-unknown` with
 `-Zbuild-std=core,alloc`, as unkernel builds it). With no KERNEL it runs
-`taoxichuan`, `akuma-amd64` and `akuma-wasm`. For wasm, "kernel" means both
+`taoxichuan`, `akuma-amd64` and `akuma-wasm`; `denver` (or `denver-amd64`)
+audits the JVM gate kernel (amd64/KVM only). For wasm, "kernel" means both
 `akuma-kernel-wasm` and `akuma-kernel-wasm-core`, and the build-std sysroot
 crates are left out, as the other kernels' precompiled `core` is.
 
