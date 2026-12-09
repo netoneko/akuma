@@ -63,6 +63,10 @@ Akuma taoxichuan 0.0.10 <commit> x86_64    Taoxichuan; shanghai and denver likew
   operating-system field); `-s`/`-n`/`-r`/`-v` are `Akuma`/`akuma`/`0.0.10`/`d988af62`; the boot banner is
   `Akuma 0.0.10 (d988af62), the wasm64 kernel: ...`.
 
+- Merge gate (`scripts/gate.py --with-jvm`, branch head `1217737f`): PASS, every build and boot, the Denver JVM boot
+  included. All 17 kernels it built carry `Akuma`, `0.0.10` and the bare `1217737f`, and none carries
+  `release-smp-shared`, a `-release` suffix or a `0.1.0-` release.
+
 ## Background
 
 - [`UNAME.md`](UNAME.md): the 2026-08-04 fix that made `release` and `version` build-derived.
