@@ -134,7 +134,7 @@ digest() { # regenerate denver/docs/STATE.md (<= 60 lines, never hand-edited)
         uline=; nname=
         if [ -n "$newest" ]; then
             nname=$(basename "$newest")
-            uline=$(awk '/0\.1\.0-.*-denver/{u=$0} END{print u}' "$newest" 2>/dev/null)
+            uline=$(awk '/Akuma denver |0\.1\.0-.*-denver/{u=$0} END{print u}' "$newest" 2>/dev/null)
         fi
         echo "  guest uname (newest gate log by mtime: ${nname:-none}): ${uline:-not captured}"
         echo "  rig dir: /root/denver/w ($(ls /root/denver/w 2>/dev/null | tr '\n' ' ' | cut -c1-200))"

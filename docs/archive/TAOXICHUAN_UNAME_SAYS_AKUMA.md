@@ -37,6 +37,13 @@ release and amd64 builds clean.
 
 Open: the K2 guest left running on the ryzen predates this and still answers Akuma until a newer kernel boots there.
 
+## Superseded (2026-12-09)
+
+At the user's call every kernel now reports one identity, `Akuma <node> <workspace version> <commit>`:
+Taoxichuan, Shanghai and Denver answer `Akuma`, their package name as the node, and the workspace release, so
+`uname -s` is `Akuma` on them again, as it is on the main kernels. The trade-off this doc's Cause names (programs
+that branch on `uname -s` = `Linux`) was accepted. [`UNAME_BUILD_IDENTITY.md`](UNAME_BUILD_IDENTITY.md).
+
 ## Background
 
 - [`TAOXICHUAN_CLEANUP_PLAN.md`](TAOXICHUAN_CLEANUP_PLAN.md): step 2c, the glue batches.

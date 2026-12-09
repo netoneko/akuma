@@ -38,7 +38,7 @@ pub use akuma_tokio_kernel_amd64::{Kernel, boot_multiboot2};
 pub use akuma_tokio_kernel_aarch64::{Kernel, secondary_start};
 
 /// The kernel's entry points, calling `main` with a [`Kernel`] named after the calling package
-/// (`CARGO_PKG_NAME` is `uname -n`, `CARGO_PKG_VERSION` the release).
+/// (`CARGO_PKG_NAME` is `uname -n`; the release is Akuma's, the workspace version).
 ///
 /// On amd64 it expands to the two symbols the boot trampoline calls: `kmain` (the PVH entry) and
 /// `kmain_mb2` (multiboot2, which says it is not supported and halts). On aarch64 it expands to
@@ -49,7 +49,7 @@ macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn kmain(start_info: u64) -> ! {
-            $main($crate::Kernel::new(start_info, env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")))
+            $main($crate::Kernel::new(start_info, env!("CARGO_PKG_NAME")))
         }
 
         #[unsafe(no_mangle)]
@@ -67,7 +67,7 @@ macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn rust_start(dtb: u64) -> ! {
-            $main($crate::Kernel::new(dtb, env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")))
+            $main($crate::Kernel::new(dtb, env!("CARGO_PKG_NAME")))
         }
 
         /// Where `akuma-boot-aarch64`'s secondary trampoline lands a core PSCI

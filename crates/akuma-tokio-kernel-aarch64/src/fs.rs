@@ -42,9 +42,9 @@ pub fn install_surface() {
         use akuma_syscalls_glue::{proc, version};
         let id = akuma_tokio_kernel_core::identity();
         proc::set_uts_identity(proc::UtsIdentity {
-            sysname: proc::uts_join(&["Linux"]),
+            sysname: proc::uts_join(&["Akuma"]),
             nodename: proc::uts_join(&[id.nodename]),
-            release: proc::uts_join(&[id.version, "-", version::GIT_SHA, "-", id.nodename]),
+            release: proc::uts_join(&[version::RELEASE]),
             version: proc::uts_join(&[version::BUILD_ID]),
         });
     }

@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "denver"
-version = "0.1.0"
+version = "0.0.10"
 dependencies = [
  "akuma-jvm-kernel",
 ]
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "shanghai"
-version = "0.1.0"
+version = "0.0.10"
 dependencies = [
  "akuma-mw-no-dynamic-loading",
  "akuma-mw-signed-exec",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "taoxichuan"
-version = "0.1.0"
+version = "0.0.10"
 dependencies = [
  "akuma-tokio-kernel",
 ]

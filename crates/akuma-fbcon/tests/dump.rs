@@ -56,9 +56,8 @@ fn dump_frames() {
         let mut con = console(3840, 2160);
         con.apply_config(&akuma_fbcon::config::ConsoleConfig::parse("margin = 0\ncols = 50%"));
         let info = [
-            "Akuma/amd64  0.0.8-amd64",
-            "Akuma akuma 0.0.8 2a81b72d-release-smp-shared x86_64",
-            "kernel  0.0.8   commit 2a81b72d   release-smp-shared",
+            "Akuma/amd64  0.0.10-amd64",
+            "Akuma akuma 0.0.10 2a81b72d x86_64",
             &format!("up {}s - starting services", t / 1000),
         ];
         splash::paint(&mut con, ART, &info, t);

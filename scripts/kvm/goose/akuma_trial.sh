@@ -52,8 +52,8 @@ else:
 PY
 wall=$(( $(date +%s) - t0 ))
 vm=no; herd status 2>&1 | grep -q 'akuma-install-[0-9]*: running' && vm=yes
-line=$(timeout 90 sh $S ssh --dir /root/demo/run busybox uname -a 2>&1 | grep -a 'Linux taoxichuan' | tail -1)
-case "$line" in "Linux taoxichuan"*) ok=yes ;; *) ok=no ;; esac
+line=$(timeout 90 sh $S ssh --dir /root/demo/run busybox uname -a 2>&1 | grep -a 'Akuma taoxichuan' | tail -1)
+case "$line" in "Akuma taoxichuan"*) ok=yes ;; *) ok=no ;; esac
 # did the MODEL run the ssh step? goose prints "command: ..." for each tool call; Infinity's thread has tool_call entries.
 ran=no; cmds=0
 if [ "$HARNESS" = infinity ]; then

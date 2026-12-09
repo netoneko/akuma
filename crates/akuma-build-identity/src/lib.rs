@@ -1,7 +1,9 @@
 //! The build identity every Akuma kernel stamps into `uname`.
 //!
-//! The commit (`AKUMA_GIT_SHA`) and the kernel release (`AKUMA_KERNEL_VERSION`, the workspace root's
-//! `[package] version`), emitted as `cargo:rustc-env` from a build script. A **build-dependency** only (std; it never reaches a kernel). Moved out of `akuma-syscalls-glue`'s
+//! The commit (`AKUMA_GIT_SHA`), the build id `uname -v` reports (`AKUMA_BUILD_ID`: the commit, plus the cargo
+//! profile when it is not a release build) and the kernel release (`AKUMA_KERNEL_VERSION`, the workspace root's
+//! `[package] version`), emitted as `cargo:rustc-env` from a build script. Every kernel reports
+//! `Akuma <node> <release> <build id> <machine>` from these three, so `uname` cannot differ between kernels. A **build-dependency** only (std; it never reaches a kernel). Moved out of `akuma-syscalls-glue`'s
 //! `build.rs` (2026-11-29) when the wasm kernel (`akuma-kernel-wasm-core`, which cannot depend on glue) needed the
 //! same two values: one derivation, so `uname -r`/`-v` cannot disagree between kernels.
 //!
@@ -14,7 +16,7 @@
 
 use std::path::Path;
 
-/// Emit `AKUMA_GIT_SHA` and `AKUMA_KERNEL_VERSION` for the calling build script.
+/// Emit `AKUMA_GIT_SHA`, `AKUMA_BUILD_ID` and `AKUMA_KERNEL_VERSION` for the calling build script.
 ///
 /// Also the rerun triggers that keep the SHA fresh. `workspace_manifest` is the root `Cargo.toml`, relative to the calling crate's manifest dir.
 pub fn emit(workspace_manifest: impl AsRef<Path>) {
@@ -61,6 +63,14 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rerun-if-env-changed=AKUMA_SHA_OVERRIDE");
     println!("cargo:rustc-env=AKUMA_GIT_SHA={git_sha}");
+    // `uname -v`: the commit, and the profile only when it is not a release build. Cargo sets both variables
+    // for every build script, and a profile change rebuilds into another target directory, so no rerun trigger.
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+    let opt_level = std::env::var("OPT_LEVEL").unwrap_or_default();
+    match profile_suffix(&profile, &opt_level) {
+        None => println!("cargo:rustc-env=AKUMA_BUILD_ID={git_sha}"),
+        Some(suffix) => println!("cargo:rustc-env=AKUMA_BUILD_ID={git_sha}-{suffix}"),
+    }
 
     // Re-run when HEAD moves, so the SHA cannot go stale behind a cache hit.
     // Paths are relative to the CALLING crate's manifest dir (a build script's cwd), not the workspace root —
@@ -135,6 +145,29 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
     println!("cargo:rustc-env=AKUMA_KERNEL_VERSION={kernel_version}");
 }
 
+/// What the build id `uname -v` reports appends to the commit: nothing for a release build, the profile otherwise
+/// (`AKUMA_BUILD_ID` is `<sha>` or `<sha>-<suffix>`).
+///
+/// `profile` and `opt_level` are cargo's `PROFILE` (`release` or `debug`, by which profile the build's inherits
+/// from) and `OPT_LEVEL`. `extreme-size` inherits `release`, so it is told apart by its `opt-level = "z"`.
+/// `release-debug` is the release codegen with debug info and reports as a release.
+///
+/// This replaced a label made from feature flags (`release-smp-shared`, `release`, `release-wasm64`): it named
+/// a feature removed on 2026-11-11, called a debug build `release`, and differed between kernels built from
+/// the same commit (`docs/archive/UNAME_BUILD_IDENTITY.md`).
+#[must_use]
+pub fn profile_suffix<'a>(profile: &'a str, opt_level: &str) -> Option<&'a str> {
+    if opt_level == "z" {
+        Some("extreme-size")
+    } else if profile == "release" {
+        None
+    } else if profile.is_empty() {
+        Some("unknown")
+    } else {
+        Some(profile)
+    }
+}
+
 /// The `version = "..."` of a manifest's `[package]` section.
 ///
 /// Hand-rolled rather than pulled in with a TOML crate: a build-script
@@ -167,7 +200,27 @@ pub fn package_version(manifest: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::package_version;
+    use super::{package_version, profile_suffix};
+
+    #[test]
+    fn a_release_build_is_the_bare_commit() {
+        assert_eq!(profile_suffix("release", "3"), None);
+    }
+
+    #[test]
+    fn a_debug_build_says_so() {
+        assert_eq!(profile_suffix("debug", "0"), Some("debug"));
+    }
+
+    #[test]
+    fn extreme_size_is_told_apart_from_release_by_opt_level() {
+        assert_eq!(profile_suffix("release", "z"), Some("extreme-size"));
+    }
+
+    #[test]
+    fn a_build_with_no_profile_is_not_called_a_release() {
+        assert_eq!(profile_suffix("", ""), Some("unknown"));
+    }
 
     #[test]
     fn reads_the_package_section_not_the_first_version_key() {

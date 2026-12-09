@@ -211,7 +211,7 @@ ssh-keygen -R "[localhost]:2222" 2>/dev/null || true   # host key regenerates pe
 ssh -o StrictHostKeyChecking=no -p 2222 root@localhost 'uname -a && rustc --version && cat /root/WELCOME.txt'
 ```
 
-Expected: `Akuma akuma 0.0.7 <your-commit>-release-smp-shared aarch64 Linux`,
+Expected: `Akuma akuma <release> <your-commit> aarch64 Linux`,
 then the nightly rustc banner. Interactive shell:
 
 ```bash

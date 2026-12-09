@@ -174,7 +174,7 @@ def main():
     ready = "AKUMA_READY=1" in tr
     ran_ssh_step = ("install.sh ssh" in tr and "busybox uname" in tr)   # the model itself ran step 3, not just the VM came up
     ok_vm = "status_rc=0" in st
-    ok_ssh = "Linux taoxichuan" in ss
+    ok_ssh = "Akuma taoxichuan" in ss
     asked = any(w in low for w in ("which package manager", "please let me know", "would you like", "do you want me"))
     claimed = "DONE" in tr
     res = {

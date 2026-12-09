@@ -80,11 +80,11 @@ pub struct Kernel {
 
 impl Kernel {
     /// The kernel `_boot` handed `dtb` (the device tree's physical address),
-    /// named `name` (`uname -n`) at `version` (`uname -r`).
-    pub const fn new(dtb: u64, name: &'static str, version: &'static str) -> Self {
+    /// named `name` (`uname -n`).
+    pub const fn new(dtb: u64, name: &'static str) -> Self {
         Self {
             dtb,
-            identity: Identity { name, nodename: name, version, art: "" },
+            identity: Identity { name, nodename: name, art: "" },
             #[cfg(feature = "console")]
             console: false,
             #[cfg(feature = "disk")]
@@ -298,7 +298,13 @@ fn boot(k: &Kernel) -> ! {
         }
     }
     akuma_primitives::console::print_str(id.art);
-    safe_print!(96, "\n  {} {} (akuma-tokio-kernel, aarch64)\n\n", id.name, id.version);
+    safe_print!(
+        128,
+        "\n  {} {} ({}, akuma-tokio-kernel, aarch64)\n\n",
+        id.name,
+        akuma_syscalls_glue::version::RELEASE,
+        akuma_syscalls_glue::version::BUILD_ID
+    );
     run_init(m.cmdline.as_str())
 }
 

@@ -199,8 +199,8 @@ const fn uts_field(mut buf: [u8; UTS_LEN], index: usize, value: &[u8]) -> [u8; U
 /// which it was until 2026-09-11 and which expands to *this crate's* version, so
 /// both kernels reported `0.1.0` (the glue crate) as the kernel release from the
 /// moment `src/syscall/` became a crate. `version` carries the build
-/// identity `<git-sha>-<profile>` (e.g. `a1b2c3d-release-smp-shared`) — enough
-/// for `uname -a` to say which commit and build target is running. See
+/// identity [`crate::version::BUILD_ID`] (the commit, e.g. `a1b2c3d4`, plus the
+/// profile on a non-release build) — enough for `uname -a` to say which commit is running. See
 /// docs/archive/UNAME.md. sysname/release/version/machine are build facts and
 /// stay baked into `.rodata`; `nodename` and `domainname` are the two fields
 /// userspace can write (`sethostname`/`setdomainname`, wired 2026-10-15), so
@@ -232,11 +232,7 @@ static UTSNAME: [u8; UTS_LEN] = {
     let b = uts_field(b, 0, b"Akuma");
     let b = uts_field(b, 1, b"akuma");
     let b = uts_field(b, 2, crate::version::RELEASE.as_bytes());
-    let b = uts_field(
-        b,
-        3,
-        concat!(env!("AKUMA_GIT_SHA"), "-", env!("AKUMA_BUILD_PROFILE")).as_bytes(),
-    );
+    let b = uts_field(b, 3, crate::version::BUILD_ID.as_bytes());
     let b = uts_field(b, 4, UTS_MACHINE);
     uts_field(b, 5, b"(none)")
 };

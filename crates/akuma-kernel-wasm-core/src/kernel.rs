@@ -122,10 +122,9 @@ pub fn start(cpu: &'static mut dyn Cpu, image: &[u8], args: &[u8], argc: usize) 
 
     // The boot banner: what `dmesg` shows first (and the console too, unless the host asked for quiet).
     host::print(format_args!(
-        "Akuma {} ({}-{}), the wasm64 kernel: aarch64 EL0 on kwemu, {} MiB RAM\n",
+        "Akuma {} ({}), the wasm64 kernel: aarch64 EL0 on kwemu, {} MiB RAM\n",
         env!("AKUMA_KERNEL_VERSION"),
-        env!("AKUMA_GIT_SHA"),
-        env!("AKUMA_BUILD_PROFILE"),
+        env!("AKUMA_BUILD_ID"),
         crate::mem::frames_total() * 4096 / (1024 * 1024),
     ));
     let imported = rootfs::mount(host::wall_ns() / 1_000_000_000);

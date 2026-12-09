@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1758
-- **Docs contributing at least one fix:** 532
+- **Total distinct fixes counted:** 1761
+- **Docs contributing at least one fix:** 533
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 273 | 15.5% | 51 |
+| Syscall / ABI Compatibility Audits | 276 | 15.7% | 52 |
 | Memory & Virtual Memory | 206 | 11.7% | 74 |
 | Scheduler & Process Management | 165 | 9.4% | 58 |
 | SMP & Locking | 144 | 8.2% | 63 |
 | Networking | 111 | 6.3% | 42 |
-| Userspace Apps & Libraries | 66 | 3.8% | 26 |
+| Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.5% | 15 |
 | SSH | 56 | 3.2% | 23 |
-| VFS & Filesystem | 154 | 8.8% | 51 |
-| Boot & Drivers | 161 | 9.2% | 32 |
+| VFS & Filesystem | 154 | 8.7% | 51 |
+| Boot & Drivers | 161 | 9.1% | 32 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
-| Console & Terminal | 66 | 3.8% | 24 |
+| Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1758** | **100.0%** | **532** |
+| **Total** | **1761** | **100.0%** | **533** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (273 fixes, 51 docs)
+## Syscall / ABI Compatibility Audits (276 fixes, 52 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -164,6 +164,11 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ### docs/archive/CLONE_TIDFLAGS_THREAD_LIST_LOCK.md
 - `clone_thread` wrote the child's tid into `CLONE_CHILD_CLEARTID`'s pointer unconditionally regardless of clone flags — musl passes that flag pointing at `__thread_list_lock`, so every thread spawn stamped a live tid into musl's own mutex word, permanently wedging it; fixed by gating all three tid-flag writes on the actual `flags` word
+
+### docs/archive/UNAME_BUILD_IDENTITY.md
+- `uname -v`'s profile was made up from feature flags: every main kernel said `release-smp-shared` (a feature removed 2026-11-11), a debug build said `release`, and the wasm kernel hard-coded `release-wasm64`; fixed by one host-tested `AKUMA_BUILD_ID` in `akuma-build-identity` (the commit, plus cargo's profile only on a non-release build) that every kernel reads
+- Taoxichuan, Shanghai and Denver reported their own crate version (`0.1.0-<sha>-<name>`) as the release, with the commit twice; they now report the workspace release and build id like every kernel
+- `denver/probe-faultname.sh`'s rig check was a whole-string `case` pattern (`0.1.0-*-denver`) against a `uname -a` line that starts with the system name, so it could never match; now `Akuma denver *`
 
 ### docs/archive/UNAME.md
 - `sys_uname`'s `release`/`version` fields were hardcoded literals disconnected from the build (`release` drifted from `Cargo.toml`; `version` carried no commit/profile info); fixed via `env!("CARGO_PKG_VERSION")` and a `build.rs`-emitted git-SHA + build-profile string

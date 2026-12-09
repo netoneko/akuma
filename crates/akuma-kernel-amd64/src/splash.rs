@@ -223,7 +223,8 @@ fn draw(t_ms: u64) {
     let mut d = StackWriter::<80>::new();
     let build = akuma_syscalls_glue::version::BUILD_ID;
     let _ = write!(a, "{}  {}{}", banner::VERSION_DESC, banner::RELEASE, banner::RELEASE_SUFFIX);
-    // One kernel-info line: the release and build id (`<sha>-<profile>`) are
+    // One kernel-info line: the release and build id (the commit, plus the profile on a
+    // non-release build) are
     // both in it, so a second "kernel … commit …" line only repeated them.
     let _ = write!(b, "Akuma akuma {} {} x86_64", banner::RELEASE, build);
     let phase = PHASES[usize::from(PHASE.load(Ordering::Relaxed))];

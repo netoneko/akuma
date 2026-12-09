@@ -20,7 +20,7 @@
 # every step (debt 2; probe-method's shape, slew-clamped per L4 Do 3), and the fault naming
 # (debt 1 - the java arm names exit-vs-signal; the console names the fault).
 #
-# Pass condition (D19, in order): uname is a denver build id 0.1.0-<hash>-denver (not a
+# Pass condition (D19, in order): uname is a denver build, `Akuma denver <release> <hash>` (not a
 # denver build = rig changed = FAIL; the historical 8a658723 pin broke on rebuilds - the
 # 2026-11-14 merge-verify rebuild FAILed exactly there, so the identity check now accepts
 # any denver-wx build; wx-relaxed itself is still proven by the RWX arm below) -> tokioprobe
@@ -42,7 +42,9 @@ PORT=${DENVER_PORT:-2247}
 WAIT=${DENVER_BOOT_WAIT_TRIES:-30}     # x 5 s
 SSH="ssh -y -i $W/key -p $PORT root@127.0.0.1"
 VMLOG=$W/vmrun.log
-RIGPAT="0.1.0-*-denver"                # any denver build's uname id; the historical pin
+RIGPAT="Akuma denver *"                # any denver build's `uname -a` (node name denver; the
+                                       # release and hash are Akuma's since 2026-12-09, it was
+                                       # `Linux denver 0.1.0-<hash>-denver`); the historical pin
                                        # (0.1.0-8a658723-denver) broke on rebuilds - the
                                        # 2026-11-14 merge-verify rebuild FAILed the gate on
                                        # exactly that. This only relaxes WHICH denver build:
@@ -94,10 +96,10 @@ while :; do
 done
 
 step "rig identity: uname must be a denver build ($RIGPAT); wx-relaxed is proven by the RWX arm below"
-echo "$out" | grep Linux
+echo "$out" | grep denver
 case "$out" in
     $RIGPAT) ;;
-    *) verdict "RESULT FAIL: rig changed - uname is not a denver build (expected 0.1.0-<hash>-denver; the gate's evidence chain needs a denver-wx kernel)" 1 ;;
+    *) verdict "RESULT FAIL: rig changed - uname is not a denver build (expected Akuma denver <release> <hash>; the gate's evidence chain needs a denver-wx kernel)" 1 ;;
 esac
 
 step "platform sanity: tokioprobe (phase 0's marker)"

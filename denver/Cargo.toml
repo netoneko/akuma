@@ -1,6 +1,6 @@
 [package]
 name = "denver"
-version = "0.1.0"
+version = "0.0.10"
 edition = "2024"
 description = "Denver: the teaching kernel over akuma-jvm-kernel - the Shanghai pattern's next student. Phase 0 scaffold: boots tokio through the jvm-kernel front crate; uname says denver."
 # `uname -n` is the package name (`Kernel::new(start_info, CARGO_PKG_NAME, ...)`).

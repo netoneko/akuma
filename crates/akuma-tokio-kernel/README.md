@@ -26,8 +26,8 @@ is `shanghai/`; pick your own name and use it everywhere `shanghai` appears.
 
 ```toml
 [package]
-name = "shanghai"            # `uname -n`, and the release suffix in `uname -r`
-version = "0.1.0"         # `uname -r`
+name = "shanghai"            # `uname -n`
+version = "0.0.10"        # the workspace's version; `uname -r` reports the root `Cargo.toml`'s
 edition = "2024"
 
 [lints]
@@ -445,7 +445,7 @@ $E/debugfs -w -f $W/cmds2 $W/shanghai.img
 TX_SMP=4 python3 scripts/kvm/taoxichuan/tcg_rig.py boot fresh
 python3 scripts/kvm/taoxichuan/tcg_rig.py run /bin/tokioprobe 300
 #   RUNTIME PASS multi-thread workers=4
-#   UNAME PASS Linux shanghai ...
+#   UNAME PASS Akuma shanghai 0.0.10 <commit> x86_64 Linux
 #   HTTPS PASS https://akuma.sh/ status=200 ...
 #   RESULT PASS
 ```

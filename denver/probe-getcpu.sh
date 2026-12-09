@@ -107,7 +107,7 @@ while :; do
 done
 
 step "rig identity: uname says denver, NOT $NULLFIXHASH/$NULLSTOREHASH/$PROCSHASH/$MERGEDHASH/$HEAPROHASH/$MEMINFOHASH/$GETCPU1HASH"
-echo "$out" | grep Linux
+echo "$out" | grep denver
 case "$out" in
     *denver*) ;;
     *) verdict "RESULT FAIL: uname does not say denver" 1 ;;

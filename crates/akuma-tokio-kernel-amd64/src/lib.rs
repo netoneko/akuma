@@ -957,16 +957,15 @@ fn install_surface() {
         },
         after_reap: child::collect,
     });
-    // `uname` is glue's, which answers `Akuma` unless a kernel names itself. This is a
-    // Linux-ABI kernel and programs branch on `uname -s`: `Linux`, the kernel's package name
-    // as the node, and `<version>-<sha>-<name>` as the release (not a borrowed Linux number).
+    // `uname` is glue's: `Akuma`, Akuma's release and build id, as on every Akuma kernel;
+    // only the node name is this kernel's own (its package name).
     {
         use akuma_syscalls_glue::{proc, version};
         let id = identity();
         proc::set_uts_identity(proc::UtsIdentity {
-            sysname: proc::uts_join(&["Linux"]),
+            sysname: proc::uts_join(&["Akuma"]),
             nodename: proc::uts_join(&[id.nodename]),
-            release: proc::uts_join(&[id.version, "-", version::GIT_SHA, "-", id.nodename]),
+            release: proc::uts_join(&[version::RELEASE]),
             version: proc::uts_join(&[version::BUILD_ID]),
         });
     }
@@ -1032,8 +1031,10 @@ fn banner() {
     console::puts("  ");
     console::puts(id.name);
     console::puts(" ");
-    console::puts(id.version);
-    console::puts(" (akuma-tokio-kernel, amd64)\n\n");
+    console::puts(akuma_syscalls_glue::version::RELEASE);
+    console::puts(" (");
+    console::puts(akuma_syscalls_glue::version::BUILD_ID);
+    console::puts(", akuma-tokio-kernel, amd64)\n\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2037,11 +2038,11 @@ pub struct Kernel {
 
 impl Kernel {
     /// The kernel `boot.s` handed `start_info` (the PVH `hvm_start_info` address), named
-    /// `name` (`uname -n`, and the console) at `version` (`uname -r`).
-    pub const fn new(start_info: u64, name: &'static str, version: &'static str) -> Self {
+    /// `name` (`uname -n`, and the console).
+    pub const fn new(start_info: u64, name: &'static str) -> Self {
         Self {
             start_info,
-            identity: Identity { name, nodename: name, version, art: "" },
+            identity: Identity { name, nodename: name, art: "" },
             #[cfg(feature = "console")]
             console: false,
             #[cfg(feature = "disk")]
