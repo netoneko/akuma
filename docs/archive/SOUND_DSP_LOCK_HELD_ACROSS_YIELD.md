@@ -78,6 +78,21 @@ kiosk, 3 s; then a final start. Audio teed through an `.asoundrc` `file` plugin.
 | lock fix only | up, load 0 | round 1 only; later Chromiums frozen mid-clip, `dd` to `/dev/dsp` hangs |
 | both fixes | up, load 0 | all four: 7.3-7.7 MB each, the soundtrack's levels second by second; the final clip ends at 0:30 |
 
+## YouTube on the everyday boot (2026-12-10)
+
+The first real-world run of both fixes, on the everyday boot (`grub.cfg` entry 0: all
+12 cores, herd defaults, wifi auto), with kernel `06d8aa4c` (both fixes, speakers at
+0 dB, the wifi changes of `YOGA7_WIFI_MISSED_SCANS.md`). Chromium ran under the kiosk
+compositor in herdr's second pane (`KIOSK_HERDR=1 kiosk-chromium <url>`), opened
+paused on
+
+**[KHORNE BERSERKER Takes Me To The GYM](https://youtu.be/8Myur8gGo9I)**
+(Deadlifts For The Dark Gods, 11:01).
+
+The user pressed play: **"it plays fine and the sound works too"**. Picture and sound
+came from YouTube through Chromium, ALSA, `/dev/dsp` and the HDA, on Akuma, in a
+terminal multiplexer pane, on the laptop's own speakers.
+
 ## Still open
 
 - A write or drain still waits **without a time bound** if the controller stops
