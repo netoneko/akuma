@@ -1,0 +1,42 @@
+#!/bin/sh
+# Chromium on the whole panel under the kiosk compositor, for trying things by
+# hand: a page, or a local media file (played with sound, autoplay allowed).
+#
+#   kiosk-chromium [url|file]          default: /etc/kiosk.url, else live.akuma.sh
+#
+# Quit with Super+q or Alt+F4. Log: /var/log/kiosk-chromium.log.
+# KIOSK=path picks another compositor binary; CHROMIUM_FLAGS adds flags;
+# KIOSK_WINDOWED=1 shows the tab strip and address bar.
+#
+# Sound: Chromium tries PulseAudio, finds no server and falls back to ALSA,
+# which /etc/asound.conf sends to /dev/dsp (alsa-plugins' oss plugin).
+# libpulse makes PRIO_INHERIT mutexes first; on a kernel without PI futexes
+# that aborts the audio service, so then /root/mpv-root/nopi.so is preloaded
+# if it exists (kiosk drops LD_PRELOAD from its client, hence the re-exec).
+if [ "$1" = --child ]; then
+    shift
+    [ -f /root/mpv-root/nopi.so ] && [ -n "$KIOSK_NOPI" ] && export LD_PRELOAD=/root/mpv-root/nopi.so
+    exec /usr/lib/chromium/chromium "$@"
+fi
+arg=${1:-$(cat /etc/kiosk.url 2>/dev/null)}
+arg=${arg:-https://live.akuma.sh/}
+case "$arg" in
+    /*) url=file://$arg ;;
+    *://*) url=$arg ;;
+    *) [ -e "$arg" ] && url=file://$(pwd)/$arg || url=$arg ;;
+esac
+mode=--kiosk
+[ "$KIOSK_WINDOWED" = 1 ] && mode="--test-type --hide-crash-restore-bubble"
+mkdir -p /tmp/kiosk-chromium
+export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-1}
+echo "kiosk-chromium: $url (log /var/log/kiosk-chromium.log)"
+exec ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- /bin/sh "$0" --child \
+    --ozone-platform=wayland --no-sandbox --no-zygote \
+    --disable-gpu --disable-gpu-compositing --disable-software-rasterizer \
+    --disable-dev-shm-usage --disable-background-networking --disable-sync \
+    --disable-extensions --disable-component-update --disable-default-apps \
+    --no-default-browser-check --no-first-run --disable-breakpad \
+    --disable-features=Translate,MediaRouter,OptimizationHints,IsolateOrigins,site-per-process \
+    --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required \
+    --renderer-process-limit=4 --user-data-dir=/tmp/kiosk-chromium \
+    --enable-logging=stderr $CHROMIUM_FLAGS $mode "$url" >/var/log/kiosk-chromium.log 2>&1

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Firefox on the whole panel under the kiosk compositor (Wayland, software
+# rendering), for trying things by hand.
+#
+#   kiosk-ff [url|file]                default: /etc/kiosk.url, else live.akuma.sh
+#
+# Quit with Super+q or Alt+F4. Log: /var/log/kiosk-ff.log. KIOSK=path picks
+# another compositor binary; FIREFOX_FLAGS adds flags; KIOSK_WINDOWED=1 keeps
+# the toolbar (no --kiosk).
+#
+# Sound: Firefox's cubeb tries PulseAudio, then ALSA -> /dev/dsp. The same
+# PI-futex preload as kiosk-chromium applies (KIOSK_NOPI= to turn it off).
+if [ "$1" = --child ]; then
+    shift
+    [ -f /root/mpv-root/nopi.so ] && [ -n "$KIOSK_NOPI" ] && export LD_PRELOAD=/root/mpv-root/nopi.so
+    exec /usr/lib/firefox/firefox "$@"
+fi
+arg=${1:-$(cat /etc/kiosk.url 2>/dev/null)}
+arg=${arg:-https://live.akuma.sh/}
+case "$arg" in
+    /*) url=file://$arg ;;
+    *://*) url=$arg ;;
+    *) [ -e "$arg" ] && url=file://$(pwd)/$arg || url=$arg ;;
+esac
+mode=--kiosk
+[ "$KIOSK_WINDOWED" = 1 ] && mode=
+mkdir -p /tmp/kiosk-ff
+export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-1}
+# Wayland only, no GPU, no sandbox (Akuma has no user namespaces or seccomp).
+export MOZ_ENABLE_WAYLAND=1 MOZ_WEBRENDER=0 LIBGL_ALWAYS_SOFTWARE=1 \
+    MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 \
+    MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_UTILITY_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1
+echo "kiosk-ff: $url (log /var/log/kiosk-ff.log)"
+exec ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- /bin/sh "$0" --child \
+    --no-remote --profile /tmp/kiosk-ff $FIREFOX_FLAGS $mode "$url" >/var/log/kiosk-ff.log 2>&1
