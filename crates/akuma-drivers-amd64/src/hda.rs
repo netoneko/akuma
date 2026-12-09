@@ -38,9 +38,15 @@ use spinning_top::Spinlock;
 
 /// Stream tag used for playback (1..=15; 0 means "unbound").
 const TAG: u8 = 1;
-/// The DAC amplifier's level as a percentage of its 0 dB step. 64 is the level
-/// Linux left this machine's ALC662 at when it was audible.
+/// The DAC amplifier's level as a percentage of its 0 dB step, for a path that
+/// ends at a headphone or line-out jack. 64 is the level Linux left the
+/// trashcan's ALC662 at when its headphones were audible.
 const DAC_PCT: u8 = 64;
+/// The same for a path that ends at built-in speakers: 0 dB, the codec's unity
+/// gain (no boost). At 64 % (about -24 dB on the ALC287) yoga7's speakers were
+/// quiet. A DAC shared by a jack and the speakers ends at this level, since
+/// speaker paths are set up last. There is no mixer yet (FUTURE_WORK F13).
+const SPEAKER_DAC_PCT: u8 = 100;
 
 /// Ring geometry: 32 fragments of 8 KiB (256 KiB, ~1.4 s of 48 kHz stereo) —
 /// larger than the buffer an ALSA program asks of `/dev/dsp`, so
@@ -1018,7 +1024,8 @@ pub fn init(selftest: bool) {
                 p(": no route to a DAC\n");
                 continue;
             };
-            codec::path_verbs(&g, &path, DAC_PCT, &mut list);
+            let pct = if want == PinRole::Speaker { SPEAKER_DAC_PCT } else { DAC_PCT };
+            codec::path_verbs(&g, &path, pct, &mut list);
             p("[HDA] route ");
             p(role_name(want));
             p(":");
