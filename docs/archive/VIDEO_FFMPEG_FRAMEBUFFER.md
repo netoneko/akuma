@@ -8,8 +8,9 @@ yoga).
 
 **Yes for ffmpeg.** `ffmpeg ... -pix_fmt bgra -f fbdev /dev/fb0` draws into Akuma's framebuffer. On the yoga both 720p
 and 1080p play in real time on the 1920x1200 panel, with headroom of 15-20x: scaled to the panel and converted to BGRA,
-ffmpeg pushes 470-570 frames a second when it is not paced. mpv and Chromium were not measured: mpv has no framebuffer
-output and its bundle was broken, and Chromium died at start until an `eventfd2` fix (see **Chromium**).
+ffmpeg pushes 470-570 frames a second when it is not paced. **Chromium plays both in real time too**, full screen in the
+kiosk: 24.0 of 24 fps at 720p and 29.5 of 30 fps at 1080p, after an `eventfd2` fix that it needed to start at all (see
+**Chromium**). mpv was not measured: it has no framebuffer output and its bundle was broken.
 
 ## Samples
 
@@ -101,6 +102,19 @@ throttled workstation (above), at 1280x800, 20 s samples:
 Those say Chromium's software decode, its compositor and the kiosk's `wl_shm` path all work on Akuma, not how fast they
 are: ffmpeg at the same clock did 24 fps for the same clip.
 
+### Chromium on the yoga
+
+Akuma at 8b70df2d (the fix), GRUB entry 7, the yoga's own Chromium 158 and `/bin/kiosk`, the same flags as the rig
+(`--no-zygote --no-sandbox --disable-gpu ... --kiosk`). The page is opened as `file://` with
+`--allow-file-access-from-files`, and its counters read from Chromium's stderr (`--enable-logging=stderr
+--log-level=0`): the yoga's busybox has no `httpd` applet either. On the kernel without the fix the same run aborted
+in mojo, as on the rig. 20 s samples, the video scaled to the 1920x1200 panel:
+
+| clip | frames decoded | dropped | delivered | `requestVideoFrameCallback` | media clock |
+|---|---:|---:|---:|---:|---:|
+| 720p, 24 fps | 482 | 2 | 23.98 fps | 23.98/s | 1.00x |
+| 1080p, 30 fps | 600 | 10 (1.7 %) | 29.49 fps | 29.54/s | 1.00x |
+
 ## Open
 
 - **Wifi dropped for ~50 minutes** on the yoga after boot: Akuma answered ssh at 43 s, then the MAC left the LAN's ARP
@@ -111,7 +125,6 @@ are: ffmpeg at the same clock did 24 fps for the same clip.
   (`proposals/FUTURE_WORK.md` F7).
 - **The workstation's 700 MHz clock** (above): re-measure the KVM table once it runs at its rated clock.
 - **Ryzen**: not reachable from the workstation that day.
-- `<video>` frame rates through the kiosk (Chromium now starts; F6 is fixed).
 - mpv through the kiosk's `wlshm`, with a complete library bundle.
 - Audio was off in every run.
 
