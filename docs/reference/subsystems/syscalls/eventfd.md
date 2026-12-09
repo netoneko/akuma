@@ -30,6 +30,12 @@ is just an index into this table — multiple fds (across processes, after
 top of the table entry, mirroring Linux; `EFD_SEMAPHORE` (1) changes read
 semantics (below).
 
+**Any other flag bit is `EINVAL`, and no fd is made.** The decision is
+`akuma_syscalls_eventfd::EventFd::new`'s; `eventfd_try_create` carries its error
+to the syscall. Chromium depends on it: mojo probes `eventfd2(0, ~0)` at start
+and aborts unless the call fails
+([VIDEO_FFMPEG_FRAMEBUFFER](../../../archive/VIDEO_FFMPEG_FRAMEBUFFER.md) § Chromium).
+
 ## read / write semantics
 
 Not separate syscalls — dispatched through `sys_read`/`sys_write` against

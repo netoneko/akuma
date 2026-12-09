@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1762
-- **Docs contributing at least one fix:** 534
+- **Total distinct fixes counted:** 1763
+- **Docs contributing at least one fix:** 535
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 277 | 15.7% | 53 |
+| Syscall / ABI Compatibility Audits | 278 | 15.8% | 54 |
 | Memory & Virtual Memory | 206 | 11.7% | 74 |
 | Scheduler & Process Management | 165 | 9.4% | 58 |
 | SMP & Locking | 144 | 8.2% | 63 |
@@ -164,6 +164,9 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ### docs/archive/CLONE_TIDFLAGS_THREAD_LIST_LOCK.md
 - `clone_thread` wrote the child's tid into `CLONE_CHILD_CLEARTID`'s pointer unconditionally regardless of clone flags — musl passes that flag pointing at `__thread_list_lock`, so every thread spawn stamped a live tid into musl's own mutex word, permanently wedging it; fixed by gating all three tid-flag writes on the actual `flags` word
+
+### docs/archive/VIDEO_FFMPEG_FRAMEBUFFER.md
+- `eventfd2` with unknown flag bits returned a descriptor (on eventfd id 0) instead of `EINVAL`: the glue's `eventfd_create` swallowed `akuma-syscalls-eventfd`'s refusal, so Chromium's mojo start-up probe `eventfd2(0, ~0)` succeeded and Chromium aborted with `Check failed: . : Invalid argument (22)` on the kiosk; fixed by propagating the crate's `EINVAL` before any fd is allocated
 
 ### docs/archive/UNAME_LINUX_COMPAT_RELEASE.md
 - `uname -r` answered Akuma's own `0.0.x`, below every glibc's minimum Linux version, so every glibc program (johnvansickle's static ffmpeg 7.0.2: minimum 3.2.0) aborted at startup with `FATAL: kernel too old` on every kernel; fixed by the default-on `linux-compat` feature (`6.6.6-akuma-<version>`, one string from `akuma-build-identity`)

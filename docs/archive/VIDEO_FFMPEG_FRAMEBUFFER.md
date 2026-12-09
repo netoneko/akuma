@@ -1,14 +1,15 @@
 # H.264 video on Akuma: ffmpeg into `/dev/fb0` (2026-12-09)
 
 Can Akuma play ordinary video (720p and 1080p H.264, what YouTube serves) onto its framebuffer, and how fast? First
-pass by Codex (`gpt-6.1-sol`) in its own sandbox, then measured under KVM on the workstation. The run on real hardware
-(the yoga) is in progress; see **Open**.
+pass by Codex (`gpt-6.1-sol`) in its own sandbox, then measured under KVM on the workstation and on bare metal (the
+yoga).
 
 ## Answer so far
 
-**Yes for ffmpeg.** `ffmpeg ... -pix_fmt bgra -f fbdev /dev/fb0` draws into Akuma's framebuffer, and 720p plays in
-real time. 1080p does not keep up once each frame is also scaled and converted for the panel. mpv and Chromium were not
-measured: mpv has no framebuffer output and its bundle was broken, and Chromium dies at start on the rig.
+**Yes for ffmpeg.** `ffmpeg ... -pix_fmt bgra -f fbdev /dev/fb0` draws into Akuma's framebuffer. On the yoga both 720p
+and 1080p play in real time on the 1920x1200 panel, with headroom of 15-20x: scaled to the panel and converted to BGRA,
+ffmpeg pushes 470-570 frames a second when it is not paced. mpv and Chromium were not measured: mpv has no framebuffer
+output and its bundle was broken, and Chromium died at start until an `eventfd2` fix (see **Chromium**).
 
 ## Samples
 
@@ -31,7 +32,28 @@ Big Buck Bunny, © 2008 Blender Foundation, CC BY 3.0. Stream-copied extracts of
 
 ## Results
 
-### KVM, workstation (Ryzen 7 8845HS), 4 vCPUs
+### Bare metal: the yoga (Ryzen AI, 12 threads), 1920x1200 panel
+
+Akuma at a674777f (`6.6.6-akuma-0.0.10`), GRUB entry 0, ssh over the MT7925 wifi. 600 frames each; "to fb" scales to
+1920x1200, letterboxed, and converts to BGRA; "real time" is ffmpeg's `-re`. Rates are 600 frames over ffmpeg's
+`rtime` (its own `fps=` column reads 0.0 when a run ends in under a second).
+
+| case | glibc 7.0.2, 720p | musl 9.1, 720p | glibc 7.0.2, 1080p | musl 9.1, 1080p |
+|---|---:|---:|---:|---:|
+| decode only, 1 thread | 354 fps | 360 fps | 206 fps | 211 fps |
+| decode only, all threads | 1435 fps | 1357 fps | 1017 fps | 962 fps |
+| to fb, as fast as possible | 568 fps | 545 fps | 468 fps | 469 fps |
+| to fb, real time | 24.4 fps (1.0x) | 24.4 fps (1.0x) | 30.1 fps (1.0x) | 30.1 fps (1.0x) |
+
+All 16 runs exited 0. The two ffmpeg builds are within a few per cent of each other; the glibc one only runs at all
+because of the Linux-shaped release.
+
+### KVM, workstation (Ryzen 7 8845HS), 4 vCPUs: clock-throttled, read as "it works"
+
+**The workstation's cores were held at ~700 MHz** throughout (on AC, battery full, `performance` governor, amd-pstate
+`active`, `scaling_max_freq` 5.1 GHz): the same glibc ffmpeg decodes the 720p clip on the host itself at 21 fps on one
+thread, against 354 on the yoga. Every number below is therefore 7-17x low and says only that the path works under
+KVM, not how fast it is.
 
 The amd64 kernel (default features, built from 098e8fb6 with the first, `6.6.0-akuma` release) on the kiosk rig, `amd64/run-kiosk.sh`: OVMF, GRUB's
 1280x800x32 GOP framebuffer, NVMe root. 600 frames each. "to fb" scales to 1280x800, letterboxed, and converts to
@@ -44,10 +66,8 @@ BGRA; "real time" is ffmpeg's `-re`.
 | to fb, as fast as possible | 33 fps | 39 fps | 10 fps | 12 fps |
 | to fb, real time | 24 fps (1.0x) | 21 fps (0.89x) | 11 fps (0.38x) | 11 fps (0.37x) |
 
-The host itself (Linux, Alpine's ffmpeg 9.1, measured while a parallel build ran) decodes 720p at 28 fps on one thread
-and 99 fps on all 16; 1080p at 9 and 35. One-thread decode under Akuma is within ~20 % of the host's. The 1080p
-framebuffer runs are bound by the single-threaded scale and pixel conversion, not by decoding (decode alone reaches
-20-27 fps).
+The host itself (Linux, Alpine's ffmpeg 9.1, the same clock) decodes 720p at 28 fps on one thread and 99 fps on all 16;
+1080p at 9 and 35. One-thread decode under Akuma is within ~20 % of the host's at the same clock.
 
 A box (`box run`, overlay root) running the glibc ffmpeg decoded 200 frames of 720p at 37 fps on 2 vCPUs.
 
@@ -62,12 +82,36 @@ The kiosk rig with Chromium in `--kiosk` on a local page that plays the clips in
 (`requestVideoFrameCallback`, `getVideoPlaybackQuality`) did not get as far as the page: Chromium exits 191 after
 `FATAL:mojo/core/channel_linux.cc:192 Check failed: . : Invalid argument (22)` (`proposals/FUTURE_WORK.md` F6).
 
+The check is a probe, not a failure of a real call: at start mojo calls `eventfd2(0, ~0)` and `PCHECK`s that it
+**fails** with `EINVAL`, `ENOSYS` or `EPERM`. `akuma-syscalls-eventfd` refused the flags, but the glue's
+`eventfd_create` turned the refusal into eventfd id 0 and `sys_eventfd2` handed back a descriptor, so the probe
+succeeded and Chromium aborted with the stale `errno` (`EINVAL`, from an earlier `readlink`). Fixed in 8b70df2d: the
+glue propagates the crate's `EINVAL` before any fd exists. Found with `strace_err` on the kiosk rig; the failing call
+was not in the trace because it succeeded.
+
+With the fix Chromium on the rig starts, loads the page (served by the system `/bin/busybox httpd`; the test bundle's
+busybox has no `httpd` applet) and plays both clips. It reports H.264 Main and High as `probably` supported. On the
+throttled workstation (above), at 1280x800, 20 s samples:
+
+| clip | frames decoded | dropped | delivered | media clock |
+|---|---:|---:|---:|---:|
+| 720p, 24 fps | 137 | 110 | 1.3 fps | 0.28x |
+| 1080p, 30 fps | 52 | 33 | 0.9 fps | 0.45x |
+
+Those say Chromium's software decode, its compositor and the kiosk's `wl_shm` path all work on Akuma, not how fast they
+are: ffmpeg at the same clock did 24 fps for the same clip.
+
 ## Open
 
-- **The yoga** (Ryzen AI, real panel): the kernel and the payload were staged and Akuma came up over wifi (43 s), then
-  left the network before the matrix ran (2026-12-09).
+- **Wifi dropped for ~50 minutes** on the yoga after boot: Akuma answered ssh at 43 s, then the MAC left the LAN's ARP
+  table, and the same boot (uptime 1:00) answered again later with the `mt7925` link counters clean.
+- **`getrusage` user time is wrong**: ffmpeg's `-benchmark` reports `utime=0.003s` for a 1.7 s single-thread decode
+  on the yoga (and `utime` below `rtime` on all-thread runs), so CPU time per frame could not be read from it. Cause:
+  `group_cpu_time_us` sums only the group's live threads, and ffmpeg reads it after its decode threads have exited
+  (`proposals/FUTURE_WORK.md` F7).
+- **The workstation's 700 MHz clock** (above): re-measure the KVM table once it runs at its rated clock.
 - **Ryzen**: not reachable from the workstation that day.
-- Chromium's `EINVAL` (F6), then `<video>` frame rates through the kiosk.
+- `<video>` frame rates through the kiosk (Chromium now starts; F6 is fixed).
 - mpv through the kiosk's `wlshm`, with a complete library bundle.
 - Audio was off in every run.
 
