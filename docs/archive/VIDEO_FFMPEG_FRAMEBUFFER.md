@@ -10,7 +10,7 @@ yoga).
 and 1080p play in real time on the 1920x1200 panel, with headroom of 15-20x: scaled to the panel and converted to BGRA,
 ffmpeg pushes 470-570 frames a second when it is not paced. **Chromium plays both in real time too**, full screen in the
 kiosk: 24.0 of 24 fps at 720p and 29.5 of 30 fps at 1080p, after an `eventfd2` fix that it needed to start at all (see
-**Chromium**). mpv was not measured: it has no framebuffer output and its bundle was broken.
+**Chromium**). mpv plays too, inside the kiosk, after a `wp_viewporter` fix in the compositor and with a PI-futex shim (**mpv on the yoga**).
 
 ## Samples
 
@@ -115,6 +115,33 @@ in mojo, as on the rig. 20 s samples, the video scaled to the 1920x1200 panel:
 | 720p, 24 fps | 482 | 2 | 23.98 fps | 23.98/s | 1.00x |
 | 1080p, 30 fps | 600 | 10 (1.7 %) | 29.49 fps | 29.54/s | 1.00x |
 
+### mpv on the yoga
+
+Alpine's mpv 0.42 with its whole dependency closure (`apk.static --root ... add mpv mesa-dri-gallium`, 166 packages,
+410 MB), unpacked into p5's `/root/mpv-root` and run through that root's own loader
+(`/root/mpv-root/lib/ld-musl-x86_64.so.1 --library-path ...`), so Chromium's system libraries are untouched. Same
+kernel and entry as above, inside `/bin/kiosk`, `--vo=wlshm --hwdec=no --no-audio --fs --length=20`. Two blockers,
+in order:
+
+- **`Compositor doesn't support the required wp_viewporter protocol!`**: fatal for every mpv Wayland output (`wlshm`,
+  `gpu`); `drm` has no `/dev/dri`. Fixed in kiosk-rs 4c61d77 (`ViewporterState` + `delegate_viewporter!`; smithay's
+  surface render elements already apply the viewport).
+- **`Assertion 'r == 0 || r == 95' failed ... pa_mutex_new()`**, `SIGABRT`, even with `--no-audio`. libpulse asks for a
+  `PTHREAD_PRIO_INHERIT` mutex; musl's `pthread_mutexattr_setprotocol` probes `FUTEX_UNLOCK_PI` and returns the
+  kernel's errno as is, and Akuma answers every PI futex op with `ENOSYS` (`akuma-syscalls-sync` `op.rs`). glibc maps
+  that `ENOSYS` to `ENOTSUP`, which pulse accepts; musl does not. **Not fixed**: the runs below preload a 6-line shim
+  (`--preload nopi.so`) whose `pthread_mutexattr_setprotocol` returns `ENOTSUP` for anything but `PTHREAD_PRIO_NONE`.
+
+With both, 20 s samples, scaled to the panel (mpv's `frame-drop-count`; the compositor's `KIOSK_STATS=1`):
+
+| clip | mpv played | dropped | compositor |
+|---|---:|---:|---|
+| 720p, 24 fps | 19 s of 20 | 0 | |
+| 1080p, 30 fps | 19 s of 20 | 0 | 61 frames per 2.0 s, render 0.56 ms, present 0.85 ms, 140 Mpx/2 s copied |
+
+One 2 s window in the 1080p run had a 1.67 s gap; `fbshot` was reading the framebuffer at that moment, and its PNG
+shows the frame in place (letterboxed 1920x1080 in 1920x1200).
+
 ## Open
 
 - **Wifi dropped for ~50 minutes** on the yoga after boot: Akuma answered ssh at 43 s, then the MAC left the LAN's ARP
@@ -125,7 +152,8 @@ in mojo, as on the rig. 20 s samples, the video scaled to the 1920x1200 panel:
   (`proposals/FUTURE_WORK.md` F7).
 - **The workstation's 700 MHz clock** (above): re-measure the KVM table once it runs at its rated clock.
 - **Ryzen**: not reachable from the workstation that day.
-- mpv through the kiosk's `wlshm`, with a complete library bundle.
+- **PI futexes** (`FUTEX_LOCK_PI`/`UNLOCK_PI`/`TRYLOCK_PI`): mpv needs a preload shim until they exist or the
+  kernel's answer satisfies both libc probes (`proposals/FUTURE_WORK.md` F8).
 - Audio was off in every run.
 
 ## Background
