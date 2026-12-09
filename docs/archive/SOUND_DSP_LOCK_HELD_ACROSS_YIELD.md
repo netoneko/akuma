@@ -1,5 +1,7 @@
 # Sound: the HDA lock held across a yield hung the whole machine (2026-12-09)
 
+**Diagnosis credit: the user's theory, confirmed.** See Cause.
+
 ## Symptom
 
 yoga7 (amd64, AMD HDA, Chromium in the kiosk with sound). With one Chromium having
@@ -24,9 +26,14 @@ queued for the BKL at its next syscall, fault or switch: compositor, wifi statio
 daemon and sshd included. A second Chromium configuring the device (or the first
 one's own teardown closing it) is exactly that second operation.
 
-The user's guess ("the first Chromium did not die with the kiosk, held /dev/dsp,
-and the second one deadlocked on it") was right; an independent read of the source
-(`YOGA_CHROMIUM_HANG_HYPOTHESES.md`) ranked the same cycle first.
+**The user called it before anyone read the code:** "what if chrome didn't die with
+kiosk and held the dev dsp and another chrome trying to access it caused a
+deadlock". That is this bug. The only refinements are that the old Chromium only
+has to be *using* the device (writing, or closing as it dies), not merely alive,
+and that the second user can be any operation that takes `HDA`. An independent read
+of the source (`YOGA_CHROMIUM_HANG_HYPOTHESES.md`) ranked the same cycle first, and
+the hold had been flagged by the lock audit (`UNNECESSARY_LOCKS_AUDIT.md` D1) the
+same day.
 
 ## Fix
 
