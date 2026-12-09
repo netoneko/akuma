@@ -44,19 +44,20 @@ pub mod shmpages;
 #[cfg(feature = "lazy")]
 pub mod tree;
 
-/// Who the kernel is: its name on the console, its node name and release in `uname`, its
-/// banner. Set once at the top of the boot from the `Kernel` the root built.
+/// Who the kernel is: its name on the console, its node name in `uname`, its banner.
+///
+/// Set once at the top of the boot from the `Kernel` the root built. The release and build id are
+/// Akuma's (`akuma_syscalls_glue::version::{RELEASE, BUILD_ID}`), the same on every kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub name: &'static str,
     pub nodename: &'static str,
-    pub version: &'static str,
     pub art: &'static str,
 }
 
 impl Identity {
     /// The identity before the root has set one.
-    pub const DEFAULT: Self = Self { name: "akuma", nodename: "akuma", version: "0", art: "" };
+    pub const DEFAULT: Self = Self { name: "akuma", nodename: "akuma", art: "" };
 }
 
 static IDENTITY: akuma_primitives::OnceCopy<Identity> = akuma_primitives::OnceCopy::new();

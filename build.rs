@@ -134,8 +134,8 @@ fn aarch64() {
     // the boot stack bounds (main.rs derives them from STACK_TOP/BOTTOM).
     let boot_stack_size: usize = 1024 * 1024;
     println!("cargo:rustc-link-arg=--defsym=BOOT_STACK_SIZE={boot_stack_size}");
-    // The build identity (`AKUMA_GIT_SHA`, `AKUMA_BUILD_PROFILE`) moved to
-    // `crates/akuma-syscalls-glue/build.rs` on 2026-09-01, with `src/syscall/`.
+    // The build identity (`AKUMA_GIT_SHA`, `AKUMA_BUILD_ID`, `AKUMA_KERNEL_VERSION`) is
+    // `akuma-build-identity`'s, emitted from `crates/akuma-syscalls-glue/build.rs` (here until 2026-09-01).
     // Its `version.rs` and `uname` were the only readers in the tree, and
     // `cargo:rustc-env` does not cross crate boundaries — so emitting it here
     // would have meant a second `git rev-parse` producing a value nothing reads.

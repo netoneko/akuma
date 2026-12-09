@@ -1,6 +1,6 @@
 [package]
 name = "taoxichuan"
-version = "0.1.0"
+version = "0.0.10"
 edition = "2024"
 description = "Taoxichuan: the kernel the minimal-self-hosting experiment built (self-hosting fixed point 2026-10-31), now one main.rs over akuma-tokio-kernel."
 

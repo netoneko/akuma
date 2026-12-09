@@ -433,8 +433,9 @@ fn sysinfo(k: &mut Kernel, out: u64) -> u64 {
 }
 
 /// `uname`: Akuma's identity, field for field what `akuma-syscalls-glue` answers on the other kernels -
-/// `Akuma akuma <release> <git-sha>-<profile> aarch64 (none)`. `release` is the workspace's kernel version and
-/// `version` the commit, both from `akuma-build-identity` (`build.rs`); `machine` is the CPU the programs run on
+/// `Akuma akuma <release> <build-id> aarch64 (none)`. `release` is the workspace's kernel version and
+/// `version` the build id (the commit, plus the profile on a non-release build), both from
+/// `akuma-build-identity` (`build.rs`); `machine` is the CPU the programs run on
 /// (kwemu is AArch64), not the wasm64 host. One `.rodata` image, one copy out.
 static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
     const N: usize = akuma_syscalls_linux::uts::FIELD_LEN;
@@ -449,7 +450,7 @@ static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
     let b = field([0; 6 * N], 0, b"Akuma");
     let b = field(b, 1, b"akuma");
     let b = field(b, 2, env!("AKUMA_KERNEL_VERSION").as_bytes());
-    let b = field(b, 3, concat!(env!("AKUMA_GIT_SHA"), "-", env!("AKUMA_BUILD_PROFILE")).as_bytes());
+    let b = field(b, 3, env!("AKUMA_BUILD_ID").as_bytes());
     let b = field(b, 4, b"aarch64");
     field(b, 5, b"(none)")
 };
