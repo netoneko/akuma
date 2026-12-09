@@ -46,11 +46,25 @@ use super::types::{ELF64_EHDR_SIZE, ELF_MAGIC, ElfError};
 pub(super) enum ElfSource<'a> {
     /// An image already resident in the kernel heap.
     Bytes(&'a [u8]),
-    /// An image left on disk, read a piece at a time.
-    Path(&'a str),
+    /// An image left on disk, read a piece at a time. `id` is the file's
+    /// `(mount id, inode)` when it has one: reads then go by inode instead of
+    /// resolving `path` again for every window (see [`ElfSource::path`]).
+    Path { path: &'a str, id: Option<(u32, u32)> },
 }
 
 impl<'a> ElfSource<'a> {
+    /// A path source, resolved to its file once.
+    ///
+    /// An eager load reads the whole binary in `SEGMENT_READ_WINDOW` pieces, and
+    /// a path read walks the directories again for each one: for a 300 MB
+    /// Chromium under `/usr/lib` (thousands of entries) that made `execve` ten
+    /// times slower than `cat`ing the file, minutes on a slow disk, on a core
+    /// the amd64 kernel does not preempt.
+    pub(super) fn path(path: &'a str) -> Self {
+        let id = (crate::vfs().resolve_file_id)(path).ok().filter(|&(m, i)| m != 0 && i != 0);
+        Self::Path { path, id }
+    }
+
     /// Read exactly `len` bytes at `offset`, or fail.
     ///
     /// Both variants are strict about short reads: a caller that asks for a
@@ -66,13 +80,13 @@ impl<'a> ElfSource<'a> {
                     .map(Cow::Borrowed)
                     .ok_or(ElfError::InvalidFormat("Read past end of image"))
             }
-            Self::Path(path) => file_read_exact(path, offset, len).map(Cow::Owned),
+            Self::Path { path, id } => file_read_exact(path, id, offset, len).map(Cow::Owned),
         }
     }
 }
 
 /// Read exactly `len` bytes from a file at `offset`, returning an error on short reads.
-fn file_read_exact(path: &str, offset: usize, len: usize) -> Result<Vec<u8>, ElfError> {
+fn file_read_exact(path: &str, id: Option<(u32, u32)>, offset: usize, len: usize) -> Result<Vec<u8>, ElfError> {
     if len == 0 {
         return Ok(Vec::new());
     }
@@ -81,8 +95,14 @@ fn file_read_exact(path: &str, offset: usize, len: usize) -> Result<Vec<u8>, Elf
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ElfError::OutOfMemory)?;
     buf.resize(len, 0);
-    let n = (crate::vfs().read_at)(path, offset, &mut buf)
-        .map_err(|_| ElfError::InvalidFormat("File read failed"))?;
+    // By inode when the file has one; a refusal there (a kernel or test
+    // runtime without the inode read) falls back to the path.
+    let by_inode = id.and_then(|(mount, ino)| (crate::vfs().read_at_by_inode)(mount, ino, offset, &mut buf).ok());
+    let n = match by_inode {
+        Some(n) => n,
+        None => (crate::vfs().read_at)(path, offset, &mut buf)
+            .map_err(|_| ElfError::InvalidFormat("File read failed"))?,
+    };
     if n < len {
         return Err(ElfError::InvalidFormat("Short read"));
     }

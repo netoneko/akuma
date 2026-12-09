@@ -635,6 +635,7 @@ pub fn init() {
         resolve_symlinks: rt.resolve_symlinks,
         read_at: rt.read_at,
         resolve_file_id: rt.resolve_file_id,
+        read_at_by_inode: rt.read_at_by_inode,
         exec_bkl_drop_enabled: rt.exec_bkl_drop_enabled,
     });
 }

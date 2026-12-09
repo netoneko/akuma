@@ -131,6 +131,10 @@ pub struct VfsHooks {
     /// file. An inode alone is ambiguous across two mounted filesystems, which is
     /// what makes it unsafe as a page-cache key.
     pub resolve_file_id: fn(&str) -> Result<(u32, u32), i32>,
+    /// Read `buf.len()` bytes at `offset` of the file `(mount id, inode)`.
+    /// Returns bytes read (may be short). The loader reads a path source's
+    /// windows through it, so the path is resolved once per load.
+    pub read_at_by_inode: fn(u32, u32, usize, &mut [u8]) -> Result<usize, i32>,
     /// Whether the shared-kernel SMP execve/ELF-load BKL drop is enabled. Always
     /// `false` off `smp-shared`, where the `bkl` calls are no-ops anyway.
     pub exec_bkl_drop_enabled: fn() -> bool,

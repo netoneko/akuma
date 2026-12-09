@@ -108,7 +108,7 @@ pub fn load_elf_eager_from_path<A: UserPages>(
     path: &str,
     interp_prefix: Option<&str>,
 ) -> Result<LoadedElf<A>, ElfError> {
-    load_image(ElfSource::Path(path), &MapStrategy::Eager, interp_prefix)
+    load_image(ElfSource::path(path), &MapStrategy::Eager, interp_prefix)
 }
 
 /// Load an ELF binary on demand from a file path, registering each PT_LOAD as a
@@ -124,7 +124,7 @@ pub fn load_elf_from_path<A: UserPages>(
     // A deferred segment is read back by `(mount, inode)` alone, so a file
     // without that identity is loaded eagerly instead, as `load_elf` does.
     if inode == 0 || mount_id == 0 {
-        return load_image(ElfSource::Path(path), &MapStrategy::Eager, interp_prefix);
+        return load_image(ElfSource::path(path), &MapStrategy::Eager, interp_prefix);
     }
 
     if DEBUG_ELF_LOADING {
@@ -137,7 +137,7 @@ pub fn load_elf_from_path<A: UserPages>(
     }
 
     load_image(
-        ElfSource::Path(path),
+        ElfSource::Path { path, id: Some((mount_id, inode)) },
         &MapStrategy::Deferred { path, mount_id, inode },
         interp_prefix,
     )

@@ -189,6 +189,7 @@ pub fn init(rt: ExecRuntime, cfg: ExecConfig) {
         resolve_symlinks: rt.resolve_symlinks,
         read_at: rt.read_at,
         resolve_file_id: rt.resolve_file_id,
+        read_at_by_inode: rt.read_at_by_inode,
         exec_bkl_drop_enabled: rt.exec_bkl_drop_enabled,
     });
     // `akuma-pmm`'s one upward bridge: the surviving-mapper walk for the
