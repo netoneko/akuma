@@ -340,20 +340,20 @@ fn requeue_carries_its_comparison_and_cmp_requeue_carries_val3() {
     );
 }
 
-/// PI futexes are unimplemented and must say so. A silently non-inheriting PI
-/// futex is worse than an absent one: glibc falls back on `ENOSYS`, but it
-/// cannot detect a lock that merely fails to boost priority.
+/// The PI lock ops decode to their actions. They were `ENOSYS` until
+/// 2026-12-09, on the grounds that a non-inheriting PI futex is worse than an
+/// absent one; but there are no thread priorities on Akuma to inherit, and no
+/// single errno reads as "no PI" to both libcs: glibc treats only `ENOSYS` from
+/// `UNLOCK_PI` as absent, while musl hands that `ENOSYS` back from
+/// `pthread_mutexattr_setprotocol`, where libpulse aborts on it.
 #[test]
-fn the_pi_family_is_enosys_rather_than_silently_wrong() {
-    for cmd in [
-        f::FUTEX_LOCK_PI,
-        f::FUTEX_UNLOCK_PI,
-        f::FUTEX_TRYLOCK_PI,
-        f::FUTEX_WAIT_REQUEUE_PI,
-        f::FUTEX_CMP_REQUEUE_PI,
-        f::FUTEX_FD,
-        99,
-    ] {
+fn the_pi_lock_ops_decode_and_the_requeue_pi_pair_is_still_enosys() {
+    assert_eq!(decode(f::FUTEX_LOCK_PI, 0, 0x1000, true), Action::LockPi);
+    assert_eq!(decode(f::FUTEX_LOCK_PI2 | f::FUTEX_PRIVATE_FLAG, 0, 0x1000, true), Action::LockPi);
+    assert_eq!(decode(f::FUTEX_TRYLOCK_PI, 0, 0x1000, true), Action::TryLockPi);
+    assert_eq!(decode(f::FUTEX_UNLOCK_PI, 0, 0x1000, true), Action::UnlockPi);
+    assert_eq!(decode(f::FUTEX_UNLOCK_PI, 0, 0x1000, false), Action::Return(EFAULT));
+    for cmd in [f::FUTEX_WAIT_REQUEUE_PI, f::FUTEX_CMP_REQUEUE_PI, f::FUTEX_FD, 99] {
         assert_eq!(decode(cmd, 0, 0x1000, true), Action::Return(ENOSYS));
     }
 }
@@ -663,5 +663,103 @@ mod body_tests {
     fn wake_op_faults_on_unmapped_second_word() {
         let k = k();
         assert_eq!(body::wake_op(&k, 0, 400, 1, 1, 0, true), body::EFAULT);
+    }
+}
+
+// ─── PI futexes ──────────────────────────────────────────────────────────────
+
+mod pi {
+    use crate::pi::{self, FUTEX_WAITERS, Lock, PiQueue};
+    use akuma_primitives::errno::negated::{EAGAIN, EDEADLK, EPERM};
+    use akuma_syscalls_linux::flags::futex as f;
+
+    const ME: u32 = 7;
+    const OTHER: u32 = 9;
+
+    #[test]
+    fn a_free_lock_is_taken_and_keeps_the_waiters_bit_for_those_still_queued() {
+        assert_eq!(pi::lock(0, ME, false), Lock::Acquire { new: ME });
+        assert_eq!(pi::lock(0, ME, true), Lock::Acquire { new: ME | FUTEX_WAITERS });
+        // A word with only the waiters bit (the previous owner left) is free.
+        assert_eq!(pi::lock(FUTEX_WAITERS, ME, true), Lock::Acquire { new: ME | FUTEX_WAITERS });
+    }
+
+    #[test]
+    fn locking_twice_is_edeadlk() {
+        assert_eq!(pi::lock(ME, ME, false), Lock::Fail(EDEADLK));
+        assert_eq!(pi::trylock(ME | FUTEX_WAITERS, ME, true), Err(EDEADLK));
+    }
+
+    #[test]
+    fn a_held_lock_is_marked_once_then_waited_on() {
+        assert_eq!(pi::lock(OTHER, ME, false), Lock::MarkWaiters { new: OTHER | FUTEX_WAITERS });
+        assert_eq!(pi::lock(OTHER | FUTEX_WAITERS, ME, true), Lock::Wait);
+        assert_eq!(pi::trylock(OTHER, ME, false), Err(EAGAIN));
+    }
+
+    #[test]
+    fn unlock_hands_the_lock_to_the_next_waiter_or_frees_it() {
+        assert_eq!(pi::unlock(ME | FUTEX_WAITERS, ME, None), Ok(0));
+        assert_eq!(pi::unlock(ME | FUTEX_WAITERS, ME, Some((OTHER, false))), Ok(OTHER));
+        assert_eq!(pi::unlock(ME | FUTEX_WAITERS, ME, Some((OTHER, true))), Ok(OTHER | FUTEX_WAITERS));
+    }
+
+    /// musl's `pthread_mutexattr_setprotocol(PTHREAD_PRIO_INHERIT)` probe is
+    /// `LOCK_PI` then `UNLOCK_PI` on a zero word, and its answer is the
+    /// `UNLOCK_PI` errno: 0 here.
+    #[test]
+    fn musls_probe_sequence_succeeds() {
+        let Lock::Acquire { new } = pi::lock(0, ME, false) else { panic!() };
+        assert_eq!(pi::unlock(new, ME, None), Ok(0));
+    }
+
+    /// glibc's probe is a bare `UNLOCK_PI` on a zero word and reads anything
+    /// but `ENOSYS` as "supported"; Linux answers `EPERM`.
+    #[test]
+    fn unlocking_a_lock_one_does_not_own_is_eperm() {
+        assert_eq!(pi::unlock(0, ME, None), Err(EPERM));
+        assert_eq!(pi::unlock(OTHER | FUTEX_WAITERS, ME, None), Err(EPERM));
+    }
+
+    #[test]
+    fn the_queue_is_fifo_per_key_and_reports_who_is_left() {
+        let mut q: PiQueue<u32, u8, 4> = PiQueue::new();
+        assert!(q.push(1, 10, 0));
+        assert!(q.push(2, 20, 0));
+        assert!(q.push(1, 11, 0));
+        assert_eq!(q.peek(1), Some((10, true)));
+        assert_eq!(q.pop(1), Some((10, 0, true)));
+        assert!(!q.contains(1, 10));
+        assert_eq!(q.peek(1), Some((11, false)));
+        assert_eq!(q.pop(1), Some((11, 0, false)));
+        assert_eq!(q.pop(1), None);
+        assert!(q.any(2));
+    }
+
+    #[test]
+    fn a_full_queue_refuses_and_remove_and_purge_free_slots() {
+        let mut q: PiQueue<u32, u8, 2> = PiQueue::new();
+        assert!(q.push(1, 10, 0));
+        assert!(q.push(1, 11, 0));
+        assert!(!q.push(1, 12, 0));
+        assert!(q.remove(1, 10));
+        assert!(!q.remove(1, 10), "a handed-off waiter is no longer there");
+        assert!(q.push(3, 11, 0));
+        q.purge(11);
+        assert!(!q.any(1) && !q.any(3));
+    }
+
+    #[test]
+    fn lock_pi_timeouts_are_absolute_realtime_and_lock_pi2_monotonic() {
+        let now = 1_000;
+        let utc = Some(50_000);
+        // LOCK_PI: wall clock, whatever the flag says.
+        assert_eq!(pi::deadline_us(f::FUTEX_LOCK_PI, 50_500, now, utc), 1_500);
+        // LOCK_PI2: monotonic, i.e. uptime as given.
+        assert_eq!(pi::deadline_us(f::FUTEX_LOCK_PI2, 5_000, now, utc), 5_000);
+        assert_eq!(
+            pi::deadline_us(f::FUTEX_LOCK_PI2 | f::FUTEX_CLOCK_REALTIME, 50_500, now, utc),
+            1_500
+        );
     }
 }

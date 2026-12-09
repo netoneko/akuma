@@ -155,7 +155,7 @@
     "crates/akuma-trap-aarch64": 6,
     "crates/akuma-trap-amd64": 2,
     "crates/akuma-uart": 1,
-    "crates/akuma-user-access": 18,
+    "crates/akuma-user-access": 19,
     "crates/akuma-usermode-amd64": 3,
     "crates/akuma-vectors-aarch64": 4,
     "crates/akuma-virtio-sound": 9

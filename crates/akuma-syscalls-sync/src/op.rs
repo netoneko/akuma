@@ -24,6 +24,12 @@ pub enum Action {
     Requeue { compare: Option<u32> },
     /// The read-modify-write plus conditional second wake.
     WakeOp,
+    /// `FUTEX_LOCK_PI`/`FUTEX_LOCK_PI2` (`pi::lock`).
+    LockPi,
+    /// `FUTEX_TRYLOCK_PI` (`pi::trylock`).
+    TryLockPi,
+    /// `FUTEX_UNLOCK_PI` (`pi::unlock`).
+    UnlockPi,
 }
 
 /// Decode `op`/`val3` into an [`Action`].
@@ -75,13 +81,13 @@ pub fn decode(op: i32, val3: u32, uaddr: usize, uaddr_mapped: bool) -> Action {
         f::FUTEX_REQUEUE => Action::Requeue { compare: None },
         f::FUTEX_CMP_REQUEUE => Action::Requeue { compare: Some(val3) },
         f::FUTEX_WAKE_OP => Action::WakeOp,
-        // Priority inheritance: not implemented. Reported as `ENOSYS` rather
-        // than emulated, because a *silently* non-inheriting PI futex is worse
-        // than an absent one — glibc falls back when it sees ENOSYS.
-        f::FUTEX_LOCK_PI
-        | f::FUTEX_UNLOCK_PI
-        | f::FUTEX_TRYLOCK_PI
-        | f::FUTEX_WAIT_REQUEUE_PI
+        // The PI lock protocol (`pi`). Inheritance is vacuous on Akuma, which
+        // has no thread priorities; the ops are what programs probe for.
+        f::FUTEX_LOCK_PI | f::FUTEX_LOCK_PI2 => Action::LockPi,
+        f::FUTEX_TRYLOCK_PI => Action::TryLockPi,
+        f::FUTEX_UNLOCK_PI => Action::UnlockPi,
+        // Condvar-to-PI-mutex requeue: not implemented.
+        f::FUTEX_WAIT_REQUEUE_PI
         | f::FUTEX_CMP_REQUEUE_PI
         | f::FUTEX_FD => Action::Return(ENOSYS),
         _ => Action::Return(ENOSYS),

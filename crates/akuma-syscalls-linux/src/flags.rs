@@ -273,6 +273,9 @@ pub mod futex {
     pub const FUTEX_WAKE_BITSET: i32 = 10;
     pub const FUTEX_WAIT_REQUEUE_PI: i32 = 11;
     pub const FUTEX_CMP_REQUEUE_PI: i32 = 12;
+    /// `FUTEX_LOCK_PI` whose timeout is `CLOCK_MONOTONIC` unless
+    /// `FUTEX_CLOCK_REALTIME` is set (Linux 5.14).
+    pub const FUTEX_LOCK_PI2: i32 = 13;
 
     /// Scopes the futex to one address space.
     ///

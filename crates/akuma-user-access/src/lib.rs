@@ -82,6 +82,7 @@ unsafe extern "C" {
     fn __arch_copy_user_memory(dst: *mut u8, src: *const u8, len: usize) -> u64;
     fn __arch_copy_user_memory_bytes(dst: *mut u8, src: *const u8, len: usize) -> u64;
     fn __arch_copy_user_fault();
+    fn __arch_user_cmpxchg32(uaddr: *mut u32, expected: u32, new: u32, seen: *mut u32) -> u64;
 }
 
 // The x86_64 copy loop's instruction range, `[start, end)`, as two zero-sized
@@ -223,6 +224,29 @@ __arch_copy_user_memory_bytes:
 19: mov     x0, #0
     ret
 
+// x0 = user word, w1 = expected, w2 = new, x3 = kernel out-pointer for the
+// value seen. Returns 0, or EFAULT through the trampoline.
+//
+// The futex PI ops change a lock word that other cores change with their own
+// user-mode exclusives, so this is a load/store-exclusive loop rather than a
+// read and a write. Same invariants as the copy: leaf, stackless, caller-saved
+// registers only (x0-x5, all saved by the EL1 vector). A fault on either
+// access is a lazy or CoW page the EL1 handler resolves and retries; the
+// exception clears the monitor, so a retried `stlxr` fails and the loop
+// re-reads the (possibly copied) page.
+.global __arch_user_cmpxchg32
+__arch_user_cmpxchg32:
+21: ldaxr   w4, [x0]
+    cmp     w4, w1
+    b.ne    22f
+    stlxr   w5, w2, [x0]
+    cbnz    w5, 21b
+    b       23f
+22: clrex
+23: str     w4, [x3]
+    mov     x0, #0
+    ret
+
 // Fault handler - jumped to by exception handler
 // Returns EFAULT (14)
 __arch_copy_user_fault:
@@ -356,6 +380,24 @@ __arch_copy_user_memory_bytes:
     je      5f
     clac
 5:  xor     eax, eax
+    ret
+
+/* rdi = user word, esi = expected, edx = new, rcx = kernel out-pointer for the
+ * value seen. `lock cmpxchg` leaves the old value in eax whether or not it
+ * swapped. Inside the fixup range like the copies, and under the same
+ * invariants; the SMAP test clobbers only flags, which nothing reads after. */
+.global __arch_user_cmpxchg32
+__arch_user_cmpxchg32:
+    mov     eax, esi
+    cmp     byte ptr [rip + __akuma_user_access_smap_active], 0
+    je      6f
+    stac
+6:  lock cmpxchg dword ptr [rdi], edx
+    cmp     byte ptr [rip + __akuma_user_access_smap_active], 0
+    je      7f
+    clac
+7:  mov     dword ptr [rcx], eax
+    xor     eax, eax
     ret
 
 __arch_copy_user_region_end:
@@ -1045,6 +1087,37 @@ pub fn read_user_into_with<T: Pod>(
     prefault: Prefault,
 ) -> Result<(), Errno> {
     copy_from_user_with(akuma_pod::bytes_of_mut(dst), src_user, prefault)
+}
+
+/// Atomically compare-and-swap the `u32` at user address `uaddr`: if it holds
+/// `expected`, store `new`. Returns the value it held either way, so the swap
+/// happened exactly when the result equals `expected`.
+///
+/// Atomic against user-mode atomics on other cores (`ldaxr`/`stlxr` on AArch64,
+/// `lock cmpxchg` on x86_64), which is what the futex PI ops need: a lock word
+/// that userspace releases with its own `cmpxchg`. A misaligned or unmapped
+/// address is `EFAULT`.
+///
+/// Under a spinlock pass [`Prefault::No`], after making the page present and
+/// writable first (a swap of the word with its own value does both, CoW
+/// included): the swap itself can then not demand-page or copy.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn cmpxchg_user_u32(uaddr: u64, expected: u32, new: u32, prefault: Prefault) -> Result<u32, Errno> {
+    if uaddr & 3 != 0 || !validate_user_range(uaddr, 4, prefault) {
+        return Err(EFAULT);
+    }
+    let mut seen = 0u32;
+    #[cfg(target_arch = "aarch64")]
+    set_user_copy_fault_handler(__arch_copy_user_fault as *const () as usize as u64);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    // SAFETY: `uaddr` is a validated, aligned user word; a fault on it lands in
+    // the user-copy trampoline (armed above on AArch64, the fixup range on
+    // x86_64) and returns EFAULT. `seen` is a live kernel local.
+    let res = unsafe { __arch_user_cmpxchg32(uaddr as *mut u32, expected, new, &raw mut seen) };
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_arch = "aarch64")]
+    set_user_copy_fault_handler(0);
+    if res == 0 { Ok(seen) } else { Err(Errno::from_raw(res)) }
 }
 
 /// Copy from user memory to kernel memory safely.

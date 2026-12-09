@@ -585,6 +585,7 @@ pub fn futex_purge_tid(tid: usize) {
             fe(tid, FE_PURGE, k.1);
         }
     };
+    PI_WAITERS.lock().purge(tid as u32);
 }
 
 /// Test hooks for the boot self-test in `crates/akuma-kernel-tests-aarch64/src/process_tests.rs`.
@@ -925,7 +926,172 @@ pub(super) fn sys_futex(uaddr: usize, op: i32, val: u32, timeout_ptr: UserAddr, 
             }
             woken1 + woken2
         }
+        Action::LockPi => sys_futex_lock_pi(op, uaddr, timeout_ptr, false),
+        Action::TryLockPi => sys_futex_lock_pi(op, uaddr, 0, true),
+        Action::UnlockPi => sys_futex_unlock_pi(op, uaddr),
     }
+}
+
+// ─── PI futexes ──────────────────────────────────────────────────────────────
+
+/// Queued `FUTEX_LOCK_PI` callers, keyed like `FUTEX_WAITERS`. Fixed-size: the
+/// contended-lock path allocates nothing. 256 waiters system-wide is far past
+/// what one audio stack or browser holds; a full table answers `EAGAIN`.
+static PI_WAITERS: akuma_irq_lock::IrqSpinlock<akuma_syscalls_sync::pi::PiQueue<(u32, usize), WakeHandle, 256>> =
+    akuma_irq_lock::IrqSpinlock::new(akuma_syscalls_sync::pi::PiQueue::new());
+
+/// Swap the PI word from `old` to `new`; `Ok(true)` if it swapped, `Ok(false)` if
+/// userspace changed it first (the caller re-reads and decides again).
+///
+/// Runs under `PI_WAITERS`' hold, so it does not prefault: [`pi_fault_in`] ran first.
+fn pi_swap(uaddr: usize, old: u32, new: u32) -> Result<bool, u64> {
+    match akuma_exec::process::user_access::cmpxchg_user_u32(uaddr as u64, old, new, Prefault::No) {
+        Ok(seen) => Ok(seen == old),
+        Err(_) => Err(EFAULT),
+    }
+}
+
+/// Make the PI word present and writable before taking `PI_WAITERS`: swap it
+/// with its own value, which demand-pages it and breaks copy-on-write (on
+/// x86_64 even when userspace changed it meanwhile and the swap fails). With
+/// IRQs masked under the hold, a fault on the word could not be serviced.
+fn pi_fault_in(uaddr: usize) -> Result<(), u64> {
+    use akuma_exec::process::user_access::cmpxchg_user_u32;
+    // A failed swap writes nothing on AArch64, so retry until one lands; the
+    // word only changes under a racing user lock or unlock.
+    let mut w = 0;
+    loop {
+        let seen = cmpxchg_user_u32(uaddr as u64, w, w, Prefault::Yes).map_err(|_| EFAULT)?;
+        if seen == w {
+            return Ok(());
+        }
+        w = seen;
+    }
+}
+
+fn pi_read(uaddr: usize) -> Result<u32, u64> {
+    let mut w = 0u32;
+    read_user_into_with(&mut w, uaddr as u64, Prefault::No).map_err(|_| EFAULT)?;
+    Ok(w)
+}
+
+/// `FUTEX_TRYLOCK_PI`, and the first half of `FUTEX_LOCK_PI`: decide and swap
+/// under the queue's hold, so a waiter's "queued" and the word's waiters bit
+/// change together against `UNLOCK_PI`'s hand-off. `Ok(true)` = acquired,
+/// `Ok(false)` = queued (LOCK_PI only).
+fn pi_lock_or_queue(key: (u32, usize), me: u32, queue: bool) -> Result<bool, u64> {
+    use akuma_syscalls_sync::pi::{self, Lock};
+    let uaddr = key.1;
+    pi_fault_in(uaddr)?;
+    let mut q = PI_WAITERS.lock();
+    loop {
+        let w = pi_read(uaddr)?;
+        let decision = pi::lock(w, me, q.any(key));
+        if !queue {
+            let new = pi::trylock(w, me, q.any(key))?;
+            if pi_swap(uaddr, w, new)? {
+                return Ok(true);
+            }
+            continue;
+        }
+        match decision {
+            Lock::Acquire { new } => {
+                if pi_swap(uaddr, w, new)? {
+                    return Ok(true);
+                }
+            }
+            Lock::Fail(e) => return Err(e),
+            Lock::MarkWaiters { new } => {
+                if pi_swap(uaddr, w, new)? {
+                    break;
+                }
+            }
+            Lock::Wait => break,
+        }
+    }
+    let handle = akuma_exec::threading::current_wake_handle();
+    if q.push(key, me, handle) { Ok(false) } else { Err(EAGAIN) }
+}
+
+fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout_ptr: u64, try_only: bool) -> u64 {
+    let me = akuma_exec::threading::current_thread_id() as u32;
+    let key = (futex_key_tgid(fx::is_private(op), uaddr), uaddr);
+
+    let deadline = if timeout_ptr != 0 && !try_only {
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        if read_user_into(&mut ts, timeout_ptr).is_err() {
+            return EFAULT;
+        }
+        akuma_syscalls_sync::pi::deadline_us(
+            op,
+            ts.to_us(),
+            akuma_primitives::clock::uptime_us(),
+            crate::hooks::utc_time_us(),
+        )
+    } else {
+        akuma_syscalls_sync::NEVER
+    };
+
+    match pi_lock_or_queue(key, me, !try_only) {
+        Ok(true) => return 0,
+        Ok(false) => {}
+        Err(e) => return e,
+    }
+
+    // Queued: `UNLOCK_PI` makes us the owner (writes our TID into the word)
+    // and takes us off the queue before it wakes us, so "no longer queued" is
+    // "acquired". A lost wake is caught by the rolling park deadline.
+    let tid = me as usize;
+    loop {
+        let park = akuma_syscalls_sync::park_deadline_us(deadline, akuma_primitives::clock::uptime_us());
+        akuma_exec::threading::schedule_blocking(park);
+        if !PI_WAITERS.lock().contains(key, me) {
+            return 0;
+        }
+        let interrupted = akuma_exec::threading::pending_signals_raw(tid)
+            & !akuma_exec::threading::thread_signal_mask_of(tid)
+            != 0
+            || akuma_exec::threading::has_pending_kill(tid)
+            || akuma_exec::process::is_current_interrupted();
+        let timed_out = akuma_syscalls_sync::expired(deadline, akuma_primitives::clock::uptime_us());
+        if interrupted || timed_out {
+            // `remove` false: handed the lock between the check above and now.
+            if !PI_WAITERS.lock().remove(key, me) {
+                return 0;
+            }
+            return if timed_out { ETIMEDOUT } else { EINTR };
+        }
+    }
+}
+
+fn sys_futex_unlock_pi(op: i32, uaddr: usize) -> u64 {
+    let me = akuma_exec::threading::current_thread_id() as u32;
+    let key = (futex_key_tgid(fx::is_private(op), uaddr), uaddr);
+    if let Err(e) = pi_fault_in(uaddr) {
+        return e;
+    }
+    let woken = {
+        let mut q = PI_WAITERS.lock();
+        loop {
+            let w = match pi_read(uaddr) {
+                Ok(w) => w,
+                Err(e) => return e,
+            };
+            let new = match akuma_syscalls_sync::pi::unlock(w, me, q.peek(key)) {
+                Ok(new) => new,
+                Err(e) => return e,
+            };
+            match pi_swap(uaddr, w, new) {
+                Ok(true) => break q.pop(key).map(|(_, h, _)| h),
+                Ok(false) => {}
+                Err(e) => return e,
+            }
+        }
+    };
+    if let Some(h) = woken {
+        wake_by_handle(h);
+    }
+    0
 }
 
 /// Dump the user instruction stream behind an unsupported futex op.

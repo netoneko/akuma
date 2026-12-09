@@ -167,6 +167,8 @@ errno_table! {
     EMLINK = 31;
     EPIPE = 32;
     ERANGE = 34;
+    /// A thread locking a PI futex it already owns (`FUTEX_LOCK_PI`).
+    EDEADLK = 35;
     /// A path component or the whole path is too long.
     ENAMETOOLONG = 36;
     ENOSYS = 38;
@@ -331,6 +333,8 @@ mod tests {
             ("ESPIPE", ESPIPE, 29),
             ("EPIPE", EPIPE, 32),
             ("ERANGE", ERANGE, 34),
+            // Added 2026-12-09 for `FUTEX_LOCK_PI` on a lock the caller owns.
+            ("EDEADLK", EDEADLK, 35),
             ("ENOSYS", ENOSYS, 38),
             ("ENOTEMPTY", ENOTEMPTY, 39),
             // Added 2026-11-11 for `openat`'s `O_NOFOLLOW` refusal (glue).

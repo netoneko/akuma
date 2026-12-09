@@ -82,6 +82,9 @@ pub fn sys_futex<K: Kernel>(k: &K, uaddr: u64, op: u64, val: u64, timeout: u64, 
         Action::Wake { mask } => wake(k, uaddr, val, mask, private),
         Action::Requeue { compare } => requeue(k, uaddr, uaddr2, val, timeout, compare, private),
         Action::WakeOp => wake_op(k, uaddr, uaddr2, val, timeout, val3, private),
+        // The PI lock ops need an atomic swap on user memory, which `Kernel`
+        // does not offer; the kernels on this body answer as they always did.
+        Action::LockPi | Action::TryLockPi | Action::UnlockPi => ENOSYS,
     }
 }
 

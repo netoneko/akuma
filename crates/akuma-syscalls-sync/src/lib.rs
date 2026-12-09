@@ -65,6 +65,7 @@ pub mod body;
 pub mod deadline;
 pub mod key;
 pub mod op;
+pub mod pi;
 pub mod table;
 pub mod wakeop;
 pub mod waitloop;
