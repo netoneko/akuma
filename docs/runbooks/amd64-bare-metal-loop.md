@@ -258,10 +258,10 @@ kinstall              # /boot/akuma-amd64, multiboot2-checked and md5-verified
 /bin/busybox reboot -f
 ```
 
-**Verify which kernel came up:** `uname -v` ends in the git SHA the kernel was
-stamped with (`6d9017b1-release-smp-shared`) and must equal `git rev-parse
+**Verify which kernel came up:** `uname -v` is the git SHA the kernel was
+stamped with (`6d9017b1`; a non-release build appends its profile, `-debug`) and must equal `git rev-parse
 --short HEAD` of the tree you built. The stamp comes from
-`crates/akuma-syscalls-glue/build.rs`, which cargo only re-runs when a path it
+`crates/akuma-build-identity` (called from `crates/akuma-syscalls-glue/build.rs`), which cargo only re-runs when a path it
 registered changes. Until 2026-10-02 that was `.git/HEAD` plus the branch ref *if
 it was a loose file at the time*; a ref that sat in `packed-refs` for that run
 froze the list, so a kernel built on a later commit still reported the old SHA

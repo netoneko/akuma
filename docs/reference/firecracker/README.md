@@ -326,7 +326,7 @@ Never write a literal upper bound for a kernel-address test.
   | `rx posted=13 fail=0 recvd=12` (`Heartbeat`) | the device is filling posted descriptors — the gate is open |
   | `[SmolNet] DHCP configured` / `IP: 10.0.2.15/24` | a full DHCP handshake, so `DHCPOFFER` was *received*, not just answered |
   | dnsmasq logs a complete lease | the host side agrees a client spoke to it |
-  | `ssh -p 4444 root@<eip>` returns `Akuma akuma 0.0.7 fab3e50-release-smp-shared aarch64 Linux` | bidirectional TCP through `userspace/sshd`, from outside the host |
+  | `ssh -p 4444 root@<eip>` returns `Akuma akuma <release> <commit> aarch64 Linux` | bidirectional TCP through `userspace/sshd`, from outside the host |
 
   The DHCP line alone is sufficient: `DHCPREQUEST` cannot be sent by a guest
   that never received the offer, and that is precisely the step that used to be
