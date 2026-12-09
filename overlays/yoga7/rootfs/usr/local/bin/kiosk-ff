@@ -9,7 +9,7 @@
 # the toolbar (no --kiosk).
 #
 # Sound: Firefox's cubeb tries PulseAudio, then ALSA -> /dev/dsp. The same
-# PI-futex preload as kiosk-chromium applies (KIOSK_NOPI= to turn it off).
+# PI-futex note as kiosk-chromium applies (KIOSK_NOPI=1 on an older kernel).
 if [ "$1" = --child ]; then
     shift
     [ -f /root/mpv-root/nopi.so ] && [ -n "$KIOSK_NOPI" ] && export LD_PRELOAD=/root/mpv-root/nopi.so
@@ -25,7 +25,7 @@ esac
 mode=--kiosk
 [ "$KIOSK_WINDOWED" = 1 ] && mode=
 mkdir -p /tmp/kiosk-ff
-export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-1}
+export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-}
 # Wayland only, no GPU, no sandbox (Akuma has no user namespaces or seccomp).
 export MOZ_ENABLE_WAYLAND=1 MOZ_WEBRENDER=0 LIBGL_ALWAYS_SOFTWARE=1 \
     MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 \

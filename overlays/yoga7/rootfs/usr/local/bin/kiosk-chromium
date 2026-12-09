@@ -10,9 +10,10 @@
 #
 # Sound: Chromium tries PulseAudio, finds no server and falls back to ALSA,
 # which /etc/asound.conf sends to /dev/dsp (alsa-plugins' oss plugin).
-# libpulse makes PRIO_INHERIT mutexes first; on a kernel without PI futexes
-# that aborts the audio service, so then /root/mpv-root/nopi.so is preloaded
-# if it exists (kiosk drops LD_PRELOAD from its client, hence the re-exec).
+# libpulse makes PRIO_INHERIT mutexes first, which needs the kernel's PI
+# futexes (since 12679d0c); on an older kernel KIOSK_NOPI=1 preloads
+# /root/mpv-root/nopi.so (kiosk drops LD_PRELOAD from its client, hence the
+# re-exec).
 if [ "$1" = --child ]; then
     shift
     [ -f /root/mpv-root/nopi.so ] && [ -n "$KIOSK_NOPI" ] && export LD_PRELOAD=/root/mpv-root/nopi.so
@@ -28,7 +29,7 @@ esac
 mode=--kiosk
 [ "$KIOSK_WINDOWED" = 1 ] && mode="--test-type --hide-crash-restore-bubble"
 mkdir -p /tmp/kiosk-chromium
-export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-1}
+export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} KIOSK_NOPI=${KIOSK_NOPI-}
 echo "kiosk-chromium: $url (log /var/log/kiosk-chromium.log)"
 exec ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- /bin/sh "$0" --child \
     --ozone-platform=wayland --no-sandbox --no-zygote \

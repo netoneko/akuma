@@ -9,13 +9,14 @@
 # mpv is the bundle in /root/mpv-root (Alpine edge's mpv and its libraries, run
 # through that bundle's own musl loader; MPV_ROOT=path for another). Picture:
 # wl_shm (needs a kiosk with wp_viewporter). Sound: ALSA -> /etc/asound.conf ->
-# /dev/dsp. KIOSK=path picks another compositor binary; MPV_AO=null mutes.
+# /dev/dsp. KIOSK=path picks another compositor binary; MPV_AO=null mutes;
+# KIOSK_NOPI=1 preloads the PI-mutex shim on a kernel without PI futexes.
 [ -n "$1" ] || { sed -n '2,12p' "$0"; exit 2; }
 R=${MPV_ROOT:-/root/mpv-root}
 [ -x $R/usr/bin/mpv ] || { echo "kiosk-mpv: no mpv bundle at $R" >&2; exit 1; }
 f=$1; shift
 pre=
-[ -f $R/nopi.so ] && [ -n "${KIOSK_NOPI-1}" ] && pre="--preload $R/nopi.so"
+[ -f $R/nopi.so ] && [ -n "$KIOSK_NOPI" ] && pre="--preload $R/nopi.so"
 L=/var/log/kiosk-mpv.log
 ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- \
     $R/lib/ld-musl-x86_64.so.1 $pre --library-path $R/usr/lib:$R/lib $R/usr/bin/mpv \
