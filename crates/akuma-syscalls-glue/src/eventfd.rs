@@ -24,11 +24,16 @@ static EVENTFDS: akuma_irq_lock::IrqSpinlock<BTreeMap<u32, KernelEventFd>> = aku
 static NEXT_EVENTFD_ID: AtomicU32 = AtomicU32::new(1);
 
 pub fn eventfd_create(initval: u32, flags: u32) -> u32 {
+    eventfd_try_create(initval, flags).unwrap_or(0)
+}
+
+/// A new eventfd's id, or the crate's errno (`EINVAL` for a flag outside `EFD_SEMAPHORE|EFD_NONBLOCK|EFD_CLOEXEC`).
+///
+/// `eventfd2(0, ~0)` must fail: Chromium probes exactly that at start (mojo's `channel_linux.cc`, a `PCHECK` that the
+/// call fails with `EINVAL`, `ENOSYS` or `EPERM`) and aborts when it succeeds.
+pub fn eventfd_try_create(initval: u32, flags: u32) -> Result<u32, i32> {
+    let ef = EventFd::new(initval, flags)?;
     let id = NEXT_EVENTFD_ID.fetch_add(1, Ordering::SeqCst);
-    let ef = match EventFd::new(initval, flags) {
-        Ok(ef) => ef,
-        Err(_) => return 0,
-    };
     {
         EVENTFDS.lock().insert(id, KernelEventFd {
             ef,
@@ -36,7 +41,7 @@ pub fn eventfd_create(initval: u32, flags: u32) -> u32 {
             ref_count: 1,
         });
     };
-    id
+    Ok(id)
 }
 
 pub fn eventfd_read(id: u32) -> Result<u64, i32> {
@@ -130,7 +135,11 @@ pub fn eventfd_add_poller(id: u32, tid: usize) {
 
 pub(super) fn sys_eventfd2(initval: u32, flags: u32) -> u64 {
     let proc = match akuma_exec::process::current_process_shared() { Some(p) => p, None => return ENOSYS };
-    let efd_id = eventfd_create(initval, flags);
+    // Refused before an fd exists: an invalid flag used to yield a descriptor on eventfd id 0, so the call succeeded.
+    let efd_id = match eventfd_try_create(initval, flags) {
+        Ok(id) => id,
+        Err(_) => return EINVAL,
+    };
     let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::EventFd(efd_id));
     if flags & EFD_CLOEXEC != 0 {
         proc.set_cloexec(fd);
