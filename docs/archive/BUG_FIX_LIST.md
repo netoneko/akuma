@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1761
-- **Docs contributing at least one fix:** 533
+- **Total distinct fixes counted:** 1762
+- **Docs contributing at least one fix:** 534
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 276 | 15.7% | 52 |
+| Syscall / ABI Compatibility Audits | 277 | 15.7% | 53 |
 | Memory & Virtual Memory | 206 | 11.7% | 74 |
 | Scheduler & Process Management | 165 | 9.4% | 58 |
 | SMP & Locking | 144 | 8.2% | 63 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1761** | **100.0%** | **533** |
+| **Total** | **1762** | **100.0%** | **534** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (276 fixes, 52 docs)
+## Syscall / ABI Compatibility Audits (277 fixes, 53 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -164,6 +164,9 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ### docs/archive/CLONE_TIDFLAGS_THREAD_LIST_LOCK.md
 - `clone_thread` wrote the child's tid into `CLONE_CHILD_CLEARTID`'s pointer unconditionally regardless of clone flags — musl passes that flag pointing at `__thread_list_lock`, so every thread spawn stamped a live tid into musl's own mutex word, permanently wedging it; fixed by gating all three tid-flag writes on the actual `flags` word
+
+### docs/archive/UNAME_LINUX_COMPAT_RELEASE.md
+- `uname -r` answered Akuma's own `0.0.x`, below every glibc's minimum Linux version, so every glibc program (johnvansickle's static ffmpeg 7.0.2: minimum 3.2.0) aborted at startup with `FATAL: kernel too old` on every kernel; fixed by the default-on `linux-compat` feature (`6.6.6-akuma-<version>`, one string from `akuma-build-identity`)
 
 ### docs/archive/UNAME_BUILD_IDENTITY.md
 - `uname -v`'s profile was made up from feature flags: every main kernel said `release-smp-shared` (a feature removed 2026-11-11), a debug build said `release`, and the wasm kernel hard-coded `release-wasm64`; fixed by one host-tested `AKUMA_BUILD_ID` in `akuma-build-identity` (the commit, plus cargo's profile only on a non-release build) that every kernel reads

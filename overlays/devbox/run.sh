@@ -30,5 +30,5 @@ echo
 
 # Same feature set as scripts/build_devbox.sh: --no-default-features drops smoltcp
 # entirely; rump is the only stack.
-DEVBOX_FEATURES="rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls"
+DEVBOX_FEATURES="rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls,linux-compat"
 exec cargo run --release --no-default-features --features "$DEVBOX_FEATURES"

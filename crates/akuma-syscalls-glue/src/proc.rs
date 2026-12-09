@@ -195,7 +195,7 @@ const fn uts_field(mut buf: [u8; UTS_LEN], index: usize, value: &[u8]) -> [u8; U
 /// As a `static` it lives in `.rodata` and the syscall is one `copy_to_user`,
 /// which is what Linux does (it copies straight out of `init_uts_ns.name`).
 ///
-/// `release` is [`crate::version::RELEASE`] — **not** `env!("CARGO_PKG_VERSION")`,
+/// `release` is [`crate::version::UNAME_RELEASE`] (from [`crate::version::RELEASE`]) — **not** `env!("CARGO_PKG_VERSION")`,
 /// which it was until 2026-09-11 and which expands to *this crate's* version, so
 /// both kernels reported `0.1.0` (the glue crate) as the kernel release from the
 /// moment `src/syscall/` became a crate. `version` carries the build
@@ -231,7 +231,7 @@ static UTSNAME: [u8; UTS_LEN] = {
     let b = [0u8; UTS_LEN];
     let b = uts_field(b, 0, b"Akuma");
     let b = uts_field(b, 1, b"akuma");
-    let b = uts_field(b, 2, crate::version::RELEASE.as_bytes());
+    let b = uts_field(b, 2, crate::version::UNAME_RELEASE.as_bytes());
     let b = uts_field(b, 3, crate::version::BUILD_ID.as_bytes());
     let b = uts_field(b, 4, UTS_MACHINE);
     uts_field(b, 5, b"(none)")

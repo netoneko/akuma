@@ -11,7 +11,7 @@ set -e
 # Omitted vs. the default set: `smoltcp` (rump is the only stack). Boot with RUMP_NIC=1 (overlays/devbox/run.sh does that).
 #
 # Extra args are forwarded (e.g. `scripts/build_devbox.sh --quiet`).
-DEVBOX_FEATURES="rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls"
+DEVBOX_FEATURES="rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls,linux-compat"
 cargo build \
     --release \
     --no-default-features \

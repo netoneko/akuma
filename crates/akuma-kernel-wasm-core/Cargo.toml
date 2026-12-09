@@ -13,6 +13,11 @@ crate-type = ["rlib"]
 [lints]
 workspace = true
 
+[features]
+default = ["linux-compat"]
+# `uname -r` as `6.6.6-akuma-<version>`, as on the other kernels (`akuma-syscalls-glue`'s `linux-compat`).
+linux-compat = []
+
 [build-dependencies]
 # uname: the commit and the kernel release, derived exactly as the other kernels derive them.
 akuma-build-identity = { path = "../akuma-build-identity" }

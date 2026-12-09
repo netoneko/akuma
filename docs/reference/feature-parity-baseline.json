@@ -6,6 +6,7 @@
     "ext3-qemu-write-test",
     "ext4",
     "fbshot",
+    "linux-compat",
     "linux-extra-syscalls",
     "no-tests",
     "pmm-forensics",
@@ -47,6 +48,12 @@
       "only_aarch64": [
         "akuma-ext2/ext4",
         "akuma-vfs-glue/ext4"
+      ],
+      "only_amd64": []
+    },
+    "linux-compat": {
+      "only_aarch64": [
+        "akuma-syscalls-glue/linux-compat"
       ],
       "only_amd64": []
     },

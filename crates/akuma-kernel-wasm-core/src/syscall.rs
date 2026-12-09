@@ -449,7 +449,12 @@ static UTSNAME: [u8; 6 * akuma_syscalls_linux::uts::FIELD_LEN] = {
     }
     let b = field([0; 6 * N], 0, b"Akuma");
     let b = field(b, 1, b"akuma");
-    let b = field(b, 2, env!("AKUMA_KERNEL_VERSION").as_bytes());
+    let release = if cfg!(feature = "linux-compat") {
+        env!("AKUMA_LINUX_COMPAT_RELEASE")
+    } else {
+        env!("AKUMA_KERNEL_VERSION")
+    };
+    let b = field(b, 2, release.as_bytes());
     let b = field(b, 3, env!("AKUMA_BUILD_ID").as_bytes());
     let b = field(b, 4, b"aarch64");
     field(b, 5, b"(none)")
