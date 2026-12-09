@@ -20,6 +20,24 @@ three things:
 3. **Hand the choice to the driver**: one line on `/dev/wifi0`,
    `connect wlan0 <ssid-hex> <psk-hex>`.
 
+**How `wifi auto` chooses** (`userspace/wifi/src/lib.rs`):
+
+- **First the last network**, without a scan of its own: the name in
+  `/var/lib/wifi/last` (written on every join it makes), if that network is still
+  known and `autoconnect` (`last_choice`). The driver scans for it and retries a miss
+  itself; a scan of the tool's that missed every known network used to send it into
+  its 10–60 s backoff, and on yoga7 one did at 8 of 44 starts.
+- Otherwise scan and `choose`: priority, then 5 GHz where preferred, then signal.
+- **Leave the driver's retries alone, except one:** while the driver retries a
+  network with `not-found` (its own scans do not list it), and that lasts
+  `SWITCH_GRACE_US` (10 s), join the best known network those scans *do* list
+  (`AutoProfiles::switch_target`). The MT7925 station keeps its scan results after a
+  `not-found` so the tool can see them.
+
+**The MT7925 station after a lost link** tries the access point it had once, on
+its channel, with no scan (`Station::rejoin`, from the last successful join), and
+scans only if that gets no answer.
+
 The kernel never reads a file; `wifi` never touches a frame. Design and
 alternatives considered (`nl80211`, Wireless Extensions, a socket, a syscall):
 [`proposals/AKUMA_WIFI_CONTROL.md`](../../../proposals/AKUMA_WIFI_CONTROL.md).
@@ -353,6 +371,8 @@ priority, stronger signal), and the non-UTF-8 SSID displayed as `sim\xe2\x98\x83
   `akuma-net-nic`; that is the `ExternalDevice::Rtw89` work in W5.
 
 ## Background
+
+- [`YOGA7_WIFI_MISSED_SCANS.md`](../../archive/YOGA7_WIFI_MISSED_SCANS.md): the last-network-first and switch rules, and the direct rejoin
 
 - [`../../archive/WIFI_FUZZ_AND_LOSSY_SIM.md`](../../archive/WIFI_FUZZ_AND_LOSSY_SIM.md): the fuzzers, the simulated bad link, the eight defects they found (2026-10-12)
 - [`proposals/AKUMA_WIFI_CONTROL.md`](../../../proposals/AKUMA_WIFI_CONTROL.md): the design, accepted 2026-10-06

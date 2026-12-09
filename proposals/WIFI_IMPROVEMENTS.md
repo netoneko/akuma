@@ -1,11 +1,19 @@
 # Wifi improvements: survive a missed scan, join the last network first
 
-Status: proposal, 2026-12-09. Radio in question: MT7925 on yoga7
+Status: proposal, 2026-12-09. **Partly done the same night**
+([`YOGA7_WIFI_MISSED_SCANS.md`](../docs/archive/YOGA7_WIFI_MISSED_SCANS.md)): the
+manager joins the last network first and switches away from one the driver's scans
+do not show; the station rejoins a lost access point directly once. Still open:
+§ 1 (grace on beacon loss) and the cross-boot no-scan join in § 2. Radio in question: MT7925 on yoga7
 (`crates/akuma-drivers-amd64/src/mt7925_sta.rs`, policy in
 `crates/akuma-mt7925/src/station.rs`); the same two ideas apply to the RTL8852CE
 station (`akuma-rtw89`), which already does half of the second one.
 
 ## What the user saw
+
+(Measured afterwards: 8 of 44 `wifi auto` starts had a scan that saw no known
+network; and boot 54 chased a neighbour's network that had gone for ~15 minutes
+with the home network in range.)
 
 The home network (Onyxia) is sometimes missing from a scan. When it is, nothing
 joins until a later scan happens to see it, both at boot and after the link drops.
