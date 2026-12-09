@@ -1,0 +1,68 @@
+# Sound: the HDA lock held across a yield hung the whole machine (2026-12-09)
+
+## Symptom
+
+yoga7 (amd64, AMD HDA, Chromium in the kiosk with sound). With one Chromium having
+played a clip, killing the kiosk and starting a second `kiosk-chromium` took the
+machine off the network for good within a minute; it needed a reset. The persisted
+log ended with the second Chromium starting normally: no panic, no `[BKL] stuck`.
+
+## Cause
+
+`dsp_write` (`crates/akuma-drivers-amd64/src/hda.rs`) took the `HDA` spinlock and
+called `Hda::write`, which on a full ring called `idle()` -> `sched::yield_now()`
+**with the lock still held**. A playing writer is on that path continuously: it
+runs ahead of real time, and Chromium keeps writing silence after a clip ends. The
+silence padding and the wait inside `drain` (`SNDCTL_DSP_SYNC`, every parameter
+ioctl, `close`) did the same.
+
+Any other `/dev/dsp` operation that takes `HDA` -- `SPEED`/`SETFMT`/`CHANNELS`
+(drain first), `RESET`, `SETTRIGGER`, `SYNC`, `close` -- arrives from a syscall
+that holds the BKL, and spun on `HDA` while holding it. The parked writer needs the
+BKL to be scheduled again, so it could never release `HDA`; every other core then
+queued for the BKL at its next syscall, fault or switch: compositor, wifi station
+daemon and sshd included. A second Chromium configuring the device (or the first
+one's own teardown closing it) is exactly that second operation.
+
+The user's guess ("the first Chromium did not die with the kiosk, held /dev/dsp,
+and the second one deadlocked on it") was right; an independent read of the source
+(`YOGA_CHROMIUM_HANG_HYPOTHESES.md`) ranked the same cycle first.
+
+## Fix
+
+`Hda::write`, `push_silence` and the new `Hda::drain_step` never wait: they do what
+the ring has room for and return. `dsp_write` and `drain` loop them, taking `HDA`
+for one step and calling `pause()` (yield in a process, spin at boot) with the lock
+dropped. `dsp_stop` prints its underrun count after the lock is gone.
+
+## Verified
+
+QEMU rig (q35, KVM, `intel-hda`, 4 vCPUs): `dd if=/dev/zero of=/dev/dsp` parks on a
+full ring, then `aplay` configures the device.
+
+| kernel | result |
+|---|---|
+| before | guest stops after the second user starts; `aplay` never returns (150 s) |
+| after | `aplay` rc 0 in 3.6 s, the writer finishes, script completes |
+
+Build: amd64 `headless,fbcon,sound` and the yoga set (`no-tests,vfat,ext4,sound`);
+clippy clean on `akuma-drivers-amd64`. Only the main amd64 kernel links the driver.
+
+## Still open
+
+- A write or drain still waits **without a time bound** if the controller stops
+  advancing, and does not notice a pending kill (now a stuck process, not a stuck
+  machine). `proposals/FUTURE_WORK.md` F14.
+- One shared stream: any opener's `close` drains and stops it, and a second
+  opener's parameter ioctls change the first one's device. OSS's answer is
+  `EBUSY` on a second open. F14.
+- yoga7, later the same evening (old kernel): after a replay the panel showed black
+  with the player controls and Super+q did nothing, while sshd answered, load was 0
+  and the kiosk still answered its screenshot signal with the right frame. Not
+  explained yet; not this deadlock (the machine was alive). F11.
+
+## Background
+
+- [YOGA_CHROMIUM_HANG_HYPOTHESES](YOGA_CHROMIUM_HANG_HYPOTHESES.md)
+- [UNNECESSARY_LOCKS_AUDIT](UNNECESSARY_LOCKS_AUDIT.md) § D1, which flagged the hold
+- [SOUND_YOGA7_ALSA_AND_PI_FUTEXES](SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md)

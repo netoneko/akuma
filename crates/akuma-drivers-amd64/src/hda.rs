@@ -204,8 +204,6 @@ struct Hda {
     t_run: u64,
     t_obs: u64,
     underruns: u32,
-    /// May the write loop `yield_now`? False at boot, before the scheduler runs.
-    may_yield: bool,
     /// The codec's widget graph, kept for `dump_state`.
     graph: Option<codec::Graph>,
 }
@@ -476,23 +474,19 @@ impl Hda {
         RING_BYTES as u64 * 1_000_000 / (u64::from(self.rate) * 4)
     }
 
-    fn idle(&self) {
-        if self.may_yield {
-            sched::yield_now();
-        } else {
-            core::hint::spin_loop();
-        }
-    }
-
-    /// Queue PCM. Blocks (yielding) while the ring is full; returns the number
-    /// of bytes consumed from `data` (all of it, less a trailing partial frame).
-    fn write(&mut self, data: &[u8]) -> usize {
+    /// Queue as much PCM as the ring has room for. Returns the bytes consumed
+    /// from `data` (a trailing partial frame counts as consumed: it is dropped)
+    /// and whether it stopped because the ring is full. **It never waits**: the
+    /// caller drops the `HDA` lock, [`pause`]s and calls again, so no other
+    /// `/dev/dsp` caller spins on the lock while this one is parked
+    /// ([`dsp_write`]).
+    fn write(&mut self, data: &[u8]) -> (usize, bool) {
         let mut src = data;
         let mut tmp = [0u8; 2048];
         while !src.is_empty() {
             if !self.configured && !self.stream_setup() {
                 p("[HDA] stream setup failed\n");
-                return data.len() - src.len();
+                return (data.len() - src.len(), false);
             }
             if self.running {
                 // A lap missed while nobody was writing loses count of the
@@ -508,8 +502,7 @@ impl Hda {
             }
             let space = self.ring.space(GUARD) & !3;
             if space < 4 {
-                self.idle();
-                continue;
+                return (data.len() - src.len(), true);
             }
             let room = space.min(tmp.len());
             let (ci, co) = stream::to_s16_stereo(self.fmt, self.channels, src, &mut tmp[..room]);
@@ -532,20 +525,20 @@ impl Hda {
                 self.stream_run();
             }
         }
-        data.len()
+        (data.len(), false)
     }
 
-    /// Append `bytes` of digital silence (16-bit stereo zeros) to the ring,
-    /// waiting for space as `write` does.
-    fn push_silence(&mut self, mut bytes: usize) {
+    /// Append up to `bytes` of digital silence (16-bit stereo zeros) to the
+    /// ring; returns how many are still to go (non-zero: the ring is full).
+    /// Never waits, as `write`.
+    fn push_silence(&mut self, mut bytes: usize) -> usize {
         while bytes > 0 && self.configured {
             if self.running {
                 self.observe();
             }
             let n = self.ring.space(GUARD).min(bytes) & !3;
             if n < 4 {
-                self.idle();
-                continue;
+                return bytes;
             }
             let (off, first, second) = self.ring.reserve(n);
             // As in `write`; the spans are ones `space` proved consumed.
@@ -562,34 +555,92 @@ impl Hda {
                 self.stream_run();
             }
         }
+        0
     }
 
-    /// Play out what is buffered and stop the stream.
-    fn drain(&mut self) {
+    /// One step of "play out what is buffered and stop the stream": `true`
+    /// once stopped. Like `write` it never waits; [`drain`] loops it with the
+    /// `HDA` lock dropped between steps.
+    fn drain_step(&mut self, d: &mut Drain) -> bool {
         if !self.configured {
-            return;
+            return true;
         }
-        // The position register runs ahead of what has left the converter
-        // (an emulated controller by a whole buffer, real silicon by its FIFO
-        // and the DAC pipeline): stopping the moment it reaches the last real
+        // The position register runs ahead of what has left the converter (an
+        // emulated controller by a whole buffer, real silicon by its FIFO and
+        // the DAC pipeline): stopping the moment it reaches the last real
         // sample truncates the tail. 100 ms of silence behind the audio costs
         // nothing on a path that runs once, at close.
-        self.push_silence(self.rate as usize * 4 / 10);
-        if !self.running && self.ring.buffered() > 0 {
-            fence(Ordering::SeqCst);
-            self.stream_run();
+        let silence = match d {
+            Drain::Start => Some(self.rate as usize * 4 / 10),
+            Drain::Silence(left) => Some(*left),
+            Drain::Wait(_) => None,
+        };
+        if let Some(bytes) = silence {
+            let left = self.push_silence(bytes);
+            if left > 0 && self.configured {
+                *d = Drain::Silence(left);
+                return false;
+            }
+            if !self.running && self.ring.buffered() > 0 {
+                fence(Ordering::SeqCst);
+                self.stream_run();
+            }
+            if !self.running {
+                self.stream_stop();
+                return true;
+            }
+            *d = Drain::Wait(Wait::new(self.lap_us() + 200_000));
         }
-        if self.running {
-            let mut w = Wait::new(self.lap_us() + 200_000);
-            loop {
-                self.observe();
-                if self.ring.underrun() || w.expired() {
-                    break;
-                }
-                self.idle();
+        if let Drain::Wait(w) = d {
+            self.observe();
+            if !(self.ring.underrun() || w.expired()) {
+                return false;
             }
         }
         self.stream_stop();
+        true
+    }
+}
+
+/// Where a [`Hda::drain_step`] sequence is: silence still to queue (sized on
+/// the first step), then the wait for the hardware to play it out.
+enum Drain {
+    Start,
+    Silence(usize),
+    Wait(Wait),
+}
+
+/// Between two steps of a `/dev/dsp` operation that found the ring full, with
+/// the `HDA` lock **not** held. A process yields (`yield_now` opens the BKL
+/// window, so the core runs others); at boot, before the scheduler, it spins.
+///
+/// Waiting with the lock held was a whole-machine hang: the parked writer kept
+/// `HDA` while it was off its core, the next `/dev/dsp` caller (a second
+/// Chromium configuring the device) spun on `HDA` with the BKL held, and the
+/// writer could never be scheduled again to release it
+/// (`docs/archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md`).
+fn pause() {
+    if usermode::current_process().is_some() {
+        sched::yield_now();
+    } else {
+        core::hint::spin_loop();
+    }
+}
+
+/// Play out what is buffered and stop the stream, then run `f` on the stopped
+/// device under the same hold (`None` without a device).
+fn drain<R>(f: impl FnOnce(&mut Hda) -> R) -> Option<R> {
+    let mut d = Drain::Start;
+    let mut f = Some(f);
+    loop {
+        {
+            let mut g = HDA.lock();
+            let h = g.as_mut()?;
+            if h.drain_step(&mut d) {
+                return f.take().map(|f| f(h));
+            }
+        }
+        pause();
     }
 }
 
@@ -918,7 +969,6 @@ pub fn init(selftest: bool) {
         t_run: 0,
         t_obs: 0,
         underruns: 0,
-        may_yield: false,
         graph: None,
     };
 
@@ -1060,40 +1110,36 @@ fn tone(ms: u32) {
 // /dev/dsp backend (registered into `akuma_virtio_sound::hda_backend`)
 // ---------------------------------------------------------------------------
 
+/// Blocks until all of `data` is queued, holding `HDA` only for each step
+/// ([`pause`]); returns the bytes consumed.
 fn dsp_write(data: &[u8]) -> usize {
-    match HDA.lock().as_mut() {
-        Some(h) => {
-            h.may_yield = usermode::current_process().is_some();
-            h.write(data)
+    let mut done = 0;
+    loop {
+        let (n, full) = match HDA.lock().as_mut() {
+            Some(h) => h.write(&data[done..]),
+            None => return done,
+        };
+        done += n;
+        if !full || done >= data.len() {
+            return done;
         }
-        None => 0,
+        pause();
     }
 }
 
 fn dsp_stop() {
-    if let Some(h) = HDA.lock().as_mut() {
-        h.may_yield = usermode::current_process().is_some();
-        h.drain();
-        if h.underruns != 0 {
-            p("[HDA] playback underruns: ");
-            dec(u64::from(h.underruns));
-            p("\n");
-            h.underruns = 0;
-        }
+    let underruns = drain(|h| core::mem::take(&mut h.underruns)).unwrap_or(0);
+    if underruns != 0 {
+        p("[HDA] playback underruns: ");
+        dec(u64::from(underruns));
+        p("\n");
     }
 }
 
 /// Apply a parameter change: anything already buffered plays out first, and the
 /// stream is re-set-up on the next write.
 fn with_params(f: impl FnOnce(&mut Hda) -> bool) -> bool {
-    match HDA.lock().as_mut() {
-        Some(h) => {
-            h.may_yield = usermode::current_process().is_some();
-            h.drain();
-            f(h)
-        }
-        None => false,
-    }
+    drain(f).unwrap_or(false)
 }
 
 fn dsp_set_rate(rate: i32) -> bool {

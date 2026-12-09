@@ -29,6 +29,16 @@ wavplay ─ write(2) ─► glue fs.rs ─► audio::play ─► hda_backend::Op
 The OSS layer that alsa-plugins' `oss` PCM needs beyond `write` and the format, rate and
 channel ioctls (removed from this branch 2026-12-10: it was written after reading alsa-plugins' LGPL source; a clean-room rewrite replaces it).
 
+### Locking
+
+`HDA` (a plain spinlock) is held for **one step** of a `/dev/dsp` operation, never
+across a wait: `Hda::write`, `push_silence` and `drain_step` return when the ring is
+full, and `dsp_write`/`drain` call `pause()` with the lock dropped. Control ioctls
+reach `HDA.lock()` holding the BKL, so a holder that yields wedges every core
+([SOUND_DSP_LOCK_HELD_ACROSS_YIELD](../../../archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md)).
+Readiness and accounting (`played_frames`, `free_frames`) use `try_lock` with the
+published atomics as fallback.
+
 ### Controllers and codecs
 
 * `akuma_hda::controller::family`: Intel (`8086`, TCSEL/DEVC snoop path) and AMD
