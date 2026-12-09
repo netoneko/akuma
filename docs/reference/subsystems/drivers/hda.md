@@ -116,8 +116,12 @@ read that `[HDA] pci` line first.**
 * Transport: CORB/RIRB; falls back to the immediate command registers if the
   rings do not answer. Unsolicited RIRB entries are skipped.
 * Every connected output pin (headphone, line-out, speaker) is routed to a DAC
-  and enabled; DACs share stream tag 1. The DAC amp is set to 64 % of its 0 dB
-  step (`DAC_PCT`) — the level Linux left this machine at when it was audible.
+  and enabled; DACs share stream tag 1. The DAC amp is set to a percentage of
+  its 0 dB step: 64 % for a jack (`DAC_PCT`, the level Linux left the trashcan at
+  when its headphones were audible), 85 % for built-in speakers
+  (`SPEAKER_DAC_PCT`, about -10 dB on yoga7's ALC287). The level is fixed at
+  boot: there is no mixer (FUTURE_WORK F13); per-program volume (a player's own
+  slider) works, being software.
 * Position comes from `LPIB`; if that has not moved 60 ms after `RUN` the
   driver moves to the DMA position buffer (`DPLBASE`, enabled at init), then to
   the clock. The boot log names the switch.

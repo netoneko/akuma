@@ -42,11 +42,13 @@ const TAG: u8 = 1;
 /// ends at a headphone or line-out jack. 64 is the level Linux left the
 /// trashcan's ALC662 at when its headphones were audible.
 const DAC_PCT: u8 = 64;
-/// The same for a path that ends at built-in speakers: 0 dB, the codec's unity
-/// gain (no boost). At 64 % (about -24 dB on the ALC287) yoga7's speakers were
-/// quiet. A DAC shared by a jack and the speakers ends at this level, since
-/// speaker paths are set up last. There is no mixer yet (FUTURE_WORK F13).
-const SPEAKER_DAC_PCT: u8 = 100;
+/// The same for a path that ends at built-in speakers. On the ALC287 (0x57
+/// steps, 0 dB at the top, about 0.75 dB a step) 85 % is 13 steps down, about
+/// -10 dB: what a listener hears as half as loud as 0 dB, which the user found
+/// too loud on yoga7. 64 % (about -24 dB) was too quiet. A DAC shared by a jack
+/// and the speakers ends at this level, since speaker paths are set up last.
+/// There is no mixer yet (FUTURE_WORK F13).
+const SPEAKER_DAC_PCT: u8 = 85;
 
 /// Ring geometry: 32 fragments of 8 KiB (256 KiB, ~1.4 s of 48 kHz stereo) —
 /// larger than the buffer an ALSA program asks of `/dev/dsp`, so
