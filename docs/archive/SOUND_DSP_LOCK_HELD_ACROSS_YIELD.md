@@ -48,6 +48,29 @@ full ring, then `aplay` configures the device.
 Build: amd64 `headless,fbcon,sound` and the yoga set (`no-tests,vfat,ext4,sound`);
 clippy clean on `akuma-drivers-amd64`. Only the main amd64 kernel links the driver.
 
+## Second bug behind it: a held stream outlived its opener
+
+With the deadlock fixed, the same restart sequence on the yoga left the machine up,
+but every Chromium after the first played no sound and froze mid-clip: its video
+waits on the audio clock. When Chromium shuts a stream down, ALSA's `stop` sends
+`SNDCTL_DSP_SETTRIGGER(0)`, which discards the ring and **holds** the stream until
+output is enabled again. `oss::opened` reset only the OSS accounting, and set its
+trigger to "enabled", while the HDA side stayed held: the next opener's writes
+filled the ring, a held stream never starts, and the writer waited forever
+(unkillable, F14). A plain `dd of=/dev/dsp` hung the same way. `opened` now resets
+the backend unheld (`crates/akuma-virtio-sound/src/lib.rs`).
+
+## Verified on yoga7
+
+`/root/restart.sh`: three rounds of start Chromium on the clip, 50 s, `kill` the
+kiosk, 3 s; then a final start. Audio teed through an `.asoundrc` `file` plugin.
+
+| kernel | machine | audio per round |
+|---|---|---|
+| neither fix (20:21 UTC) | off the network after the first restart; reset | - |
+| lock fix only | up, load 0 | round 1 only; later Chromiums frozen mid-clip, `dd` to `/dev/dsp` hangs |
+| both fixes | up, load 0 | all four: 7.3-7.7 MB each, the soundtrack's levels second by second; the final clip ends at 0:30 |
+
 ## Still open
 
 - A write or drain still waits **without a time bound** if the controller stops
@@ -58,8 +81,11 @@ clippy clean on `akuma-drivers-amd64`. Only the main amd64 kernel links the driv
   `EBUSY` on a second open. F14.
 - yoga7, later the same evening (old kernel): after a replay the panel showed black
   with the player controls and Super+q did nothing, while sshd answered, load was 0
-  and the kiosk still answered its screenshot signal with the right frame. Not
-  explained yet; not this deadlock (the machine was alive). F11.
+  and the kiosk still answered its screenshot signal with a frame. Not this
+  deadlock (the machine was alive); likely the held stream above, if Chromium
+  reopened the device for the replay. Unconfirmed. F11.
+- Killing the kiosk leaves one or two `chrome_crashpad_handler` processes per
+  Chromium behind (six after three restarts).
 
 ## Background
 
