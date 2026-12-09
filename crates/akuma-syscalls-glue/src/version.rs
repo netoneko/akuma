@@ -124,8 +124,10 @@ pub(super) fn sys_akuma_get_version() -> u64 {
 /// The abbreviated git sha the kernel was built from, as text (`COMMIT` is its value).
 pub const GIT_SHA: &str = env!("AKUMA_GIT_SHA");
 
-/// **The build identity — `uname -v`**: the commit, e.g. `2a81b72d`, with the cargo profile appended only
-/// when it is not a release build (`2a81b72d-debug`, `2a81b72d-extreme-size`); `akuma_build_identity::build_id`.
+/// **The build identity — `uname -v`**: the commit, e.g. `2a81b72d`.
+///
+/// The cargo profile is appended only when it is not a release build (`2a81b72d-debug`,
+/// `2a81b72d-extreme-size`); `akuma_build_identity::profile_suffix`.
 ///
 /// The same string `uname(2)` reports, exported so a
 /// banner or a splash screen can print it without a second copy that could drift.

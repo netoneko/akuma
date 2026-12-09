@@ -67,7 +67,10 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
     // for every build script, and a profile change rebuilds into another target directory, so no rerun trigger.
     let profile = std::env::var("PROFILE").unwrap_or_default();
     let opt_level = std::env::var("OPT_LEVEL").unwrap_or_default();
-    println!("cargo:rustc-env=AKUMA_BUILD_ID={}", build_id(&git_sha, &profile, &opt_level));
+    match profile_suffix(&profile, &opt_level) {
+        None => println!("cargo:rustc-env=AKUMA_BUILD_ID={git_sha}"),
+        Some(suffix) => println!("cargo:rustc-env=AKUMA_BUILD_ID={git_sha}-{suffix}"),
+    }
 
     // Re-run when HEAD moves, so the SHA cannot go stale behind a cache hit.
     // Paths are relative to the CALLING crate's manifest dir (a build script's cwd), not the workspace root —
@@ -142,7 +145,8 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
     println!("cargo:rustc-env=AKUMA_KERNEL_VERSION={kernel_version}");
 }
 
-/// The build id `uname -v` reports: `sha` for a release build, `sha-<profile>` otherwise.
+/// What the build id `uname -v` reports appends to the commit: nothing for a release build, the profile otherwise
+/// (`AKUMA_BUILD_ID` is `<sha>` or `<sha>-<suffix>`).
 ///
 /// `profile` and `opt_level` are cargo's `PROFILE` (`release` or `debug`, by which profile the build's inherits
 /// from) and `OPT_LEVEL`. `extreme-size` inherits `release`, so it is told apart by its `opt-level = "z"`.
@@ -152,17 +156,16 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
 /// a feature removed on 2026-11-11, called a debug build `release`, and differed between kernels built from
 /// the same commit (`docs/archive/UNAME_BUILD_IDENTITY.md`).
 #[must_use]
-pub fn build_id(sha: &str, profile: &str, opt_level: &str) -> String {
-    let suffix = if opt_level == "z" {
-        "extreme-size"
+pub fn profile_suffix<'a>(profile: &'a str, opt_level: &str) -> Option<&'a str> {
+    if opt_level == "z" {
+        Some("extreme-size")
     } else if profile == "release" {
-        return sha.to_string();
+        None
     } else if profile.is_empty() {
-        "unknown"
+        Some("unknown")
     } else {
-        profile
-    };
-    format!("{sha}-{suffix}")
+        Some(profile)
+    }
 }
 
 /// The `version = "..."` of a manifest's `[package]` section.
@@ -197,26 +200,26 @@ pub fn package_version(manifest: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_id, package_version};
+    use super::{package_version, profile_suffix};
 
     #[test]
     fn a_release_build_is_the_bare_commit() {
-        assert_eq!(build_id("1a2b3c4d", "release", "3"), "1a2b3c4d");
+        assert_eq!(profile_suffix("release", "3"), None);
     }
 
     #[test]
     fn a_debug_build_says_so() {
-        assert_eq!(build_id("1a2b3c4d", "debug", "0"), "1a2b3c4d-debug");
+        assert_eq!(profile_suffix("debug", "0"), Some("debug"));
     }
 
     #[test]
     fn extreme_size_is_told_apart_from_release_by_opt_level() {
-        assert_eq!(build_id("1a2b3c4d", "release", "z"), "1a2b3c4d-extreme-size");
+        assert_eq!(profile_suffix("release", "z"), Some("extreme-size"));
     }
 
     #[test]
     fn a_build_with_no_profile_is_not_called_a_release() {
-        assert_eq!(build_id("unknown", "", ""), "unknown-unknown");
+        assert_eq!(profile_suffix("", ""), Some("unknown"));
     }
 
     #[test]
