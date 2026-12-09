@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use akuma_primitives::Pid;
 
-use super::{BoxInfo, hierarchy};
+use super::{BoxInfo, UnameRelease, hierarchy};
 
 static BOX_REGISTRY: akuma_irq_lock::IrqSpinlock<alloc::collections::BTreeMap<u64, BoxInfo>> =
     akuma_irq_lock::IrqSpinlock::new(alloc::collections::BTreeMap::new());
@@ -81,6 +81,20 @@ pub fn box_reaches(source: u64, target: u64) -> bool {
     hierarchy::reaches(&BOX_REGISTRY.lock(), source, target)
 }
 
+/// Set box `id`'s `uname -r` mode. `false` if no such box.
+pub fn set_box_uname_release(id: u64, release: UnameRelease) -> bool {
+    BOX_REGISTRY.lock().get_mut(&id).map(|b| b.uname_release = release).is_some()
+}
+
+/// [`hierarchy::uname_release`] against the live registry, under its lock: no snapshot, no allocation (`uname`).
+#[must_use]
+pub fn box_uname_release(box_id: u64) -> UnameRelease {
+    if box_id == 0 {
+        return UnameRelease::Inherit;
+    }
+    hierarchy::uname_release(&BOX_REGISTRY.lock(), box_id)
+}
+
 /// Initialize the box registry with Box 0 (Host)
 pub fn init_box_registry() {
     register_box(BoxInfo {
@@ -90,6 +104,7 @@ pub fn init_box_registry() {
         creator_pid: 0,
         primary_pid: 1,
         parent_box_id: None,
+        uname_release: UnameRelease::Inherit,
     });
 }
 

@@ -90,6 +90,37 @@ pub struct BoxInfo {
     pub primary_pid: Pid,
     /// Parent box ID. None for top-level boxes (direct children of the host).
     pub parent_box_id: Option<u64>,
+    /// What `uname -r` answers inside the box ([`hierarchy::uname_release`] resolves `Inherit`).
+    pub uname_release: UnameRelease,
+}
+
+/// The release a box's processes see in `uname -r`, set with `SET_BOX_UNAME`.
+///
+/// The kernel owns both strings: `Akuma` is the plain kernel version (`0.0.10`), `Linux` the Linux-shaped
+/// `6.6.0-akuma-0.0.10` that glibc's minimum-version check accepts (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
+/// A box cannot claim an arbitrary version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnameRelease {
+    /// The parent box's answer; the host's is the kernel build's (`linux-compat`).
+    #[default]
+    Inherit,
+    /// Akuma's own version.
+    Akuma,
+    /// `6.6.0-akuma-<version>`.
+    Linux,
+}
+
+impl UnameRelease {
+    /// `SET_BOX_UNAME`'s argument: 0 inherit, 1 Akuma, 2 Linux; anything else is `None` (`EINVAL`).
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Inherit),
+            1 => Some(Self::Akuma),
+            2 => Some(Self::Linux),
+            _ => None,
+        }
+    }
 }
 
 /// The four-box registry both [`hierarchy`] and [`access`] test against:
@@ -117,6 +148,7 @@ pub(crate) fn make_test_registry() -> alloc::collections::BTreeMap<u64, BoxInfo>
             creator_pid: 0,
             primary_pid: 1,
             parent_box_id: None,
+            uname_release: UnameRelease::Inherit,
         },
     );
     reg.insert(
@@ -128,6 +160,7 @@ pub(crate) fn make_test_registry() -> alloc::collections::BTreeMap<u64, BoxInfo>
             creator_pid: 100,
             primary_pid: 101,
             parent_box_id: Some(0),
+            uname_release: UnameRelease::Inherit,
         },
     );
     reg.insert(
@@ -139,6 +172,7 @@ pub(crate) fn make_test_registry() -> alloc::collections::BTreeMap<u64, BoxInfo>
             creator_pid: 102,
             primary_pid: 103,
             parent_box_id: Some(1),
+            uname_release: UnameRelease::Inherit,
         },
     );
     reg.insert(
@@ -150,6 +184,7 @@ pub(crate) fn make_test_registry() -> alloc::collections::BTreeMap<u64, BoxInfo>
             creator_pid: 104,
             primary_pid: 105,
             parent_box_id: Some(0),
+            uname_release: UnameRelease::Inherit,
         },
     );
     reg

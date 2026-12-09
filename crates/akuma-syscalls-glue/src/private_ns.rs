@@ -83,6 +83,7 @@ pub fn clone_namespace(flags: u64) -> Result<Option<(u64, Arc<akuma_isolation::N
         creator_pid: parent.pid,
         primary_pid: 0,
         parent_box_id: None,
+        uname_release: akuma_exec::process::UnameRelease::Inherit,
     });
     let ns = akuma_vfs_glue::create_box_namespace(id, "/");
     akuma_exec::box_registry::register_private_ns(id, akuma_primitives::clock::uptime_us());

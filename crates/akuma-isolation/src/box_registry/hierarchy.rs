@@ -6,7 +6,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use super::BoxInfo;
+use super::{BoxInfo, UnameRelease};
 
 /// Get the ancestry chain from a box to the root (host).
 /// Returns `[box_id, parent_id, grandparent_id, ..., 0]` where 0 is the host.
@@ -56,6 +56,29 @@ pub fn reaches(registry: &BTreeMap<u64, BoxInfo>, source: u64, target: u64) -> b
         }
     }
     false
+}
+
+/// The release `box_id`'s processes see in `uname -r`.
+///
+/// Its own setting, else the nearest ancestor's that is not [`UnameRelease::Inherit`]. `Inherit` means the host's (the kernel build's) answer. An unknown box, the host and a
+/// chain deeper than [`MAX_BOX_DEPTH`] answer `Inherit`. No allocation, so it runs under the registry lock.
+#[must_use]
+pub fn uname_release(registry: &BTreeMap<u64, BoxInfo>, box_id: u64) -> UnameRelease {
+    let mut current = box_id;
+    for _ in 0..MAX_BOX_DEPTH {
+        if current == 0 {
+            return UnameRelease::Inherit;
+        }
+        let Some(info) = registry.get(&current) else { return UnameRelease::Inherit };
+        if info.uname_release != UnameRelease::Inherit {
+            return info.uname_release;
+        }
+        match info.parent_box_id {
+            Some(parent) => current = parent,
+            None => return UnameRelease::Inherit,
+        }
+    }
+    UnameRelease::Inherit
 }
 
 /// How far [`reaches`] walks before giving up.
@@ -138,6 +161,38 @@ pub fn validate_nested_root(parent_info: &BoxInfo, child_root_dir: &str) -> Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_box_with_no_setting_answers_like_the_host() {
+        let reg = crate::box_registry::make_test_registry();
+        assert_eq!(super::uname_release(&reg, 0), UnameRelease::Inherit);
+        assert_eq!(super::uname_release(&reg, 1), UnameRelease::Inherit);
+        assert_eq!(super::uname_release(&reg, 2), UnameRelease::Inherit);
+    }
+
+    #[test]
+    fn a_nested_box_inherits_its_parents_release_unless_it_sets_its_own() {
+        let mut reg = crate::box_registry::make_test_registry();
+        reg.get_mut(&1).unwrap().uname_release = UnameRelease::Linux;
+        assert_eq!(super::uname_release(&reg, 2), UnameRelease::Linux, "nested inherits box1");
+        assert_eq!(super::uname_release(&reg, 3), UnameRelease::Inherit, "a sibling does not");
+        reg.get_mut(&2).unwrap().uname_release = UnameRelease::Akuma;
+        assert_eq!(super::uname_release(&reg, 2), UnameRelease::Akuma, "its own setting wins");
+        assert_eq!(super::uname_release(&reg, 1), UnameRelease::Linux, "a child does not change its parent");
+    }
+
+    #[test]
+    fn an_unknown_box_answers_like_the_host() {
+        let reg = crate::box_registry::make_test_registry();
+        assert_eq!(super::uname_release(&reg, 99), UnameRelease::Inherit);
+    }
+
+    #[test]
+    fn raw_values_outside_the_three_modes_are_refused() {
+        assert_eq!(UnameRelease::from_raw(0), Some(UnameRelease::Inherit));
+        assert_eq!(UnameRelease::from_raw(2), Some(UnameRelease::Linux));
+        assert_eq!(UnameRelease::from_raw(3), None);
+    }
+
     use super::*;
     // The registry fixture both this module and its sibling assert against lives
     // one level up, in `box_mod` itself — see `make_test_registry`'s doc comment.
