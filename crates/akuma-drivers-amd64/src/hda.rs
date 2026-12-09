@@ -29,14 +29,12 @@ use akuma_hda::codec::{self, Kind, PinRole, VerbBus, VerbList};
 use akuma_hda::stream::{self, PlayRing, SampleFormat};
 use akuma_dma::align::{A128, A4K};
 use akuma_dma::DmaArray;
-use akuma_hda::{reg, verb, Regs16, RegsW16};
+use akuma_hda::controller::{self, Family};
+use akuma_hda::{quirks, reg, verb, Regs16, RegsW16};
 use akuma_primitives::mmio::MmioWindow;
 use core::sync::atomic::{fence, Ordering};
 use spinning_top::Spinlock;
 
-/// Intel's vendor id. The NVIDIA HDMI audio function is class 04:03 too, so
-/// the walk matches class **and** vendor or it brings up the wrong chip.
-const INTEL: u16 = 0x8086;
 
 /// Stream tag used for playback (1..=15; 0 means "unbound").
 const TAG: u8 = 1;
@@ -44,8 +42,10 @@ const TAG: u8 = 1;
 /// Linux left this machine's ALC662 at when it was audible.
 const DAC_PCT: u8 = 64;
 
-/// Ring geometry: 8 fragments of 8 KiB (64 KiB, ~371 ms of 44.1 kHz stereo).
-const NFRAG: usize = 8;
+/// Ring geometry: 32 fragments of 8 KiB (256 KiB, ~1.4 s of 48 kHz stereo) —
+/// larger than the buffer an ALSA program asks of `/dev/dsp`, so
+/// its writes, which never exceed what that buffer has free, do not block.
+const NFRAG: usize = 32;
 const FRAG: usize = 8192;
 const RING_BYTES: usize = NFRAG * FRAG;
 /// Bytes kept between the write point and the hardware's read point.
@@ -388,6 +388,11 @@ impl Hda {
         failed == 0
     }
 
+    /// Start the stopped stream once half the ring is queued.
+    fn should_run(&self) -> bool {
+        !self.running && self.ring.buffered() >= (RING_BYTES / 2) as u64
+    }
+
     fn stream_run(&mut self) {
         self.regs.w8(self.sd + reg::SD_CTL, 0x02);
         self.running = true;
@@ -522,7 +527,7 @@ impl Hda {
             RING.flush(off, first);
             RING.flush(0, second);
             src = &src[ci..];
-            if !self.running && self.ring.buffered() >= (RING_BYTES / 2) as u64 {
+            if self.should_run() {
                 fence(Ordering::SeqCst);
                 self.stream_run();
             }
@@ -552,7 +557,7 @@ impl Hda {
             RING.flush(off, first);
             RING.flush(0, second);
             bytes -= n;
-            if !self.running && self.ring.buffered() >= (RING_BYTES / 2) as u64 {
+            if self.should_run() {
                 fence(Ordering::SeqCst);
                 self.stream_run();
             }
@@ -756,11 +761,9 @@ fn print_verify(h: &mut Hda, pin: u8, dac: u8) {
 /// the box boots without sound. `selftest` plays a one-second tone through the
 /// same write path `wavplay` uses.
 pub fn init(selftest: bool) {
-    let Some(dev) = pci::find_class(akuma_pci::class::MULTIMEDIA, akuma_pci::subclass::AUDIO) else {
-        p("[HDA] no audio-class function on the bus\n");
-        return;
-    };
-    // The census: on the trashcan the NVIDIA HDMI function is class 04:03 too.
+    // The census, and the first function this driver takes: a GPU's HDMI
+    // function is class 04:03 too (NVIDIA on the trashcan, Radeon on yoga7).
+    let mut pick: Option<(pci::Device, Family)> = None;
     pci::for_each(|d| {
         if d.header.is_audio() {
             p("[HDA] audio function ");
@@ -768,32 +771,53 @@ pub fn init(selftest: bool) {
             p(":");
             hx(u64::from(d.header.device_id), 4);
             p("\n");
+            if pick.is_none()
+                && let Some(f) = controller::family(d.header.vendor_id)
+            {
+                pick = Some((*d, f));
+            }
         }
     });
-    let addr = dev.addr;
-    if dev.header.vendor_id != INTEL {
-        p("[HDA] first 04:03 function is not Intel; leaving audio off\n");
+    let Some((dev, family)) = pick else {
+        p("[HDA] no Intel or AMD audio controller; leaving audio off\n");
         return;
-    }
+    };
+    let addr = dev.addr;
     pci::enable(addr, true);
 
-    // What Linux's `azx_init_pci` does for every Intel controller: route all
-    // controller traffic through traffic class 0 (config 0x44 TCSEL[2:0]) and
-    // turn off no-snoop (config 0x78 DEVC bit 11), so that device DMA is
-    // coherent with the CPU caches. Firmware may leave either set.
-    let tcsel = pci::read_u16_config(addr, 0x44);
-    let devc = pci::read_u16_config(addr, 0x78);
-    pci::write_u16_config(addr, 0x44, tcsel & !0x7);
-    pci::write_u16_config(addr, 0x78, devc & !(1 << 11));
-    p("[HDA] pci tcsel 0x");
-    hx(u64::from(tcsel), 4);
-    p("->0x");
-    hx(u64::from(pci::read_u16_config(addr, 0x44)), 4);
-    p(" devc 0x");
-    hx(u64::from(devc), 4);
-    p("->0x");
-    hx(u64::from(pci::read_u16_config(addr, 0x78)), 4);
-    p("\n");
+    match family {
+        Family::Intel => {
+            // What Linux's `azx_init_pci` does for every Intel controller: route all
+            // controller traffic through traffic class 0 (config 0x44 TCSEL[2:0]) and
+            // turn off no-snoop (config 0x78 DEVC bit 11), so that device DMA is
+            // coherent with the CPU caches. Firmware may leave either set.
+            let tcsel = pci::read_u16_config(addr, 0x44);
+            let devc = pci::read_u16_config(addr, 0x78);
+            pci::write_u16_config(addr, 0x44, tcsel & !0x7);
+            pci::write_u16_config(addr, 0x78, devc & !(1 << 11));
+            p("[HDA] pci tcsel 0x");
+            hx(u64::from(tcsel), 4);
+            p("->0x");
+            hx(u64::from(pci::read_u16_config(addr, 0x44)), 4);
+            p(" devc 0x");
+            hx(u64::from(devc), 4);
+            p("->0x");
+            hx(u64::from(pci::read_u16_config(addr, 0x78)), 4);
+            p("\n");
+        }
+        Family::Amd => {
+            // PCIe snoop on (`akuma_hda::controller::amd_snoop`). The driver
+            // flushes every span either side reads anyway; this is the belt.
+            let r = controller::AMD_SNOOP_REG;
+            let w = pci::read_u16_config(addr, r);
+            pci::write_u16_config(addr, r, (w & 0xff00) | u16::from(controller::amd_snoop(w as u8)));
+            p("[HDA] pci amd snoop 0x");
+            hx(u64::from(w & 0xff), 2);
+            p("->0x");
+            hx(u64::from(pci::read_u16_config(addr, r) & 0xff), 2);
+            p("\n");
+        }
+    }
 
     // Power: a healthy controller is already D0. Cycling D3->D0 on one that is
     // wedges it (every BAR0 byte then reads 0xff), so only ever write D0 back
@@ -917,10 +941,19 @@ pub fn init(selftest: bool) {
     hx(u64::from(vendor), 8);
     p(if h.use_ici { " via ICI\n" } else { " via CORB/RIRB\n" });
 
-    let Some(g) = codec::discover(&mut h) else {
+    let Some(mut g) = codec::discover(&mut h) else {
         p("[HDA] no audio function group\n");
         return;
     };
+    let subsystem = h.send(verb::get_subsystem(g.afg)).unwrap_or(0);
+    p("[HDA] subsystem 0x");
+    hx(u64::from(subsystem), 8);
+    let n = quirks::apply(&mut g, vendor, subsystem);
+    if n != 0 {
+        p(" pin overrides ");
+        dec(n as u64);
+    }
+    p("\n");
     print_graph(&g);
 
     // Route every connected output pin to a DAC, headphones first.
@@ -970,6 +1003,10 @@ pub fn init(selftest: bool) {
     p("[HDA] dac pcm caps 0x");
     hx(u64::from(h.pcm), 8);
     p("\n");
+    // A DAC without 44.1 kHz (yoga7's ALC287 does 48 kHz only) starts at 48.
+    if h.pcm != 0 && !stream::pcm_supports(h.pcm, h.rate, 16) && stream::pcm_supports(h.pcm, 48_000, 16) {
+        h.rate = 48_000;
+    }
     if h.stream_setup() {
         print_verify(&mut h, first_pin, dac0);
     } else {
@@ -1061,7 +1098,7 @@ fn with_params(f: impl FnOnce(&mut Hda) -> bool) -> bool {
 
 fn dsp_set_rate(rate: i32) -> bool {
     with_params(|h| {
-        let r = rate as u32;
+        let r = rate.max(0).cast_unsigned();
         if stream::format_word(r, 16, 2).is_none() || (h.pcm != 0 && !stream::pcm_supports(h.pcm, r, 16)) {
             return false;
         }

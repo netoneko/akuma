@@ -70,6 +70,13 @@ const RATES: [(u32, bool, u8, u8); 11] = [
 /// The 16-bit stream format word shared by `SDnFMT` and `SET_CONVERTER_FORMAT`.
 ///
 /// HDA 1.0a §3.7.1: `base[14] mult[13:11] div[10:8] bits[6:4] channels-1[3:0]`.
+/// Every rate a stream format word can express, ascending.
+pub fn rates() -> impl Iterator<Item = u32> {
+    let mut r = RATES.map(|r| r.0);
+    r.sort_unstable();
+    r.into_iter()
+}
+
 /// `None` for a rate/width/channel count the word cannot express.
 #[must_use]
 pub fn format_word(rate: u32, bits: u8, channels: u8) -> Option<u16> {

@@ -990,7 +990,7 @@ pub mod services {
     }
     pub mod pci {
         pub use crate::pci::{
-            config_space, enable, enable_bridges_above, enable_full, find_class, for_each,
+            config_space, enable, enable_bridges_above, enable_full, find_class, for_each, Device,
             map_bar_window, probe_bar_size, quiesce, quiesce_xhci_controllers,
             read_u16_config, write_u16_config,
         };

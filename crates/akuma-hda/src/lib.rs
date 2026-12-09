@@ -13,6 +13,8 @@
 //! later steps, each behind the same `Regs16` seam.
 
 pub mod codec;
+pub mod controller;
+pub mod quirks;
 pub mod stream;
 pub mod verb;
 

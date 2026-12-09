@@ -129,6 +129,13 @@ pub const fn get_cfg_default(nid: u8) -> u32 {
 /// **Not** a VREF control — pin VREF is `[2:0]` of [`set_pin_ctrl`]. The first
 /// bring-up sent `0x701` with `0xC3` meaning "VREF"; it selected a connection
 /// index that does not exist.
+/// Get Implementation Identification (`F20`): the board's subsystem id, read
+/// from the audio function group.
+#[must_use]
+pub const fn get_subsystem(nid: u8) -> u32 {
+    cmd12(nid, 0xF20, 0)
+}
+
 #[must_use]
 pub const fn set_conn_sel(nid: u8, index: u8) -> u32 {
     cmd12(nid, 0x701, index)

@@ -464,6 +464,24 @@ pub fn stream_verbs(dac: u8, tag: u8, fmt: u16, out: &mut VerbList) {
     out.push(verb::set_stream(dac, tag, 0));
 }
 
+/// Builders for other modules' tests.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::{Graph, Kind, Widget, MAX_WIDGETS};
+
+    /// An output-capable pin `nid` with no configuration.
+    pub fn pin(nid: u8) -> Widget {
+        Widget { nid, kind: Kind::Pin, pin_caps: 1 << 4, ..Widget::ABSENT }
+    }
+
+    /// A graph from NID 2 holding one pin `nid` with configuration `cfg`.
+    pub fn graph_with_pin(nid: u8, cfg: u32) -> Graph {
+        let mut g = Graph { afg: 1, first: 2, count: 0x20, widgets: [Widget::ABSENT; MAX_WIDGETS] };
+        g.widgets[usize::from(nid - 2)] = Widget { pin_cfg: cfg, ..pin(nid) };
+        g
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::many_single_char_names)] // g/c/p/q/l: graph, codec, path, path, list
 mod tests {
