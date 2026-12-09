@@ -1,4 +1,4 @@
-# Intel HD Audio (amd64)
+# HD Audio (amd64: Intel and AMD controllers)
 
 Source: `crates/akuma-hda` (pure, host-tested, `forbid(unsafe_code)`),
 `crates/akuma-kernel-amd64/src/hda.rs` (registers, DMA memory, the `/dev/dsp` backend),
@@ -9,7 +9,8 @@ Bring-up history and the failed first attempt: the runbook
 > **Stability: B.** Rewritten 2026-09-30 against the specification. Verified
 > sample-for-sample under QEMU's emulated controller, and **heard** on the
 > trashcan's ALC662 (front headphone jack) the same day: a 3 s test tone and the
-> 3-minute `tokyo_rider` track both play cleanly.
+> 3-minute `tokyo_rider` track both play cleanly. AMD (yoga7's ALC287 speakers)
+> heard 2026-12-09 through `wavplay`, `aplay`, `speaker-test` and mpv.
 
 ## Shape
 
@@ -18,8 +19,25 @@ wavplay ─ write(2) ─► glue fs.rs ─► audio::play ─► hda_backend::Op
                                                      │
                        hda.rs: Hda::write ───────────┘
                          to_s16_stereo()   akuma-hda::stream   (U8/S16/S24/S32, mono/stereo -> S16 stereo)
-                         64 KiB ring (8 × 8 KiB) ── BDL ── SD0 DMA ──► DAC ──► pin
+                         256 KiB ring (32 × 8 KiB) ── BDL ── SD0 DMA ──► DAC ──► pin
 ```
+
+`/dev/dsp` and HDA exist only in a kernel built with `--features sound`.
+
+### ALSA programs
+
+The OSS layer that alsa-plugins' `oss` PCM needs beyond `write` and the format, rate and
+channel ioctls (removed from this branch 2026-12-10: it was written after reading alsa-plugins' LGPL source; a clean-room rewrite replaces it).
+
+### Controllers and codecs
+
+* `akuma_hda::controller::family`: Intel (`8086`, TCSEL/DEVC snoop path) and AMD
+  (`1022`, snoop bit at config `0x42`). GPU HDMI functions (`1002`, `10de`) are
+  skipped; the first matching function is used.
+* `akuma_hda::quirks::PIN_OVERRIDES`: per-board pin configs keyed on codec vendor
+  and AFG subsystem id (`F20`), for pins firmware marks N/A that the board wires
+  (yoga7's ALC287 bass speakers, pin `0x17`). The boot log prints `pin overrides N`.
+* A DAC without 44.1 kHz starts at 48 kHz.
 
 One seam, six functions (`is_available`, `play`, `stop`, `set_rate`,
 `set_format_oss`, `set_channels`); `audio.rs` dispatches to the registered
@@ -131,10 +149,13 @@ qemu-system-x86_64 -M q35 -cpu max -m 1024 -kernel target/x86_64-unknown-none/re
 # triangle wave sample-for-sample (44 100 frames, 0 mismatches).
 
 # metal: boot with `hdatest` on the kernel command line, or `wavplay file.wav`
+# ALSA (yoga7 overlay: /etc/asound.conf, alsa-plugins-oss, alsa-utils):
+aplay tone.wav; speaker-test -c 2 -r 48000 -t sine -l 1; kiosk-mpv clip.mp4
 ```
 
 ## Background
 
 * [`../../../archive/AKUMA_AMD64_STREAMLINING.md`](../../../archive/AKUMA_AMD64_STREAMLINING.md)
+* [`../../../archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md`](../../../archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md) — AMD HDA, the ALC287, OSS for ALSA
 * Intel High Definition Audio Specification 1.0a §3.3 (registers), §4.3–4.5
   (reset, CORB, RIRB), §7 (verbs).

@@ -153,7 +153,8 @@ shows the frame in place (letterboxed 1920x1080 in 1920x1200).
 - **The workstation's 700 MHz clock** (above): re-measure the KVM table once it runs at its rated clock.
 - **Ryzen**: not reachable from the workstation that day.
 - **PI futexes** (`FUTEX_LOCK_PI`/`UNLOCK_PI`/`TRYLOCK_PI`): mpv needs a preload shim until they exist or the
-  kernel's answer satisfies both libc probes (`proposals/FUTURE_WORK.md` F8).
+  kernel's answer satisfies both libc probes (`proposals/FUTURE_WORK.md` F8). *Closed 2026-12-09: implemented,
+  [SOUND_YOGA7_ALSA_AND_PI_FUTEXES](SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md); no errno satisfies both probes.*
 - Audio was off in every run.
 
 ## Background

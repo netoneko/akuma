@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1763
-- **Docs contributing at least one fix:** 535
+- **Total distinct fixes counted:** 1766
+- **Docs contributing at least one fix:** 536
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 278 | 15.8% | 54 |
+| Syscall / ABI Compatibility Audits | 281 | 15.9% | 55 |
 | Memory & Virtual Memory | 206 | 11.7% | 74 |
 | Scheduler & Process Management | 165 | 9.4% | 58 |
 | SMP & Locking | 144 | 8.2% | 63 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1762** | **100.0%** | **534** |
+| **Total** | **1765** | **100.0%** | **535** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (277 fixes, 53 docs)
+## Syscall / ABI Compatibility Audits (280 fixes, 54 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -405,6 +405,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/GLYCIN_FD0_SO_PEERPIDFD.md
 - `memfd_create` created its file in the calling sandbox's `/tmp`, so it failed inside bubblewrap without one (glycin's image loaders); it moved to the host's `/tmp` (later a RAM filesystem, `MEMFD_FTRUNCATE_SPARSE.md`).
 - `getsockopt(SO_PEERPIDFD)` wrote 0 as the pidfd, so zbus took fd 0 as its peer's pidfd and closed stdin; AF_UNIX now answers with a real close-on-exec pidfd of the peer captured at connect.
+
+### docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md
+- `/dev/dsp` was `ENODEV` on every amd64 kernel since sound became opt-in: the root's `sound` feature named `akuma-syscalls-glue/sound`, which on amd64 does not reach glue (a dependency of `akuma-kernel-amd64`), so the open arm was compiled out; `akuma-kernel-amd64`'s `sound` now forwards it
+- PI futexes (`FUTEX_LOCK_PI`/`TRYLOCK_PI`/`UNLOCK_PI`) answered `ENOSYS`, which musl's `pthread_mutexattr_setprotocol(PTHREAD_PRIO_INHERIT)` returns as is, so libpulse's `pa_mutex_new` assertion aborted mpv and Chromium's audio service; implemented (no errno satisfies both glibc's and musl's probes), with an atomic user `cmpxchg` for the word
+- `execve` of a large binary resolved its path once per 64 KiB read window (the eager loader's `ElfSource::Path`): Chromium's 299 MB binary took 108 s to exec against 10 s to `cat`, holding a non-preemptible amd64 core throughout; the loader now resolves the file once and reads by inode (18 s)
 
 ## Memory & Virtual Memory (206 fixes, 74 docs)
 

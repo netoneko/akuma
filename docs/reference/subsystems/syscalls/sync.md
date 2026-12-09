@@ -260,9 +260,19 @@ table it publishes to. Background:
   `uaddr2`. `val2` riding in the `timeout` argument slot is why this op
   takes no timeout. musl does not emit `WAKE_OP` (glibc does), so this is
   latent for musl-only userspace.
-- `FUTEX_LOCK_PI`/`FUTEX_UNLOCK_PI`/`FUTEX_TRYLOCK_PI`/
-  `FUTEX_WAIT_REQUEUE_PI`/`FUTEX_CMP_REQUEUE_PI`: `ENOSYS` (priority-
-  inheritance futexes unimplemented).
+- `FUTEX_LOCK_PI`/`FUTEX_LOCK_PI2`/`FUTEX_TRYLOCK_PI`/`FUTEX_UNLOCK_PI`: the PI
+  lock protocol (`akuma_syscalls_sync::pi`). The word is the owner's TID plus
+  `FUTEX_WAITERS`; `UNLOCK_PI` hands the lock to the longest waiter by writing
+  its TID, and that waiter returns 0 once it is off the queue. Every change the
+  kernel makes to the word is `cmpxchg_user_u32` (atomic against userspace's own
+  `cmpxchg` on other cores), under one `IrqSpinlock` with the queue, after the
+  word was faulted in writable outside the hold. `LOCK_PI`'s timeout is absolute
+  `CLOCK_REALTIME`, `LOCK_PI2`'s absolute `CLOCK_MONOTONIC` unless
+  `FUTEX_CLOCK_REALTIME`. Locking a lock one owns is `EDEADLK`, unlocking one
+  does not own `EPERM`, a full waiter table (256) `EAGAIN`. Only the main kernel
+  (both architectures); `body.rs` kernels answer `ENOSYS`
+  ([SOUND_YOGA7_ALSA_AND_PI_FUTEXES](../../../archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md)).
+- `FUTEX_WAIT_REQUEUE_PI`/`FUTEX_CMP_REQUEUE_PI`: `ENOSYS`.
 - Unknown `cmd`: logged and `ENOSYS`, plus a diagnostic dump of the three
   instructions around the trap-frame ELR — a defence against a corrupt
   `op` register (e.g. `-1`) reaching here, which historically indicated
@@ -286,9 +296,12 @@ table it publishes to. Background:
   `Namespace::Degraded` and warns, rather than silently keying to the VA-only
   global namespace. The `Some(0)` case was previously silent; it is measured at
   zero occurrences and is a tripwire, not a branch.
-- The PI family (`FUTEX_LOCK_PI` and friends) is `ENOSYS`, deliberately: glibc
-  falls back on `ENOSYS`, but nothing can detect a PI lock that merely fails to
-  boost priority.
+- PI locks do not inherit priority: Akuma has no thread priorities. The ops
+  exist because programs probe for them, and no errno reads as "no PI" to both
+  libcs (glibc: only `ENOSYS` from `UNLOCK_PI`; musl returns the errno from
+  `pthread_mutexattr_setprotocol`, where libpulse aborts on `ENOSYS`). No
+  `FUTEX_OWNER_DIED` hand-over and no `ESRCH` for a dead owner: waiters on a lock
+  whose owner died holding it stay queued, as on a non-robust mutex.
 
 ## Testing
 
