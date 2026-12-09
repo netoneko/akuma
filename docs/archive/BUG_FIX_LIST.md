@@ -166,7 +166,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 - `clone_thread` wrote the child's tid into `CLONE_CHILD_CLEARTID`'s pointer unconditionally regardless of clone flags — musl passes that flag pointing at `__thread_list_lock`, so every thread spawn stamped a live tid into musl's own mutex word, permanently wedging it; fixed by gating all three tid-flag writes on the actual `flags` word
 
 ### docs/archive/UNAME_LINUX_COMPAT_RELEASE.md
-- `uname -r` answered Akuma's own `0.0.x`, below every glibc's minimum Linux version, so every glibc program (johnvansickle's static ffmpeg 7.0.2: minimum 3.2.0) aborted at startup with `FATAL: kernel too old` on every kernel; fixed by the default-on `linux-compat` feature (`6.6.0-akuma-<version>`, one string from `akuma-build-identity`)
+- `uname -r` answered Akuma's own `0.0.x`, below every glibc's minimum Linux version, so every glibc program (johnvansickle's static ffmpeg 7.0.2: minimum 3.2.0) aborted at startup with `FATAL: kernel too old` on every kernel; fixed by the default-on `linux-compat` feature (`6.6.6-akuma-<version>`, one string from `akuma-build-identity`)
 
 ### docs/archive/UNAME_BUILD_IDENTITY.md
 - `uname -v`'s profile was made up from feature flags: every main kernel said `release-smp-shared` (a feature removed 2026-11-11), a debug build said `release`, and the wasm kernel hard-coded `release-wasm64`; fixed by one host-tested `AKUMA_BUILD_ID` in `akuma-build-identity` (the commit, plus cargo's profile only on a non-release build) that every kernel reads

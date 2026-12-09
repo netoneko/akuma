@@ -288,7 +288,7 @@ syscall-debug-info = [
 default = [
     "smoltcp",
     "linux-extra-syscalls",
-    # `uname -r` as `6.6.0-akuma-<version>`, so glibc programs start (`akuma-syscalls-glue`'s `linux-compat`).
+    # `uname -r` as `6.6.6-akuma-<version>`, so glibc programs start (`akuma-syscalls-glue`'s `linux-compat`).
     "linux-compat",
     # Linux reboot(2) -> PSCI SYSTEM_RESET/SYSTEM_OFF. In `default` since
     # 2026-08-25 — see the `sc-reboot` feature definition below for why it was

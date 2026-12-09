@@ -93,7 +93,7 @@ read-profile = ["dep:akuma-timer"]
 # libakuma's programs use them; a kernel that serves only the Linux ABI
 # (Taoxichuan, through `akuma-runtime-tokio`) leaves them off, and they are `ENOSYS`.
 akuma-native = []
-# `uname -r` answers `6.6.0-akuma-<version>` (`version::UNAME_RELEASE`), so glibc's "kernel too old" check and
+# `uname -r` answers `6.6.6-akuma-<version>` (`version::UNAME_RELEASE`), so glibc's "kernel too old" check and
 # other Linux version checks pass; without it, Akuma's own `<version>`. Every kernel turns it on by default.
 linux-compat = []
 

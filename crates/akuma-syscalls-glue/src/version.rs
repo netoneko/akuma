@@ -66,7 +66,7 @@
 /// rather than a drift to discover.
 pub const RELEASE: &str = env!("AKUMA_KERNEL_VERSION");
 
-/// What `uname -r` reports: `6.6.0-akuma-<RELEASE>` with the `linux-compat` feature, [`RELEASE`] without.
+/// What `uname -r` reports: `6.6.6-akuma-<RELEASE>` with the `linux-compat` feature, [`RELEASE`] without.
 ///
 /// glibc aborts a program with `FATAL: kernel too old` when the leading version is below its minimum, which
 /// Akuma's own `0.0.x` always is (`akuma_build_identity::LINUX_COMPAT_VERSION`). Banners keep [`RELEASE`].

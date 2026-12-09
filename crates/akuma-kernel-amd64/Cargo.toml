@@ -17,7 +17,7 @@ ext4 = ["ext3", "akuma-ext2/ext4", "akuma-vfs-glue/ext4"]
 ext3-qemu-write-test = ["ext3", "akuma-vfs-glue/ext3-qemu-write-test", "akuma-syscalls-glue/ext3-qemu-write-test"]
 ext3-qemu-crash-test = ["ext3-qemu-write-test", "akuma-ext2/ext3-qemu-crash-test", "akuma-vfs-glue/ext3-qemu-crash-test"]
 default = ["linux-extra-syscalls", "linux-compat"]
-# `uname -r` as `6.6.0-akuma-<version>` (glue's `linux-compat`).
+# `uname -r` as `6.6.6-akuma-<version>` (glue's `linux-compat`).
 linux-compat = ["akuma-syscalls-glue/linux-compat"]
 # The seven families together: what a Linux program expects beyond the core set.
 # In `default`. Six families stay individually settable; SysV message queues are

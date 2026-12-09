@@ -74,6 +74,6 @@ Akuma taoxichuan 0.0.10 <commit> x86_64    Taoxichuan; shanghai and denver likew
 
 ## Release field changed (2026-12-09)
 
-The same day, `uname -r` became `6.6.0-akuma-0.0.10` on every kernel by default (the `linux-compat` feature), because
+The same day, `uname -r` became `6.6.6-akuma-0.0.10` on every kernel by default (the `linux-compat` feature), because
 glibc refuses to start under a release below its minimum Linux version:
 [UNAME_LINUX_COMPAT_RELEASE](UNAME_LINUX_COMPAT_RELEASE.md). The rest of the identity above is unchanged.

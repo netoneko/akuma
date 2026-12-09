@@ -34,7 +34,7 @@ Source: `Cargo.toml:73-105`.
 smoltcp, sound, linux-extra-syscalls, linux-compat, sc-reboot
 ```
 
-`linux-compat` makes `uname -r` answer `6.6.0-akuma-<version>` instead of Akuma's own `<version>`: glibc aborts every
+`linux-compat` makes `uname -r` answer `6.6.6-akuma-<version>` instead of Akuma's own `<version>`: glibc aborts every
 program with `FATAL: kernel too old` when the leading version is below the minimum it was built for, and `0.0.x` is
 below all of them. It is in the default of every kernel (the root `default`, `akuma-kernel-amd64`'s `default` and so
 `headless`/`server`/`vm-guest`, the rump devbox list, `akuma-tokio-kernel`'s `default`, `akuma-kernel-wasm-core`'s

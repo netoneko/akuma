@@ -33,11 +33,11 @@ fails the same check.
 
 ## Fix
 
-A `linux-compat` feature, **on by default for every kernel**, makes `uname -r` answer `6.6.0-akuma-<version>`
-(`6.6.0-akuma-0.0.10`): a real Linux LTS release first, so any minimum-version comparison passes, and Akuma's version
-after it.
+A `linux-compat` feature, **on by default for every kernel**, makes `uname -r` answer `6.6.6-akuma-<version>`
+(`6.6.6-akuma-0.0.10`): a real Linux release first (6.6.6, from the 6.6 LTS series, December 2023; first tried as
+6.6.0, then 6.6.6 for the theme), so any minimum-version comparison passes, and Akuma's version after it.
 
-- `akuma-build-identity` emits `AKUMA_LINUX_COMPAT_RELEASE` from `LINUX_COMPAT_VERSION` (`6.6.0`) and the workspace
+- `akuma-build-identity` emits `AKUMA_LINUX_COMPAT_RELEASE` from `LINUX_COMPAT_VERSION` (`6.6.6`) and the workspace
   version, so the string is made in one place.
 - `akuma-syscalls-glue`'s `version::UNAME_RELEASE` is that string under `linux-compat` and `RELEASE` without it; the
   main kernel's `UTSNAME` and both tokio machine halves' `set_uts_identity` read it. The wasm kernel
@@ -46,6 +46,9 @@ after it.
   rump devbox feature list (`scripts/build_devbox.sh`, `overlays/devbox/run.sh`, `scripts/premerge_build.sh`),
   `akuma-tokio-kernel`'s `default` (Taoxichuan, Shanghai, Denver) and `akuma-kernel-wasm-core`'s `default`.
 - Without the feature a kernel reports the plain version, as before.
+- `akuma-kernel` now takes `akuma-kernel-amd64` with `default-features = false`. It took the defaults, so every amd64
+  build had `linux-compat` (and `linux-extra-syscalls`) whatever its feature list said; the root's feature sets
+  already name `akuma-kernel-amd64/default` where they want it.
 
 `uname -s` stays `Akuma`, `uname -v` the build id; the boot banners keep the plain version.
 
@@ -57,6 +60,10 @@ framebuffer, NVMe root) under KVM on the workstation, 4 vCPUs:
 ```
 Akuma akuma 6.6.0-akuma-0.0.10 098e8fb6 x86_64 GNU/Linux
 ```
+
+(With 6.6.6, the amd64 `headless` kernel under KVM answers `Akuma akuma 6.6.6-akuma-0.0.10 e856fa6b x86_64` and the
+same ffmpeg starts; the same kernel built without `linux-compat` answers `0.0.10` and ffmpeg dies `FATAL: kernel too
+old`.)
 
 The same johnvansickle ffmpeg then ran every case, exit 0 (Big Buck Bunny, H.264, 600 frames each; `fb` is
 `-pix_fmt bgra -f fbdev /dev/fb0` scaled to the 1280x800 panel):

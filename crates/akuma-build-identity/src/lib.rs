@@ -152,9 +152,9 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
 ///
 /// glibc refuses to start (`FATAL: kernel too old`) when the leading `X.Y.Z` of `uname -r` is below the minimum it
 /// was built for (3.2.0 for the common static builds), and other Linux software compares the same numbers. Akuma's
-/// own `0.0.x` is below every such minimum; this is a real Linux LTS release, and the suffix keeps the Akuma version
-/// visible (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
-pub const LINUX_COMPAT_VERSION: &str = "6.6.0";
+/// own `0.0.x` is below every such minimum. 6.6.6 is a real release (the 6.6 LTS series, December 2023), chosen over
+/// 6.6.0 for the theme; the suffix keeps the Akuma version visible (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
+pub const LINUX_COMPAT_VERSION: &str = "6.6.6";
 
 /// What the build id `uname -v` reports appends to the commit: nothing for a release build, the profile otherwise
 /// (`AKUMA_BUILD_ID` is `<sha>` or `<sha>-<suffix>`).

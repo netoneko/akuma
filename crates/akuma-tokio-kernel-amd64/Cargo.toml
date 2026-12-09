@@ -12,7 +12,7 @@ links = "akuma_tokio_kernel_amd64"
 workspace = true
 
 [features]
-# `uname -r` as `6.6.0-akuma-<version>` (glue's `linux-compat`).
+# `uname -r` as `6.6.6-akuma-<version>` (glue's `linux-compat`).
 linux-compat = ["akuma-syscalls-glue/linux-compat"]
 # Compile the boot self-tests out, here and in the shared crates that carry them (glue's and
 # akuma-exec's): code a kernel built from this never runs.
