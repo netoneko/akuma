@@ -408,3 +408,59 @@ fn old_mt7925_wait_is_bounded_and_other_backends_keep_their_policy() {
         s.retry_pending = None;
     }
 }
+
+/// yoga7 boot 54: joined a neighbour's network, lost it, and the kernel then
+/// retried it (`not-found`) for ~15 minutes while the home network was in every
+/// scan. After the grace, `wifi auto` moves to the home network; a network the
+/// scan does show, or one being retried for under the grace, is left alone.
+#[test]
+fn switch_from_a_network_the_scans_do_not_show() {
+    use crate::SWITCH_GRACE_US;
+    let known = [net("home", b"Onyxia", true, 0), net("gana", b"Gana", true, 0)];
+    let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+    s.radio = "mt7925";
+    s.link = Link::Failed;
+    s.error = Error::NotFound;
+    s.retry_pending = Some(true);
+    s.ssid = Ssid::new(b"Gana").unwrap();
+    s.bss[0] = bss(b"Onyxia", 1, -60, Security::Wpa2Psk);
+    s.nbss = 1;
+    let mut p = AutoProfiles::default();
+    assert!(p.switch_target(1_000, &s, &known).is_none(), "first miss: within the grace");
+    assert!(p.switch_target(1_000 + SWITCH_GRACE_US - 1, &s, &known).is_none());
+    let (n, b) = p.switch_target(1_000 + SWITCH_GRACE_US, &s, &known).expect("grace over: switch");
+    assert_eq!((n.name.as_str(), b.ssid), ("home", Ssid::new(b"Onyxia").unwrap()));
+
+    // The chased network reappears in the scan: keep chasing it.
+    let mut p = AutoProfiles::default();
+    s.bss[1] = bss(b"Gana", 2, -40, Security::Wpa2Psk);
+    s.nbss = 2;
+    p.switch_target(0, &s, &known);
+    assert!(p.switch_target(SWITCH_GRACE_US * 2, &s, &known).is_none(), "the best choice is the one being retried");
+
+    // Not a not-found retry (a timeout, or joined): no switch, and the clock resets.
+    let mut p = AutoProfiles::default();
+    s.nbss = 1;
+    p.switch_target(0, &s, &known);
+    s.error = Error::Timeout;
+    assert!(p.switch_target(SWITCH_GRACE_US, &s, &known).is_none());
+    s.error = Error::NotFound;
+    assert!(p.switch_target(SWITCH_GRACE_US + 1, &s, &known).is_none(), "the grace restarts");
+
+    // Nothing known in the scan: nothing to switch to.
+    let mut p = AutoProfiles::default();
+    s.nbss = 0;
+    p.switch_target(0, &s, &known);
+    assert!(p.switch_target(SWITCH_GRACE_US, &s, &known).is_none());
+}
+
+#[test]
+fn last_network_is_tried_first_only_if_still_known_and_autoconnect() {
+    use crate::last_choice;
+    let mut off = net("cafe", b"Cafe", true, 0);
+    off.autoconnect = false;
+    let known = [net("home", b"Onyxia", true, 0), off];
+    assert_eq!(last_choice(&known, "home\n").map(|n| n.name.as_str()), Some("home"));
+    assert!(last_choice(&known, "cafe").is_none(), "autoconnect = false");
+    assert!(last_choice(&known, "gone").is_none(), "forgotten since");
+}

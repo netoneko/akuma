@@ -35,7 +35,7 @@ use libakuma::{
     sleep_ms, socket, syscall, unlink, uptime, write,
 };
 use wifi::{
-    AutoProfiles, AutoStep, CONFIG_DIR, Network, auto_backoff, choose, derive_psk, name_for_ssid, parse_config, printable_ssid, replacing,
+    AutoProfiles, AutoStep, CONFIG_DIR, LAST_FILE, Network, auto_backoff, choose, last_choice, derive_psk, name_for_ssid, parse_config, printable_ssid, replacing,
     scan_mark, valid_name, valid_passphrase,
 };
 
@@ -601,11 +601,41 @@ fn disconnect_link() -> Result<(), String> {
     Err(String::from("driver did not confirm disconnect within 90 s"))
 }
 
+/// Record `n` as the network to try first next time (best effort: a box with
+/// no writable `/var` just scans first).
+fn remember_last(n: &Network) {
+    if !mkdir_p("/var/lib/wifi") {
+        return;
+    }
+    let fd = open(LAST_FILE, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_TRUNC);
+    if fd >= 0 {
+        write(fd, n.name.as_bytes());
+        close(fd);
+    }
+}
+
+/// Submit `n`, report, and remember it when it joined.
+fn auto_submit(profiles: &mut AutoProfiles, n: &Network, how: &str) -> Result<bool, String> {
+    out(&format!("wifi: joining {} ({}) {how}\n", n.name, printable_ssid(&n.ssid)));
+    let result = join(n, |generation| profiles.submitted(n.clone(), generation))?;
+    print_status(&result);
+    if result.link == Link::Connected {
+        remember_last(n);
+    }
+    Ok(profiles.observe(uptime(), &result) != AutoStep::Join)
+}
+
 fn auto_join(profiles: &mut AutoProfiles) -> Result<bool, String> {
     let mut known = known();
     profiles.retain_eligible(uptime(), &mut known);
     if known.is_empty() {
         return Ok(false);
+    }
+    if !profiles.started {
+        profiles.started = true;
+        if let Some(n) = read_file(LAST_FILE).and_then(|name| last_choice(&known, &name).cloned()) {
+            return auto_submit(profiles, &n, "first, the last network joined (no scan)");
+        }
     }
     let s = scan()?;
     let Some((n, bss)) = choose(&known, s.results()) else {
@@ -613,13 +643,8 @@ fn auto_join(profiles: &mut AutoProfiles) -> Result<bool, String> {
     };
 
     let band = if bss.chan <= 14 { "2.4 GHz" } else { "5 GHz" };
-    out(&format!(
-        "wifi: joining {} ({}) from scan candidate channel {} ({band})\n",
-        n.name, printable_ssid(&n.ssid), bss.chan
-    ));
-    let result = join(n, |generation| profiles.submitted(n.clone(), generation))?;
-    print_status(&result);
-    Ok(profiles.observe(uptime(), &result) != AutoStep::Join)
+    let n = n.clone();
+    auto_submit(profiles, &n, &format!("from scan candidate channel {} ({band})", bss.chan))
 }
 
 fn auto_poll(profiles: &mut AutoProfiles) -> Result<bool, String> {
@@ -628,6 +653,13 @@ fn auto_poll(profiles: &mut AutoProfiles) -> Result<bool, String> {
         return Ok(true);
     }
     let s = read_status()?;
+    let mut known = known();
+    profiles.retain_eligible(uptime(), &mut known);
+    if let Some((n, bss)) = profiles.switch_target(uptime(), &s, &known) {
+        let n = n.clone();
+        let how = format!("instead: {} is not in the driver's scans, this is (channel {})", printable_ssid(&s.ssid), bss.chan);
+        return auto_submit(profiles, &n, &how);
+    }
     match profiles.observe(uptime(), &s) {
         AutoStep::Keep | AutoStep::Wait => Ok(true),
         AutoStep::NoRadio => Err(String::from("no radio")),

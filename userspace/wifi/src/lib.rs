@@ -269,6 +269,18 @@ pub fn choose<'a>(known: &'a [Network], scan: &[Bss]) -> Option<(&'a Network, Bs
     best
 }
 
+/// The network `wifi auto` joins first, before any scan: the one it joined
+/// last (`name`, from [`LAST_FILE`]), if it is still known and `autoconnect`.
+/// The kernel scans for it itself and retries a miss quickly; a scan of the
+/// tool's own that missed it would otherwise send `wifi auto` into its backoff.
+#[must_use]
+pub fn last_choice<'a>(known: &'a [Network], name: &str) -> Option<&'a Network> {
+    known.iter().find(|n| n.autoconnect && n.name == name.trim())
+}
+
+/// Where `wifi auto` records the name of the last network it joined.
+pub const LAST_FILE: &str = "/var/lib/wifi/last";
+
 /// What `wifi auto` does on one look at the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoStep {
@@ -300,6 +312,14 @@ pub const fn auto_step(link: Link) -> AutoStep {
 }
 
 const PROFILE_COOLDOWN_US: u64 = 60_000_000;
+
+/// How long the kernel may chase a network its own scans no longer show
+/// (`failed`/`not-found` with a retry pending) before `wifi auto` moves to a
+/// known network those scans do show. Long enough to ride out one missed scan,
+/// short enough that a network that went away (a neighbour's access point
+/// switched off) does not keep the box offline: yoga7 boot 54 chased one for
+/// about 15 minutes with the home network in range.
+pub const SWITCH_GRACE_US: u64 = 10_000_000;
 const LEGACY_RETRY_GRACE_US: u64 = 35_000_000;
 
 /// Tracks the profile submitted by this manager through autonomous retries.
@@ -308,6 +328,10 @@ pub struct AutoProfiles {
     active: Option<(Network, Option<u32>)>,
     cooldown: Vec<(Network, u64)>,
     legacy_retry_until: Option<u64>,
+    /// Since when the kernel has been retrying a network its scans miss.
+    missing_since: Option<u64>,
+    /// `wifi auto` has made its first join (the last network, without a scan).
+    pub started: bool,
 }
 
 impl AutoProfiles {
@@ -347,6 +371,30 @@ impl AutoProfiles {
             self.cooldown.push((profile, now.saturating_add(PROFILE_COOLDOWN_US)));
         }
         AutoStep::Join
+    }
+
+    /// While the kernel retries a network its scans do not find, which known
+    /// network to join instead: after [`SWITCH_GRACE_US`] of that, the best
+    /// eligible one in the kernel's latest scan, if it is another network.
+    /// `known` should already be [`Self::retain_eligible`]-filtered.
+    pub fn switch_target<'a>(&mut self, now: u64, status: &Status, known: &'a [Network]) -> Option<(&'a Network, Bss)> {
+        let chasing = status.link == Link::Failed
+            && status.retry_pending == Some(true)
+            && status.error == Error::NotFound;
+        if !chasing {
+            self.missing_since = None;
+            return None;
+        }
+        let since = *self.missing_since.get_or_insert(now);
+        if now.saturating_sub(since) < SWITCH_GRACE_US {
+            return None;
+        }
+        let (n, b) = choose(known, status.results())?;
+        if n.ssid == status.ssid {
+            return None;
+        }
+        self.missing_since = None;
+        Some((n, b))
     }
 
     pub fn retain_eligible(&mut self, now: u64, profiles: &mut Vec<Network>) {

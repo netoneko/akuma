@@ -349,6 +349,11 @@ struct Station {
     beacon_filter: Option<bool>,
     stats: LinkStats,
     next_report: u64,
+    /// The access point of the last successful join, with what its beacon said.
+    last: Option<(Bss, Extra)>,
+    /// Set when a joined link is lost: the next join tries that access point
+    /// once, on its channel, before scanning.
+    rejoin: Option<Bss>,
 }
 
 type Joined = Result<(), JoinError>;
@@ -436,6 +441,8 @@ extern "C" fn daemon() -> ! {
         beacon_filter: Some(false),
         stats: LinkStats::default(),
         next_report: 0,
+        last: None,
+        rejoin: None,
     };
     with_status(|s| s.link = Link::Down);
     say("station daemon running");
@@ -640,15 +647,29 @@ impl Station {
     fn join_wanted(&mut self, card: &mut Card) {
         let Some(w) = self.reconnect.wanted() else { return };
         with_status(|s| s.link = Link::Associating);
+        // A lost link first tries the access point it had, once and without a
+        // scan: a beacon loss is usually a blip, and a sweep costs seconds (more
+        // on 5 GHz, whose passive channels can need rescans). No answer, and
+        // the scan below runs as before.
+        let direct = self.rejoin.take().filter(|b| b.ssid == w.ssid && w.bssid.is_none_or(|pin| pin == b.bssid));
+        if let Some(b) = direct {
+            serial::puts("[mt7925] rejoin: the lost access point first, no scan\n");
+            if self.join(card, &w, b, 1).is_ok() {
+                self.joined(b);
+                return;
+            }
+            serial::puts("[mt7925] rejoin: no answer; scanning\n");
+        }
         let ap = self.select_ap().or_else(|| {
             self.scan(card, false);
             self.select_ap()
         });
         let ap = self.look_for_5ghz(card, ap);
-        let result = ap.ok_or(JoinError::NotFound).and_then(|bss| self.join(card, &w, bss));
-        match result {
-            Ok(()) => self.reconnect.connected(),
-            Err(e) => {
+        let result = ap.ok_or(JoinError::NotFound).and_then(|bss| self.join(card, &w, bss, JOIN_ATTEMPTS));
+        match (result, ap) {
+            (Ok(()), Some(bss)) => self.joined(bss),
+            (Ok(()), None) => self.reconnect.connected(),
+            (Err(e), _) => {
                 let retry_in_ms = self.reconnect.failed(now_us(), e, ap);
                 serial::puts("[mt7925] join failed: ");
                 serial::puts(e.name());
@@ -659,8 +680,12 @@ impl Station {
                     s.bssid = [0; 6];
                     s.chan = 0;
                     s.signal = 0;
-                    if retry_in_ms.is_some() {
-                        // Rescan before retrying so the AP can move channels.
+                    // Rescan before retrying so the AP can move channels. Not after
+                    // `not-found`: that scan did not list the network, so the
+                    // retry rescans anyway, and its results are what `wifi auto`
+                    // reads to move to another known network
+                    // (`AutoProfiles::switch_target`).
+                    if retry_in_ms.is_some() && !matches!(e, JoinError::NotFound) {
                         s.nbss = 0;
                     }
                 });
@@ -675,9 +700,26 @@ impl Station {
         }
     }
 
-    fn join(&mut self, card: &mut Card, wanted: &Wanted, bss: Bss) -> Joined {
+    /// Joined `bss`: remember it for a direct rejoin.
+    fn joined(&mut self, bss: Bss) {
+        let extra = self.extra_for(&bss);
+        self.last = Some((bss, extra));
+        self.reconnect.connected();
+    }
+
+    /// What the latest scan's beacon said of `bss`, else what the last join's did.
+    fn extra_for(&self, bss: &Bss) -> Extra {
+        self.extra
+            .iter()
+            .find(|e| e.bssid == bss.bssid)
+            .copied()
+            .or_else(|| self.last.filter(|(b, _)| b.bssid == bss.bssid).map(|(_, e)| e))
+            .unwrap_or(NO_EXTRA)
+    }
+
+    fn join(&mut self, card: &mut Card, wanted: &Wanted, bss: Bss, attempts: u32) -> Joined {
         let ssid = &wanted.ssid;
-        let extra = self.extra.iter().find(|e| e.bssid == bss.bssid).copied().unwrap_or(NO_EXTRA);
+        let extra = self.extra_for(&bss);
         let psk = match (bss.security, wanted.psk.as_ref()) {
             (Security::Wpa2Psk, Some(k)) => k,
             (Security::Wpa2Psk, None) => return Err(JoinError::AuthFailed),
@@ -712,7 +754,7 @@ impl Station {
             s.security = bss.security;
         });
         let mut last = JoinError::Timeout;
-        for attempt in 1..=JOIN_ATTEMPTS {
+        for attempt in 1..=attempts {
             if stopped() {
                 break;
             }
@@ -980,6 +1022,7 @@ impl Station {
         self.clear_peer();
         akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         self.reconnect.link_lost(now_us());
+        self.rejoin = self.last.map(|(b, _)| b);
         let rejoining = self.reconnect.wanted().is_some();
         with_status(|s| {
             s.link = if rejoining { Link::Associating } else { Link::Down };
