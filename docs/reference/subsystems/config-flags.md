@@ -31,8 +31,15 @@ Source: `Cargo.toml:73-105`.
 
 `default` (`Cargo.toml:109-124`):
 ```
-smoltcp, sound, linux-extra-syscalls, sc-reboot
+smoltcp, sound, linux-extra-syscalls, linux-compat, sc-reboot
 ```
+
+`linux-compat` makes `uname -r` answer `6.6.0-akuma-<version>` instead of Akuma's own `<version>`: glibc aborts every
+program with `FATAL: kernel too old` when the leading version is below the minimum it was built for, and `0.0.x` is
+below all of them. It is in the default of every kernel (the root `default`, `akuma-kernel-amd64`'s `default` and so
+`headless`/`server`/`vm-guest`, the rump devbox list, `akuma-tokio-kernel`'s `default`, `akuma-kernel-wasm-core`'s
+`default`); the string is `akuma-build-identity`'s `AKUMA_LINUX_COMPAT_RELEASE`. `uname -s` stays `Akuma` and banners
+keep the plain version ([UNAME_LINUX_COMPAT_RELEASE](../../archive/UNAME_LINUX_COMPAT_RELEASE.md)).
 
 `linux-extra-syscalls` is the group of the seven extra families, with the same
 name and members on amd64: six `sc-*` features (`sc-aio`, `sc-containers`,

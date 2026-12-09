@@ -16,7 +16,8 @@
 
 use std::path::Path;
 
-/// Emit `AKUMA_GIT_SHA`, `AKUMA_BUILD_ID` and `AKUMA_KERNEL_VERSION` for the calling build script.
+/// Emit `AKUMA_GIT_SHA`, `AKUMA_BUILD_ID`, `AKUMA_KERNEL_VERSION` and `AKUMA_LINUX_COMPAT_RELEASE` for the calling
+/// build script.
 ///
 /// Also the rerun triggers that keep the SHA fresh. `workspace_manifest` is the root `Cargo.toml`, relative to the calling crate's manifest dir.
 pub fn emit(workspace_manifest: impl AsRef<Path>) {
@@ -143,7 +144,17 @@ pub fn emit(workspace_manifest: impl AsRef<Path>) {
         // visibly not a release rather than a plausible wrong one.
         .unwrap_or_else(|| "0.0.0".to_string());
     println!("cargo:rustc-env=AKUMA_KERNEL_VERSION={kernel_version}");
+    println!("cargo:rustc-env=AKUMA_LINUX_COMPAT_RELEASE={LINUX_COMPAT_VERSION}-akuma-{kernel_version}");
 }
+
+/// The Linux version a `linux-compat` kernel's `uname -r` starts with (`AKUMA_LINUX_COMPAT_RELEASE` is
+/// `<this>-akuma-<kernel version>`).
+///
+/// glibc refuses to start (`FATAL: kernel too old`) when the leading `X.Y.Z` of `uname -r` is below the minimum it
+/// was built for (3.2.0 for the common static builds), and other Linux software compares the same numbers. Akuma's
+/// own `0.0.x` is below every such minimum; this is a real Linux LTS release, and the suffix keeps the Akuma version
+/// visible (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
+pub const LINUX_COMPAT_VERSION: &str = "6.6.0";
 
 /// What the build id `uname -v` reports appends to the commit: nothing for a release build, the profile otherwise
 /// (`AKUMA_BUILD_ID` is `<sha>` or `<sha>-<suffix>`).

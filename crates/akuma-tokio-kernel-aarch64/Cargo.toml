@@ -49,6 +49,8 @@ akuma-net = { path = "../akuma-net" }
 akuma-user-access = { path = "../akuma-user-access" }
 
 [features]
+# `uname -r` as `6.6.0-akuma-<version>` (glue's `linux-compat`).
+linux-compat = ["akuma-syscalls-glue/linux-compat"]
 # The same switches as the amd64 half, so one main.rs builds for both. Only
 # `console` does anything yet; the rest arrive with B21 A5.3 onward.
 console = ["dep:akuma-uart"]

@@ -35,7 +35,7 @@ DENVER_A64=shell,trace-err,wx-relaxed,getcpu
 STEPS=(
   "akuma-aarch64|1|-p akuma --target $A64"
   "akuma-aarch64-devbox|0|-p akuma --target $A64 --features no-tests"
-  "akuma-aarch64-devbox-rump|0|-p akuma --target $A64 --no-default-features --features rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls"
+  "akuma-aarch64-devbox-rump|0|-p akuma --target $A64 --no-default-features --features rump-default,sc-reboot,sound,no-tests,linux-extra-syscalls,linux-compat"
   "akuma-amd64-headless|1|-p akuma --target $X64 --no-default-features --features headless"
   "akuma-amd64-vm-guest|0|-p akuma --target $X64 --no-default-features --features vm-guest"
   "akuma-amd64-headless-no-tests|0|-p akuma --target $X64 --no-default-features --features headless,no-tests"

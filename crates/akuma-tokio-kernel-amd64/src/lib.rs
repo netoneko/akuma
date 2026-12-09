@@ -965,7 +965,7 @@ fn install_surface() {
         proc::set_uts_identity(proc::UtsIdentity {
             sysname: proc::uts_join(&["Akuma"]),
             nodename: proc::uts_join(&[id.nodename]),
-            release: proc::uts_join(&[version::RELEASE]),
+            release: proc::uts_join(&[version::UNAME_RELEASE]),
             version: proc::uts_join(&[version::BUILD_ID]),
         });
     }

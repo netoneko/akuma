@@ -11,7 +11,9 @@ workspace = true
 
 [features]
 # Every default device. A kernel that wants fewer turns `default-features` off and names its own.
-default = ["console", "disk", "net", "smp"]
+default = ["console", "disk", "net", "smp", "linux-compat"]
+# `uname -r` as `6.6.0-akuma-<version>`, so glibc programs start (glue's `linux-compat`). Off: Akuma's own version.
+linux-compat = ["akuma-tokio-kernel-amd64/linux-compat", "akuma-tokio-kernel-aarch64/linux-compat"]
 # COM1 (`Kernel::console`).
 console = ["akuma-tokio-kernel-amd64/console", "akuma-tokio-kernel-aarch64/console"]
 # ext2 on the first virtio-blk device as the root filesystem (`Kernel::disk`).

@@ -288,6 +288,8 @@ syscall-debug-info = [
 default = [
     "smoltcp",
     "linux-extra-syscalls",
+    # `uname -r` as `6.6.0-akuma-<version>`, so glibc programs start (`akuma-syscalls-glue`'s `linux-compat`).
+    "linux-compat",
     # Linux reboot(2) -> PSCI SYSTEM_RESET/SYSTEM_OFF. In `default` since
     # 2026-08-25 — see the `sc-reboot` feature definition below for why it was
     # gated and why that reason no longer applies.
@@ -423,6 +425,7 @@ sound = ["akuma-kernel-glue/sound", "akuma-kernel-tests-aarch64/sound", "akuma-s
 # were `sc-sysv-ipc` until 2026-11-11 and are now only the group's, on both
 # kernels. `sc-reboot` is NOT a member: only the AArch64 kernel has it, and the
 # group means the same thing on both kernels.
+linux-compat = ["akuma-syscalls-glue/linux-compat", "akuma-kernel-amd64/linux-compat"]
 linux-extra-syscalls = [
     "sc-aio", "sc-containers", "sc-private-ns", "sc-timerfd", "sc-eventfd", "sc-pidfd", "sc-epoll",
     "dep:akuma-syscalls-ipc", "akuma-vfs-glue/sc-sysv-ipc", "akuma-syscalls-glue/sc-sysv-ipc",
