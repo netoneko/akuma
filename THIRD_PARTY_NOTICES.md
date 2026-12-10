@@ -219,7 +219,14 @@ SUCH DAMAGE.
 
 The Realtek RTL8169 driver (`crates/akuma-net-rtl8169`), xHCI, EHCI, NVMe, HDA
 and EC code were written against hardware and public specifications; no driver
-source was copied. `crates/akuma-ieee80211` and `crates/akuma-wpa` implement the
+source was copied. Where another project's source told us a fact, it is credited
+here:
+
+| Where | The fact | From | Licence |
+|---|---|---|---|
+| `crates/akuma-hda/src/controller.rs` (`AMD_SNOOP_REG`, `amd_snoop`) | AMD HD Audio controllers enable PCIe snoop through config byte `0x42`: mask `0xf8`, enable `0x02` | FreeBSD `sys/dev/sound/pci/hda/hdac.c` (`hdac_pcie_snoop[]`), by Stephane E. Potvin, Ariff Abdullah and Alexander Motin | BSD-2-Clause |
+
+The record of what was read, when and by whom: `docs/archive/SOUND_SOURCE_PROVENANCE.md`. `crates/akuma-ieee80211` and `crates/akuma-wpa` implement the
 standards and are tested against RFC/FIPS vectors and frames captured from Linux.
 
 ## Rust dependencies compiled into Akuma binaries
