@@ -17,6 +17,7 @@ struct Device {
     pending_len: usize,
     enabled: bool,
     started: bool,
+    triggered: bool,
     fragment_set: bool,
     draining: bool,
     closed: bool,
@@ -38,6 +39,7 @@ impl Device {
             pending_len: 0,
             enabled: true,
             started: false,
+            triggered: false,
             fragment_set: false,
             draining: false,
             closed: false,
@@ -49,6 +51,11 @@ impl Device {
             .consume(played.saturating_sub(self.last_frames) * u64::from(self.frame));
         self.last_frames = played;
         free
+    }
+    fn accept(&mut self, bytes: u32) {
+        self.accounting.accept(bytes);
+        self.started |= bytes != 0;
+        self.triggered |= self.enabled && bytes != 0;
     }
     fn configure(&self, b: Ops, force: bool) {
         (b.configure)(
@@ -137,15 +144,13 @@ pub fn write_step_with_state(data: &[u8]) -> Result<(usize, bool), crate::AudioE
             Ok(n) => n,
             Err(e) if done == 0 => return Err(e),
             Err(_) => {
-                d.accounting.accept(done as u32);
-                d.started = true;
+                d.accept(done as u32);
                 return Ok((done, room - done < d.accounting.geometry.fragment as usize));
             }
         };
         done += n;
         if n != whole {
-            d.accounting.accept(done as u32);
-            d.started |= done != 0;
+            d.accept(done as u32);
             return Ok((done, room - done < d.accounting.geometry.fragment as usize));
         }
     }
@@ -155,8 +160,7 @@ pub fn write_step_with_state(data: &[u8]) -> Result<(usize, bool), crate::AudioE
         d.pending_len = n;
         done += n;
     }
-    d.accounting.accept(done as u32);
-    d.started |= done != 0;
+    d.accept(done as u32);
     Ok((done, room - done < d.accounting.geometry.fragment as usize))
 }
 
@@ -185,6 +189,12 @@ pub fn sync_step() -> Result<bool, crate::AudioError> {
         return Ok((b.drain_step)());
     };
     d.draining = true;
+    // Drain overrides disabled prefill for the entire shared session. Keep
+    // software and hardware in agreement, including after another fd closes.
+    // Do this before submitting the staged frame, which may need DMA progress.
+    d.enabled = true;
+    d.triggered = true;
+    d.configure(b, true);
     d.refresh(b);
     if d.pending_len != 0 {
         let (_, fmt, _) = (b.params)();
@@ -200,6 +210,7 @@ pub fn sync_step() -> Result<bool, crate::AudioError> {
     d.accounting.consume(u64::MAX);
     d.last_frames = (b.progress)().0;
     d.draining = false;
+    d.triggered = false;
     Ok(true)
 }
 
@@ -213,6 +224,7 @@ pub fn reset() {
         d.last_frames = (b.progress)().0;
         d.pending_len = 0;
         d.started = false;
+        d.triggered = false;
         d.enabled = true;
         d.draining = false;
     }
@@ -244,11 +256,19 @@ pub fn scalar(cmd: u32, value: i32) -> Result<i32, crate::AudioError> {
             if value & !abi::ENABLE_OUTPUT != 0 {
                 return Err(invalid);
             }
+            // The OSS manual requires disabling before prefill; SETTRIGGER
+            // is not pause/resume. A late disable has no effect on a shared
+            // active stream (including a drain), so other writers keep running.
+            if value == 0 && d.triggered {
+                return Ok(abi::ENABLE_OUTPUT);
+            }
             d.enabled = value & abi::ENABLE_OUTPUT != 0;
+            d.triggered |= d.enabled && d.accounting.delay() != 0;
             d.configure(b, d.enabled);
             Ok(value)
         }
         abi::POST => {
+            d.triggered |= d.enabled && d.accounting.delay() != 0;
             d.configure(b, true);
             Ok(0)
         }
@@ -361,6 +381,7 @@ mod tests {
     use super::*;
     struct Fake {
         queued: u32,
+        threshold: u32,
         played: u64,
         format: i32,
         channels: i32,
@@ -372,6 +393,7 @@ mod tests {
     }
     static FAKE: Spinlock<Fake> = Spinlock::new(Fake {
         queued: 0,
+        threshold: 1,
         played: 0,
         format: abi::AFMT_S16_LE,
         channels: 2,
@@ -386,6 +408,9 @@ mod tests {
         let frame = sample_bytes(f.format) * f.channels.cast_unsigned();
         let n = (data.len() as u32 / frame).min(16384 - f.queued);
         f.queued += n;
+        if f.enabled && f.queued >= f.threshold {
+            f.running = true;
+        }
         let bytes = (n * frame) as usize;
         if bytes != 0 {
             let last = bytes.min(8);
@@ -413,6 +438,7 @@ mod tests {
     }
     fn configure(threshold: u32, enabled: bool, force: bool) {
         let mut f = FAKE.lock();
+        f.threshold = threshold;
         f.enabled = enabled;
         if enabled && f.queued != 0 && (force || f.queued >= threshold) {
             f.running = true;
@@ -426,6 +452,7 @@ mod tests {
     }
     fn drain() -> bool {
         let mut f = FAKE.lock();
+        f.enabled = true; // HDA forces output on to drain even disabled prefill.
         if !f.drain_pending {
             f.drain_pending = true;
             return false;
@@ -462,8 +489,18 @@ mod tests {
         }));
         v
     }
-    #[test]
-    fn playback_protocol_with_a_nonwaiting_backend() {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn setup() {
+        *DEVICE.lock() = None;
+        discard();
+        {
+            let mut f = FAKE.lock();
+            f.format = abi::AFMT_S16_LE;
+            f.channels = 2;
+            f.enabled = true;
+            f.fault = None;
+        }
         hda_backend::register(Ops {
             write: submit,
             write_step: submit_step,
@@ -479,6 +516,12 @@ mod tests {
             set_channels,
         });
         open();
+    }
+
+    #[test]
+    fn playback_protocol_with_a_nonwaiting_backend() {
+        let _serial = TEST_LOCK.lock().unwrap();
+        setup();
         assert_eq!(
             scalar(abi::GETCAPS, 0).unwrap(),
             abi::CAP_TRIGGER | abi::CAP_OUTPUT
@@ -556,5 +599,71 @@ mod tests {
         reset();
         FAKE.lock().fault = None;
         assert!(can_write());
+    }
+
+    #[test]
+    fn disabled_prefill_close_releases_a_surviving_writer() {
+        let _serial = TEST_LOCK.lock().unwrap();
+        setup();
+        open(); // two descriptors share the stream
+        scalar(abi::SETFRAGMENT, 0x0004_0004).unwrap();
+        scalar(abi::SETTRIGGER, 0).unwrap();
+        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
+        assert_eq!(write_step(&[0; 4]).unwrap(), 0); // surviving writer waits
+        assert!(!sync_step().unwrap()); // second descriptor closes
+        assert!(!can_write());
+        assert!(sync_step().unwrap());
+        closed();
+        assert!(can_write());
+        // Complete the rest of dd without another open or explicit trigger.
+        for _ in 0..200 {
+            assert_eq!(write_step(&[0; 64]).unwrap(), 64);
+            advance(16);
+            assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 0);
+            assert!(can_write());
+        }
+        assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
+        crate::stop();
+    }
+
+    #[test]
+    fn trigger_reset_and_overlapping_drains_leave_writers_progressing() {
+        let _serial = TEST_LOCK.lock().unwrap();
+        setup();
+        scalar(abi::SETFRAGMENT, 0x0004_0004).unwrap();
+        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
+        assert_eq!(write_step(&[0; 4]).unwrap(), 0);
+        // Another opener can request prefill without stopping the active stream.
+        assert_eq!(scalar(abi::SETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
+        assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
+        advance(16);
+        assert!(can_write());
+        for during_drain in [false, true] {
+            reset(); // HALT and RESET share this implementation
+            scalar(abi::SETTRIGGER, 0).unwrap();
+            assert_eq!(write_step(&[0; 63]).unwrap(), 63); // staged partial frame
+            if during_drain {
+                assert!(!sync_step().unwrap());
+                assert_eq!(write_step(&[0; 4]).unwrap(), 0);
+                assert_eq!(scalar(abi::SETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
+            }
+            reset(); // cancels backend drain and software backpressure together
+            assert!(can_write());
+            assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
+            assert_eq!(write_step(&[0; 64]).unwrap(), 64);
+            advance(16);
+            assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 0);
+        }
+        assert!(!sync_step().unwrap());
+        assert!(sync_step().unwrap()); // another closer completes the shared drain
+        closed();
+        // A waiting closer can start its own drain; neither leaves a latch set.
+        assert!(!sync_step().unwrap());
+        assert!(sync_step().unwrap());
+        closed();
+        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
+        advance(16);
+        assert!(can_write());
+        crate::stop();
     }
 }

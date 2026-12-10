@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1770
-- **Docs contributing at least one fix:** 538
+- **Total distinct fixes counted:** 1771
+- **Docs contributing at least one fix:** 539
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 285 | 16.1% | 57 |
-| Memory & Virtual Memory | 206 | 11.7% | 74 |
-| Scheduler & Process Management | 165 | 9.4% | 58 |
-| SMP & Locking | 144 | 8.2% | 63 |
+| Memory & Virtual Memory | 206 | 11.6% | 74 |
+| Scheduler & Process Management | 165 | 9.3% | 58 |
+| SMP & Locking | 144 | 8.1% | 63 |
 | Networking | 111 | 6.3% | 42 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.5% | 15 |
 | SSH | 56 | 3.2% | 23 |
 | VFS & Filesystem | 154 | 8.7% | 51 |
-| Boot & Drivers | 161 | 9.1% | 32 |
+| Boot & Drivers | 162 | 9.1% | 33 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1769** | **100.0%** | **537** |
+| **Total** | **1771** | **100.0%** | **539** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (284 fixes, 56 docs)
+## Syscall / ABI Compatibility Audits (285 fixes, 57 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -2203,7 +2203,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (161 fixes, 32 docs)
+## Boot & Drivers (162 fixes, 33 docs)
+
+### docs/archive/OSS_CLEANROOM_REWRITE.md
+- A shared OSS writer could fill a permanently disabled stream after another descriptor drained and closed; drains now enable output in software and HDA together, and late trigger-disable requests leave active playback running
 
 ### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
 - AP bring-up waited a raw 1 000 000 LAPIC counts after INIT, 16 ms on QEMU but 667 ms per core on the yoga7's 24 MHz APIC (7.3 s of a 12-core boot); the waits are now 10 ms in the PIT-calibrated unit (`akuma_lapic_amd64::delay_us`)

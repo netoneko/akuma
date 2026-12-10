@@ -59,10 +59,15 @@ mmap, duplex, mixer, or independent multi-stream mixing capability.
 * Normal writes start at one logical fragment. Disabling the output trigger
   before writing permits prefill; re-enabling starts queued audio immediately.
   As in the OSS manual, SETTRIGGER is not a pause/resume API after playback starts.
+  Once data is submitted with output enabled, disabling has no effect until SYNC
+  or RESET; a second opener cannot inhibit restart of the shared active stream.
   POST explicitly starts queued audio; RESET immediately discards it.
 * SYNC and close drain in individual backend steps, including the existing 100 ms
   hardware tail padding. Writes see backpressure during drain. An interrupted
   SYNC resets the queue and returns EINTR, releasing that backpressure.
+  Drain enables output in both OSS state and HDA before submitting partial frames,
+  and leaves automatic playback enabled for surviving writers after completion.
+  RESET cancels both drain states and restores enabled output immediately.
 * Opens share one physical stream. Opening during playback does not reset it;
   identical parameter negotiations remain valid. Changing active parameters is
   rejected; RESET permits fresh negotiation. Closing any descriptor drains that

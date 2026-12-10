@@ -155,3 +155,79 @@ The intended commits, once Git metadata is writable, are:
 Both messages must end with this exact provenance line:
 
 Clean-room: written from the OSS specification and BSD sources only; see docs/archive/OSS_CLEANROOM_REWRITE.md
+
+## Follow-up: shared writer stranded after close (2026-12-10)
+
+The supplied QEMU run of 321959ec played three consecutive tones successfully,
+but dd stopped completing writes after a concurrent aplay closed. The log does
+not record ioctl arguments, so it cannot establish the exact trigger ordering.
+Code inspection found a reproducible lifecycle defect: HDA's drain enables
+output, while the OSS adapter retained `enabled = false` from SETTRIGGER(0).
+After close stopped DMA, a surviving writer's next configure step disabled
+hardware auto-start again. It could fill the logical queue and then retry
+forever with no playback to free space. Another late SETTRIGGER(0) on a shared
+active stream could create the same stopped-on-restart state.
+
+The fix stays in akuma-virtio-sound's existing OSS adapter. Drain now enables
+output in both layers before flushing a staged partial frame, retains that
+setting after completion, and prevents a trigger-disable request from changing
+it mid-drain. A separate latch records submission with output enabled; late
+disable requests succeed without changing active playback. This follows the
+manual's disable-before-prefill sequence and its explicit exclusion of
+pause/resume through SETTRIGGER. It also lets another opener perform that
+setup request without failing or stopping an existing writer. SYNC completion
+and HALT/RESET clear the latch; reset cancels software and backend drain state
+together. Intentional disabled prefill still requires an explicit enable,
+drain, or reset to resume when its buffer fills.
+
+Two new serialized host tests use the same OSS accounting and a backend that
+models automatic fragment start and drain's forced output enable. The close
+regression fills disabled prefetch, blocks another write, drains/closes a
+second descriptor, and completes 200 further write/consume cycles without
+reopening or explicitly triggering. It failed against the old adapter (output
+remained disabled). The other test covers late disable with a full active
+queue, disable during drain, HALT/RESET before and during drain with a staged
+partial frame, and overlapping closer drain steps. The existing protocol test
+continues to cover split writes, disabled prefill/re-enable, errors and unlocked
+pauses. No allocation, unsafe code, wire ABI, or virtio-snd path changed.
+
+External files consulted for this follow-up, all under the permitted
+`/tmp/claude-1001/s/898114413130/scratchpad/oss-sources/` root:
+
+- `oss-manual/SNDCTL_DSP_SETTRIGGER.html`
+- `oss-manual/SNDCTL_DSP_SYNC.html`
+- `oss-manual/SNDCTL_DSP_HALT.html`
+- `rig/snd-test.sh` (the user-supplied guest script)
+- `rig/serial-run1.log` (the user-supplied observed output)
+
+No other external source was consulted. No web access, source downloads,
+sub-agents, forbidden repository files, or Git sound history were used.
+The original implementation's external inventory above remains its own record.
+
+Follow-up validation (offline, host `x86_64-unknown-linux-gnu`):
+
+- Host tests of akuma-oss, akuma-hda, akuma-syscalls-poll,
+  akuma-virtio-sound, akuma-syscalls-glue and akuma-drivers-amd64 with
+  `--features akuma-syscalls-glue/sound,akuma-drivers-amd64/hda`: **101 passed**
+  (including 6 OSS tests and 3 device tests); all doc-tests passed.
+- Clippy over those six crates, the same features, `--all-targets -- -D warnings`:
+  **passed**. The existing Cargo manifest unused-dependency warning for
+  akuma-virtio in the feature-off host build remains.
+- `cargo build -p akuma --target x86_64-unknown-none --release
+  --no-default-features --features headless,sound --offline`: **passed**.
+- `cargo check -p akuma --release --features sound --offline`: **passed**.
+- `scripts/check_unsafe_budget.py`: **passed**, 334 production unsafe sites.
+  Its first invocation failed to run the cached counter; rebuilding the counter
+  offline under `/tmp/oss-cloc` and rerunning the check succeeded.
+- Stable rustfmt on the changed Rust file and `git diff --check`: **passed**.
+- The bug-fix index was updated and its category counts/totals verified; an
+  already stale syscall-category header and summary totals were reconciled.
+
+The follow-up QEMU test could not be rerun: `/dev/kvm` is absent. The font
+submodule is also absent, so the requested headless sound image was built;
+no fbcon rig kernel was staged. The supplied script/log are observations of
+the old commit, not verification of this fix. Tone continuity, concurrent
+aplay/dd completion in a guest, and real hardware playback remain unverified
+for this fix. The working tree is deliberately uncommitted, nothing was pushed,
+and the requested commit message is in
+`/tmp/claude-1001/s/898114413130/scratchpad/oss-cleanroom-out/fix-msg.txt`.
