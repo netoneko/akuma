@@ -699,6 +699,17 @@ If the VM wedges (100% CPU, unresponsive), see `docs/runbooks/recover-wedged-vm.
 
 ## Kernel conventions
 
+**Never read GPL or LGPL source for work that gets committed.** No Linux kernel, alsa-lib, alsa-plugins,
+alsa-utils, PulseAudio, PipeWire, glibc, FFmpeg or mpv internals — not to copy, not to "just check a constant".
+Check a source's licence *before* fetching or opening it. BSD/MIT/Apache sources (FreeBSD, NetBSD, OpenBSD,
+Chromium, mt76) may be read, and a fact taken from one is credited in `THIRD_PARTY_NOTICES.md`. Running a
+GPL program and observing its behaviour (strace, traces, output) is fine; specs, datasheets and manual pages
+are the preferred sources. When a component needs knowledge only a GPL source has, it is written clean-room by
+an agent that has not read it, from specs and permissive sources, with the forbidden list in its brief. This is
+not hypothetical: the OSS playback layer was written after reading alsa-plugins' `pcm_oss.c` (LGPL), and it had
+to be thrown away and reimplemented from scratch (`docs/archive/SOUND_SOURCE_PROVENANCE.md`,
+`docs/archive/OSS_CLEANROOM_REWRITE.md`).
+
 **Search `crates/` before writing anything.** Almost every piece of a kernel already exists here as a
 host-tested crate: fd tables (`akuma-fdtable`), user-memory copies (`akuma-user-walk`), mmap/brk layout
 (`akuma-user-layout`, `akuma-syscalls-mem`), process/clone/wait decisions (`akuma-syscalls-proc`), signals,
