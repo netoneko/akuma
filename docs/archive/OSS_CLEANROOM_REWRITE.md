@@ -231,3 +231,26 @@ aplay/dd completion in a guest, and real hardware playback remain unverified
 for this fix. The working tree is deliberately uncommitted, nothing was pushed,
 and the requested commit message is in
 `/tmp/claude-1001/s/898114413130/scratchpad/oss-cleanroom-out/fix-msg.txt`.
+
+## On yoga7 (2026-12-10)
+
+Kernel `e42f2590` (`--features no-tests,vfat,ext4,sound`, md5 `6ff9a9d1…`), grub.cfg entry 9 (kiosk, all
+cores, wifi, `autoreboot`), driven over ssh with `KIOSK_CTL` pointer input and `fbshot`. Nobody listened at
+the laptop, so "sound" here means the program held `/dev/dsp` and its audio clock advanced in real time.
+
+| Test | Result |
+|---|---|
+| `kiosk-mpv /root/video-test/bbb-1080-audio.mp4` (mp3 48 kHz, `AO: [alsa] 48000Hz stereo`) | ran to `End of file`, exit 0; 429/429 `STAT` lines `drop=0`, A/V sync within 0.3 ms, 30 fps; `/dev/dsp` released after close |
+| `kiosk-chromium` on the same file | `/dev/dsp` open, played 0:30/0:30 in real time (Chromium clocks video off the audio output) |
+| `kiosk-chromium` on YouTube (`8Myur8gGo9I`) | page, video and controls render; on the run without ALSA errors Chromium held `/dev/dsp` unmuted. Every load (three, including one launched with `--mute-audio`) stopped at **0:42–0:43** with YouTube's "Something went wrong": a stream fetch, not audio; open |
+| entry 9's own session (`overlays/kiosk`'s `/usr/local/bin/kiosk`) | starts Chromium with `--mute-audio` and no autoplay policy: the click-test kiosk, not a sound test. Use `kiosk-chromium` |
+
+**One ALSA refusal, not the kernel's.** On one YouTube load Chromium logged
+`snd_pcm_set_params: Unable to set period time 10663 for PLAYBACK: Invalid argument` for `default` and `plug:default`
+and had no sound. It reproduces with `aplay -D oss -B 42652` (and `-F 10663`, `-F 10667`, `-B 42700`), while 40000,
+42666, 50000 and every other buffer time tried pass: requests just off a 2048-frame boundary have no answer in the
+OSS plugin's power-of-two period grid. The refinement issues no ioctl (an `LD_PRELOAD` logger saw only the open-time
+probe), and rewriting each probe answer (`GETCAPS`, `GETFMTS`, `CHANNELS` > 2) changed nothing, so the plugin
+stack refuses it whatever the device answers. Chromium's latency follows the stream it plays, which is why only some
+loads hit it. `--audio-buffer-size=1024` avoided it on the next load. Not fixed; the plugin's source is LGPL and was
+not read.
