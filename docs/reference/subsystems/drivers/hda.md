@@ -10,12 +10,13 @@ Bring-up history and the failed first attempt: the runbook
 > sample-for-sample under QEMU's emulated controller, and **heard** on the
 > trashcan's ALC662 (front headphone jack) the same day: a 3 s test tone and the
 > 3-minute `tokyo_rider` track both play cleanly. AMD (yoga7's ALC287 speakers)
-> heard 2026-12-09 through `wavplay`, `aplay`, `speaker-test` and mpv.
+> heard 2026-12-09 through `wavplay`, `aplay`, `speaker-test` and mpv. The clean-room OSS layer
+> (below) heard there 2026-12-10: a whole 11-minute video under `kiosk-mpv`.
 
 ## Shape
 
 ```
-OSS program ─ write/ioctl/poll ─► syscall glue ─► akuma_virtio_sound::oss
+OSS program ─ write/ioctl/poll ─► syscall glue ─► akuma_virtio_sound::oss ── akuma-oss
                                                        │
                                   hda_backend::Ops.{write_step,progress,...}
                                                        │
@@ -75,6 +76,25 @@ mmap, duplex, mixer, or independent multi-stream mixing capability.
 
 The clean-room scope, source inventory and validation record are in
 [`OSS_CLEANROOM_REWRITE.md`](../../../archive/OSS_CLEANROOM_REWRITE.md).
+
+### OSS for ALSA programs
+
+ALSA programs (mpv, Chromium, `aplay`) reach `/dev/dsp` through alsa-plugins' `oss` PCM. The yoga7 overlay's
+`/etc/asound.conf` makes the default PCM a `plug` (48 kHz, S16, stereo) over it, so any rate, format and channel count
+is converted in userspace; `alsa-plugins-oss` and `alsa-utils` are installed on p5 with `apk.static`. Running these
+programs and observing them is fine; their source (LGPL) is not read for Akuma's code (`CLAUDE.md`).
+
+* **The plugin offers only power-of-two periods, and a request just off that grid fails.** `snd_pcm_set_params`
+  reports `Unable to set period time N for PLAYBACK: Invalid argument`: `aplay -B 42652` and `-F 10663` fail, while
+  `-B 42666` (2048 frames at 48 kHz), 40000 and 50000 pass. The refinement makes no ioctl, and changing the device's
+  probe answers (`GETCAPS`, `GETFMTS`, `CHANNELS`) does not change the outcome, so the kernel cannot fix it. Chromium
+  derives its latency from the stream, so only some streams come out silent (`PcmSetParams: default, Invalid argument`
+  in its log). `CHROMIUM_FLAGS=--audio-buffer-size=1024` moves the request.
+* `alsamixer` finds no card: there is no ALSA ctl or `/dev/mixer` (FUTURE_WORK F13).
+* To see what a program asks of the device, preload a small `ioctl` logger (`LD_PRELOAD`, built with p5's gcc)
+  that prints every `'P'`-group request with its argument and result (p5 has no strace).
+
+Record: [`OSS_CLEANROOM_REWRITE.md`](../../../archive/OSS_CLEANROOM_REWRITE.md) § On yoga7.
 
 ### Locking
 
@@ -212,6 +232,9 @@ qemu-system-x86_64 -M q35 -cpu max -m 1024 -kernel target/x86_64-unknown-none/re
 # metal: boot with `hdatest` on the kernel command line, or `wavplay file.wav`
 # ALSA (yoga7 overlay: /etc/asound.conf, alsa-plugins-oss, alsa-utils):
 aplay tone.wav; speaker-test -c 2 -r 48000 -t sine -l 1; kiosk-mpv clip.mp4
+# yoga7 p5: /root/snd/tone48.wav, /root/video-test/bbb-1080-audio.mp4 (30 s with sound),
+# /root/khorne-berserker.mp4 (11 min with sound). mpv's log: `AO: [alsa] 48000Hz` and
+# `STAT ... drop=0`; Chromium: its audio thread holds /dev/dsp (`ls -l /proc/*/fd | grep dsp`).
 ```
 
 ## Background
