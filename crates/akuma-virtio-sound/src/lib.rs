@@ -65,11 +65,11 @@ impl_display!(AudioError {
 // ============================================================================
 
 /// `SNDCTL_DSP_SPEED` — set/return sample rate (Hz). Arg: *mut i32.
-pub const SNDCTL_DSP_SPEED: u32 = 0xC0045002;
+pub const SNDCTL_DSP_SPEED: u32 = akuma_oss::SPEED;
 /// `SNDCTL_DSP_SETFMT` — set/return sample format. Arg: *mut i32 (AFMT_*).
-pub const SNDCTL_DSP_SETFMT: u32 = 0xC0045005;
+pub const SNDCTL_DSP_SETFMT: u32 = akuma_oss::SETFMT;
 /// `SNDCTL_DSP_CHANNELS` — set/return channel count. Arg: *mut i32.
-pub const SNDCTL_DSP_CHANNELS: u32 = 0xC0045006;
+pub const SNDCTL_DSP_CHANNELS: u32 = akuma_oss::CHANNELS;
 
 /// OSS format: signed 16-bit little-endian PCM.
 // Consumed only by the real driver (sound on); part of the documented ABI.
@@ -336,6 +336,8 @@ pub use imp::init;
 // Backend override: a platform whose sound hardware is not virtio-snd
 // ============================================================================
 
+pub mod oss;
+
 /// A `/dev/dsp` backend registered by the platform, in place of virtio-snd.
 ///
 /// The bare-metal amd64 kernel registers Intel HDA here; it has no
@@ -348,12 +350,26 @@ pub use imp::init;
 pub mod hda_backend {
     use spinning_top::Spinlock;
 
-    /// The five operations a backend provides.
+    /// Backend operations. Every step callback must return without yielding.
     #[derive(Clone, Copy)]
     pub struct Ops {
         /// Queue PCM for playback; blocks while the device is full. Returns the
         /// bytes consumed (0 is an error).
         pub write: fn(&[u8]) -> usize,
+        /// Non-waiting PCM submission, in complete application frames.
+        pub write_step: fn(&[u8]) -> Result<usize, super::AudioError>,
+        /// Monotonic consumed PCM frames and immediately free hardware frames.
+        pub progress: fn() -> (u64, u32),
+        /// Automatic start threshold, trigger enable, explicit start request.
+        pub configure: fn(u32, bool, bool),
+        /// Discard queued audio immediately.
+        pub reset: fn(),
+        /// One non-waiting drain step, true when finished (includes DAC tail).
+        pub drain_step: fn() -> bool,
+        /// Cooperative wait, always invoked with every audio lock dropped.
+        pub pause: fn(),
+        /// Current rate, OSS format, channel count.
+        pub params: fn() -> (i32, i32, i32),
         /// Play out what is queued and stop.
         pub stop: fn(),
         /// `SNDCTL_DSP_SPEED`: `true` if the rate is supported (and now set).
@@ -432,7 +448,16 @@ pub fn play(frames: &[u8]) -> Result<usize, AudioError> {
 /// Stop playback (`close` on `/dev/dsp`).
 pub fn stop() {
     match hda_backend::ops() {
-        Some(b) => (b.stop)(),
+        Some(b) => {
+            loop {
+                match oss::sync_step() {
+                    Ok(true) => break,
+                    Ok(false) => (b.pause)(),
+                    Err(_) => { oss::reset(); break; }
+                }
+            }
+            oss::closed();
+        },
         None => imp::stop(),
     }
 }

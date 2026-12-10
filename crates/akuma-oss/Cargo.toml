@@ -1,0 +1,12 @@
+[package]
+name = "akuma-oss"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "OSS playback ABI, bounded geometry and application-byte accounting"
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-pod = { path = "../akuma-pod" }

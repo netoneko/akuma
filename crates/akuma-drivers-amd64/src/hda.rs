@@ -209,6 +209,10 @@ struct Hda {
     /// The first DAC's supported PCM sizes/rates (parameter 0xA); 0 = unknown.
     pcm: u32,
     ring: PlayRing,
+    played_frames: u64,
+    output_enabled: bool,
+    start_frames: u32,
+    oss_drain: Option<Drain>,
     t_run: u64,
     t_obs: u64,
     underruns: u32,
@@ -387,6 +391,8 @@ impl Hda {
             codec::stream_verbs(dac, TAG, fw, &mut l);
         }
         let failed = self.run(&l);
+        RING.view_mut().fill(0);
+        RING.flush(0, RING_BYTES);
         self.ring = PlayRing::new(RING_BYTES as u32);
         self.running = false;
         self.pos_src = PosSrc::Lpib;
@@ -394,9 +400,10 @@ impl Hda {
         failed == 0
     }
 
-    /// Start the stopped stream once half the ring is queued.
+    /// Start at the OSS fragment threshold when the output trigger permits it.
     fn should_run(&self) -> bool {
-        !self.running && self.ring.buffered() >= (RING_BYTES / 2) as u64
+        !self.running && self.output_enabled
+            && self.ring.buffered() >= u64::from(self.start_frames.max(1)) * 4
     }
 
     fn stream_run(&mut self) {
@@ -457,7 +464,15 @@ impl Hda {
             }
         };
         let before = self.ring.consumed();
+        let missed = self.running && now.saturating_sub(self.t_obs) > self.lap_us();
         self.ring.observe(pos);
+        let consumed_frames = if missed {
+            self.ring.written() / 4 - before.min(self.ring.written()) / 4
+        } else {
+            self.ring.consumed().min(self.ring.written()) / 4
+                - before.min(self.ring.written()) / 4
+        };
+        self.played_frames += consumed_frames;
         if self.pos_src != PosSrc::Clock {
             Self::silence_consumed(before, self.ring.consumed());
         }
@@ -475,6 +490,10 @@ impl Hda {
             }
         }
         self.t_obs = now;
+        if missed {
+            self.stream_stop();
+            self.ring = PlayRing::new(RING_BYTES as u32);
+        }
     }
 
     /// One lap of the ring, in µs.
@@ -483,7 +502,7 @@ impl Hda {
     }
 
     /// Queue as much PCM as the ring has room for. Returns the bytes consumed
-    /// from `data` (a trailing partial frame counts as consumed: it is dropped)
+    /// from `data` (a trailing partial frame is left for the caller)
     /// and whether it stopped because the ring is full. **It never waits**: the
     /// caller drops the `HDA` lock, [`pause`]s and calls again, so no other
     /// `/dev/dsp` caller spins on the lock while this one is parked
@@ -515,7 +534,7 @@ impl Hda {
             let room = space.min(tmp.len());
             let (ci, co) = stream::to_s16_stereo(self.fmt, self.channels, src, &mut tmp[..room]);
             if co == 0 {
-                break; // less than one whole frame left: drop it
+                break; // the OSS adapter stages partial frames across write calls
             }
             let (off, first, second) = self.ring.reserve(co);
             // `reserve` handed out `[off, off+first)` and `[0, second)`, which
@@ -533,7 +552,7 @@ impl Hda {
                 self.stream_run();
             }
         }
-        (data.len(), false)
+        (data.len() - src.len(), false)
     }
 
     /// Append up to `bytes` of digital silence (16-bit stereo zeros) to the
@@ -974,6 +993,10 @@ pub fn init(selftest: bool) {
         sd_index: usize::from(info.gcap.input_streams()),
         pcm: 0,
         ring: PlayRing::new(RING_BYTES as u32),
+        played_frames: 0,
+        output_enabled: true,
+        start_frames: (RING_BYTES / 8) as u32,
+        oss_drain: None,
         t_run: 0,
         t_obs: 0,
         underruns: 0,
@@ -1079,6 +1102,13 @@ pub fn init(selftest: bool) {
     *HDA.lock() = Some(h);
     akuma_virtio_sound::hda_backend::register(akuma_virtio_sound::hda_backend::Ops {
         write: dsp_write,
+        write_step: dsp_write_step,
+        progress: dsp_progress,
+        configure: dsp_configure,
+        reset: dsp_reset,
+        drain_step: dsp_drain_step,
+        pause,
+        params: dsp_params,
         stop: dsp_stop,
         set_rate: dsp_set_rate,
         set_format: dsp_set_format,
@@ -1145,18 +1175,24 @@ fn dsp_stop() {
     }
 }
 
-/// Apply a parameter change: anything already buffered plays out first, and the
-/// stream is re-set-up on the next write.
+/// Apply a parameter change only to an empty stream. Never drain or yield here;
+/// the OSS adapter owns serialization and the stream is set up on the next write.
 fn with_params(f: impl FnOnce(&mut Hda) -> bool) -> bool {
-    drain(f).unwrap_or(false)
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return false };
+    if h.running { h.observe(); }
+    if h.ring.buffered() != 0 && h.configured { return false; }
+    h.stream_stop();
+    f(h)
 }
 
 fn dsp_set_rate(rate: i32) -> bool {
     with_params(|h| {
-        let r = rate.max(0).cast_unsigned();
-        if stream::format_word(r, 16, 2).is_none() || (h.pcm != 0 && !stream::pcm_supports(h.pcm, r, 16)) {
-            return false;
-        }
+        if rate <= 0 { return false; }
+        let requested = rate.cast_unsigned();
+        let Some(r) = stream::rates()
+            .filter(|&r| h.pcm == 0 || stream::pcm_supports(h.pcm, r, 16))
+            .min_by_key(|&r| r.abs_diff(requested)) else { return false };
         h.rate = r;
         true
     })
@@ -1180,5 +1216,67 @@ fn dsp_set_channels(ch: i32) -> bool {
         } else {
             false
         }
+    })
+}
+
+// Each callback takes HDA for one bounded step. No callback below yields.
+fn dsp_write_step(data: &[u8]) -> Result<usize, akuma_virtio_sound::AudioError> {
+    let mut g = HDA.lock();
+    let h = g.as_mut().ok_or(akuma_virtio_sound::AudioError::IoError)?;
+    let (n, full) = h.write(data);
+    if n == 0 && !full && !data.is_empty() {
+        Err(akuma_virtio_sound::AudioError::IoError)
+    } else { Ok(n) }
+}
+
+fn dsp_progress() -> (u64, u32) {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return (0, 0) };
+    if h.running { h.observe(); }
+    let free = if !h.configured || h.ring.underrun() {
+        (RING_BYTES - GUARD as usize) / 4
+    } else { h.ring.space(GUARD) / 4 };
+    (h.played_frames, free as u32)
+}
+
+fn dsp_configure(fragment_frames: u32, enabled: bool, force: bool) {
+    let mut g = HDA.lock();
+    if let Some(h) = g.as_mut() {
+        h.start_frames = fragment_frames;
+        h.output_enabled = enabled;
+        if enabled && !h.running && h.configured && h.ring.buffered() != 0
+            && (force || h.should_run()) {
+            h.stream_run();
+        }
+    }
+}
+
+fn dsp_reset() {
+    if let Some(h) = HDA.lock().as_mut() {
+        if h.running { h.observe(); }
+        h.stream_stop();
+        h.ring = PlayRing::new(RING_BYTES as u32);
+        h.oss_drain = None;
+        h.output_enabled = true;
+    }
+}
+
+fn dsp_drain_step() -> bool {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return true };
+    h.output_enabled = true;
+    let mut d = h.oss_drain.take().unwrap_or(Drain::Start);
+    if h.drain_step(&mut d) { true } else { h.oss_drain = Some(d); false }
+}
+
+fn dsp_params() -> (i32, i32, i32) {
+    HDA.lock().as_ref().map_or((48000, 16, 2), |h| {
+        let fmt = match h.fmt {
+            SampleFormat::U8 => stream::AFMT_U8,
+            SampleFormat::S16 => stream::AFMT_S16_LE,
+            SampleFormat::S24 => stream::AFMT_S24_LE,
+            SampleFormat::S32 => stream::AFMT_S32_LE,
+        };
+        (h.rate.cast_signed(), fmt, i32::from(h.channels))
     })
 }

@@ -786,3 +786,20 @@ fn a_disarmed_oneshot_entry_is_not_pending_for_a_nested_epoll() {
     assert!(list.get(8).unwrap().would_report(EPOLLIN));
 }
 
+
+#[test]
+fn oss_playback_backpressure_is_write_only_and_interest_masked() {
+    assert_eq!(readiness(FdState::DevDsp { can_write: false }, ALL), 0);
+    assert_eq!(readiness(FdState::DevDsp { can_write: true }, ALL), EPOLLOUT);
+    assert_eq!(readiness(FdState::DevDsp { can_write: true }, EPOLLIN), 0);
+    let mut list = InterestList::new();
+    list.apply(Ctl::Add, 1, EPOLLOUT | EPOLLET, 0);
+    assert_eq!(list.scan_entry(1, EPOLLOUT).unwrap().report, EPOLLOUT);
+    assert_eq!(list.scan_entry(1, EPOLLOUT).unwrap().report, 0);
+    assert_eq!(list.scan_entry(1, 0).unwrap().report, 0);
+    assert_eq!(list.scan_entry(1, EPOLLOUT).unwrap().report, EPOLLOUT);
+    // A syscall witnesses the full queue, then hardware frees space before
+    // the next readiness scan. Reuse the established write-blocked rearm.
+    assert!(list.reset_edge(1, EPOLLOUT));
+    assert_eq!(list.scan_entry(1, EPOLLOUT).unwrap().report, EPOLLOUT);
+}

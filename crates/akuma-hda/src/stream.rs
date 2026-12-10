@@ -8,11 +8,10 @@
 pub const AFMT_U8: i32 = 0x0000_0008;
 /// OSS `AFMT_S16_LE`.
 pub const AFMT_S16_LE: i32 = 0x0000_0010;
-/// The repo's `AFMT_S24_LE` (`akuma_virtio_sound`): 24-bit samples, **packed**
-/// to 3 bytes.
+/// OSS 24-bit samples in the low 24 bits of a 32-bit word.
 pub const AFMT_S24_LE: i32 = 0x0001_0000;
-/// The repo's `AFMT_S32_LE`.
-pub const AFMT_S32_LE: i32 = 0x0100_0000;
+/// OSS signed 32-bit samples.
+pub const AFMT_S32_LE: i32 = 0x0000_1000;
 
 /// A sample layout the `/dev/dsp` write path accepts. The hardware stream is
 /// always 16-bit stereo; anything else is converted on the way into the ring.
@@ -22,7 +21,7 @@ pub enum SampleFormat {
     U8,
     /// Signed 16-bit little-endian.
     S16,
-    /// Signed 24-bit little-endian, 3 bytes per sample.
+    /// Signed 24-bit little-endian in a 32-bit word (LSB aligned).
     S24,
     /// Signed 32-bit little-endian.
     S32,
@@ -46,7 +45,7 @@ impl SampleFormat {
         match self {
             Self::U8 => 1,
             Self::S16 => 2,
-            Self::S24 => 3,
+            Self::S24 => 4,
             Self::S32 => 4,
         }
     }
@@ -220,7 +219,7 @@ impl PlayRing {
     /// Bytes written but not yet consumed.
     #[must_use]
     pub const fn buffered(&self) -> u64 {
-        self.wr - self.played
+        self.wr.saturating_sub(self.played)
     }
     /// The hardware has consumed everything written: it is now replaying
     /// whatever stale bytes the ring holds.
@@ -304,9 +303,9 @@ mod tests {
     #[test]
     fn s24_and_s32_keep_the_top_sixteen_bits() {
         let mut dst = [0u8; 4];
-        // 24-bit stereo frame: L = 0x123456, R = 0xFEDCBA -> 0x1234, 0xFEDC.
-        let src24 = [0x56, 0x34, 0x12, 0xBA, 0xDC, 0xFE];
-        assert_eq!(to_s16_stereo(SampleFormat::S24, 2, &src24, &mut dst), (6, 4));
+        // 24-bit samples are LSB aligned in sign-extended 32-bit words.
+        let src24 = [0x56, 0x34, 0x12, 0x00, 0xBA, 0xDC, 0xFE, 0xFF];
+        assert_eq!(to_s16_stereo(SampleFormat::S24, 2, &src24, &mut dst), (8, 4));
         assert_eq!(dst, [0x34, 0x12, 0xDC, 0xFE]);
         let src32 = [0x00, 0x78, 0x34, 0x12, 0x00, 0x88, 0xDC, 0xFE];
         assert_eq!(to_s16_stereo(SampleFormat::S32, 2, &src32, &mut dst), (8, 4));
@@ -356,6 +355,8 @@ mod tests {
         r.observe(90);
         r.observe(20); // wrapped past the end: 10 + 20 more
         assert_eq!(r.consumed(), 120);
+        assert_eq!(r.buffered(), 0);
+        assert_eq!(r.space(10), 90);
         // Some controllers report `cbl` itself at the boundary.
         let mut r = PlayRing::new(100);
         r.reserve(90);

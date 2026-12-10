@@ -950,6 +950,13 @@ name = "akuma-nvme"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-oss"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
+]
+
+[[package]]
 name = "akuma-pagetable"
 version = "0.1.0"
 dependencies = [
@@ -1220,6 +1227,7 @@ dependencies = [
  "akuma-net",
  "akuma-net-unix",
  "akuma-net-yarn",
+ "akuma-oss",
  "akuma-pipes",
  "akuma-pmm",
  "akuma-pod",
@@ -1658,6 +1666,7 @@ dependencies = [
 name = "akuma-virtio-sound"
 version = "0.1.0"
 dependencies = [
+ "akuma-oss",
  "akuma-primitives",
  "akuma-virtio",
  "spinning_top 0.3.0",

@@ -1421,6 +1421,44 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
         _ => {}
     }
 
+    // HDA OSS uses a fixed stack buffer before the generic allocating path.
+    // Keep virtio-snd's existing write chunking and blocking behavior intact.
+    #[cfg(feature = "sound")]
+    if matches!(fd, akuma_exec::process::FileDescriptor::DevDsp)
+        && let Some(b) = akuma_virtio_sound::hda_backend::ops()
+    {
+        let _drv_bkl = DriverBklGuard::new();
+        let mut buf = [0u8; 4096];
+        let mut done = 0;
+        let nonblock = super::net::fd_is_nonblock(fd_num as u32);
+        while done < count {
+            let n = (count - done).min(buf.len());
+            if !src.copy_into(done, &mut buf[..n]) {
+                return if done != 0 { done as u64 } else { EFAULT };
+            }
+            let (written, blocked) = match akuma_virtio_sound::oss::write_step_with_state(&buf[..n]) {
+                Ok(step) => step,
+                Err(_) => return if done != 0 { done as u64 } else { EIO },
+            };
+            // Record a full queue before a fresh DMA observation can hide
+            // the transition from epoll's edge-triggered bookkeeping.
+            if written < n || blocked {
+                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+            }
+            if written == 0 {
+                if nonblock { return if done != 0 { done as u64 } else { EAGAIN }; }
+                if akuma_exec::process::is_current_interrupted() {
+                    return if done != 0 { done as u64 } else { EINTR };
+                }
+                (b.pause)();
+                continue;
+            }
+            done += written;
+            if nonblock && written < n { break; }
+        }
+        return done as u64;
+    }
+
     // write(2) to a real file runs BKL-free. Unlike `sys_read`, the on-disk work here
     // isn't confined to one `match` arm — the match is *inside* the per-chunk loop, and
     // the O_APPEND `file_size` probe below already hits the VFS — so the guard spans the
@@ -1792,8 +1830,7 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
             }
             #[cfg(feature = "sound")]
             akuma_exec::process::FileDescriptor::DevDsp => {
-                // Blocking PCM playback. The audio driver re-chunks into bounded
-                // periods internally; consumes the whole slice or errors.
+                // Preserve the legacy virtio-snd blocking PCM path.
                 let _drv_bkl = DriverBklGuard::new();
                 if let Ok(n) = akuma_virtio_sound::play(buf_slice) { n as u64 } else {
                     if total_written > 0 { return total_written as u64; }
@@ -2659,6 +2696,8 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio_sound::is_available() {
         if let Some(proc) = akuma_exec::process::current_process_shared() {
             let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::DevDsp);
+            akuma_virtio_sound::oss::open();
+            if flags & akuma_exec::process::open_flags::O_NONBLOCK != 0 { proc.set_nonblock(fd); }
             if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
                 proc.set_cloexec(fd);
             }
@@ -4599,9 +4638,9 @@ mod getdents_tests {
     #[test]
     fn stream_of_101k_entries_terminates_in_bounded_calls() {
         let names: Vec<String> = (0..101_161)
-            .map(|i| alloc::format!("dmesg-boot-20261009-{:06}.txt", i))
+            .map(|i| alloc::format!("dmesg-boot-20261009-{i:06}.txt"))
             .collect();
-        let entries = snap(&names.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let entries = snap(&names.iter().map(alloc::string::String::as_str).collect::<Vec<_>>());
         let mut buf = vec![0u8; 4096];
         let mut position = 0usize;
         let mut total = 0usize;
@@ -4675,7 +4714,7 @@ mod getdents_tests {
     #[test]
     fn records_reassemble_across_calls() {
         let names: Vec<String> = (0..500).map(|i| alloc::format!("f{i}")).collect();
-        let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        let refs: Vec<&str> = names.iter().map(alloc::string::String::as_str).collect();
         let entries = snap(&refs);
         let mut buf = vec![0u8; 128];
         let mut position = 0usize;

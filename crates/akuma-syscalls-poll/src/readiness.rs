@@ -148,6 +148,8 @@ pub enum FdState {
     /// `/dev/net/tap0` that fell through to here answered "a frame is waiting"
     /// on every call, turning a blocking-looking `poll()` into a spin. A new
     /// pollable fd kind must get its own variant, not this one.
+    /// OSS playback: a complete fragment can be accepted without waiting.
+    DevDsp { can_write: bool },
     Unmodelled,
 }
 
@@ -343,6 +345,9 @@ pub const fn readiness(state: FdState, requested: u32) -> u32 {
             }
         }
 
+        FdState::DevDsp { can_write } => {
+            if wants_out && can_write { ready |= EPOLLOUT; }
+        }
         FdState::Unmodelled => {
             if wants_in {
                 ready |= EPOLLIN;

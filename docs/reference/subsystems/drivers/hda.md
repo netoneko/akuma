@@ -1,8 +1,8 @@
 # HD Audio (amd64: Intel and AMD controllers)
 
 Source: `crates/akuma-hda` (pure, host-tested, `forbid(unsafe_code)`),
-`crates/akuma-kernel-amd64/src/hda.rs` (registers, DMA memory, the `/dev/dsp` backend),
-`crates/akuma-virtio/src/audio.rs` (`hda_backend`: the one dispatch point).
+`crates/akuma-drivers-amd64/src/hda.rs` (registers, DMA memory, the `/dev/dsp` backend),
+`crates/akuma-virtio-sound/src/lib.rs` (`hda_backend`: the one dispatch point).
 Bring-up history and the failed first attempt: the runbook
 [`../../../archive/AKUMA_AMD64_HDA_AUDIO_BRIEF.md`](../../../archive/AKUMA_AMD64_HDA_AUDIO_BRIEF.md).
 
@@ -15,19 +15,61 @@ Bring-up history and the failed first attempt: the runbook
 ## Shape
 
 ```
-wavplay ─ write(2) ─► glue fs.rs ─► audio::play ─► hda_backend::Ops.write
-                                                     │
-                       hda.rs: Hda::write ───────────┘
-                         to_s16_stereo()   akuma-hda::stream   (U8/S16/S24/S32, mono/stereo -> S16 stereo)
-                         256 KiB ring (32 × 8 KiB) ── BDL ── SD0 DMA ──► DAC ──► pin
+OSS program ─ write/ioctl/poll ─► syscall glue ─► akuma_virtio_sound::oss
+                                                       │
+                                  hda_backend::Ops.{write_step,progress,...}
+                                                       │
+                                  Hda::write / observe / drain_step
+                                  to_s16_stereo() + akuma-hda::stream
+                                  256 KiB ring (32 × 8 KiB) ── SD0 ── DAC ── pin
 ```
 
 `/dev/dsp` and HDA exist only in a kernel built with `--features sound`.
 
-### ALSA programs
+### OSS playback
 
-The OSS layer that alsa-plugins' `oss` PCM needs beyond `write` and the format, rate and
-channel ioctls (removed from this branch 2026-12-10: it was written after reading alsa-plugins' LGPL source; a clean-room rewrite replaces it).
+`crates/akuma-oss` owns the OSS wire ABI, bounded buffer geometry and
+application-byte accounting. `akuma-virtio-sound::oss` owns the fixed device state;
+`akuma-syscalls-glue` serves the ioctl, open, stack-buffered write and readiness paths.
+The amd64 backend implements the extended `hda_backend::Ops`. The AArch64
+virtio-snd backend retains its existing three parameter ioctls and blocking PCM path.
+
+Supported ioctls: `RESET`/`HALT`, `SYNC`, `SPEED`, `STEREO`, `SETFMT`, `CHANNELS`,
+`GETBLKSIZE`, `POST`, `SETFRAGMENT`, `GETFMTS`, `GETOSPACE`, `NONBLOCK`, `GETCAPS`,
+`GETTRIGGER`, `SETTRIGGER`, `GETOPTR`, `GETODELAY`, `SOUND_PCM_READ_RATE/BITS/CHANNELS`,
+and `OSS_GETVERSION`. Unknown OSS requests return `ENOTTY`. There is no recording,
+mmap, duplex, mixer, or independent multi-stream mixing capability.
+
+* Geometry is in application bytes. SETFRAGMENT is a bounded hint; queries report
+  the accepted geometry. A late/repeated valid hint leaves the active geometry alone.
+* U8, S16_LE, S24_LE (LSB-aligned in a 32-bit word), and S32_LE accept mono/stereo;
+  DMA always receives S16 stereo. The OSS S32 code is `0x1000`.
+* GETOSPACE reports immediately writable bytes and whole writable fragments.
+  GETODELAY reports queued application bytes; it does not measure the analog DAC
+  pipeline. GETOPTR excludes underrun/tail silence, wraps bytes at 2^32, reports a
+  pointer modulo logical buffer capacity, and consumes fragment transitions only
+  after successful copyout.
+* O_NONBLOCK, FIONBIO and NONBLOCK are honored. A full queue gives a short write
+  or EAGAIN; blocking writes yield with every sound lock dropped and honor signals.
+  Split PCM frames persist across writes in an eight-byte staging buffer.
+* poll/select/epoll report writable when a whole logical fragment fits. The
+  existing timed poll backstop observes DMA progress without an IRQ wakeup.
+  A full/short write re-arms EPOLLOUT using the existing write-blocked helper,
+  even if DMA frees space before the next edge-triggered readiness scan.
+* Normal writes start at one logical fragment. Disabling the output trigger
+  before writing permits prefill; re-enabling starts queued audio immediately.
+  As in the OSS manual, SETTRIGGER is not a pause/resume API after playback starts.
+  POST explicitly starts queued audio; RESET immediately discards it.
+* SYNC and close drain in individual backend steps, including the existing 100 ms
+  hardware tail padding. Writes see backpressure during drain. An interrupted
+  SYNC resets the queue and returns EINTR, releasing that backpressure.
+* Opens share one physical stream. Opening during playback does not reset it;
+  identical parameter negotiations remain valid. Changing active parameters is
+  rejected; RESET permits fresh negotiation. Closing any descriptor drains that
+  shared stream. This is not a per-open mixer and does not advertise MULTI.
+
+The clean-room scope, source inventory and validation record are in
+[`OSS_CLEANROOM_REWRITE.md`](../../../archive/OSS_CLEANROOM_REWRITE.md).
 
 ### Locking
 
@@ -36,8 +78,8 @@ across a wait: `Hda::write`, `push_silence` and `drain_step` return when the rin
 full, and `dsp_write`/`drain` call `pause()` with the lock dropped. Control ioctls
 reach `HDA.lock()` holding the BKL, so a holder that yields wedges every core
 ([SOUND_DSP_LOCK_HELD_ACROSS_YIELD](../../../archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md)).
-Readiness and accounting (`played_frames`, `free_frames`) use `try_lock` with the
-published atomics as fallback.
+Readiness and accounting take the device lock and then HDA for one bounded
+observation. The lock order is always OSS state -> HDA; neither is held across a yield.
 
 ### Controllers and codecs
 
@@ -49,10 +91,9 @@ published atomics as fallback.
   (yoga7's ALC287 bass speakers, pin `0x17`). The boot log prints `pin overrides N`.
 * A DAC without 44.1 kHz starts at 48 kHz.
 
-One seam, six functions (`is_available`, `play`, `stop`, `set_rate`,
-`set_format_oss`, `set_channels`); `audio.rs` dispatches to the registered
-backend if there is one and to virtio-snd otherwise. There is no `cfg` inside
-either driver.
+The registered backend adds non-waiting submission, progress, trigger, reset,
+parameter query and drain-step callbacks. Legacy `play` and the virtio-snd path
+remain available. There is no architecture conditional inside the OSS logic.
 
 ## What the crate decides (and tests)
 
@@ -147,7 +188,8 @@ read that `[HDA] pci` line first.**
   stops the stream — the position register runs ahead of the converter, and
   stopping at the last real sample truncates the tail.
 * Parameters (`SNDCTL_DSP_SPEED/SETFMT/CHANNELS`) are stored and take effect on
-  the next stream setup; the first bring-up accepted them and ignored them.
+  the next stream setup. Rate negotiation selects the nearest converter-supported
+  rate. Parameter setters do not yield or drain while holding an audio lock.
 
 ## Verify
 
