@@ -254,3 +254,8 @@ probe), and rewriting each probe answer (`GETCAPS`, `GETFMTS`, `CHANNELS` > 2) c
 stack refuses it whatever the device answers. Chromium's latency follows the stream it plays, which is why only some
 loads hit it. `--audio-buffer-size=1024` avoided it on the next load. Not fixed; the plugin's source is LGPL and was
 not read.
+
+**Heard on the laptop (2026-12-10, evening).** `/root/khorne-berserker.mp4` (the same YouTube video fetched with yt-dlp:
+11:02, H.264 1080p, AAC 44.1 kHz, 223 MB, copied in over Akuma's own sshd on wifi in 6 m 50 s with the md5
+intact) played under `kiosk-mpv` on the speakers; the user: "worked perfectly fine, both ssh and the video". That is
+the clean-room layer's first by-ear confirmation on real hardware, and a 44.1 kHz source resampled by ALSA's `plug`.
