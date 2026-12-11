@@ -495,7 +495,8 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   power the box off. The call functions are `#[must_use]` — dropping a PSCI
   return is how a failed `CPU_ON` goes unnoticed.
 - `userspace/` — ELF binaries (musl libc); current member list + one-liners: `docs/reference/userspace-layout.md`
-- `userspace/devtools/` — host-only developer tools, its own Cargo workspace (not shipped in Akuma): `akuma-cloc`
+- `userspace/probes/` — programs that test or measure the kernel (`forktest`, the `*probe` crates, `nettest`, `probes/amd64/`)
+- `userspace/devtools/` — developer tools: `akuma-cloc` (host, its own Cargo workspace) and `scratch` (a git client for Akuma)
 - `docs/` — Documentation (see below)
 - `scripts/` — Build and debug helpers
 - `overlays/devbox/` — Devbox distro rootfs + `run.sh` / `run-smoltcp.sh`

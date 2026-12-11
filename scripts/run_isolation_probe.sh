@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boot the amd64 kernel with `userspace/amd64/isoprobe` as init and report its verdict.
+# Boot the amd64 kernel with `userspace/probes/amd64/isoprobe` as init and report its verdict.
 #
 # The probe forks and execs real processes and checks what the kernel does when one tries to read another's memory
 # (see its header). Exit status: 0 = `ISOPROBE PASS`, 1 = `ISOPROBE FAIL`, 2 = the probe did not report at all.

@@ -30,13 +30,13 @@ fn kernel_link_args(dir: &str) {
     println!("cargo:rerun-if-changed=linker.ld");
 }
 
-/// Compile and link `userspace/amd64/<name>/<name>.rs` into a static ELF64 the
+/// Compile and link `userspace/probes/amd64/<name>/<name>.rs` into a static ELF64 the
 /// boot suite embeds with `include_bytes!`.
 ///
 /// The sources live under `userspace/` because that is where this tree keeps
 /// programs that run in ring 3, even though these are not members of that cargo
 /// workspace and share nothing with its musl binaries yet. See
-/// `userspace/amd64/README.md`.
+/// `userspace/probes/amd64/README.md`.
 ///
 /// # Why `rustc` directly and not a cargo package
 ///
@@ -57,13 +57,13 @@ fn kernel_link_args(dir: &str) {
 ///
 /// `panic=abort` because there is no unwinder and no `eh_personality`.
 fn build_user_program(dir: &str, name: &str) {
-    let user = format!("{dir}/../../userspace/amd64");
+    let user = format!("{dir}/../../userspace/probes/amd64");
     let src = format!("{user}/{name}/{name}.rs");
     let script = format!("{user}/user.ld");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(format!("{name}.elf"));
 
-    println!("cargo:rerun-if-changed=../../userspace/amd64/{name}/{name}.rs");
-    println!("cargo:rerun-if-changed=../../userspace/amd64/user.ld");
+    println!("cargo:rerun-if-changed=../../userspace/probes/amd64/{name}/{name}.rs");
+    println!("cargo:rerun-if-changed=../../userspace/probes/amd64/user.ld");
 
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let status = Command::new(rustc)

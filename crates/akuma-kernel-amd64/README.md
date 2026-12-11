@@ -533,11 +533,11 @@ networking took a `#UD` because of that. `run.sh` passes `-cpu max`.
 
 Two different ways a program gets onto this target, for two different reasons:
 
-- **`userspace/amd64/`** — one directory each, compiled straight by `rustc`
+- **`userspace/probes/amd64/`** — one directory each, compiled straight by `rustc`
   from `crates/akuma-kernel-amd64/build.rs` and embedded with `include_bytes!`. This predates
   Stage N (ext2), and stayed the shape for the ELF loader's own self-tests
   (`hello`, `fdprobe`): a loader test should not depend on the filesystem it
-  is not testing. See `userspace/amd64/README.md` for how to add one.
+  is not testing. See `userspace/probes/amd64/README.md` for how to add one.
 - **Real disk-resident programs** — `paws`, `httpd`, `sshd`, `herd` — are
   ordinary `cargo build -p <name> --target x86_64-unknown-none --release`
   crates under `userspace/`, staged onto the ext2 image by `amd64/mkdisk.sh`

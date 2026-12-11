@@ -1,4 +1,4 @@
-# userspace/amd64
+# userspace/probes/amd64
 
 Guest programs for the amd64 bring-up target (`amd64/`, package `akuma-amd64`).
 
@@ -9,15 +9,15 @@ These are **not** members of the `userspace/` cargo workspace and have no
 nowhere to *put* a binary it could open by path.
 
 ```
-userspace/amd64/user.ld                    shared link script: ET_EXEC at 0x40_0000, page-aligned segments
-userspace/amd64/hello/hello.rs             the ELF loader's probe
-userspace/amd64/fdprobe/fdprobe.rs         the descriptor table's probe
-userspace/amd64/threadprobe/threadprobe.rs clone(CLONE_VM)+futex, raw — a boot check
-userspace/amd64/killprobe/killprobe.rs     a threaded process for the boot suite to SIGKILL
-userspace/amd64/isoprobe/isoprobe.rs       can one process read another's memory? fork+exec real processes; `scripts/run_isolation_probe.sh` runs it as init and reads the verdict
-userspace/amd64/sigregs/sigregs.rs         do rcx/r11 and the SSE/AVX file survive a tick-time and a fault-time signal? — a boot check
-userspace/amd64/ruststd/ruststd.rs         **the odd one out** — see below
-userspace/amd64/run_all/run_all.c         C, not built by build.rs: runs a list of probes as `init` with framed banners (musl-static, built by hand — see its header)
+userspace/probes/amd64/user.ld                    shared link script: ET_EXEC at 0x40_0000, page-aligned segments
+userspace/probes/amd64/hello/hello.rs             the ELF loader's probe
+userspace/probes/amd64/fdprobe/fdprobe.rs         the descriptor table's probe
+userspace/probes/amd64/threadprobe/threadprobe.rs clone(CLONE_VM)+futex, raw — a boot check
+userspace/probes/amd64/killprobe/killprobe.rs     a threaded process for the boot suite to SIGKILL
+userspace/probes/amd64/isoprobe/isoprobe.rs       can one process read another's memory? fork+exec real processes; `scripts/run_isolation_probe.sh` runs it as init and reads the verdict
+userspace/probes/amd64/sigregs/sigregs.rs         do rcx/r11 and the SSE/AVX file survive a tick-time and a fault-time signal? — a boot check
+userspace/probes/amd64/ruststd/ruststd.rs         **the odd one out** — see below
+userspace/probes/amd64/run_all/run_all.c         C, not built by build.rs: runs a list of probes as `init` with framed banners (musl-static, built by hand — see its header)
 ```
 
 ## `ruststd` is not like the others
@@ -64,7 +64,7 @@ way. The moment one of these wants a libc, that choice has to be revisited.
 
 ## Adding one
 
-Write `userspace/amd64/<name>/<name>.rs`, then add
+Write `userspace/probes/amd64/<name>/<name>.rs`, then add
 `build_user_program(&dir, "<name>")` to `crates/akuma-kernel-amd64/build.rs`. The build script
 exports the path as `USER_<NAME>_ELF`; the kernel reads it with
 `include_bytes!(env!("USER_<NAME>_ELF"))`.

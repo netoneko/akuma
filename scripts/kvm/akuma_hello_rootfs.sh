@@ -15,9 +15,9 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/root/bin"
 rustc --edition 2024 --target x86_64-unknown-none -C opt-level=2 -C relocation-model=static \
-    -C code-model=small -C panic=abort -C "link-arg=-T$HERE/userspace/amd64/user.ld" \
+    -C code-model=small -C panic=abort -C "link-arg=-T$HERE/userspace/probes/amd64/user.ld" \
     -C link-arg=--no-pie -C link-arg=-nostdlib \
-    -o "$T/root/bin/hello" "$HERE/userspace/amd64/helloworld/helloworld.rs"
+    -o "$T/root/bin/hello" "$HERE/userspace/probes/amd64/helloworld/helloworld.rs"
 chmod 755 "$T/root/bin/hello"
 rm -f "$OUT"
 "$E2/mke2fs" -q -t ext2 -d "$T/root" -L akumahello "$OUT" 2M

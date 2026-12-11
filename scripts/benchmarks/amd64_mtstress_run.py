@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the `mtstress` multi-threaded SMP probe, on Akuma and on real Linux.
 
-`userspace/amd64/mtstress/mtstress.c` is the LLD-shaped probe: one process,
+`userspace/probes/amd64/mtstress/mtstress.c` is the LLD-shaped probe: one process,
 many threads, one address space — the shape the three open SMP failures in
 `docs/archive/AKUMA_AMD64_SELFHOST_BUILD_SLOWNESS.md` §11 share and that the
 process-shaped probes (`smpstress`, `execleak2`) do not exercise.
@@ -34,7 +34,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "utils"))
 import hpbox  # noqa: E402
 
-SRC = REPO / "userspace/amd64/mtstress/mtstress.c"
+SRC = REPO / "userspace/probes/amd64/mtstress/mtstress.c"
 GUEST_IP = "10.0.2.15"
 GUEST_KEY = "/root/akuma/target/x86_64-unknown-none/release/amd64-ssh-test-key"
 FC_JSON = "/root/akuma-fc.json"

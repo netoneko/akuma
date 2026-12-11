@@ -229,7 +229,7 @@ itself, or a thread parked there outlives its group's drain
 
 Gates: `userspace/probes/forktest/c_stress/killtree.c` (on both arches, through
 `ssh`) and the amd64 boot check `usermode::kill_test`
-(`userspace/amd64/killprobe`).
+(`userspace/probes/amd64/killprobe`).
 
 **`tid` here is a kernel thread slot, never a PID.** `pend_signal_for_thread`
 and `thread_signal_mask_of` index the per-thread arrays directly with whatever

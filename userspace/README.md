@@ -4,32 +4,29 @@ This guide explains how to create, build, and package new userspace applications
 
 ## Directory map
 
-`userspace/` mixes programs built for Akuma with host-side tools, tests, and
-third-party integrations. The main groups are:
+`userspace/` holds the programs built for Akuma, in three places:
 
-- **Runtime libraries:** `libakuma`, `libakuma-tls`, and `akuma-ssh-crypto`.
-- **Applications and services:** `paws`, `herd`, `box`, `httpd`, `sshd`,
-  `wifi`, `powersaved`, `klogd`, `hget`, `tar`, `wall`, `wavplay`, `echo2`,
-  and `hello`.
-- **Probes and stress tests:** `abiprobe`, `allocstress`, `elftest`,
-  `epollprobe`, `ext2probe`, `forkprobe`, `fpcprobe`, `futexprobe`,
-  `jitprobe`, `memprobe`, `ncaprobe`, `seccomp_probe`, `shareprobe`,
-  `stackstress`, `termtest`, `tokioprobe`, `vfatprobe`, `nettest`,
-  `forktest`, and architecture-specific tests in `amd64`.
-- **Ports and integrations:** `apk-tools`, `llama.cpp`, `meow`,
-  `rumpkernel`, and the separate `graphics` workspace. Some contain
-  Git submodules and need additional setup.
-- **Experiments and host support:** `scratch`, `embed-tls-host`, and
-  [`devtools`](devtools/README.md). The latter is reserved for host tools and
-  is independent of the guest workspace.
-- **Build infrastructure:** `Cargo.toml`, `Cargo.lock`, `.cargo/`, `build.sh`,
-  and the linker scripts. Generated `target/` directories are ignored by Git.
+- **Top level: libraries and what ships on a disk.**
+  - Libraries: `libakuma`, `libakuma-tls`, `akuma-ssh-crypto`, and `tar`
+    (a library `box` links, plus `/bin/tar`).
+  - Services: `herd`, `sshd` (and the `ssh` client), `box`, `wifi`, `klogd`,
+    `powersaved`, `copypaste`, `httpd`.
+  - Tools: `hget`, `wall`, `wavplay`, `apk-tools`, and `paws`, the small shell
+    `sshd` falls back to when the configured shell cannot start.
+  - Ports: `llama.cpp`, `meow`, `rumpkernel`, and the `graphics` workspace
+    (the kiosk stack). Some are Git submodules.
+- **[`probes/`](../docs/reference/userspace-layout.md#userspaceprobes--kernel-probes):
+  programs that test or measure the kernel**, on Akuma or on the development
+  host (`embed-tls-host`). `probes/amd64/` holds the single-file programs
+  embedded in the amd64 kernel image.
+- **[`devtools/`](devtools/README.md): developer tools.** `cloc` (the host line
+  counter, in `devtools/`'s own Cargo workspace) and `scratch` (the minimal git
+  client, built by the `userspace/` workspace).
 
-The categories describe purpose; they are not Cargo workspace membership.
-Consult `Cargo.toml` and each project's instructions for build membership.
-Moving directories would affect path dependencies, packaging and scripts, so
-keep paths stable until those references can be migrated together. The two
-root linker scripts currently have identical contents, but `linker.ld` is
+Build infrastructure is at the top level too: `Cargo.toml`, `Cargo.lock`,
+`.cargo/`, `build.sh`, and the linker scripts. Workspace membership is in
+`Cargo.toml`; some probes are their own workspaces with a `build-musl.sh`. The
+two root linker scripts currently have identical contents, but `linker.ld` is
 referenced by build configuration; consolidate only after checking external
 consumers as well.
 

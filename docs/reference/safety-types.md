@@ -225,7 +225,7 @@ cannot be swapped with a length or an fd) and the call sites, not the arithmetic
   unreachable from the other, and after a fork every frame visible in two spaces is read-only, CoW-marked/counted ≥ 2, while an
   unrelated third process is untouched. These read page tables and frames; they do not execute a user read from a second
   process.
-- **Behavioural probe (amd64, T10):** `userspace/amd64/isoprobe` runs real processes, no page-table reading:
+- **Behavioural probe (amd64, T10):** `userspace/probes/amd64/isoprobe` runs real processes, no page-table reading:
   a fork child sees the parent's secret through the COW share and writes its own copy; the parent's bytes are unchanged; a
   `fork`+`execve`'d peer (a fresh address space) loads the parent's address and is killed by `SIGSEGV`; a harness-sanity step
   aims the same flow at an address mapped in the peer and requires it is *not* reported killed (so the check cannot pass by always

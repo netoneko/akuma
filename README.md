@@ -139,9 +139,10 @@ userspace/
   libakuma/         Rust syscall wrapper library
   meow/             AI coding assistant
   herd/             Process supervisor
-  scratch/          minimal Git implementation (HTTPS only)
   sshd/             SSH-2 server (the only one)
-  paws/             experimental minimal shell (4 MB demo)
+  paws/             minimal shell; sshd's fallback when the shell cannot start
+  probes/           programs that test and measure the kernel
+  devtools/         developer tools (line counter, scratch: a minimal git client)
 docs/             Architecture notes and design docs
 scripts/          Build and debug scripts
 config/           Configuration files

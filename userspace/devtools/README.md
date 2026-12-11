@@ -1,7 +1,16 @@
-# Host developer tools
+# Developer tools
 
-This is a separate Cargo workspace for tools run on the development host, not
-programs shipped in Akuma. Cargo still discovers `userspace/.cargo/config.toml`
+Tools for developing Akuma rather than parts of the system:
+
+- `cloc/`: `akuma-cloc`, the Rust line counter. It runs on the development host
+  and is the only member of this folder's own Cargo workspace.
+- `scratch/`: the minimal git client that runs on Akuma (`/bin/scratch`). It is
+  built by the `userspace/` workspace (`package.workspace = "../.."`), which is
+  why this workspace excludes it.
+
+## cloc
+
+This folder's Cargo workspace builds tools run on the development host. Cargo still discovers `userspace/.cargo/config.toml`
 when invoked here, so host builds must explicitly select the host target:
 
 ```sh

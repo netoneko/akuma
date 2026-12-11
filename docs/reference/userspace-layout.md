@@ -40,10 +40,10 @@ the pattern to copy.
 | `meow` | AI coding assistant — LLM chat client with filesystem/network tool calling |
 | ~~`nca`~~ | **Retired 2026-11-09** in favor of goose: `userspace/nca` and the `native-cli-ai` submodule are gone. History: `docs/archive/NCA_*.md` |
 | `sshd` | Userspace SSH server, plus a companion SSH client (`ssh`, a second `[[bin]]` in the same package) |
-| `paws` | **EXPERIMENTAL — `extreme-size` demo only.** Minimal first-party shell (598 lines, pure `libakuma`): 8 RO-mapped pages vs busybox's 265, which is what makes it usable as the login shell on a 4 MB box whose file-page dedup cache holds 128. **Not busybox/ash compatible** — hand-rolled parser, fixed builtin list, no `exec`/`printf`/`test`, unreliable pipes and redirection. Fine for `sshd --shell /bin/paws` execing one binary (that is how `acceptance/05`, and formerly `acceptance/archive/08`, pass at 4.0 MB); do not point real shell scripts at it. Originally removed at `c0af6c7`, revived 2026-08-10. The page-count measurements behind that comparison (busybox = 265 RO pages, and why the file-page cache cannot hold one below ~8 MB of RAM) are in [`../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md`](../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md) — a `BUSYBOX_TOYBOX_SIZING.md` was referenced here and in that doc but never written |
+| `paws` | Minimal first-party shell (pure `libakuma`, 8 RO-mapped pages vs busybox's 265). Today it is **`sshd`'s rescue shell**: `sshd`'s default `emergency-paws` feature retries `/bin/paws` once when the configured shell cannot be spawned, and amd64 images build `sshd` with `builtin-paws`, which runs paws *inside* `sshd` when exec itself is broken, so a box with a bad disk can still be rebooted over ssh. `amd64/run-firecracker.sh` defaults `INIT=/bin/paws`. **Not busybox/ash compatible** — hand-rolled parser, fixed builtin list, no `exec`/`printf`/`test`, unreliable pipes and redirection; do not point shell scripts at it. It began as the login shell for the 4 MB `extreme` image (removed 2026-11-11); the page counts are in [`../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md`](../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md) |
 | `httpd` | HTTP server |
 | `tar` | Tar extraction and header **writing**. A **library** (`akuma_tar`) that `box` links for layer extraction (`extract`) and layer creation (`write`), plus a thin `/bin/tar` CLI. Header parsing/encoding (`format.rs`, `write.rs`) is host-testable |
-| `scratch` | Minimal Git client (Git Smart HTTP) — was removed then reverted; see `docs/archive/TRIM_FAT_PART_2.md`'s "Removed: scratch" section, which predates the revert |
+| `scratch` | In `devtools/`. Minimal Git client (Git Smart HTTP) — was removed then reverted; see `docs/archive/TRIM_FAT_PART_2.md`'s "Removed: scratch" section, which predates the revert |
 | `llama.cpp` | llama.cpp port — LLM inference on-device |
 | `rumpkernel` | NetBSD rump kernel port — real network stack (DHCP/HTTP/HTTPS) |
 | `wavplay` | Streams a WAV file to `/dev/dsp` (VirtIO-sound); fixed-footprint, file-backed |
@@ -65,27 +65,40 @@ the pattern to copy.
 - **C probes on the Mac:** `x86_64-linux-musl-gcc` is installed beside the aarch64 one; `memprobe/c/build.sh` and `ext2probe/c/build.sh` build both architectures (x86_64 into `x86_64/`); `futexprobe` and `epollprobe` scripts are aarch64-only today.
 - **C probes on the Akuma box itself:** `gcc` (Alpine 15.2.0, native x86_64 musl), `tcc` and `make` are installed. `. /etc/akuma-dev.env; gcc -static -O2 -o X X.c` works (a 151 KB static probe compiled and ran 2026-10-27). **Without the env file `gcc` fails with `cannot execute 'cc1'`.** `linux-headers` (7.0.0-r1) was installed on the box 2026-10-27 at the owner's request, ahead of the cargo work and possibly git; `/usr/include/linux/futex.h` and `fb.h` exist. A fresh box needs `apk add linux-headers` once (with `. /etc/akuma-dev.env` sourced).
 
-### `userspace/devtools/` — host tools
+### `userspace/probes/` — kernel probes
 
-Not a workspace member and not shipped: its own Cargo workspace of programs that run on the
-development host. Build with `--manifest-path userspace/devtools/Cargo.toml --target <host triple>`
-(without `--target`, `userspace/.cargo/config.toml` selects musl). Today it holds `akuma-cloc`
-(`cloc/`), the Rust line counter — see
+Everything that tests or measures the kernel rather than being part of the system: the
+probes and stress programs in the table above (`forktest`, `nettest`, `ncaprobe`,
+`tokioprobe`, the `*probe` crates and C programs, `echo2`, `hello`, `allocstress`,
+`stackstress`, `elftest`, `termtest`), plus `abiprobe`, `jitprobe`, `seccomp_probe`,
+`vfatprobe` and `embed-tls-host` (which runs `libakuma-tls`'s handshake on the development
+host, to tell a TLS bug from a guest-socket bug). The Rust ones that use `libakuma` are
+`userspace/` workspace members as `probes/<name>`; the musl `std` ones are their own
+workspaces with a `build-musl.sh`. Moved here 2026-12-11.
+
+### `userspace/devtools/` — developer tools
+
+Not shipped as part of the system. `cloc/` (`akuma-cloc`, the Rust line counter) is the only
+member of the folder's own Cargo workspace of host programs: build it with
+`--manifest-path userspace/devtools/Cargo.toml --target <host triple>` (without `--target`,
+`userspace/.cargo/config.toml` selects musl). `scratch/`, the minimal git client, runs on
+Akuma and is built by the `userspace/` workspace (`devtools/Cargo.toml` excludes it). `cloc` —
+see
 [`../../userspace/devtools/README.md`](../../userspace/devtools/README.md) and
 [`crate-safety.md`](crate-safety.md) § "Not enforceable, and why".
 
-### `userspace/amd64/` — a different world
+### `userspace/probes/amd64/` — a different world
 
-Not in the table above and not a workspace member. `userspace/amd64/<name>/<name>.rs`
+Not in the table above and not a workspace member. `userspace/probes/amd64/<name>/<name>.rs`
 holds single-file guest programs for the **amd64** bring-up target: `#![no_std]`,
 raw Linux x86_64 syscalls, no `libakuma`, no musl, no `Cargo.toml`. Each is
 compiled straight by `rustc --target x86_64-unknown-none` from `crates/akuma-kernel-amd64/build.rs`,
-linked with `userspace/amd64/user.ld` at `0x40_0000`, and embedded in the amd64
+linked with `userspace/probes/amd64/user.ld` at `0x40_0000`, and embedded in the amd64
 kernel image with `include_bytes!` — that target has no disk driver, so there is
 nowhere to put a file it could open by path.
 
 `hello` is the ELF loader's probe. See
-[`../../userspace/amd64/README.md`](../../userspace/amd64/README.md) for how to
+[`../../userspace/probes/amd64/README.md`](../../userspace/probes/amd64/README.md) for how to
 add one, and `docs/archive/AKUMA_FIRECRACKER_AMD64.md` §3.18 for why it exists.
 
 Removed members (documented in `docs/archive/`, kept for historical

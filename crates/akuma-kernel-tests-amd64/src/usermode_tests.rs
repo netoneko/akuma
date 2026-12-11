@@ -2901,7 +2901,7 @@ pub fn thread_test(t: &mut Suite) {
 /// `SIGKILL` to a threaded process takes the group down **on its own
 /// threads**, promptly, and leaves nothing behind.
 ///
-/// The program (`userspace/amd64/killprobe`) parks two threads in untimed
+/// The program (`userspace/probes/amd64/killprobe`) parks two threads in untimed
 /// `FUTEX_WAIT`s, spins a third with no syscall in it, and parks its main
 /// thread the same way. This sends it `kill(pid, SIGKILL)` through this
 /// target's own `sys_kill` and checks, in order of what each would have cost:
@@ -2992,7 +2992,7 @@ pub fn kill_test(t: &mut Suite) {
 
 /// **Does a signal handler's excursion give back every register it found?**
 ///
-/// `userspace/amd64/sigregs/sigregs.rs`: a `fork`ed child `kill`s the parent
+/// `userspace/probes/amd64/sigregs/sigregs.rs`: a `fork`ed child `kill`s the parent
 /// with `SIGUSR1` every millisecond while the parent spins through windows
 /// that hold sentinels in `rcx`, `r11`, `xmm0`–`xmm15` (and `ymm0`–`ymm3`'s
 /// upper halves on AVX), every eighth window also faulting on a null store

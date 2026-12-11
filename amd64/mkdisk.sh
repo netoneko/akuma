@@ -146,7 +146,7 @@ if command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
     if rustc --edition 2024 --target x86_64-unknown-linux-musl \
             -C opt-level=2 -C debuginfo=0 -C strip=debuginfo \
             -C linker=x86_64-linux-musl-gcc \
-            -o "$RUSTSTD_OUT" userspace/amd64/ruststd/ruststd.rs 2>/dev/null; then
+            -o "$RUSTSTD_OUT" userspace/probes/amd64/ruststd/ruststd.rs 2>/dev/null; then
         RUSTSTD="$RUSTSTD_OUT"
     else
         echo "note: ruststd probe did not build (rustup target add x86_64-unknown-linux-musl?)" >&2
@@ -205,7 +205,7 @@ done
 "$DEBUGFS" -w -R "mkdir /bin" "$IMG" >/dev/null 2>&1
 "$DEBUGFS" -w -R "write $HELLO bin/hello" "$IMG" >/dev/null 2>&1
 [ -n "$FDPROBE" ] && "$DEBUGFS" -w -R "write $FDPROBE bin/fdprobe" "$IMG" >/dev/null 2>&1
-# The behavioural isolation probe (`userspace/amd64/isoprobe`): run as init, it execs itself by this path.
+# The behavioural isolation probe (`userspace/probes/amd64/isoprobe`): run as init, it execs itself by this path.
 [ -n "$ISOPROBE" ] && "$DEBUGFS" -w -R "write $ISOPROBE bin/isoprobe" "$IMG" >/dev/null 2>&1
 # The C ext2 probes (`userspace/probes/ext2probe/c/build.sh`). Static musl, no
 # `libakuma` — which is why they exist: the Rust `ext2probe` beside them does not

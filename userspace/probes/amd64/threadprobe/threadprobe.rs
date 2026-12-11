@@ -1,6 +1,6 @@
 //! `clone(CLONE_VM|CLONE_THREAD)` and `futex`, from ring 3, as a boot check.
 //!
-//! The Rust `std` probe (`userspace/amd64/ruststd`) is what *found* the wall
+//! The Rust `std` probe (`userspace/probes/amd64/ruststd`) is what *found* the wall
 //! and is the honest end-to-end test, but it is a 600 KiB musl binary built by
 //! a toolchain the kernel's build does not own — `mkdisk.sh` skips it when
 //! `x86_64-linux-musl-gcc` is absent, and it runs only when someone asks for it
