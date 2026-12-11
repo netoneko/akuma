@@ -20,7 +20,7 @@
   "crates/akuma-runtime-tokio": 2,
   "crates/akuma-scheduler": 1,
   "crates/akuma-syscalls": 1,
-  "crates/akuma-syscalls-glue": 86,
+  "crates/akuma-syscalls-glue": 88,
   "crates/akuma-syscalls-glue-amd64": 1,
   "crates/akuma-syscalls-ipc": 2,
   "crates/akuma-tokio-kernel-aarch64": 2,
