@@ -186,9 +186,62 @@ pub fn paste_pane<'a>(active: Option<&'a str>, own: Option<&'a str>) -> Option<&
     active.filter(|p| !p.is_empty()).or_else(|| own.filter(|p| !p.is_empty()))
 }
 
-/// herdr's CLI: `HERDR_BIN_PATH` from a keybinding, else `/bin/herdr`.
-pub fn herdr_bin(bin_path: Option<&str>) -> &str {
-    bin_path.filter(|p| !p.is_empty()).unwrap_or("/bin/herdr")
+/// herdr's API socket: `HERDR_SOCKET_PATH` (set in every pane and keybinding
+/// command), else `<home>/.config/herdr/herdr.sock`; `None` means the default.
+#[must_use]
+pub fn herdr_socket(socket_path: Option<&str>) -> Option<&str> {
+    socket_path.filter(|p| !p.is_empty())
+}
+
+/// The `pane.send_text` request, one line of JSON, emitted in pieces to `out`.
+///
+/// The text goes to herdr over its socket rather than as an argument to
+/// `herdr pane send-text`: an argument is readable by anyone in `ps` and
+/// `/proc/<pid>/cmdline` while the CLI runs, and the clipboard is often a
+/// password.
+pub fn send_text_request(pane: &str, text: &[u8], out: &mut dyn FnMut(&[u8])) {
+    out(br#"{"id":"herdr-paste","method":"pane.send_text","params":{"pane_id":""#);
+    json_escape(pane.as_bytes(), out);
+    out(br#"","text":""#);
+    json_escape(text, out);
+    out(b"\"}}\n");
+}
+
+/// A JSON string body: `"` and `\` escaped, control bytes as `\u00XX`. Bytes
+/// from 0x80 pass through; the caller has checked the text is UTF-8.
+fn json_escape(s: &[u8], out: &mut dyn FnMut(&[u8])) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut start = 0;
+    let mut u = *b"\\u0000";
+    for (i, &b) in s.iter().enumerate() {
+        let esc: &[u8] = match b {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            0..0x20 => {
+                u[4] = HEX[usize::from(b >> 4)];
+                u[5] = HEX[usize::from(b & 15)];
+                &u
+            }
+            _ => continue,
+        };
+        out(&s[start..i]);
+        out(esc);
+        start = i + 1;
+    }
+    out(&s[start..]);
+}
+
+/// herdr's one-line answer: `Ok` for a `result`, else the error's `message`
+/// (or the whole line when it has none).
+pub fn send_text_reply(line: &str) -> Result<(), &str> {
+    if line.contains(r#""result""#) {
+        return Ok(());
+    }
+    let msg = line
+        .split_once(r#""message":""#)
+        .and_then(|(_, m)| m.split_once('"'))
+        .map_or(line.trim_end(), |(m, _)| m);
+    Err(msg)
 }
 
 #[cfg(test)]
@@ -259,8 +312,37 @@ mod tests {
         assert_eq!(paste_pane(None, Some("w1-1")), Some("w1-1"));
         assert_eq!(paste_pane(Some(""), Some("w1-1")), Some("w1-1"));
         assert_eq!(paste_pane(None, None), None);
-        assert_eq!(herdr_bin(Some("/usr/bin/herdr")), "/usr/bin/herdr");
-        assert_eq!(herdr_bin(None), "/bin/herdr");
-        assert_eq!(herdr_bin(Some("")), "/bin/herdr");
+        assert_eq!(herdr_socket(Some("/run/h.sock")), Some("/run/h.sock"));
+        assert_eq!(herdr_socket(Some("")), None);
+    }
+
+    fn request(pane: &str, text: &[u8]) -> String {
+        let mut v = Vec::new();
+        send_text_request(pane, text, &mut |b| v.extend_from_slice(b));
+        String::from_utf8(v).unwrap()
+    }
+
+    #[test]
+    fn send_text_request_is_the_cli_s_request_and_escapes() {
+        // What `herdr pane send-text w1-1 'hello secret\nline2'` sends (herdr 0.9.5),
+        // with our id.
+        assert_eq!(
+            request("w1-1", b"hello secret\rline2"),
+            "{\"id\":\"herdr-paste\",\"method\":\"pane.send_text\",\"params\":{\"pane_id\":\"w1-1\",\"text\":\"hello secret\\u000dline2\"}}\n"
+        );
+        let r = request("p", "a\"b\\c\u{1b}[A é\t".as_bytes());
+        assert!(r.contains(r#""text":"a\"b\\c\u001b[A é\u0009"}"#), "{r}");
+        let line = r.trim_end();
+        assert_eq!(line.matches('\n').count(), 0, "one line");
+    }
+
+    #[test]
+    fn send_text_reply_reads_result_and_error() {
+        assert_eq!(send_text_reply("{\"id\":\"herdr-paste\",\"result\":{\"type\":\"ok\"}}\n"), Ok(()));
+        assert_eq!(
+            send_text_reply(r#"{"id":"t","error":{"code":"pane_not_found","message":"pane w9 not found"}}"#),
+            Err("pane w9 not found")
+        );
+        assert_eq!(send_text_reply(""), Err(""));
     }
 }
