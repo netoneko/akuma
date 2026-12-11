@@ -173,7 +173,7 @@ if [ -n "$MEMBER_ONLY" ]; then
     # (its build script emits the apk bootstrap assets). The members whose build
     # script installs into bootstrap/bin itself are handled by member_bin_path,
     # which deliberately resolves to nothing for them.
-    NO_BIN_MEMBERS=("apk-tools" "libakuma" "libakuma-tls" "akuma-ssh-crypto")
+    NO_BIN_MEMBERS=("libakuma" "libakuma-tls" "akuma-ssh-crypto")
     is_no_bin=false
     for m in "${NO_BIN_MEMBERS[@]}"; do
         [ "$MEMBER_ONLY" == "$m" ] && is_no_bin=true && break

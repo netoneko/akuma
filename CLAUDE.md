@@ -580,7 +580,6 @@ INIT=/bin/sshd INITARGS=--port,22 cargo run --release  # init= other than herd (
 scripts/create_disk.sh                  # (Re)create ext2 disk image
 scripts/populate_disk.sh                # Populate disk with userspace binaries
 userspace/build.sh                      # Build all userspace binaries
-userspace/build.sh --apk-tools-only     # Build apk bootstrap assets only
 userspace/build.sh --meow-only          # Build a single member (--<name>-only)
 cargo check                             # Fast diagnostics
 ```

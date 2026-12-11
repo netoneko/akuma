@@ -96,12 +96,12 @@ excluded from the kernel workspace). See
 
 | Flag | Effect |
 |---|---|
-| `--<name>-only` | Build a single member (e.g. `--meow-only`, `--apk-tools-only`) |
+| `--<name>-only` | Build a single member (e.g. `--meow-only`, `--sshd-only`) |
 | `--with-forktest` | Also build `userspace/probes/forktest` |
 | `--force-rebuild` | `cargo clean -p <member>` first (for members whose build.rs only declares `rerun-if-changed=build.rs`) |
 
 Special cases: `meow` ships size-optimized (rebuilds `core`/`alloc` with
-`panic=immediate-abort`, `-Crelocation-model=static`); `apk-tools`/`libakuma`/`libakuma-tls`/`nca`
+`panic=immediate-abort`, `-Crelocation-model=static`); `libakuma`/`libakuma-tls`
 produce no binary in `/bin` (their build.rs deploys directly).
 
 Built binaries land in `bootstrap/bin/` (consumed by `populate_disk.sh`).

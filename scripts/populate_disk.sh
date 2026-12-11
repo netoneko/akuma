@@ -117,6 +117,8 @@ elif [ "$BIN_ONLY" = true ]; then
         echo "Copying bin/..."
         rm -rf /mnt/disk/bin/*
         cp -rv /bootstrap/bin/* /mnt/disk/bin/
+        # /bin/apk is a link to the apk-tools-static package (see the full populate).
+        [ -x /mnt/disk/sbin/apk.static ] && ln -sf /sbin/apk.static /mnt/disk/bin/apk
 
         # List bin contents
         echo ""
@@ -128,7 +130,9 @@ elif [ "$BIN_ONLY" = true ]; then
     COPY_CMD='
         # Only copy etc directory
         echo "Copying etc/..."
-        rm -rf /mnt/disk/etc/*
+        # Keep /etc/apk and /etc/ssl: apk installed them (see the full populate)
+        # and bootstrap/ has no copy to restore them from.
+        find /mnt/disk/etc -mindepth 1 -maxdepth 1 ! -name apk ! -name ssl -exec rm -rf {} +
         cp -rv /bootstrap/etc/* /mnt/disk/etc/
 
         # List bin contents
@@ -146,6 +150,19 @@ elif [ "$BIN_ONLY" = true ]; then
         # Copy all bootstrap files
         echo "Copying files..."
         cp -rv /bootstrap/* /mnt/disk/
+
+        # apk itself, installed by apk so its database records it: Alpine signing
+        # keys, apk-tools-static (linked as /bin/apk) and the CA bundle apk needs
+        # for the HTTPS-only CDN. The container is Alpine on the host arch; its
+        # alpine-keys package carries every arch'"'"'s keys under /usr/share/apk/keys.
+        echo "Installing apk (alpine-keys apk-tools-static ca-certificates-bundle)..."
+        mkdir -p /mnt/disk/etc/apk/keys /mnt/disk/bin
+        cp /usr/share/apk/keys/aarch64/*.pub /mnt/disk/etc/apk/keys/
+        printf "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main\nhttps://dl-cdn.alpinelinux.org/alpine/latest-stable/community\n" \
+            > /mnt/disk/etc/apk/repositories
+        apk --root /mnt/disk --initdb --arch aarch64 --no-scripts --no-cache \
+            add alpine-keys apk-tools-static ca-certificates-bundle
+        ln -sf /sbin/apk.static /mnt/disk/bin/apk
 
         # List contents
         echo ""

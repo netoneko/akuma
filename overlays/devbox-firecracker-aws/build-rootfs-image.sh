@@ -114,16 +114,7 @@ if [ "$PROFILE" = devbox ]; then
   cp -a overlays/devbox-firecracker-aws/rootfs/. "$ROOT/"
   chmod 755 "$ROOT/sbin/instance-key"
 
-  # This profile takes /etc from the overlay ALONE, and the overlay carries no TLS
-  # trust store -- so `curl https://...` in the guest could not verify any peer.
-  # The bundle is arch-independent and lives in bootstrap/etc/ssl, which this
-  # profile otherwise never reads, so lift exactly that one file rather than
-  # widening what /etc inherits.
-  if [ -f bootstrap/etc/ssl/certs/ca-certificates.crt ]; then
-    say "etc/ssl/certs/ca-certificates.crt <- bootstrap/etc/ssl"
-    mkdir -p "$ROOT/etc/ssl/certs"
-    cp -a bootstrap/etc/ssl/certs/ca-certificates.crt "$ROOT/etc/ssl/certs/"
-  fi
+  # The TLS trust store comes from the ca-certificates-bundle package (1c).
 else
   say "etc/ from bootstrap/ (full profile)"
   cp -a bootstrap/etc "$ROOT/etc"
@@ -238,7 +229,9 @@ if [ "${DEVBOX_APK_PACKAGES:-true}" = "true" ]; then
        guest will have no apk database, no git and no C toolchain)"
 
   # curl: /sbin/instance-key needs it for IMDSv2 (busybox wget cannot PUT).
-  PKGS="ca-certificates-bundle musl git curl"
+  # alpine-keys + apk-tools-static: apk itself, recorded in its own database
+  # (/bin/apk links to it below).
+  PKGS="alpine-keys apk-tools-static ca-certificates-bundle musl git curl"
   [ "${DEVBOX_RUST_TOOLCHAIN:-true}" = "true" ] && PKGS="$PKGS clang lld gcc binutils make musl-dev"
   [ "${DEVBOX_STABLE_RUST:-false}" = "true" ]   && PKGS="$PKGS rust cargo"
 
@@ -257,6 +250,11 @@ if [ "${DEVBOX_APK_PACKAGES:-true}" = "true" ]; then
         --repository https://dl-cdn.alpinelinux.org/alpine/latest-stable/main \
         $PKGS
       mkdir -p /target/etc/apk/keys && cp /etc/apk/keys/* /target/etc/apk/keys/
+      [ -f /target/etc/apk/repositories ] || printf "%s\n" \
+        https://dl-cdn.alpinelinux.org/alpine/latest-stable/main \
+        https://dl-cdn.alpinelinux.org/alpine/latest-stable/community \
+        > /target/etc/apk/repositories
+      ln -sf /sbin/apk.static /target/bin/apk
       # Replace the base tree symlink git -> scratch. scratch stays reachable at
       # /bin/scratch; it is simply no longer what `git` means.
       [ -x /target/usr/bin/git ] && ln -sf /usr/bin/git /target/bin/git

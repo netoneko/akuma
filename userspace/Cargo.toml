@@ -10,7 +10,6 @@ members = [
     "libakuma",
     "akuma-ssh-crypto",
     "libakuma-tls",
-    "apk-tools",
     "box",
     "probes/echo2",
     "probes/elftest",

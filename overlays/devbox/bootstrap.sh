@@ -180,7 +180,7 @@ docker run --rm --privileged \
 #    Skip the whole step with DEVBOX_CA_CERTS=false (e.g. offline builds).
 # ---------------------------------------------------------------------------
 if [ "${DEVBOX_CA_CERTS:-true}" = "true" ]; then
-    hr "Staging CA bundle (apk ca-certificates-bundle) for curl https"
+    hr "Staging CA bundle and apk (ca-certificates-bundle alpine-keys apk-tools-static)"
     docker run --rm --privileged \
         -v "$REPO_ROOT/$DEVBOX_DISK:/disk.img" \
         alpine:latest \
@@ -188,10 +188,13 @@ if [ "${DEVBOX_CA_CERTS:-true}" = "true" ]; then
             set -e
             mkdir -p /mnt/disk
             mount -o loop /disk.img /mnt/disk
+            # alpine-keys + apk-tools-static: apk itself, so in-guest `apk add`
+            # works and apk knows it is installed (/bin/apk links to it).
             apk add --root /mnt/disk --initdb --no-cache --keys-dir /etc/apk/keys \
                 --repository http://dl-cdn.alpinelinux.org/alpine/latest-stable/main \
-                ca-certificates-bundle
-            ls -la /mnt/disk/etc/ssl/certs/ca-certificates.crt
+                ca-certificates-bundle alpine-keys apk-tools-static
+            ln -sf /sbin/apk.static /mnt/disk/bin/apk
+            ls -la /mnt/disk/etc/ssl/certs/ca-certificates.crt /mnt/disk/bin/apk
             sync
             umount /mnt/disk
         '

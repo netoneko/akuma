@@ -252,9 +252,8 @@ fi
 # (`docs/archive/TCC_PORT_REMOVAL.md`).
 
 # apk (2026-09-04): Alpine's real `apk-tools-static` binary, the same
-# pre-built artifact `userspace/apk-tools` stages for the AArch64 image —
-# fetched here directly rather than through that crate, because its own
-# `build.rs` is pinned to the aarch64 download URLs and bootstrap paths.
+# package `scripts/populate_disk.sh` installs on the AArch64 image with apk,
+# fetched here directly because this script writes the image with debugfs.
 # `apk.static` is `-static-pie` (`ET_DYN`, no `PT_INTERP`) — loadable only
 # since `crates/akuma-kernel-amd64/src/loader.rs` grew static-PIE support the same day; see that
 # file's module header for why the kernel does *not* process its `DT_RELR`
@@ -327,7 +326,7 @@ if [ -f "$APK_STATIC_APK" ]; then
 
     # Seed the package database so `apk add` works without `--initdb`, and the
     # empty cache dir `apk` expects to find (both match
-    # `userspace/apk-tools/build.rs`'s bootstrap layout for the AArch64 image).
+    # the layout apk gives the AArch64 image).
     "$DEBUGFS" -w -R "mkdir /lib" "$IMG" >/dev/null 2>&1
     "$DEBUGFS" -w -R "mkdir /lib/apk" "$IMG" >/dev/null 2>&1
     "$DEBUGFS" -w -R "mkdir /lib/apk/db" "$IMG" >/dev/null 2>&1

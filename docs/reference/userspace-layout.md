@@ -30,7 +30,6 @@ the pattern to copy.
 |---|---|
 | `libakuma` | Core Rust syscall wrapper library — foundation for all native userspace binaries |
 | `libakuma-tls` | TLS 1.3 client connections for userspace programs |
-| `apk-tools` | Alpine apk bootstrap tooling (no binary — build.rs deploys bootstrap assets directly) |
 | `herd` | Process supervisor — background services, auto-restart, config in `/etc/herd/` |
 | `klogd` | Kernel-log daemon (amd64/ryzen): the `syslog(2)` ring to `/var/log/ryzen/klog-N.{dmesg,all}` every 2 s, atomic-rename so a hang leaves the last complete copy. Replaced the `klog.sh` busybox loop — the first of the "binaries, not scripts" conversions |
 | `powersaved` | Power-saving daemon (amd64): `/proc/power`'s `idle_ms=` once a second, the idle-dim staircase written to `/dev/power` as `dim=<pct>`; a keystroke restores 100 %. Pure policy host-tested in the `--lib` half. [`../../userspace/powersaved/README.md`](../../userspace/powersaved/README.md) |

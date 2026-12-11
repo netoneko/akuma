@@ -11,7 +11,7 @@ This guide explains how to create, build, and package new userspace applications
     (a library `box` links, plus `/bin/tar`).
   - Services: `herd`, `sshd` (and the `ssh` client), `box`, `wifi`, `klogd`,
     `powersaved`, `copypaste`, `httpd`.
-  - Tools: `hget`, `wall`, `wavplay`, `apk-tools`, and `paws`, the small shell
+  - Tools: `hget`, `wall`, `wavplay`, and `paws`, the small shell
     `sshd` falls back to when the configured shell cannot start.
   - Ports: `llama.cpp`, `rumpkernel`, and the `graphics` workspace
     (the kiosk stack). Some are Git submodules.

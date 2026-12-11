@@ -325,7 +325,6 @@ pointed at a `config.rs:250` that now holds something else.
 
 | Flag | Effect |
 |---|---|
-| `--apk-tools-only` | Build apk bootstrap assets only |
 | `--bin-only` | Re-populate binaries only |
 | `--with-apk` | Stage apk world |
 | `--with-musl-dev` | Stage musl-dev (crt objects, headers) |

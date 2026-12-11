@@ -32,7 +32,7 @@ shipped path used the sysproxy routing above instead, which proves the same thin
    `rump-sdk-aarch64-musl.tar.gz` (the `obj/dest.stage/usr` tree: `librump*.a` +
    `librumpnet_virtif.a` + headers `rump/*.h`) plus our `librumpuser_akuma.a` and
    the virtif backend object. Staged on the host under `bootstrap/archives/`
-   (alongside `apk-tools.tar`); `populate_disk.sh` copies the
+   `populate_disk.sh` copies the
    `bootstrap/` tree into the disk, landing it at the VM's `/archives` (temporary
    install path — see "Install mechanism" below).
 
