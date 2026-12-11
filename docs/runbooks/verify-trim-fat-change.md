@@ -398,7 +398,7 @@ The three added on 2026-09-07, with what each guards:
 
 ### Every remaining probe joined the gate (2026-09-07)
 
-An inventory of `userspace/forktest/c_stress/` against all four runners found
+An inventory of `userspace/probes/forktest/c_stress/` against all four runners found
 **17 probes that nothing ran at all** — each written for a real incident, each
 still in the tree, none of them executed since. `EXERCISES` went **17 → 35**.
 

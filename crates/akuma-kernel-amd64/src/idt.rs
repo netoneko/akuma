@@ -1059,7 +1059,7 @@ fn dump_user_qwords(space: &akuma_mmu::UserAddressSpace, name: &str, val: u64) {
 /// So every segfault on this target was reported to its parent as a **clean
 /// exit**, and the difference is not cosmetic: `waitpid`-based supervision
 /// cannot tell a crash from a program that chose to exit 139, and
-/// `userspace/forktest/c_stress/eager_mprotect_probe.c` — whose entire job is
+/// `userspace/probes/forktest/c_stress/eager_mprotect_probe.c` — whose entire job is
 /// to assert that an `mprotect` downgrade produces a `SIGSEGV` — could never
 /// pass, which `amd64_mem_trials.py` recorded as an expected failure.
 fn user_fault(

@@ -652,7 +652,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         //   use — stamped the caller as a zombie that had exited 130, and the
         //   caller then ran on perfectly well and exited 0. Its **reported**
         //   status was 130. Measured deterministically 2026-09-11 by
-        //   `userspace/forktest/c_stress/sigprobe.c` rung 11 on amd64: the
+        //   `userspace/probes/forktest/c_stress/sigprobe.c` rung 11 on amd64: the
         //   process printed every remaining rung and `_exit(0)`, and `ssh`
         //   reported 130.
         // - The killing is the **signal's** job and has been since 2026-08-24

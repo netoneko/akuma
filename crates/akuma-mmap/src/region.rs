@@ -52,7 +52,7 @@ pub struct MmapRegion {
     /// frames, mapped writable in the child, parent left alone.
     ///
     /// Must propagate to inherited regions too, or a grandchild silently stops
-    /// sharing. Probe: `userspace/forktest/c_stress/shmanon.c`.
+    /// sharing. Probe: `userspace/probes/forktest/c_stress/shmanon.c`.
     pub shared_anon: bool,
 
     /// Where this region's pages come from when it is **file-backed and

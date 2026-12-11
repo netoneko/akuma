@@ -97,7 +97,7 @@ excluded from the kernel workspace). See
 | Flag | Effect |
 |---|---|
 | `--<name>-only` | Build a single member (e.g. `--meow-only`, `--apk-tools-only`) |
-| `--with-forktest` | Also build `userspace/forktest` |
+| `--with-forktest` | Also build `userspace/probes/forktest` |
 | `--force-rebuild` | `cargo clean -p <member>` first (for members whose build.rs only declares `rerun-if-changed=build.rs`) |
 
 Special cases: `meow` ships size-optimized (rebuilds `core`/`alloc` with

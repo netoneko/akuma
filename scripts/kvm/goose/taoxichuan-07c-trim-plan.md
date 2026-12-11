@@ -50,7 +50,7 @@ in a crate with host tests. Naming and crate rules: `CLAUDE.md` § Layout / Crat
      create/write path against the ext2 write path the full kernel uses (`akuma-ext2`, `crates/akuma-kernel-amd64/src/fs.rs`, `akuma-vfs`) and say what the correct
      path is, whether `taoxichuan/` calls it, and the exact change (by rewiring, not a new arm if at all avoidable). You may reason about it from the
      code; do not boot.
-   - Name the existing userspace probes that verify each (`userspace/probes/ext2probe/c`, `userspace/probes/abiprobe/c`, `userspace/forktest/c_stress/`; the
+   - Name the existing userspace probes that verify each (`userspace/probes/ext2probe/c`, `userspace/probes/abiprobe/c`, `userspace/probes/forktest/c_stress/`; the
      one-liners are in `docs/reference/userspace-layout.md`) and how to run them in the guest.
 4. **Portability and gates for the executing session**: which new crates need `#[cfg(target_arch = "x86_64")]`, that none of them may enter
    the root `default-members` unless they build for aarch64, that `scripts/check_unsafe_budget.py` and `cargo clippy` (pre-commit) must pass,

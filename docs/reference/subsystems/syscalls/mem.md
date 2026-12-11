@@ -154,7 +154,7 @@ of Akuma in devbox-smoltcp — the reproducer that killed `thiserror-impl` and
 `zerocopy-derive` on every run — now finishes in 1m 39s with **0 SIGSEGV and 0
 `[MPROTECT-DENY]`**.
 
-Probe: `userspace/forktest/c_stress/eager_mprotect_probe`.
+Probe: `userspace/probes/forktest/c_stress/eager_mprotect_probe`.
 
 ## Syscall table
 
@@ -391,7 +391,7 @@ stays in the ledger until exit, and the old `MmapRegion` stays in the list under
 which breaks the no-overlap invariant every region lookup relies on. Any path that replaces a
 mapping goes through `unmap_range`. Gates:
 
-- `userspace/forktest/c_stress/mapfixed.c`, the `mem_suite.py` probe, measures free memory
+- `userspace/probes/forktest/c_stress/mapfixed.c`, the `mem_suite.py` probe, measures free memory
   over 2000 replace cycles;
 - `test_map_fixed_replaces_eager_mapping` (boot suite) checks the record count and the PMM.
 

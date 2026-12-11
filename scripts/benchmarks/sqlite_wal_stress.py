@@ -5,7 +5,7 @@
     python3 sqlite_wal_stress.py threads 6 40     # one process, 6 connections  -> integrity ok
     python3 sqlite_wal_stress.py procs   4 40     # 4 processes, one WAL db     -> "malformed" until
                                                   # MAP_SHARED file mappings are coherent across
-                                                  # processes (userspace/forktest/c_stress/shmcoh.c)
+                                                  # processes (userspace/probes/forktest/c_stress/shmcoh.c)
 
     python3 sqlite_wal_stress.py mixed   4 40     # 4 processes x 3 threads, NO pre-created schema
                                                   # (every connection races `create ... if not

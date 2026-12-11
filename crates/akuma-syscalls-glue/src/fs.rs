@@ -417,7 +417,7 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     };
     rec.lap(crate::utils::read_profile::S_FD);
     // A file not opened for reading (`O_WRONLY`, `O_PATH`) is `EBADF`, as on Linux
-    // (`userspace/forktest/c_stress/fdrefuse.c`).
+    // (`userspace/probes/forktest/c_stress/fdrefuse.c`).
     if let akuma_exec::process::FileDescriptor::File(ref f) = fd
         && !akuma_syscalls_linux::flags::open::may_read(f.flags)
     {
@@ -1061,7 +1061,7 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
 ///
 /// A descriptor with no file position (a pipe, socket, terminal, eventfd, a
 /// kernel's own character device) is `ESPIPE`, and a file not opened for
-/// reading is `EBADF`, as on Linux (`userspace/forktest/c_stress/fdrefuse.c`).
+/// reading is `EBADF`, as on Linux (`userspace/probes/forktest/c_stress/fdrefuse.c`).
 /// `pub` since amd64's `pread64` delegates to it, behind the one answer that
 /// kernel keeps: its unbound console descriptors, which are not in the table.
 pub fn sys_pread64(fd_num: u32, buf_ptr: UserAddr, count: usize, offset: i64) -> u64 {
@@ -2421,7 +2421,7 @@ pub fn sys_openat(dirfd: i32, path_ptr: UserAddr, flags: u32, mode: u32) -> SysR
 }
 
 /// The four refusals `openat` makes from what is at `path` (resolved, its last
-/// component not followed), in Linux's order (`userspace/forktest/c_stress/fdrefuse.c`):
+/// component not followed), in Linux's order (`userspace/probes/forktest/c_stress/fdrefuse.c`):
 ///
 /// - `O_NOFOLLOW` on a symlink is `ELOOP` (unless `O_PATH`, which opens the link);
 /// - `O_CREAT | O_EXCL` on anything present is `EEXIST`;
@@ -3045,7 +3045,7 @@ pub fn sys_close_range(first: u32, last: u32, flags: u32) -> u64 {
 
 /// `lseek(fd, offset, whence)`.
 ///
-/// As on Linux (`userspace/forktest/c_stress/fdrefuse.c`): a missing
+/// As on Linux (`userspace/probes/forktest/c_stress/fdrefuse.c`): a missing
 /// descriptor is `EBADF` before a `whence` past `SEEK_HOLE` is `EINVAL`, and
 /// `/dev/null`, `/dev/zero` and `/dev/urandom` answer `0` whatever the offset.
 pub fn sys_lseek(fd: u32, offset: i64, whence: i32) -> u64 {

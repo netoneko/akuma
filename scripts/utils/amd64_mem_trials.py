@@ -50,7 +50,7 @@ sys.path.insert(0, os.path.join(REPO, "scripts"))
 
 import mem_suite  # noqa: E402  (path set up above)
 
-SRC = pathlib.Path(REPO) / "userspace/forktest/c_stress"
+SRC = pathlib.Path(REPO) / "userspace/probes/forktest/c_stress"
 ARCH = "x86_64"
 CC = mem_suite.ARCHES[ARCH]
 

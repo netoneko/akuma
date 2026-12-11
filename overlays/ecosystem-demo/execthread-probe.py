@@ -25,7 +25,7 @@ def main():
         ap.error('--iterations must be positive')
     work = Path(tempfile.mkdtemp(prefix='eco-execthread-', dir=launch.WORK))
     binary = work / 'execthread'
-    source = ecolib.ROOT / 'userspace/forktest/execthread/execthread.rs'
+    source = ecolib.ROOT / 'userspace/probes/forktest/execthread/execthread.rs'
     subprocess.run(['rustc', '--edition', '2021', '-O', '--target', 'x86_64-unknown-linux-musl',
                     '-C', 'target-feature=+crt-static', str(source), '-o', str(binary)], check=True)
     failures = 0

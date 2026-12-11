@@ -19,7 +19,7 @@ question the others cannot:
              latency probe, not a correctness one: the pre-fix kernel produced
              the right answer, 2 s late, ~60 times per 90 s of guest build.
 
-They live in `userspace/forktest/c_stress/`; this builds them from source and
+They live in `userspace/probes/forktest/c_stress/`; this builds them from source and
 pushes them, so what runs in the guest is what is in the tree right now.
 
 Usage:
@@ -36,7 +36,7 @@ import subprocess
 import sys
 
 PROBES = ["futexops", "futexkey", "futextest", "futexkill"]
-SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/forktest/c_stress"
+SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/probes/forktest/c_stress"
 
 
 def ssh(port, cmd, timeout=1800):

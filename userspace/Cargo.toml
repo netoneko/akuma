@@ -43,7 +43,7 @@ members = [
 # proc-macro2 build-script deadlock (docs §7f). Exclude it so the host workspace
 # never tries to build it.
 exclude = [
-    "selfhost_repro",
+    "probes/forktest/selfhost_repro",
 ]
 
 # Mirrors the root workspace so `akuma-ssh-crypto` keeps the lint level it had

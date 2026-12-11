@@ -24,7 +24,7 @@ Read the docs and the source before you write it; the plan is judged on how well
 4. `RESULT-pd.md`, `RESULT-pc.md`, and the agent log sections "Stage 8, session pc" and "session pd" in `docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT_AGENT_LOG.md`.
 5. The amd64 fork and context-switch history: `grep -il "fork_process\|switch_to\|context switch\|first entry" docs/archive/*.md docs/reference/subsystems/*.md`, then read the ones that match by title.
 6. `docs/reference/subsystems/` entries for the scheduler, SMP and exceptions; `docs/runbooks/` for any runbook on kernel faults (`rip=0`, nested fault, trace of syscalls).
-**Probes already exist - use one before writing a new one**: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/` (`grandfork.c`, `bssfork.c`, `spawnprobe.c`, `killtree.c`), `userspace/probes/abiprobe`; table in `docs/reference/userspace-layout.md`. Host tests in the crates that own the logic (`cargo test -p <crate> --target $HOST`) are cheaper than any boot: a decision that can be a host test should be one.
+**Probes already exist - use one before writing a new one**: `userspace/probes/forkprobe`, `userspace/probes/forktest/c_stress/` (`grandfork.c`, `bssfork.c`, `spawnprobe.c`, `killtree.c`), `userspace/probes/abiprobe`; table in `docs/reference/userspace-layout.md`. Host tests in the crates that own the logic (`cargo test -p <crate> --target $HOST`) are cheaper than any boot: a decision that can be a host test should be one.
 When a gate fails, `grep -n -i "<error text>" docs/README.md docs/runbooks/*.md` BEFORE reading source, and write the matching rows (or "no row") in RESULT-pe.md.
 
 ## Premises (write HOLDS / WRONG / UNCHECKED per row in RESULT-pe.md before your first edit; about 10 calls)

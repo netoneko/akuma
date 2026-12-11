@@ -168,7 +168,7 @@ def main():
     total = scan(archive_files, args.verbose, "docs/archive")
 
     if args.include_userspace:
-        userspace_files = sorted((REPO_ROOT / "userspace").glob("*/docs/*.md"))
+        userspace_files = sorted((REPO_ROOT / "userspace").glob("*/docs/*.md")) + sorted((REPO_ROOT / "userspace").glob("*/*/docs/*.md"))
         total += scan(userspace_files, args.verbose, "userspace/*/docs")
 
     print(f"\nGrand total estimated bugfixes: {total}")

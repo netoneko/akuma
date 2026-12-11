@@ -96,7 +96,7 @@ nothing that has no record, and its loop then spins with the BKL held. That is
 how Rust std's spawn error channel (a SEQPACKET pair: the child `write`s, the
 parent `recv`s) wedged a Taoxichuan guest and lost every failed exec's errno
 ([`UNIX_SOCKET_READ_WRITE_BYPASSED_RECORDS.md`](../../../archive/UNIX_SOCKET_READ_WRITE_BYPASSED_RECORDS.md);
-probe: `userspace/forktest/c_stress/unixrw.c`). `readv`/`writev` still make one
+probe: `userspace/probes/forktest/c_stress/unixrw.c`). `readv`/`writev` still make one
 record per iovec rather than one per call.
 
 ## SCM_RIGHTS (2026-10-08)
@@ -134,7 +134,7 @@ Wikipedia page ([record](../../../archive/KAMI.md)).
 - **amd64 routing.** Every socket syscall on amd64 is glue's, both families
   (see "One implementation, both kernels" below).
 
-Gate: `userspace/forktest/c_stress/chromeprobe.c`. Its seven `SCM_RIGHTS`
+Gate: `userspace/probes/forktest/c_stress/chromeprobe.c`. Its seven `SCM_RIGHTS`
 checks pass identically on Linux and on the amd64 kernel under Firecracker.
 
 ## SO_PASSCRED and SCM_CREDENTIALS (2026-10-08)
@@ -169,7 +169,7 @@ from zygote child`, then `GPU process isn't usable. Goodbye.` Until this date
 - **Not implemented:** a sender passing its own `SCM_CREDENTIALS` in
   `sendmsg` (it is skipped; the kernel's capture is used) and `SO_PASSPIDFD`.
 
-Gate: `userspace/forktest/c_stress/credprobe.c` (seqpacket, seqpacket with
+Gate: `userspace/probes/forktest/c_stress/credprobe.c` (seqpacket, seqpacket with
 an fd, stream), identical on Linux and the amd64 kernel. Host tests: the
 `SCM_CREDENTIALS` block of `crates/akuma-net-unix/src/tests.rs` and
 `scm::tests::creds_message_layout_matches_linux_lp64`.

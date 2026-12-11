@@ -2,7 +2,7 @@
 // epoll + EPOLLONESHOT, pipe read drain, epoll_ctl MOD re-arm, spawn /bin/mmap_stress.
 // No combined_stress, file_io, or extra goroutines — isolates runtime surface vs forktest_parent.
 //
-// Build for Akuma (from userspace/forktest): output name must differ from ./pattern2_minimal dir.
+// Build for Akuma (from userspace/probes/forktest): output name must differ from ./pattern2_minimal dir.
 //   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o pattern2_minimal.bin ./pattern2_minimal
 package main
 

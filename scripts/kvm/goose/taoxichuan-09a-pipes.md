@@ -23,7 +23,7 @@ not write a FIFO.** Both `cargo check` clean for `x86_64-unknown-none`.
    **"no kernel-side references to take"** because descriptions are indices. A pipe end is a *counted* kernel resource: `fork_copy` returns the
    payloads in `forked.names` that "need exactly one kernel-side reference taken" - that is where `PipeTable::clone_ref` belongs.
 5. `taoxichuan/src/main.rs` `ring3::nr::CLOSE` arm (~2111): sockets and eventfds release their kernel side there; a pipe end must too, or EOF never arrives.
-**Probes already exist - use one before writing a new one**: `userspace/probes/ncaprobe` (`epoll` arm = raw `pipe`+`posix_spawn`), `userspace/forktest/c_stress/`
+**Probes already exist - use one before writing a new one**: `userspace/probes/ncaprobe` (`epoll` arm = raw `pipe`+`posix_spawn`), `userspace/probes/forktest/c_stress/`
 (`pipewake.c` is threaded - not for this session; `spawnprobe.c`, `grandfork.c`), `userspace/probes/forkprobe` (libakuma, may build for aarch64 only).
 Docs front door: `docs/README.md`.
 

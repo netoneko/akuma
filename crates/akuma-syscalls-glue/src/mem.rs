@@ -75,7 +75,7 @@ pub use akuma_syscalls_linux::flags::map::{
 // with Linux for a page owned by one address space and disagrees — destructively —
 // for a shared one: the peer's live page went to zeroes too. That was the
 // null-`Rc` mechanism (docs/archive/CARGO_HEAP_NULL_RC.md), demonstrated
-// deterministically by `userspace/forktest/c_stress/madvshared.c` and fixed
+// deterministically by `userspace/probes/forktest/c_stress/madvshared.c` and fixed
 // 2026-08-14 by [`dontneed_page_action`] — a shared page now gets a private zero
 // frame of its own and the peer keeps its data.
 //

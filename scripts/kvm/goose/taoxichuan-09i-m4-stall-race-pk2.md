@@ -20,7 +20,7 @@ Copy `PLAN-ph.md` to `PLAN-pi.md`, mark what ph proved, and write what is left: 
 1. `RESULT-ph.md` (the section "What the session proved", the hooks table, "What is next") and `PLAN-ph.md`.
 2. `docs/archive/KVM_RELAY_SYN_STALL.md` and the docs `RESULT-ph.md` names for the one-pinned-core note.
 3. `docs/README.md` symptom matrix; `docs/reference/subsystems/` entries for the scheduler, IRQ and console.
-Probes already exist: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
+Probes already exist: `userspace/probes/forkprobe`, `userspace/probes/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
 
 ## Premises (HOLDS / WRONG / UNCHECKED per row in RESULT-pi.md before your first edit; about 6 calls)
 | # | premise | how to check |

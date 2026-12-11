@@ -382,7 +382,7 @@ one finds the *wrong arm* rather than none.
 Still `ENOSYS` on both: **`getitimer`** — there is no arm for asm-generic 102
 here either.
 
-The ring-3 gate is `userspace/forktest/c_stress/clockprobe.c`, twelve rungs,
+The ring-3 gate is `userspace/probes/forktest/c_stress/clockprobe.c`, twelve rungs,
 run by `scripts/utils/amd64_ring3_check.py` and valid on real Linux for an A/B.
 Its second rung is the one worth knowing about: `gettimeofday`, `time(2)` and
 `clock_gettime(CLOCK_REALTIME)` must be **one clock**, which is the property

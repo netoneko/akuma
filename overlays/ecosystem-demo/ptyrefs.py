@@ -2,7 +2,7 @@
 """Run the static PTY dup/fork ownership probe on Denver guest 1.
 
 rustc --edition 2021 -O --target x86_64-unknown-linux-musl \
-    userspace/forktest/ptyrefs/ptyrefs.rs -o /tmp/ptyrefs
+    userspace/probes/forktest/ptyrefs/ptyrefs.rs -o /tmp/ptyrefs
 ECO_KERNEL=target/x86_64-unknown-none/release/denver \
     python3 overlays/ecosystem-demo/ptyrefs.py /tmp/ptyrefs
 """

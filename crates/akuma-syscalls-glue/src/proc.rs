@@ -719,7 +719,7 @@ pub(super) fn sys_clone_pidfd(flags: u64, stack: u64, parent_tid: u64, tls: u64,
     // Linux's two `EINVAL` combinations: `CLONE_THREAD` without `CLONE_SIGHAND`,
     // `CLONE_SIGHAND` without `CLONE_VM`. The rule is the shared decode's, which
     // the x86 kernels already asked; this arm made a thread of the first and
-    // answered `ENOSYS` for the second (`userspace/forktest/c_stress/cloneflags.c`).
+    // answered `ENOSYS` for the second (`userspace/probes/forktest/c_stress/cloneflags.c`).
     if akuma_syscalls_proc::clone::decode(flags, stack).is_err() {
         return EINVAL;
     }

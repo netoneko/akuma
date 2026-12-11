@@ -162,7 +162,7 @@ kernel's* IRQ discipline rather than about queue algebra:
   > `CLONE_CHILD_CLEARTID` word by `pthread_create` — in **one queue shared by
   > every musl process on the system**. A `FUTEX_WAKE(addr, 1)` then popped
   > whichever process's waiter happened to be at the head. Deterministic
-  > regression probe: `userspace/forktest/c_stress/futexkey.c`; diagnosis:
+  > regression probe: `userspace/probes/forktest/c_stress/futexkey.c`; diagnosis:
   > [`../../../runbooks/debug-futex-lost-wakeup.md`](../../../runbooks/debug-futex-lost-wakeup.md).
 
 `futex_do_wake(tgid, uaddr, max_wake, wake_mask)` (`src/syscall/sync.rs:61`)
@@ -326,7 +326,7 @@ interleaved, so use A/B/A — see
 - `archive/FUTEX_REQUEUE_LOST_WAKEUP.md` — the five-op Linux-
   divergence audit of `sys_futex` (requeue stranding, bitset, timeout
   `EFAULT`, `WAKE_OP`) and the rewrites that brought it to match Linux,
-  verified with `userspace/forktest/c_stress/futexops.c`.
+  verified with `userspace/probes/forktest/c_stress/futexops.c`.
 - `archive/SELFHOST_DEVBOX_SMOLTCP.md` "Open issue #2" — the
   lost-wakeup stall that prompted that audit, and what it did and did not
   explain.

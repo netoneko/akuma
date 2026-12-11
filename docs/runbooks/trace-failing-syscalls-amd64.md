@@ -116,7 +116,7 @@ at the end of a run keeps them with the program's own output.
 - `KARGS=strace_err` boots, and a deliberately failing call shows up: `ls
   /nonexistent` in the guest prints an `[sc!]` line naming `"/nonexistent"`
   with `-> -2`.
-- `KARGS="strace_err strace_nr=89"` on a run of `userspace/forktest/c_stress/exeprobe`
+- `KARGS="strace_err strace_nr=89"` on a run of `userspace/probes/forktest/c_stress/exeprobe`
   prints `= "/exeprobe"` for each of its `readlink("/proc/self/exe")` calls.
 
 ## Background

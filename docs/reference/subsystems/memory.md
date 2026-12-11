@@ -870,7 +870,7 @@ Rules:
   creations per 20 ms. Past it, creation is slowed by the wait above, not
   refused.
 
-`userspace/forktest/c_stress/thrchurn.c` is the gate: `thrchurn 2000 0 1`
+`userspace/probes/forktest/c_stress/thrchurn.c` is the gate: `thrchurn 2000 0 1`
 creates and joins threads with no pause and must report `0 failed`. Background:
 [`AKUMA_THREAD_ASID_SHARE.md`](../../archive/AKUMA_THREAD_ASID_SHARE.md).
 

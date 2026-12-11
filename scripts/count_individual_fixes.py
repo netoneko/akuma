@@ -246,7 +246,7 @@ def main():
     parser.add_argument("--out", help="write the full itemized list to this file")
     args = parser.parse_args()
 
-    files = sorted(ARCHIVE_DIR.glob("*.md")) + sorted((REPO_ROOT / "userspace").glob("*/docs/*.md"))
+    files = sorted(ARCHIVE_DIR.glob("*.md")) + sorted((REPO_ROOT / "userspace").glob("*/docs/*.md")) + sorted((REPO_ROOT / "userspace").glob("*/*/docs/*.md"))
 
     total = 0
     out_lines = []

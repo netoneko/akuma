@@ -114,7 +114,7 @@ is `ENOENT`, never the dirfd itself; `O_TMPFILE` is `EOPNOTSUPP` when writable a
 which `prlimit64` also reports): `openat` and `dup`/`F_DUPFD` on a full table are
 `EMFILE`, `dup2`/`dup3` to `fd >= 1024` are `EBADF`, `F_DUPFD` from `>= 1024` is
 `EINVAL`. These are glue's on both kernels; a kernel keeps no descriptor ceiling of
-its own. Oracle: `userspace/forktest/c_stress/fdlimit.c`, identical to Linux at
+its own. Oracle: `userspace/probes/forktest/c_stress/fdlimit.c`, identical to Linux at
 `ulimit -n 1024` ([`../../../archive/AKUMA_MULTIARCH_ATTEMPT_0.md`](../../../archive/AKUMA_MULTIARCH_ATTEMPT_0.md), "fd: the policies are glue's").
 
 For a real path:
@@ -134,7 +134,7 @@ For a real path:
   `EISDIR`; `O_DIRECTORY` on anything but a directory is `ENOTDIR`. Nothing is looked up
   unless one of those flags is set. These are glue's for every kernel; a kernel's own
   `openat` preamble must not restate them. The oracle is
-  `userspace/forktest/c_stress/fdrefuse.c`, whose output on Linux and on both kernels is
+  `userspace/probes/forktest/c_stress/fdrefuse.c`, whose output on Linux and on both kernels is
   identical ([`AKUMA_MULTIARCH_ATTEMPT_0.md`](../../../archive/AKUMA_MULTIARCH_ATTEMPT_0.md),
   "Slice 4: fd").
 - `O_CLOEXEC` is honored (`proc.set_cloexec`); `O_APPEND` is honored at
@@ -369,7 +369,7 @@ stay in `container.rs`, correctly gated.
   path like `flock`, released when the process closes *any* fd for the file and
   at exit (via `flock::flock_release` — wired on amd64 too; it was an empty stub
   there). `F_SETLKW` re-polls every 5 ms. Not done: `EDEADLK`, `F_OFD_*`,
-  `SEEK_END`. Probe: `userspace/forktest/c_stress/fcntl_lock.c`. Before this,
+  `SEEK_END`. Probe: `userspace/probes/forktest/c_stress/fcntl_lock.c`. Before this,
   several goose processes wrote one SQLite WAL together →
   `database disk image is malformed`
   (`docs/archive/AKUMA_AMD64_AGENT_STAGING_AND_ACCOUNTING.md` § 14).

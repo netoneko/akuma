@@ -105,7 +105,7 @@ ssh … root@guest /bin/permprobe   # expect "permprobe: 0 fail"; restores /proc
 ```
 
 Linux reference run: `docker run --rm --platform linux/arm64 -v
-$PWD/userspace/forktest/c_stress:/p alpine /p/permprobe` — the same 50 lines.
+$PWD/userspace/probes/forktest/c_stress:/p alpine /p/permprobe` — the same 50 lines.
 
 ## Background
 

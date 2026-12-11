@@ -1785,7 +1785,7 @@ fn deliver_signal_frame(
 /// then unblocks it. Delivery at that `rt_sigprocmask` return found SIG_DFL,
 /// returned false, and discarded the signal, so musl fell through to its
 /// `a_crash()` (`strb wzr, [x0]`) and the process died reporting *SIGSEGV at
-/// FAR=0* instead of SIGABRT. Repro: `userspace/forktest/c_stress/abortsig.c`.
+/// FAR=0* instead of SIGABRT. Repro: `userspace/probes/forktest/c_stress/abortsig.c`.
 ///
 /// Fatality uses `signal_is_fatal_default` (Linux's table). This path reads the
 /// *current* process's own disposition, so a signal only reaches it attributed.
@@ -2250,7 +2250,7 @@ fn alloc_page_zeroed_user() -> Option<akuma_exec::PhysFrame> {
 /// in a pure compute loop ever makes. So, as Linux does on every return to user mode, the
 /// thread resuming into `el0` first takes a deferred kill and then one pending signal (see
 /// [`deliver_on_irq_return`]). Without it `kill -TERM` of a spinner did nothing and its
-/// handlers never ran (`userspace/forktest/c_stress/sigspin.c`,
+/// handlers never ran (`userspace/probes/forktest/c_stress/sigspin.c`,
 /// `docs/archive/HOOKED_IRQ_SIGNAL_DELIVERY.md`).
 pub fn irq_hooked(el0: Option<FrameHandle>) {
     let from_el0 = el0.is_some();
@@ -3810,7 +3810,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                     // restoring write access to a page the process had just asked to
                     // protect. It runs BEFORE the eager gate below, whose
                     // `AP_RW_ALL` check was therefore never reached on a forked
-                    // child. Probe: `userspace/forktest/c_stress/eager_mprotect_probe`.
+                    // child. Probe: `userspace/probes/forktest/c_stress/eager_mprotect_probe`.
                     //
                     // An unrecorded page still breaks CoW: see `write_allowed_by_record`.
                     if !write_allowed_by_record(pid, far_usize) {

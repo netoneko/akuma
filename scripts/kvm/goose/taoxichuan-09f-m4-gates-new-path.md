@@ -17,7 +17,7 @@ Copy `PLAN-pe.md` to `PLAN-pf.md`, mark what pe proved, and write what is left: 
 2. `docs/archive/TAOXICHUAN_M4_SCHED_LITE_PLAN.md` - the spec; the slice list says what comes after slice 3.
 3. The docs `PLAN-pe.md` § 4 names for blocking syscalls, wait queues and the lost-wakeup signature.
 4. `docs/README.md` symptom matrix; `docs/reference/subsystems/` entries for the scheduler and the console.
-**Probes already exist - use one before writing a new one**: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the crate that owns a decision (`cargo test -p <crate> --target $HOST`). When a gate fails, `grep -n -i "<error text>" docs/README.md docs/runbooks/*.md` BEFORE reading source, and write the matching rows (or "no row") in RESULT-pf.md.
+**Probes already exist - use one before writing a new one**: `userspace/probes/forkprobe`, `userspace/probes/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the crate that owns a decision (`cargo test -p <crate> --target $HOST`). When a gate fails, `grep -n -i "<error text>" docs/README.md docs/runbooks/*.md` BEFORE reading source, and write the matching rows (or "no row") in RESULT-pf.md.
 
 ## Premises (write HOLDS / WRONG / UNCHECKED per row in RESULT-pf.md before your first edit; about 10 calls)
 | # | premise | how to check |

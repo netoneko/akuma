@@ -37,7 +37,7 @@ pub(super) fn sys_pidfd_open(pid: u32, flags: u32) -> u64 {
 
     // `PIDFD_NONBLOCK` (= `O_NONBLOCK`) is the one flag; anything else, `O_CLOEXEC`
     // included, is `EINVAL`, as on Linux (checked against 6.17 by
-    // `userspace/forktest/c_stress/pidfdprobe.c`). `PIDFD_THREAD` (6.9) is refused
+    // `userspace/probes/forktest/c_stress/pidfdprobe.c`). `PIDFD_THREAD` (6.9) is refused
     // like a kernel older than it: this pidfd only ever names a process.
     if flags & !O_NONBLOCK != 0 {
         return EINVAL;

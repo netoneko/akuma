@@ -227,7 +227,7 @@ its own (`suspend_until_signal`, behind `pause`/`rt_sigsuspend`) must test `has_
 itself, or a thread parked there outlives its group's drain
 ([`../../../archive/AKUMA_PAUSE_IGNORES_GROUP_EXIT.md`](../../../archive/AKUMA_PAUSE_IGNORES_GROUP_EXIT.md)).
 
-Gates: `userspace/forktest/c_stress/killtree.c` (on both arches, through
+Gates: `userspace/probes/forktest/c_stress/killtree.c` (on both arches, through
 `ssh`) and the amd64 boot check `usermode::kill_test`
 (`userspace/amd64/killprobe`).
 
@@ -257,7 +257,7 @@ while blocked, so `abort()` (musl blocks SIGABRT, `tkill`s itself, then
 unblocks) and `kill(pid, SIGTERM)` on a default-disposition process both did
 nothing. `abort()` then fell through to musl's `a_crash()` (`strb wzr, [x0]`),
 reporting **SIGSEGV at FAR=0** for what was really an undelivered SIGABRT.
-Repro: `userspace/forktest/c_stress/abortsig.c`
+Repro: `userspace/probes/forktest/c_stress/abortsig.c`
 (`archive/SELFHOST_DEVBOX_SMOLTCP.md` "SIGABRT delivery").
 
 ### EINTR from a pended signal (`pthread_kill`)
@@ -301,7 +301,7 @@ Motivating case: jobserver-rs's `Helper::join` installs SIGUSR1 with
 100 times to break it out of a blocking pipe `read`. All 100 were burned and the
 thread leaked — once per rustc that reaches codegen, quadrupled at `-j4`.
 Kill switch: `config::PTHREAD_KILL_EINTR_ENABLED`.
-Repro: `userspace/forktest/c_stress/pthread_kill_eintr.c` (A/B'd 2026-08-04 — flag off:
+Repro: `userspace/probes/forktest/c_stress/pthread_kill_eintr.c` (A/B'd 2026-08-04 — flag off:
 `read()` never returns, handler runs 0 times; flag on: `-1 EINTR` after 1 handler
 run, with the `SA_RESTART` control unaffected in both).
 

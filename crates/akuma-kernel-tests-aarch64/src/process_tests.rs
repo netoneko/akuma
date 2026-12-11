@@ -1842,7 +1842,7 @@ extern "C" fn reclaim_probe_never_ready() -> ! {
 /// tight, correctly-`pthread_join`ed 200x `pthread_create` loop died around iteration
 /// 58-68 of 200 with `MAX_THREADS = 64` while most of the pool sat TERMINATED
 /// (`docs/archive/SELFHOST_DEVBOX_SMOLTCP.md`, repro
-/// `userspace/forktest/c_stress/futextest.c` phase 2).
+/// `userspace/probes/forktest/c_stress/futextest.c` phase 2).
 ///
 /// The discriminator is `free_at_spawn == 0`: with no FREE slot left in the user range,
 /// an `Ok` can only come from the spawn path reclaiming cooled-down TERMINATED slots
@@ -7188,7 +7188,7 @@ fn test_stale_write_fault_absorbed() {
 /// (docs/archive/CARGO_HEAP_NULL_RC.md): the handler used to `memset` the physical
 /// frame, which after a `fork` is the same frame the peer is still reading — 0 of
 /// 4096 bytes survived, measured in-guest by
-/// `userspace/forktest/c_stress/madvshared.c` and PASSing on real Linux arm64 with
+/// `userspace/probes/forktest/c_stress/madvshared.c` and PASSing on real Linux arm64 with
 /// the identical binary. jemalloc reaches `MADV_DONTNEED` by probing `MADV_FREE`
 /// and falling back on its `EINVAL`, and cargo forks per rustc invocation, so its
 /// heap is exactly the shape this destroys.
@@ -14595,7 +14595,7 @@ fn test_kill_thread_group_reaps_futex_blocked_sibling() {
 /// It does not (and cannot, from a test that must return) drive `exceptions.rs`'s
 /// terminal path itself; `fatal_signal_group_exit` diverges. Same limitation the
 /// `exit_group` test above carries. The end-to-end reproducer is
-/// `userspace/forktest/c_stress/segvgroup.c`, calibrated against real Linux.
+/// `userspace/probes/forktest/c_stress/segvgroup.c`, calibrated against real Linux.
 fn test_fatal_fault_group_exit_precedes_parent_notify() {
     use alloc::sync::Arc;
     use akuma_exec::process::{

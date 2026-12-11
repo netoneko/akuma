@@ -3,7 +3,7 @@
 
 The memory family's regression gate. Unlike epoll — whose gate is one probe
 (`epollops`) printing PASS/FAIL lines — this family already had ten probes in
-`userspace/forktest/c_stress/` and no runner, so each one was invoked by hand and
+`userspace/probes/forktest/c_stress/` and no runner, so each one was invoked by hand and
 its verdict read by eye. That is the gap this closes: one command, one exit
 status, and a refusal to score a silent probe as a pass.
 
@@ -72,7 +72,7 @@ import subprocess
 import sys
 import tempfile
 
-SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/forktest/c_stress"
+SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/probes/forktest/c_stress"
 
 # Which cross compiler builds the probes, and where the binary for that
 # architecture is written.

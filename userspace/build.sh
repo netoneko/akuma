@@ -271,10 +271,10 @@ printf '#include <stdio.h>\n\nint main() {\n  printf("Hello, Akuma!\\n");\n  ret
 # the boot suite runs on every build.
 echo "Building mmap_file (C, file-backed mmap OOM probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o mmap_file mmap_file.c
 )
-cp forktest/c_stress/mmap_file ../bootstrap/bin/
+cp probes/forktest/c_stress/mmap_file ../bootstrap/bin/
 echo "mmap_file (C) copied to bootstrap/bin/"
 
 # Build read_syscall_cost: pure-C, static musl. The cross-kernel half of the
@@ -329,7 +329,7 @@ echo "futex_op_cost (C) copied to bootstrap/bin/"
 # Calibrate ALL PASS on real Linux arm64; a FAIL here is the kernel.
 echo "Building mprotectlb + clonearg + cowstale + bssfork + madvshared + mremapmove + fpcpoison + shmanon (C, thread-spawn/mprotect/CoW/mremap/file-page-cache/shared-anon probes)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o mprotectlb mprotectlb.c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -fno-stack-protector -o clonearg clonearg.c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o cowstale cowstale.c -pthread
@@ -355,7 +355,7 @@ echo "Building mprotectlb + clonearg + cowstale + bssfork + madvshared + mremapm
 # of it would silently pass while exercising none of the loader.
 echo "Building abortsig + computecheck + dynspawn + md5probe + neonstate + pipewake + readback + segvchild + segvgroup + threadmax + tlsdirty + unixrw (C, signal/compute/loader/pipe/thread/socket probes)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -pthread -o abortsig abortsig.c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o computecheck computecheck.c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o dynspawn dynspawn.c
@@ -384,7 +384,7 @@ echo "Building abortsig + computecheck + dynspawn + md5probe + neonstate + pipew
 )
 for b in abortsig computecheck dynspawn dynchild md5probe neonstate pipewake readback \
          segvchild segvgroup threadmax tlsdirty pattern2_parent unixrw; do
-    cp "forktest/c_stress/$b" ../bootstrap/bin/
+    cp "probes/forktest/c_stress/$b" ../bootstrap/bin/
 done
 echo "14 c_stress probes copied to bootstrap/bin/"
 
@@ -394,7 +394,7 @@ echo "14 c_stress probes copied to bootstrap/bin/"
 # Linux (`docker run --rm -v $PWD:/p alpine /p/permprobe`) for the A/B.
 echo "Building permprobe (C, Unix permissions probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o permprobe permprobe.c
     # linkprobe: hard links, Linux-identical (docs/archive/HARD_LINKS.md).
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o linkprobe linkprobe.c
@@ -402,18 +402,18 @@ echo "Building permprobe (C, Unix permissions probe)..."
     # so it can also run inside a container's overlay (docs/archive/BOX_BUILD.md §7).
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o renameprobe renameprobe.c
 )
-cp forktest/c_stress/permprobe ../bootstrap/bin/
-cp forktest/c_stress/linkprobe ../bootstrap/bin/
-cp forktest/c_stress/renameprobe ../bootstrap/bin/
+cp probes/forktest/c_stress/permprobe ../bootstrap/bin/
+cp probes/forktest/c_stress/linkprobe ../bootstrap/bin/
+cp probes/forktest/c_stress/renameprobe ../bootstrap/bin/
 
-cp forktest/c_stress/mprotectlb ../bootstrap/bin/
-cp forktest/c_stress/clonearg ../bootstrap/bin/
-cp forktest/c_stress/cowstale ../bootstrap/bin/
-cp forktest/c_stress/bssfork ../bootstrap/bin/
-cp forktest/c_stress/madvshared ../bootstrap/bin/
-cp forktest/c_stress/mremapmove ../bootstrap/bin/
-cp forktest/c_stress/fpcpoison ../bootstrap/bin/
-cp forktest/c_stress/shmanon ../bootstrap/bin/
+cp probes/forktest/c_stress/mprotectlb ../bootstrap/bin/
+cp probes/forktest/c_stress/clonearg ../bootstrap/bin/
+cp probes/forktest/c_stress/cowstale ../bootstrap/bin/
+cp probes/forktest/c_stress/bssfork ../bootstrap/bin/
+cp probes/forktest/c_stress/madvshared ../bootstrap/bin/
+cp probes/forktest/c_stress/mremapmove ../bootstrap/bin/
+cp probes/forktest/c_stress/fpcpoison ../bootstrap/bin/
+cp probes/forktest/c_stress/shmanon ../bootstrap/bin/
 echo "mprotectlb + clonearg + cowstale + bssfork + madvshared + mremapmove + fpcpoison + shmanon (C) copied to bootstrap/bin/"
 
 # spawnalias: the address-space identity canary for the thread-spawn SIGSEGV
@@ -424,10 +424,10 @@ echo "mprotectlb + clonearg + cowstale + bssfork + madvshared + mremapmove + fpc
 # docs/archive/THREAD_SPAWN_SEGV_INVESTIGATION.md §3c. Tiny; built unconditionally.
 echo "Building spawnalias (C, address-space identity canary)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o spawnalias spawnalias.c
 )
-cp forktest/c_stress/spawnalias ../bootstrap/bin/
+cp probes/forktest/c_stress/spawnalias ../bootstrap/bin/
 echo "spawnalias (C) copied to bootstrap/bin/"
 
 # tidflags: deterministic probe of clone(2)'s three tid flags. Regression guard
@@ -439,10 +439,10 @@ echo "spawnalias (C) copied to bootstrap/bin/"
 # after, 8 PASS on Linux. Tiny; built unconditionally.
 echo "Building tidflags (C, clone tid-flag semantics probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -fno-stack-protector -o tidflags tidflags.c
 )
-cp forktest/c_stress/tidflags ../bootstrap/bin/
+cp probes/forktest/c_stress/tidflags ../bootstrap/bin/
 echo "tidflags (C) copied to bootstrap/bin/"
 
 # smapsdirty: /proc/self/smaps presence + Shared_Dirty accounting, plus the
@@ -455,10 +455,10 @@ echo "tidflags (C) copied to bootstrap/bin/"
 # unconditionally.
 echo "Building smapsdirty (C, /proc/self/smaps + MADV_FREE probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o smapsdirty smapsdirty.c
 )
-cp forktest/c_stress/smapsdirty ../bootstrap/bin/
+cp probes/forktest/c_stress/smapsdirty ../bootstrap/bin/
 echo "smapsdirty (C) copied to bootstrap/bin/"
 
 # pthread_kill_eintr: does a pthread_kill signal interrupt a blocking read?
@@ -467,10 +467,10 @@ echo "smapsdirty (C) copied to bootstrap/bin/"
 # is what keeps Go's SIGURG preemption working. Tiny; built unconditionally.
 echo "Building pthread_kill_eintr (C, pthread_kill EINTR probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o pthread_kill_eintr pthread_kill_eintr.c
 )
-cp forktest/c_stress/pthread_kill_eintr ../bootstrap/bin/
+cp probes/forktest/c_stress/pthread_kill_eintr ../bootstrap/bin/
 echo "pthread_kill_eintr (C) copied to bootstrap/bin/"
 
 # The user-copy corruption probe set (docs/archive/BUSYBOX_HASH_MISCOMPUTE.md,
@@ -489,13 +489,13 @@ echo "pthread_kill_eintr (C) copied to bootstrap/bin/"
 #   docker run --rm --platform linux/arm64 -v "$PWD:/w:ro" alpine /w/<probe>
 echo "Building user-copy corruption probes (md5probe, readback, computecheck, neonstate)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     for p in md5probe readback computecheck neonstate; do
         aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o "$p" "$p.c"
     done
 )
 for p in md5probe readback computecheck neonstate; do
-    cp "forktest/c_stress/$p" ../bootstrap/bin/
+    cp "probes/forktest/c_stress/$p" ../bootstrap/bin/
 done
 echo "user-copy probes (C) copied to bootstrap/bin/"
 
@@ -505,25 +505,25 @@ echo "user-copy probes (C) copied to bootstrap/bin/"
 # PROT_NONE, which would silently defeat mprotect. Tiny; built unconditionally.
 echo "Building eager_mprotect_probe (C, mprotect-vs-eager-region probe)..."
 (
-    cd forktest/c_stress
+    cd probes/forktest/c_stress
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o eager_mprotect_probe eager_mprotect_probe.c
 )
-cp forktest/c_stress/eager_mprotect_probe ../bootstrap/bin/
+cp probes/forktest/c_stress/eager_mprotect_probe ../bootstrap/bin/
 echo "eager_mprotect_probe (C) copied to bootstrap/bin/"
 
 # Build forktest (Go, opt-in via --with-forktest)
 if [ "$WITH_FORKTEST" = true ]; then
     echo "Building forktest (Go)..."
     (
-        cd forktest
+        cd probes/forktest
         GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o forktest_child ./child
         GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o forktest_parent ./parent
         # Output must not equal the package dir name (./pattern2_minimal is a directory).
         GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o pattern2_minimal.bin ./pattern2_minimal
     )
-    cp forktest/forktest_child ../bootstrap/bin/
-    cp forktest/forktest_parent ../bootstrap/bin/
-    cp forktest/pattern2_minimal.bin ../bootstrap/bin/pattern2_minimal
+    cp probes/forktest/forktest_child ../bootstrap/bin/
+    cp probes/forktest/forktest_parent ../bootstrap/bin/
+    cp probes/forktest/pattern2_minimal.bin ../bootstrap/bin/pattern2_minimal
     echo "forktest binaries copied to bootstrap/bin/"
 
     # C-only mmap stress control: pure musl static binary, no Go runtime.
@@ -531,10 +531,10 @@ if [ "$WITH_FORKTEST" = true ]; then
     # docs/GO_FORKTEST_DEBUG.md and the forktest_parent --use_c_child flag).
     echo "Building forktest mmap_stress (C control)..."
     (
-        cd forktest/c_stress
+        cd probes/forktest/c_stress
         aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o mmap_stress mmap_stress.c
     )
-    cp forktest/c_stress/mmap_stress ../bootstrap/bin/
+    cp probes/forktest/c_stress/mmap_stress ../bootstrap/bin/
     echo "mmap_stress (C) copied to bootstrap/bin/"
 fi
 

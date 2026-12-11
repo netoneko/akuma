@@ -830,7 +830,7 @@ it reads identically on a dead NIC and a busy one.
 
 ## The userspace probes — and why they are the ones to reach for
 
-`userspace/forktest/c_stress/` holds ~40 small static C probes that have been
+`userspace/probes/forktest/c_stress/` holds ~40 small static C probes that have been
 **calibrated against real Linux**: each one's header says what a correct kernel
 prints, and most carry a `docker run --platform linux/arm64 … alpine /<probe>`
 line so the same binary can be run on Linux and on Akuma and the two answers

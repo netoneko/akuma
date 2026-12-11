@@ -151,7 +151,7 @@ AArch64, 0 on amd64), `AT_HWCAP2` (0) and `AT_BASE` (the interpreter's base,
 The stack top is the caller's: AArch64 lets `compute_stack_top` place it above
 the image, amd64 passes `ELF_STACK_TOP` (the top of the lower half). An argv
 and envp that do not fit the eagerly mapped stack are refused with `E2BIG`
-before anything is written. Probe: `userspace/forktest/c_stress/auxvprobe.c`
+before anything is written. Probe: `userspace/probes/forktest/c_stress/auxvprobe.c`
 (passes on Linux); limits: `envmax.c`.
 
 ## execve

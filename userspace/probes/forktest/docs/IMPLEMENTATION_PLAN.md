@@ -11,7 +11,7 @@ To create a userspace application named `forktest` written in Golang that simula
 ## Project Structure
 
 ```
-userspace/forktest/
+userspace/probes/forktest/
 ├── .gitignore
 ├── go.mod
 ├── go.sum
@@ -26,7 +26,7 @@ userspace/forktest/
 ## Completed Phases
 
 *   **Phase 0 (Setup)**:
-    *   Directory `userspace/forktest/` created.
+    *   Directory `userspace/probes/forktest/` created.
     *   Go module initialized with `go.mod` and `go.sum` files.
 *   **Phase 1 (Basic Fork/Exec/Pipe Communication)**:
     *   `child/main.go` prints a unique ID and exits.

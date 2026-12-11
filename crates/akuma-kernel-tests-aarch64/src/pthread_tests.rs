@@ -8,7 +8,7 @@
 //!
 //! Coverage (kernel-testable subset; register-integrity-under-signal-storm and
 //! handler/sigreturn round-trips need a real userspace process and live in
-//! `userspace/forktest` / a `userspace/pthread_suite`):
+//! `userspace/probes/forktest` / a `userspace/pthread_suite`):
 //!   - per-thread signal mask: independence between siblings, the exact §7k.3
 //!     "sibling unblock clears my block" scenario, fresh-slot starts empty,
 //!     clone seeds from creator;

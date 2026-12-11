@@ -1490,7 +1490,7 @@ fn share_parent_memory_into(
         // — the child's write becomes invisible to the parent, which is the
         // exact opposite of what the flag asks for, and it is how a process
         // pool coordinating through shared memory silently measures nothing
-        // (`userspace/forktest/c_stress/shmanon.c`).
+        // (`userspace/probes/forktest/c_stress/shmanon.c`).
         //
         // So: same frame, writable in **both**, no CoW marker, and the
         // parent's own PTE deliberately left alone (`LeafAction::Keep`).

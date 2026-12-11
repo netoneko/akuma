@@ -181,7 +181,7 @@ pub fn should_leave_now() -> bool {
 /// (`EINVAL`), on the reasoning that it would run on the parent's `%fs`. Linux
 /// runs it on the parent's `%fs`, and Go's runtime asks for exactly that: its
 /// flag word has no `CLONE_SETTLS` and the child sets its TLS itself
-/// (`userspace/forktest/c_stress/cloneflags.c`).
+/// (`userspace/probes/forktest/c_stress/cloneflags.c`).
 pub fn sys_clone_thread(
     flags: u64,
     child_stack: u64,

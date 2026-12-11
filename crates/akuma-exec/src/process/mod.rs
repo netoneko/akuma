@@ -289,7 +289,7 @@ impl Drop for ForkInProgressGuard {
 /// to make a write *diverge* — demote both sides to RO so the first write allocates a
 /// private copy. Running it over a `MAP_SHARED` anonymous mapping gives parent and
 /// child separate pages, so a child's write becomes invisible to the parent: the flag
-/// is silently ignored (probe: `userspace/forktest/c_stress/shmanon.c`, which read
+/// is silently ignored (probe: `userspace/probes/forktest/c_stress/shmanon.c`, which read
 /// back the parent's own value where Linux returns the child's).
 ///
 /// The reference accounting is identical to the CoW path and for the same reason —
@@ -3734,7 +3734,7 @@ pub fn clone_thread(stack: u64, tls: u64, parent_tid_ptr: UserAddr, child_tid_pt
     // Without `CLONE_SETTLS` the thread keeps the parent's TLS base, as on Linux,
     // and `tls` is not an argument at all. Go's runtime passes no `CLONE_SETTLS`
     // and sets its TLS itself in the child
-    // (`userspace/forktest/c_stress/cloneflags.c`).
+    // (`userspace/probes/forktest/c_stress/cloneflags.c`).
     if flags & CLONE_SETTLS != 0 {
         child_ctx.set_tls_base(tls);
     }
@@ -3788,7 +3788,7 @@ pub fn clone_thread(stack: u64, tls: u64, parent_tid_ptr: UserAddr, child_tid_pt
             // `tl_lock_count++` is never undone, so the parent's `__tl_unlock` only
             // decrements the count and never releases — every later pthread operation
             // in that process blocks forever. Repro:
-            // userspace/forktest/c_stress/spawnalias.c;
+            // userspace/probes/forktest/c_stress/spawnalias.c;
             // diagnosis in docs/archive/THREAD_SPAWN_SEGV_INVESTIGATION.md.
             //
             // Go's `newosproc` passes 0 for both pointers, so it is unaffected either way.
@@ -3804,7 +3804,7 @@ pub fn clone_thread(stack: u64, tls: u64, parent_tid_ptr: UserAddr, child_tid_pt
             // unrelated slot: `abort()` on a spawned thread pended SIGABRT on some other
             // process's thread (observed landing on sshd, which then spun forever with a
             // stuck pending signal) while the aborting thread saw nothing and fell
-            // through to musl's `a_crash()`. Repro: userspace/forktest/c_stress/abortsig.c.
+            // through to musl's `a_crash()`. Repro: userspace/probes/forktest/c_stress/abortsig.c.
             //
             // `write_current_user_val` is a single aligned EL1 `str` behind an
             // AP-writable page check — deliberately NOT the fault-handler

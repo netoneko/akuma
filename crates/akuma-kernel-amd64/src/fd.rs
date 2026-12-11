@@ -819,7 +819,7 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> u64 {
 /// says `ESPIPE` for that — a *seekability* answer, distinct from "no such
 /// descriptor": **musl's `FILE` layer falls back to `read()` on `ESPIPE` and
 /// gives up on `EBADF`**. Glue answers it for every descriptor without a
-/// position (`userspace/forktest/c_stress/fdrefuse.c`). The one case left here
+/// position (`userspace/probes/forktest/c_stress/fdrefuse.c`). The one case left here
 /// is a console end that is not in the table at all, which glue would call
 /// `EBADF`.
 ///
@@ -986,7 +986,7 @@ fn console_has_input() -> bool {
 /// This kernel kept one arm of its own until 2026-11-11: a `/dev` character
 /// node, seeked to the offset asked for. Linux answers `0` for `/dev/null`,
 /// `/dev/zero` and `/dev/urandom` whatever the offset
-/// (`userspace/forktest/c_stress/fdrefuse.c`), which is glue's answer now.
+/// (`userspace/probes/forktest/c_stress/fdrefuse.c`), which is glue's answer now.
 ///
 /// # What the fold gained
 ///

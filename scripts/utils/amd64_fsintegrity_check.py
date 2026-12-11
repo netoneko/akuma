@@ -3,7 +3,7 @@
 
 The gate for the 2026-10-03 trashcan report (`git commit` -> "unable to write
 file .git/objects/7d/...: No such file or directory", then `.git` gone;
-`docs/archive/AMD64_GIT_REPO_VANISH.md`). Runs `userspace/forktest/c_stress/
+`docs/archive/AMD64_GIT_REPO_VANISH.md`). Runs `userspace/probes/forktest/c_stress/
 fsintegrity.c` in the guest on a COPY of the root image, then shuts the guest
 down and runs `e2fsck -fn` on the copy from the host — the guest's own view
 (the canary workers) and the on-disk view (fsck) are both reported.

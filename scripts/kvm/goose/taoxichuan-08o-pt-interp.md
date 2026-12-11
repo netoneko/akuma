@@ -25,7 +25,7 @@ read the fault's `rip` against the binary it ran (`apk.static`), and write down 
 2. `crates/akuma-kernel-amd64/src/loader.rs` - the header comment (lines 1-90) and the signatures (`grep -n "^pub fn\|^pub struct\|^fn " crates/akuma-kernel-amd64/src/loader.rs`); then only the interp and auxv sections. `crates/akuma-elf/src/lib.rs` (the PT_INTERP note near line 123 and its public API).
 3. `taoxichuan/src/main.rs` - `load_task` and the stack/auxv build around it (near lines 2723-2830), and the MMAP arm's `MAP_FIXED` branch (near line 1606).
 4. `docs/archive/AKUMA_AMD64_EXECVE_INSTALL_IMAGE.md` and `docs/archive/RELR_*`/`INTERP_BASE` notes if `grep -il "interp_base" docs/archive | head` finds them (the loader's interpreter-base history). Headers and conclusions only.
-Probes: `userspace/probes/abiprobe`, `userspace/forktest/c_stress` have mmap and exec probes; a tiny dynamic hello would be the cleanest first test if you can build one (`userspace/build.sh`); curl itself is the real gate.
+Probes: `userspace/probes/abiprobe`, `userspace/probes/forktest/c_stress` have mmap and exec probes; a tiny dynamic hello would be the cleanest first test if you can build one (`userspace/build.sh`); curl itself is the real gate.
 
 ## Composition rule (mandatory)
 `taoxichuan/` is a **composition root**. It is 4,916 newly written lines with 19 `akuma-*` path dependencies (`grep -c '^akuma-' taoxichuan/Cargo.toml`). The interpreter/auxv decision logic exists in `crates/akuma-kernel-amd64/src/loader.rs` and welded to `UserAddressSpace`: that is composition step 3/3b - **extract the pure decision core into a leaf crate**

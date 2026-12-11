@@ -87,7 +87,7 @@ recursion fast path then handed the lock to the newborn child. It unlinked
 itself from the thread list with no lock held and died writing to `0x8`. Full
 diagnosis in
 [`../../../archive/THREAD_SPAWN_SEGV_INVESTIGATION.md`](../../../archive/THREAD_SPAWN_SEGV_INVESTIGATION.md)
-§2e; regression probe `userspace/forktest/c_stress/tidflags.c`.
+§2e; regression probe `userspace/probes/forktest/c_stress/tidflags.c`.
 
 The general lesson, and the reason this sits in a stability-A doc: **writing an
 output pointer the caller did not ask for is a memory-corruption bug**, not a

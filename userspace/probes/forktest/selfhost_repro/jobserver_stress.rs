@@ -20,7 +20,7 @@
 //   rustc -O jobserver_stress.rs -o /tmp/jobserver_stress
 // Or cross-compile on host:
 //   rustc --target aarch64-unknown-linux-musl -C linker=aarch64-linux-musl-gcc -O \
-//       userspace/selfhost_repro/jobserver_stress.rs -o userspace/forktest/c_stress/jobserver_stress
+//       userspace/selfhost_repro/jobserver_stress.rs -o userspace/probes/forktest/c_stress/jobserver_stress
 //
 // Run (defaults: 4 producers, 1 consumer, 200k requests total, 30s park phase):
 //   /tmp/jobserver_stress

@@ -89,7 +89,7 @@ from amd64_mem_trials import inject_local  # noqa: E402
 
 IMG = os.path.join(REPO, "target/x86_64-unknown-none/release/amd64-root.img")
 KEY = os.path.join(REPO, "target/x86_64-unknown-none/release/amd64-ssh-test-key")
-PROBE_SRC = pathlib.Path(REPO) / "userspace/forktest/c_stress"
+PROBE_SRC = pathlib.Path(REPO) / "userspace/probes/forktest/c_stress"
 OUTDIR = PROBE_SRC / "x86_64"
 CC = "x86_64-linux-musl-gcc"
 WORKLOAD = "( ls /bin >/dev/null; ls /bin >/dev/null ); echo r$$"

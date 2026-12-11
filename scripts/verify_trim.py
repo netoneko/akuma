@@ -230,7 +230,7 @@ EXERCISES = [
     ("smapsdirty", "smapsdirty", "0 failure(s)"),
     # --- added 2026-09-07: every remaining c_stress probe with no runner ---
     #
-    # An inventory of `userspace/forktest/c_stress/` against the four runners
+    # An inventory of `userspace/probes/forktest/c_stress/` against the four runners
     # found **17 probes that nothing ran at all** — each written for a real
     # incident, each still in the tree, none of them ever executed again. They
     # are listed below with what they guard; eleven of them were not even staged

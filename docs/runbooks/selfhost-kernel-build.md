@@ -364,7 +364,7 @@ killed the run.
 > **physical frame**, which after a `fork` is the frame the peer is still reading
 > — the peer's whole page went to zeroes, 0 of 4096 bytes surviving. cargo forks
 > per rustc invocation, so its heap is exactly the shape this destroys. Proven
-> deterministically in milliseconds by `userspace/forktest/c_stress/madvshared.c`
+> deterministically in milliseconds by `userspace/probes/forktest/c_stress/madvshared.c`
 > rather than by re-running this ~1-in-5, 15-minute repro. **The corruption is
 > proven; that Defect B took this route is inference** — when you next run a build
 > here, read `dontneed_shared_frame` out of the `[MADV]` PSTATS line and settle it.

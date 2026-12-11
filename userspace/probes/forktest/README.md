@@ -9,7 +9,7 @@ mmap, file I/O, and goroutine scheduling.  It consists of two binaries:
 ## Build
 
 ```bash
-cd userspace/forktest
+cd userspace/probes/forktest
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o forktest_parent ./parent
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o forktest_child  ./child
 ```

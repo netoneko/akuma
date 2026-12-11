@@ -51,7 +51,7 @@ def extract(f):
 
 
 def main():
-    files = sorted(ARCHIVE_DIR.glob("*.md")) + sorted((REPO_ROOT / "userspace").glob("*/docs/*.md"))
+    files = sorted(ARCHIVE_DIR.glob("*.md")) + sorted((REPO_ROOT / "userspace").glob("*/docs/*.md")) + sorted((REPO_ROOT / "userspace").glob("*/*/docs/*.md"))
     for f in files:
         hits = extract(f)
         if not hits:

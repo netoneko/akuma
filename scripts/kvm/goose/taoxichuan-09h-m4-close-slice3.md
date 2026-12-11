@@ -18,7 +18,7 @@ Copy `PLAN-pg.md` to `PLAN-ph.md`, mark what pg proved, and write what is left: 
 1. `RESULT-pg.md` (the two root causes, Gates, Hooks table, Remove before final) and `PLAN-pg.md`.
 2. `docs/archive/TAOXICHUAN_M4_SCHED_LITE_PLAN.md`.
 3. `docs/README.md` symptom matrix; `docs/reference/subsystems/` entries for the scheduler and the console.
-Probes already exist: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
+Probes already exist: `userspace/probes/forkprobe`, `userspace/probes/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
 
 ## Premises (HOLDS / WRONG / UNCHECKED per row in RESULT-ph.md before your first edit; about 6 calls)
 | # | premise | how to check |

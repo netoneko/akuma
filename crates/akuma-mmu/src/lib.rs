@@ -1954,7 +1954,7 @@ impl UserAddressSpace {
     /// verbatim), yet held it until its row was reclaimed, so a burst of
     /// thread create/join exhausted the 256 ASIDs within a few hundred rounds and
     /// every `fork`/`spawn` failed until reclaim caught up
-    /// (`userspace/forktest/c_stress/thrchurn.c`). A view made here costs no
+    /// (`userspace/probes/forktest/c_stress/thrchurn.c`). A view made here costs no
     /// ASID. The owner's ASID outlives the owner while any view is alive: an
     /// owner that drops first parks it in `SHARED_L0_TABLE` with its frames,
     /// and the last view frees it.

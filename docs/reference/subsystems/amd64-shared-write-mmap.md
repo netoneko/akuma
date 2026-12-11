@@ -85,7 +85,7 @@ it. That is the coherence SQLite's WAL index (`-shm`) depends on.
   (`truncate_open_file`/`fallocate_open_file`). Chromium creates, unlinks, *then* sizes. By path
   that was `ENOENT`, the file stayed at 0 bytes, and every later write-back fell past EOF.
 
-Probes: `userspace/forktest/c_stress/shmcoh.c` (two lines, both `YES`) and `shmwrite.c` (13
+Probes: `userspace/probes/forktest/c_stress/shmcoh.c` (two lines, both `YES`) and `shmwrite.c` (13
 rungs, one per path above). `chromeprobe.c` (2026-10-08) adds the case where a file is unlinked
 before being sized, mapped untouched in one process, and written by another that then exits. Driver: `scripts/utils/amd64_shmwrite_check.py`. Stress:
 `scripts/benchmarks/sqlite_wal_stress.py {procs,mixed,spawn}`. History:

@@ -257,7 +257,7 @@ Pure musl static ELFs (no Go runtime), so a failure is unambiguously the kernel'
 From repo root, with `aarch64-linux-musl-gcc` on PATH:
 
 ```bash
-cd userspace/forktest/c_stress
+cd userspace/probes/forktest/c_stress
 aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o mmap_stress mmap_stress.c
 cp mmap_stress ../../../bootstrap/bin/
 ```

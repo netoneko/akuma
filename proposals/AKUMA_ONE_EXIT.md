@@ -72,7 +72,7 @@ worker keeps the dead ppid). `lifeprobe`'s orphan check fails only because that 
   exiting process, not whatever pid a row held, so that bug class cannot reach the publish.
 - **Open on amd64, found by step 1's gate and older than it:** a child forked by a worker thread
   that exits before its process keeps the dead thread's pid as its parent
-  (`userspace/forktest/c_stress/orphanthr.c`; AArch64 and Linux pass). `finish_process`
+  (`userspace/probes/forktest/c_stress/orphanthr.c`; AArch64 and Linux pass). `finish_process`
   reparents for every member *still in the table*, and an exited worker's row is already gone.
   The fix belongs in thread exit (reparent to a live group member, as Linux does), which is
   step 3's territory. `lifeprobe`'s "orphan of a SIGKILLed parent was reaped" fails on amd64

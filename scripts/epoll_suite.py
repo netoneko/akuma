@@ -10,7 +10,7 @@ repetition, poll(2)'s unrequested POLLHUP, select(2) overwriting exceptfds and
 counting bits rather than fds, and the TCP group (a listener reporting EPOLLIN,
 and a peer close reporting the buffered data and then the hangup).
 
-It lives in `userspace/forktest/c_stress/` beside `futexops.c`, which it is
+It lives in `userspace/probes/forktest/c_stress/` beside `futexops.c`, which it is
 modelled on; this builds it from source and pushes it, so what runs in the guest
 is what is in the tree right now.
 
@@ -36,7 +36,7 @@ import subprocess
 import sys
 
 PROBE = "epollops"
-SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/forktest/c_stress"
+SRC = pathlib.Path(__file__).resolve().parent.parent / "userspace/probes/forktest/c_stress"
 
 
 def ssh(port, cmd, timeout=900):

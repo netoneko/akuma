@@ -74,7 +74,7 @@ The coupling points:
   `ceiling − (deaths/sec × 0.01s)`, not `ceiling`. Measured: 43 of 56 slots
   held by corpses while only 13 threads were live. The `[threads]` census on
   the exhaustion path prints the live/terminated split precisely so this is
-  distinguishable from genuine capacity; `threadmax` (`userspace/forktest/
+  distinguishable from genuine capacity; `threadmax` (`userspace/probes/forktest/
   c_stress/`) measures both, and on a refusal retries after a settle to report
   which of the two it hit.
 - **`MAX_THREADS` is defined once**, in `threading/types.rs` (256; 64 under
@@ -325,7 +325,7 @@ refcount it then `ldadd`s). It reads `0x0` / `0x7fff0` instead, and dies:
 
 `[x0]` itself is readable — the *contents* are wrong.
 
-Ruled out by measurement (`userspace/forktest/c_stress/clonearg.c`, 144,260
+Ruled out by measurement (`userspace/probes/forktest/c_stress/clonearg.c`, 144,260
 children, 0 divergences, calibrated at 0 on Linux): **the clone memory handoff
 itself.** The child's stack, its argument block, and a page the parent mmap'd
 microseconds earlier all arrive intact, including under musl's

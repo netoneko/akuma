@@ -9,10 +9,10 @@
 #   scripts/benchmarks/selfhost_probe_ab.sh aarch64   # local devbox, :2222
 #   scripts/benchmarks/selfhost_probe_ab.sh amd64     # FC guest via HP box
 #
-# Binaries: userspace/forktest/c_stress/jobserver_stress.{aarch64,x86_64}
+# Binaries: userspace/probes/forktest/c_stress/jobserver_stress.{aarch64,x86_64}
 # (build: rustc --target <triple>-unknown-linux-musl -C linker=<triple>-linux-musl-gcc
 #  -O [-C relocation-model=static for x86_64, else it is static-pie and the
-#  amd64 loader SIGSEGVs on it] userspace/forktest/selfhost_repro/jobserver_stress.rs -o ...)
+#  amd64 loader SIGSEGVs on it] userspace/probes/forktest/selfhost_repro/jobserver_stress.rs -o ...)
 #
 # Knobs stay under the aarch64 devbox's thread-spawn cap (~1000 spawns in one
 # process die EAGAIN and exhaust fork for ~45 s — see
@@ -27,7 +27,7 @@ set -e
 HERE=$(dirname "$0")
 ARCH="${1:?aarch64|amd64}"
 [ "$ARCH" = amd64 ] && TRIPLE=x86_64 || TRIPLE=$ARCH
-BIN="$HERE/../../userspace/forktest/c_stress/jobserver_stress.$TRIPLE"
+BIN="$HERE/../../userspace/probes/forktest/c_stress/jobserver_stress.$TRIPLE"
 [ -f "$BIN" ] || { echo "missing $BIN (see header)"; exit 1; }
 
 # One ssh hop, taking the guest command as a single argument.

@@ -36,7 +36,7 @@ finding: the kernel's `[sc] unhandled` line names it.
 - `userspace/probes/abiprobe/c/abi_write_probe.c` - every syscall that writes a kernel struct into a user buffer, checked byte for
   byte against what real Linux produces; run the same binary on both and diff the reports. `build.sh --push-akuma PORT` pushes
   a rebuilt probe into a running guest without a reboot.
-- `userspace/forktest/c_stress/` - ~100 pure-C musl-static control probes (open/dup/pipe/fd/clock/...): `ls` it and pick the ones
+- `userspace/probes/forktest/c_stress/` - ~100 pure-C musl-static control probes (open/dup/pipe/fd/clock/...): `ls` it and pick the ones
   whose names match the gate.
 - `userspace/probes/nettest/` - libcurl / `std::net` + `poll(2)` clients (needs more syscalls; a good stretch goal for stage 8).
 - `userspace/probes/epollprobe`, `memprobe`, `futexprobe` - per-syscall behaviour and cost for the poll, memory and futex families.

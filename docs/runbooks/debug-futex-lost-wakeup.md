@@ -282,7 +282,7 @@ Still open at the time of the fix: the in-VM `-j4` build has **not** been re-run
 so `-j1` remains the documented recipe for the final crate.
 
 > **Residual variant (2026-08-07, not yet fixed).** A focused probe
-> (`userspace/forktest/selfhost_repro/jobserver_stress.rs` — note the actual
+> (`userspace/probes/forktest/selfhost_repro/jobserver_stress.rs` — note the actual
 > path nests under `forktest/`, unlike earlier references to
 > `userspace/selfhost_repro/...`) reproduces a *related* lost
 > wake under real 4-core SMP + CPU-hog preemption pressure: untimed
@@ -328,7 +328,7 @@ address is in a genuinely shared mapping (`is_shared_file_mapping`), which is
 what Linux's `get_futex_key` does for an anonymous page regardless of
 `FUTEX_PRIVATE`.
 
-Regress with `userspace/forktest/c_stress/futexkey.c` — deterministic, no stress
+Regress with `userspace/probes/forktest/c_stress/futexkey.c` — deterministic, no stress
 loop. **Do not** use "8 concurrent copies of `futextest_rs`" as the A/B
 instrument: it was measured at 95/96 completions on *both* arms of this very fix
 and cannot tell them apart.

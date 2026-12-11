@@ -25,7 +25,7 @@ and wire it into taoxichuan's IDT with `akuma-idt-amd64`/`akuma-trap-amd64` (`Ki
 3. `crates/akuma-threading/src/lib.rs`: `ThreadRuntime` (~153), `ThreadConfig` (~163), `ProcessHooks` (~184), `X86ArchHooks` (~2942) - the field lists; for each field write one line: needs a timer/LAPIC? yes/no.
 4. `crates/akuma-kernel-amd64/src/exec_runtime.rs` - what `akuma-exec` needs registered ("the file taoxichuan must write a twin of"); note which hooks are no-ops for a one-core, no-SMP kernel.
 5. `taoxichuan/src/child.rs` - `fork_arm`, `exec_replace`, `child_exit`: what the current scaffold does that `fork_process` would replace; the **crossing statics** and `SYSCALL_STACK` layout (agent log "Stage 8, sessions T-Y", bugs 2-3: the stack-band arithmetic that bit us).
-**Probes already exist**: `userspace/forktest/c_stress/` (`grandfork.c`, `spawnprobe.c`, `bssfork.c`, `killtree.c`), `userspace/probes/forkprobe` (libakuma fork/cow/sockfd/many), `userspace/probes/ncaprobe`. Name which one would be the M4 gate and whether it builds for x86_64 static (this is the "probe discovery" deliverable; do not build or run them this session).
+**Probes already exist**: `userspace/probes/forktest/c_stress/` (`grandfork.c`, `spawnprobe.c`, `bssfork.c`, `killtree.c`), `userspace/probes/forkprobe` (libakuma fork/cow/sockfd/many), `userspace/probes/ncaprobe`. Name which one would be the M4 gate and whether it builds for x86_64 static (this is the "probe discovery" deliverable; do not build or run them this session).
 
 ## Premises (re-run each check before your first edit; one line per row in RESULT-pb.md: HOLDS / WRONG (what you saw) / UNCHECKED)
 | # | premise | read-only check | supervisor saw |

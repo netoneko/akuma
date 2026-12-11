@@ -1263,7 +1263,7 @@ pub fn sys_rt_sigreturn() -> u64 {
 /// handler, a frame the handler's `ret` returns through, `rt_sigreturn`
 /// restoring a register file this kernel did not author — and the boot suite
 /// runs inside the kernel on init's task, where none of that exists. That half
-/// is `userspace/forktest/c_stress/sigprobe.c`, eight rungs, run by
+/// is `userspace/probes/forktest/c_stress/sigprobe.c`, eight rungs, run by
 /// `scripts/utils/amd64_ring3_check.py` and A/B'd against real Linux.
 ///
 /// What is left here is exactly the code whose failure would be *silent* in
