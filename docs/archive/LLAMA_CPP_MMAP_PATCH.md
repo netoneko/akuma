@@ -1,5 +1,8 @@
 # File-backed (mmap) KV cache for llama.cpp
 
+> **Archived 2026-12-11** from `userspace/llama.cpp/docs/`; the port was removed in favour of Alpine's
+> `llama.cpp` package ([`LLAMA_CPP_PORT_REMOVAL.md`](LLAMA_CPP_PORT_REMOVAL.md)).
+
 Status: **implemented + validated on macOS** (resident/page-cache case = no degradation).
 Akuma (no-page-cache) behaviour is a guest-side test, not yet run.
 Target: Akuma OS (AArch64, CPU-only, no kernel page cache), backing store = virtio-blk

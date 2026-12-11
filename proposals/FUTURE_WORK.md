@@ -35,7 +35,7 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | F13 | **No mixer**: no `/dev/mixer` or ALSA ctl, so mpv prints "Mixer attach error" and nothing sets the volume ([record](../docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md)) | Volume is fixed at the DAC level the driver picks | OSS `SOUND_MIXER_*` on `/dev/mixer` over the DAC amp, then alsa-plugins' `ctl_oss` |
 | F14 | **`/dev/dsp` is one shared stream, and `close` waits without bound**: since the clean-room layer (2026-12-10) writes and `SYNC` give way to signals and a second opener cannot change active parameters, but there is still no `EBUSY`, any opener's `close` drains the shared stream, and `close` (`akuma_virtio_sound::stop`) loops on drain steps with no bound and no signal check ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md); [earlier](../docs/archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md) § Still open) | A stalled controller leaves a process stuck in `close`; two audio programs share one stream | `EBUSY` on a second open (OSS behaviour); bound the close drain by the stream's lap time |
 | F16 | **YouTube in Chromium stops at 0:42**: on the 2026-12-10 kiosk boot (entry 9, kernel `e42f2590`) every load of `youtu.be/8Myur8gGo9I` stopped at 0:42–0:43 with "Something went wrong", one launched with `--mute-audio`; the page kept re-fetching `generate_204` ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) | The same video played in Chromium that morning on another boot; a stream fetch that fails at one point is a network or TLS fault in the kernel until shown otherwise | Reproduce with Chromium's net log (`--log-net-log`) and `[PSTATS]` for its network threads; compare entry 0's everyday boot |
-| F17 | **ALSA's OSS plugin refuses latencies just off its power-of-two periods**: `snd_pcm_set_params` fails with "Unable to set period time" (`aplay -B 42652` fails, `-B 42666` passes), whatever the device answers ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) | Chromium derives its latency from the stream, so some videos play silent | A per-program workaround (`--audio-buffer-size`), or a native ALSA or PulseAudio-protocol path that does not go through the plugin |
+| F17 | **ALSA's OSS plugin refuses latencies just off its power-of-two periods**: `snd_pcm_set_params` fails with "Unable to set period time" (`aplay -B 42652` fails, `-B 42666` passes), whatever the device answers ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) | Chromium derives its latency from the stream, so some videos play silent | `--audio-buffer-size` does not help: at 44.1 kHz `snd_pcm_set_params` is refused for every latency from 40 to 60 ms. Stopgap 2026-12-11: `kiosk-chromium` preloads `alsa-retry.so` (`overlays/yoga7/rootfs/usr/local/lib/alsa-retry/`), which retries with a longer latency. Closes when `/dev/dsp` takes 44.1 kHz itself (the kernel mixer resamples) so ALSA's plug no longer converts, or with a native ALSA or PulseAudio-protocol path |
 | F15 | **Wifi: no grace on beacon loss, and the first join of a boot still scans**: the link is torn down on the firmware's beacon-loss event; joining the remembered access point with no scan at all needs a hint in `connect`. The missed-scan and chased-network cases are fixed ([record](../docs/archive/YOGA7_WIFI_MISSED_SCANS.md), [proposal](WIFI_IMPROVEMENTS.md)) | Seconds per beacon loss; one kernel scan per boot | § 1 and § 2 of the proposal |
 | F5 | Maybe replace the kiosk-rs fork (`userspace/graphics/kiosk-rs`, github.com/netoneko/kiosk-rs branch `akuma`) with our own compositor: upstream is ~6.9k lines of Rust, and our `akuma` backend is already ~1.2k of them | One fewer fork to rebase; only the one-client fullscreen policy and the Smithay handlers are used | Decide once F3 (herdr panes) shows how much kiosk policy survives; then either keep the fork or write a crate in `userspace/graphics/` |
 
@@ -61,6 +61,7 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | Y3 | W2-W5 commits and the `akuma-mt7925`, `akuma-build-identity`, `akuma-dcn-aux` crates landed with the hook skipped; their `mut`/copy budgets were set at their current size 2026-11-29 | the ratchets start loose for these crates | ratchet down as the drivers are tidied |
 | Y4 | On all cores the MT7925 station daemon once stopped after a failed join (no retry, scans never ran); it did not recur after pinning it to core 0, cause unknown. After a deauth the same AP acknowledges authentication and never answers; the `wifi` CLI reports `failed: timeout` before the driver's 1 s retry joins; 0.6% of frames are dropped as replays ([record](../docs/archive/YOGA_WIFI_ALL_CORES.md)) | a silent wifi stall needs a reboot; a rejoin looks like a failure | read the `[mt7925] daemon stalled` line (parked or not parked) if it recurs; a hold-off or another-BSS preference after a failed rejoin; the CLI waits through one retry; check replays against the retry bit |
 | Y5 | With an explicit `--service` list, herd's `reload_config` re-reads only those files, so `herd start powersave` answered `not enabled; run herd enable powersave first` while `powersave.conf` sat in `/etc/herd/enabled`, and `herd enable` said it already was (yoga7 klog boot 23, 2026-12-01) | the message sends the operator in a circle; any service outside the boot's list cannot be started by hand | say that the service is outside this herd's `--service` set, or let `start` load an enabled config by name; entry 0 (herd with no arguments) avoids it on the yoga7 |
+| Y7 | **AVX-512 is advertised but not enabled on amd64**: `cpuid` reports AVX-512 on Zen 4/5 (yoga, ryzen) while `XCR0` enables only x87/SSE/AVX (`crates/akuma-kernel-amd64/src/smp.rs`, `XCR0_ENABLED`), so a program that picks its code path from `cpuid` alone traps with `#UD`: Alpine's `llama-server` chose ggml's `zen4` backend and died on the first instruction (2026-12-11, [record](../docs/archive/LLAMA_CPP_PORT_REMOVAL.md)) | Any runtime-dispatching library (ggml, OpenBLAS, codecs) can die on these machines; AVX-512 code paths are unusable | enable opmask/ZMM state (`XCR0` bits 5-7) when leaf 0xD offers it and size `akuma_sched_amd64`'s save area to match; then rerun stock `llama-server` with every ggml backend present |
 | Y6 | The merged `yoga7-power-wifi` (`94563890`) on all cores has not run on the yoga: beacon-loss handling, the command slot, the reconnect policy and `powersaved`'s `/dev/power` I/O are host-tested only | the default boot depends on them | boot entry 0: `[powersaved] rev` in herd's log and the 60/180/600 s dim and restore on the panel; `wifi status` fields; an hour of traffic with `rxq/txq dropped` near 0; an AP power cut and return |
 
 ### From the type-system work (`docs/reference/safety-types.md`, `docs/archive/TYPE_SYSTEM_SAFETY_REPORT.md`)
@@ -157,7 +158,7 @@ Merged 2026-11-28 as a proof of concept (`akuma-kernel-wasm`, `akuma-kernel-wasm
 
 <!-- BEGIN GENERATED -->
 
-Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (310 outside `docs/archive`, 1586 inside; 396 also say fixed/done/resolved and are flagged `maybe resolved`). All **unverified**.
+Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outside `docs/archive`, 1589 inside; 396 also say fixed/done/resolved and are flagged `maybe resolved`). All **unverified**.
 
 ## Inventory: Live docs, runbooks, scripts and code comments
 
@@ -799,12 +800,6 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (310 outs
 ### userspace/libakuma/docs/ALLOCATOR_MEMORY_FIX.md (1)
 
 - L6: &gt; for the history of why deferred freeing was tried and what its failure
-
-### userspace/llama.cpp/docs/AMD64_BUILD.md (3)
-
-- L9: 'Cargo.toml' the way the AArch64 build is — see "What is not done yet" below.  _(maybe resolved)_
-- L145: ## What is not done yet  _(maybe resolved)_
-- L162: all" baseline. Once that is proven (it is, as of this doc), the next step
 
 ### userspace/probes/ncaprobe/README.md (2)
 
@@ -3322,6 +3317,14 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (310 outs
 
 - L65: **Still open in the same area:** 'TcpStream::connect' inside the probe is not
 - L165: &gt; unbounded probe connect) is still open. This session also established the
+
+</details>
+
+<details><summary>docs/archive/LLAMA_CPP_AMD64_BUILD.md (3)</summary>
+
+- L12: 'Cargo.toml' the way the AArch64 build is — see "What is not done yet" below.  _(maybe resolved)_
+- L148: ## What is not done yet  _(maybe resolved)_
+- L165: all" baseline. Once that is proven (it is, as of this doc), the next step
 
 </details>
 

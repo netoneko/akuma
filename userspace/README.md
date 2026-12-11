@@ -13,7 +13,7 @@ This guide explains how to create, build, and package new userspace applications
     `powersaved`, `copypaste`, `httpd`.
   - Tools: `hget`, `wall`, `wavplay`, and `paws`, the small shell
     `sshd` falls back to when the configured shell cannot start.
-  - Ports: `llama.cpp`, `rumpkernel`, and the `graphics` workspace
+  - Ports: `rumpkernel` and the `graphics` workspace
     (the kiosk stack). Some are Git submodules.
 - **[`probes/`](../docs/reference/userspace-layout.md#userspaceprobes--kernel-probes):
   programs that test or measure the kernel**, on Akuma or on the development

@@ -174,7 +174,8 @@ cat <<EOF
  STEP 1 — Start llama-server on the llama VM:
 
    ssh -o StrictHostKeyChecking=no -p $LLAMA_SSH_PORT root@localhost
-   # llama-server is bundled in /bin (built from userspace/llama.cpp).
+   # llama-server: Alpine's package (apk add llama-server, edge/community);
+   # the userspace/llama.cpp port that bundled it in /bin was removed 2026-12-11.
    # --no-mmap: Akuma's VFS doesn't support file-backed mmap.
    # --chat-template chatml: the Qwen3 Jinja2 template isn't supported by
    #   llama-server's built-in parser; chatml is a compatible fallback.

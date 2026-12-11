@@ -507,7 +507,7 @@ Still substantive: the ELF loader, page tables, `mmap`, the allocator and the
 arithmetic path are all correct, and on compute they cost nothing measurable.
 Whatever is expensive about Akuma is not arithmetic.
 
-**`--no-mmap` is no longer required.** `userspace/llama.cpp/README.md` states it
+**`--no-mmap` is no longer required.** `docs/archive/LLAMA_CPP_PORT.md` (then `userspace/llama.cpp/README.md`) states it
 as an absolute ("Akuma's VFS doesn't support file-backed mmap"). Every run here
 is `use_mmap=1` and completed normally, so `src/file_page_cache.rs` closed that
 gap. The README is stale.

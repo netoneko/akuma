@@ -1,5 +1,8 @@
 # Building llama.cpp for Akuma/amd64
 
+> **Archived 2026-12-11** from `userspace/llama.cpp/docs/`; the port was removed in favour of Alpine's
+> `llama.cpp` package ([`LLAMA_CPP_PORT_REMOVAL.md`](LLAMA_CPP_PORT_REMOVAL.md)).
+
 **Status: works.** Verified 2026-09-20 under Firecracker on the trashcan's
 Ubuntu host (`docs/reference/firecracker-amd64/`): `llama-server` loads a real
 GGUF model, answers `/health`, and serves `/v1/chat/completions` — a full chat
@@ -117,7 +120,7 @@ architecture-specific about that requirement.
 
 ## Running it
 
-Same flags the AArch64 `README.md` documents (`--no-mmap` is required —
+Same flags the AArch64 port's README (`LLAMA_CPP_PORT.md`) documents (`--no-mmap` is required —
 Akuma's VFS has no file-backed mmap; `-c` sized to the guest's RAM; `-t`
 capped well under the kernel's thread pool). Verified:
 
@@ -168,11 +171,11 @@ Stable across repeated requests in the same session — not a one-shot fluke.
 
 ## Background
 
-- [`docs/archive/AKUMA_AMD64_UD_CRASH_CONTAINMENT.md`](../../../docs/archive/AKUMA_AMD64_UD_CRASH_CONTAINMENT.md)
+- [`docs/archive/AKUMA_AMD64_UD_CRASH_CONTAINMENT.md`](AKUMA_AMD64_UD_CRASH_CONTAINMENT.md)
   — the `apk`-packaged OpenBLAS build's crash this recipe sidesteps, and the
   separate kernel-level fix (`#UD` no longer wedges the whole guest) that
   landed the same session but does not by itself make that build serve
   traffic.
-- [`../README.md`](../README.md) — the AArch64 build this recipe is the amd64
+- [`LLAMA_CPP_PORT.md`](LLAMA_CPP_PORT.md) — the AArch64 build this recipe is the amd64
   twin of; same runtime flags, same linker requirements, different compiler
   and instruction-set knobs.

@@ -1572,7 +1572,7 @@ aren't recorded anywhere else.)
 - Chunked-transfer CRLF consumption bug
 - Silent error swallowing in libakuma-tls
 
-### userspace/scratch/docs/PACK_PARSING_CRASH.md
+### userspace/devtools/scratch/docs/PACK_PARSING_CRASH.md
 - Problem 1: trial decompression handled incorrectly
 - Problem 2: incorrect bytes-consumed estimation
 - Real root cause: stack overflow (FAR address inside the stack guard region)
@@ -1585,7 +1585,7 @@ aren't recorded anywhere else.)
 - `DeferredFreeQueue` capacity too small (16 slots), leaking old buffers past that count
 - Queue only flushed on `dealloc`, so allocation-heavy code (e.g. `scratch clone`) leaked before any deallocation occurred
 
-### userspace/scratch/docs/GIT_ADD_FIX.md
+### userspace/devtools/scratch/docs/GIT_ADD_FIX.md
 - Bug 1: `read_dir` returned true for regular files
 - Bug 2: incorrect staging count for existing files
 
@@ -1604,23 +1604,23 @@ aren't recorded anywhere else.)
 ### userspace/libakuma/docs/POLL_INPUT_EVENT_FIX.md
 - Terminal input polling overflow
 
-### userspace/llama.cpp/docs/LLAMA_CPP_MMAP_PATCH.md
+### docs/archive/LLAMA_CPP_MMAP_PATCH.md
 - File-backed mmap KV-cache buffer-type selection gate corrected vs. the original plan (checked after `buft` is resolved)
 
-### userspace/scratch/docs/CHECKOUT_PERFORMANCE.md
+### userspace/devtools/scratch/docs/CHECKOUT_PERFORMANCE.md
 - O(n²) `sys_read` usage during checkout — switched to block-level `read_at`
 
-### userspace/scratch/docs/MEMORY_LEAK_FIX.md
+### userspace/devtools/scratch/docs/MEMORY_LEAK_FIX.md
 - Allocator leak — userspace deferred free queue too small during `realloc`-heavy operations
 
-### userspace/scratch/docs/POSSIBLE_MEMORY_LEAK.md
+### userspace/devtools/scratch/docs/POSSIBLE_MEMORY_LEAK.md
 - scratch memory-leak case, fixed (Feb 5 2026)
 
 ### userspace/herd/docs/SIGNAL_EXIT_HANDLING.md
 - herd reaped with `waitpid`, which returns `WEXITSTATUS` only, so a service killed by a signal decoded as exit code 0 and took the clean-exit branch — respawning with no `restart_delay_ms`, `restart_count` reset to 0, `max_retries` never consulted and `ServiceState::Failed` unreachable (a service crashing on startup became a hot restart loop); now reaped with `waitpid_status` and classified through the host-tested `herd::exit::classify`, recording `shell_code()` (128+signal)
 - `stop_service` called `libakuma::kill`, which hardcodes signal 0 — the kernel's existence probe, never delivered — so herd cleared `svc.pid`, marked the service `Stopped` and left the process running unsupervised while `start_stopped_services` spawned a second copy; now sends a real SIGTERM via the new `libakuma::kill_signal`
 
-### userspace/meow/docs/MLX_SERVER_TOOL_CALLS.md
+### userspace/devtools/meow/docs/MLX_SERVER_TOOL_CALLS.md
 - `meow`'s streaming client recognized a completed tool call by a literal byte match, `json.contains("\"finish_reason\":\"tool_calls\"")`, which only matches ollama's compact JSON serializer; `mlx-server`'s spaced `"finish_reason": "tool_calls"` never matched, silently dropping every tool call; fixed via a whitespace-tolerant `json_field_is` helper
 
 ### docs/archive/LIBAKUMA_AUDIT.md

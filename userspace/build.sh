@@ -61,13 +61,12 @@ encode_rustflags() {
 #   <name used by this script>|<dir>|<cargo package>|<binary>|<path that must exist>
 #
 # An empty <binary> means the member's build script installs into bootstrap/bin
-# itself (llama-cpp installs llama-cli/-server/-bench), so
-# there is nothing here to copy. The last field is a file from the member's
+# itself, so there is nothing here to copy (no member does that today; llama.cpp
+# did until 2026-12-11). The last field is a file from the member's
 # submodule: absent means the submodule is not checked out, and the member is
 # skipped rather than failing the whole build.
 EXTERNAL_MEMBERS=(
     "meow|devtools/meow|meow|meow|devtools/meow/Cargo.toml"
-    "llama-cpp|llama.cpp|llama-cpp||llama.cpp/llama.cpp/CMakeLists.txt"
 )
 
 # Print the EXTERNAL_MEMBERS row for $1; fail if $1 is an ordinary workspace member.
@@ -120,8 +119,8 @@ build_member() {
         return 0
     fi
     # --force-rebuild: wipe this member's artifacts first so its build script
-    # re-runs. Needed for members whose build.rs drives an external build (e.g.
-    # llama-cpp's CMake) and only declares `rerun-if-changed=build.rs`, so edits
+    # re-runs. Needed for members whose build.rs drives an external build (a
+    # CMake or make step) and only declares `rerun-if-changed=build.rs`, so edits
     # to the vendored C/C++ sources are otherwise not picked up by cargo.
     if [ "$FORCE_REBUILD" = true ]; then
         echo "Force-rebuilding $m (cargo clean -p $m)..."
@@ -169,8 +168,7 @@ if [ -n "$MEMBER_ONLY" ]; then
     BUILD_PKG="$MEMBER_ONLY"
     [ "$MEMBER_ONLY" == "ssh" ] && BUILD_PKG="sshd"
     build_member "$BUILD_PKG"
-    # Members that produce no binary of their own: libraries, plus apk-tools
-    # (its build script emits the apk bootstrap assets). The members whose build
+    # Members that produce no binary of their own: the libraries. The members whose build
     # script installs into bootstrap/bin itself are handled by member_bin_path,
     # which deliberately resolves to nothing for them.
     NO_BIN_MEMBERS=("libakuma" "libakuma-tls" "akuma-ssh-crypto")
@@ -211,7 +209,6 @@ MEMBERS=(
     "box"
     "tar"
     "sshd"
-    "llama-cpp"
     "wavplay"
     "scratch"
     )
@@ -225,9 +222,7 @@ done
 # Create bin directory if it doesn't exist
 mkdir -p ../bootstrap/bin
 
-# Copy binaries (only if they exist). llama-cli/-server/-bench are NOT
-# listed: their build script installs them into bootstrap/bin directly, and they
-# never appear under any target/ dir this script looks in.
+# Copy binaries (only if they exist).
 BINARIES=(
     "hello"
     "paws"

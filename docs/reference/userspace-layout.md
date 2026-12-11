@@ -43,7 +43,7 @@ the pattern to copy.
 | `httpd` | HTTP server |
 | `tar` | Tar extraction and header **writing**. A **library** (`akuma_tar`) that `box` links for layer extraction (`extract`) and layer creation (`write`), plus a thin `/bin/tar` CLI. Header parsing/encoding (`format.rs`, `write.rs`) is host-testable |
 | `scratch` | In `devtools/`. Minimal Git client (Git Smart HTTP) — was removed then reverted; see `docs/archive/TRIM_FAT_PART_2.md`'s "Removed: scratch" section, which predates the revert |
-| `llama.cpp` | llama.cpp port — LLM inference on-device |
+| ~~`llama.cpp`~~ | **Removed 2026-12-11** in favour of Alpine's `llama.cpp` package (edge/community: `apk add llama-server llama-cli`). On a CPU with AVX-512 keep ggml on its AVX2 backend until the kernel enables AVX-512 state. History: [`../archive/LLAMA_CPP_PORT_REMOVAL.md`](../archive/LLAMA_CPP_PORT_REMOVAL.md) |
 | `rumpkernel` | NetBSD rump kernel port — real network stack (DHCP/HTTP/HTTPS) |
 | `wavplay` | Streams a WAV file to `/dev/dsp` (VirtIO-sound); fixed-footprint, file-backed |
 | `forktest` | Go fork/clone stress-testing harness; `forktest/c_stress/` holds pure-C musl-static control binaries (mmap/fault/futex/thread-spawn probes) used to disambiguate kernel bugs from Go-runtime bugs |

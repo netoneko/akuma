@@ -156,7 +156,7 @@ what argv a `#!` line produces.
   link OpenBLAS at all**. `llama.cpp`'s own GGML CPU backend picks its SIMD
   kernel at *compile time* from CMake flags (`-DGGML_BLAS=OFF` plus every
   instruction-set flag explicit rather than left at its surprising
-  `GGML_NATIVE=OFF` default — see `userspace/llama.cpp/docs/AMD64_BUILD.md`
+  `GGML_NATIVE=OFF` default — see `docs/archive/LLAMA_CPP_AMD64_BUILD.md`
   for why the default is *not* what it sounds like). Built that way with a
   musl.cc cross toolchain and `-march=x86-64` (baseline, no runtime CPUID
   guess to get wrong), the vendored `llama-server` loaded the same model,

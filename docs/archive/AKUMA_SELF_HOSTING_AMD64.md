@@ -3223,7 +3223,7 @@ kernel at *compile time* (CMake flags), the same way the AArch64 build in
 rather than left at its surprising `GGML_NATIVE=OFF` default (which turns
 several back **on**) — `llama-server` loads a real GGUF model, answers
 `/health`, and serves `/v1/chat/completions` over HTTP, repeatedly, under
-Firecracker. Recipe: `userspace/llama.cpp/docs/AMD64_BUILD.md`. Not yet
+Firecracker. Recipe: `docs/archive/LLAMA_CPP_AMD64_BUILD.md`. Not yet
 wired into that crate's `build.rs` (hand-run CMake today); the doc lists what
 that porting needs.
 
@@ -3272,7 +3272,7 @@ not ruled out with evidence from a live boot.
 
 - `docs/archive/AKUMA_AMD64_UD_CRASH_CONTAINMENT.md` — the three kernel
   fixes, in full, with verification evidence.
-- `userspace/llama.cpp/docs/AMD64_BUILD.md` — the vendored build recipe.
+- `docs/archive/LLAMA_CPP_AMD64_BUILD.md` — the vendored build recipe.
 - `docs/archive/BKL_VFS_CARVE_OUT.md` §18 — what `HOLD_TAG_IDLE`/`tag=502`
   means and why it exists.
 - `docs/archive/AKUMA_AMD64_NETPOLL_LAPS_ZERO.md` — the boot-SNTP rate-limit
@@ -3463,7 +3463,7 @@ table, which neither the `dhcpv4::Socket` nor ICMP echo ever passes through.
 
 With RX alive, all three staged models served real `/v1/chat/completions`
 traffic from `/bin/llama-server` (the vendored build,
-`userspace/llama.cpp/docs/AMD64_BUILD.md`):
+`docs/archive/LLAMA_CPP_AMD64_BUILD.md`):
 
 | model | load | completion | output |
 |---|---|---|---|
