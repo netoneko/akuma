@@ -60,7 +60,8 @@ shipped by `overlays/yoga7/cycle.py`:
    herdr has no paste action of its own (a desktop terminal pastes for it), so
    Super+V runs `herdr-paste`. It runs `$HERDR_BIN_PATH pane send-text
    $HERDR_ACTIVE_PANE_ID <text>` with line breaks typed as CR, as Enter sends
-   them. herdr sets both variables for a `shell` keybinding.
+   them. herdr sets both variables for a `shell` keybinding. Typed by hand in a
+   pane, `herdr-paste` pastes into that pane (`HERDR_PANE_ID`) with `/bin/herdr`.
 
 The text is in `$XDG_RUNTIME_DIR/akuma-clipboard` (`/tmp/akuma-clipboard` on
 Akuma, which has no `XDG_RUNTIME_DIR`), and `-primary` beside it. It is mode 600,
@@ -87,7 +88,7 @@ reads back. A bigger copy is refused, never cut short.
 | Super+V does nothing in herdr | `cat -v` outside herdr, then Super+V: it must print `^[[118;9u`. Nothing printed means the kernel is too old (before `adf004ba`). If it prints, check the `super+v` block in herdr's config, and `herdr server reload-config` or restart herdr |
 | a selection is not copied | `echo $WAYLAND_DISPLAY` in a pane: it must say `akuma-console`. herdr reads it at start, so restart herdr after changing the service. `ls -l /tmp/akuma-clipboard` must change after a selection |
 | `wl-paste` says `Nothing is copied` | the clipboard is empty: nothing was copied since it was cleared, or the copy was refused (too big) |
-| `herdr-paste: HERDR_ACTIVE_PANE_ID is not set` | it was run by hand; it only works from the herdr keybinding |
+| `herdr-paste: not in a herdr pane` | it was run outside herdr. In a pane it pastes into that pane (`HERDR_PANE_ID`) with `/bin/herdr`; outside one, `wl-paste` prints the clipboard |
 
 ## Building and testing
 

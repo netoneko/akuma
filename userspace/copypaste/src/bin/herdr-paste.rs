@@ -2,7 +2,8 @@
 //! $HERDR_ACTIVE_PANE_ID <text>`, run with this process's environment (herdr's
 //! CLI finds its server through `HERDR_*`). herdr has no paste action, so its
 //! config binds `super+v` to this as a `type = "shell"` command, which gets
-//! `HERDR_ACTIVE_PANE_ID` and `HERDR_BIN_PATH`.
+//! `HERDR_ACTIVE_PANE_ID` and `HERDR_BIN_PATH`. Typed by hand in a pane it
+//! pastes into that pane (`HERDR_PANE_ID`) with `/bin/herdr`.
 //!
 //! Not bracketed: `send-text` writes raw bytes and cannot see the pane's mode
 //! 2004, so a multi-line paste into a shell runs line by line, as in a terminal
@@ -16,7 +17,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use copypaste::{Selection, sys, typed};
+use copypaste::{Selection, herdr_bin, paste_pane, sys, typed};
 
 const TOOL: &str = "herdr-paste";
 
@@ -26,12 +27,10 @@ pub extern "C" fn main() {
     if text.is_empty() {
         libakuma::exit(0);
     }
-    let Some(pane) = libakuma::env("HERDR_ACTIVE_PANE_ID").filter(|p| !p.is_empty()) else {
-        sys::fail(TOOL, "HERDR_ACTIVE_PANE_ID is not set: run me from a herdr keybinding", 1);
+    let Some(pane) = paste_pane(libakuma::env("HERDR_ACTIVE_PANE_ID"), libakuma::env("HERDR_PANE_ID")) else {
+        sys::fail(TOOL, "not in a herdr pane (no HERDR_ACTIVE_PANE_ID or HERDR_PANE_ID); wl-paste prints the clipboard", 1);
     };
-    let Some(herdr) = libakuma::env("HERDR_BIN_PATH").filter(|p| !p.is_empty()) else {
-        sys::fail(TOOL, "HERDR_BIN_PATH is not set: run me from a herdr keybinding", 1);
-    };
+    let herdr = herdr_bin(libakuma::env("HERDR_BIN_PATH"));
     let typed: Vec<u8> = typed(&text).collect();
     let Ok(typed) = String::from_utf8(typed) else {
         sys::fail(TOOL, "the clipboard is not UTF-8 text", 1);

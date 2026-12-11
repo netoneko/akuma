@@ -179,6 +179,18 @@ pub fn typed(text: &[u8]) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
+/// The pane `herdr-paste` types into: herdr's focused pane when a keybinding ran
+/// it (`HERDR_ACTIVE_PANE_ID`), else the pane it was typed in (`HERDR_PANE_ID`,
+/// set in every herdr pane's environment), so it also works by hand.
+pub fn paste_pane<'a>(active: Option<&'a str>, own: Option<&'a str>) -> Option<&'a str> {
+    active.filter(|p| !p.is_empty()).or_else(|| own.filter(|p| !p.is_empty()))
+}
+
+/// herdr's CLI: `HERDR_BIN_PATH` from a keybinding, else `/bin/herdr`.
+pub fn herdr_bin(bin_path: Option<&str>) -> &str {
+    bin_path.filter(|p| !p.is_empty()).unwrap_or("/bin/herdr")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +251,16 @@ mod tests {
     fn a_paste_types_line_breaks_as_cr() {
         let t: std::vec::Vec<u8> = typed(b"a\nb\r\nc\rd\t\n").collect();
         assert_eq!(t, b"a\rb\rc\rd\t\r");
+    }
+
+    #[test]
+    fn paste_pane_prefers_the_focused_pane_then_our_own() {
+        assert_eq!(paste_pane(Some("w1-2"), Some("w1-1")), Some("w1-2"));
+        assert_eq!(paste_pane(None, Some("w1-1")), Some("w1-1"));
+        assert_eq!(paste_pane(Some(""), Some("w1-1")), Some("w1-1"));
+        assert_eq!(paste_pane(None, None), None);
+        assert_eq!(herdr_bin(Some("/usr/bin/herdr")), "/usr/bin/herdr");
+        assert_eq!(herdr_bin(None), "/bin/herdr");
+        assert_eq!(herdr_bin(Some("")), "/bin/herdr");
     }
 }
