@@ -62,7 +62,10 @@ fn fail(s: &str) -> ! {
 
 fn usage() -> ! {
     out("usage: wifi status | scan | list | add [-i | <name> [ssid]] | add-open <name> [ssid] |\n");
-    out("            connect [name] | disconnect | resume | forget <name> | auto\n");
+    out("            connect [name] | disconnect | resume | forget <name> | auto |\n");
+    out("            debug [--out PATH] [--seconds N] (default 3, range 0..60)\n");
+    out("debug reads state only: no scan, connect, disconnect, DHCP reset or service restart.\n");
+    out("It creates one new file (never overwrites), default /var/log/wifi-debug-<uptime-seconds>.txt.\n");
     exit(2)
 }
 
@@ -320,13 +323,12 @@ fn echo_restore(saved: Option<[u8; 36]>) {
 
 // ---------------------------------------------------------------- commands
 
-fn ipv4_status() {
+fn ipv4_text() -> String {
     // Akuma presents the smoltcp interface as eth0 even when it uses Wi-Fi.
     const SIOCGIFADDR: u64 = 0x8915;
     let fd = socket(2, 2, 0); // AF_INET, SOCK_DGRAM
     if fd < 0 {
-        out("IPv4: address unavailable\n");
-        return;
+        return String::from("IPv4: address unavailable\n");
     }
     let mut ifreq = [0u8; 40];
     ifreq[..4].copy_from_slice(b"eth0");
@@ -334,14 +336,92 @@ fn ipv4_status() {
     close(fd);
     let [a, b, c, d] = [ifreq[20], ifreq[21], ifreq[22], ifreq[23]];
     if ret != 0 {
-        out("IPv4: address unavailable\n");
+        String::from("IPv4: address unavailable\n")
     } else if [a, b, c, d] == [0; 4] {
-        out("IPv4: no address configured\n");
+        String::from("IPv4: no address configured\n")
     } else if [a, b] == [169, 254] {
-        out(&format!("IPv4: {a}.{b}.{c}.{d} (link-local)\n"));
+        format!("IPv4: {a}.{b}.{c}.{d} (link-local)\n")
     } else {
-        out(&format!("IPv4: {a}.{b}.{c}.{d}\n"));
+        format!("IPv4: {a}.{b}.{c}.{d}\n")
     }
+}
+
+fn ipv4_status() { out(&ipv4_text()); }
+
+struct DebugSources;
+impl wifi::debug::Sources for DebugSources {
+    fn uptime_us(&self) -> u64 { uptime() }
+    fn sleep_second(&mut self) { sleep_ms(1000); }
+    fn exists(&mut self, path: &str) -> bool { libakuma::fs::exists(path) }
+    fn ipv4(&mut self) -> String { ipv4_text() }
+    fn profiles(&mut self) -> Result<Vec<String>, String> {
+        read_dir(CONFIG_DIR).map(|entries| entries.into_iter().filter(|e| !e.is_dir).map(|e| e.name).collect())
+            .ok_or_else(|| String::from("cannot list /etc/wifi"))
+    }
+    fn read(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let fd = open(path, open_flags::O_RDONLY);
+        if fd == -2 { return Err(String::from("source missing (-2)")); }
+        if fd < 0 { return Err(format!("open failed ({fd})")); }
+        // Logs may span many boots: seek to their bounded tail. Device/proc
+        // snapshots are small and must be read until EOF, not via stat's size.
+        if path == "/var/log/herd/wifi.log" {
+            let end = libakuma::lseek(fd, 0, 2);
+            if end < 0 || libakuma::lseek(fd, end.saturating_sub(limit as i64).max(0), 0) < 0 {
+                close(fd); return Err(String::from("cannot seek log tail"));
+            }
+        }
+        let mut bytes = Vec::with_capacity(limit);
+        let mut buf = [0u8; 4096];
+        while bytes.len() < limit {
+            let want = buf.len().min(limit - bytes.len());
+            let n = read(fd, &mut buf[..want]);
+            if n < 0 { close(fd); return Err(format!("read failed ({n})")); }
+            if n == 0 { break; }
+            let chunk = &buf[..n as usize];
+            bytes.extend_from_slice(chunk);
+        }
+        close(fd);
+        Ok(bytes)
+    }
+    fn kernel_log(&mut self) -> Result<Vec<u8>, String> {
+        // Same non-consuming READ_ALL action and buffer size as klogd.
+        #[cfg(target_arch = "x86_64")]
+        const SYSLOG: u64 = 103;
+        #[cfg(target_arch = "aarch64")]
+        const SYSLOG: u64 = 116;
+        let mut bytes = alloc::vec![0u8; wifi::debug::LIMIT];
+        let n = syscall(SYSLOG, 3, bytes.as_mut_ptr() as u64, bytes.len() as u64, 0, 0, 0) as i64;
+        if n < 0 { return Err(format!("syslog READ_ALL failed ({n})")); }
+        bytes.truncate(n as usize);
+        Ok(bytes)
+    }
+}
+
+fn cmd_debug() {
+    let args: Vec<&str> = (2..argc()).filter_map(arg).collect();
+    if args.iter().any(|a| matches!(*a, "--help" | "-h")) { usage(); }
+    let options = wifi::debug::options(&args).unwrap_or_else(|e| fail(e));
+    let default_path = format!("/var/log/wifi-debug-{}.txt", uptime() / 1_000_000);
+    let path = options.out.unwrap_or(&default_path);
+    if options.out.is_none() && !mkdir_p("/var/log") { fail("cannot create /var/log"); }
+    if libakuma::fs::exists(path) { fail("report path already exists; choose a new file"); }
+    // O_EXCL prevents --out from overwriting an existing file.
+    let fd = open(path, open_flags::O_WRONLY | open_flags::O_CREAT | akuma_syscalls_linux::flags::open::O_EXCL);
+    if fd < 0 { fail(&format!("{path}: cannot create new report ({fd})")); }
+    if !libakuma::fstat(fd).is_ok_and(|stat| stat.st_mode & 0o170000 == 0o100000) {
+        close(fd); fail("report output must be a regular file");
+    }
+    if chmod(path, 0o600) < 0 { close(fd); unlink(path); fail("cannot make report root-only"); }
+    let report = wifi::debug::collect(&mut DebugSources, options.seconds);
+    let mut pos = 0;
+    while pos < report.len() {
+        let n = write(fd, &report.as_bytes()[pos..]);
+        if n <= 0 { close(fd); fail(&format!("{path}: incomplete report, write failed ({n})")); }
+        pos += n as usize;
+    }
+    close(fd);
+    out(path);
+    out("\n");
 }
 
 fn print_status(s: &Status) {
@@ -696,6 +776,7 @@ pub extern "C" fn main() {
             }
             print_status(&read_status().unwrap_or_else(|e| fail(&e)));
         }
+        "debug" => cmd_debug(),
         "scan" => cmd_scan(),
         "list" => cmd_list(),
         "add" if arg(2) == Some("-i") => cmd_add_interactive(),

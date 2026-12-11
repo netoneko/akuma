@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1772
-- **Docs contributing at least one fix:** 540
+- **Total distinct fixes counted:** 1774
+- **Docs contributing at least one fix:** 541
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -23,7 +23,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 206 | 11.6% | 74 |
 | Scheduler & Process Management | 165 | 9.3% | 58 |
 | SMP & Locking | 144 | 8.1% | 63 |
-| Networking | 111 | 6.3% | 42 |
+| Networking | 113 | 6.4% | 43 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.5% | 15 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1772** | **100.0%** | **540** |
+| **Total** | **1774** | **100.0%** | **541** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1346,7 +1346,11 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (111 fixes, 42 docs)
+## Networking (113 fixes, 43 docs)
+
+### docs/archive/WIFI_DROPS_TRACE.md
+- The Wi-Fi missing-network grace timer follows the observed SSID/connect generation and resets on submission, so a manual connect completed between manager polls cannot inherit an expired timer and be switched away from immediately.
+- MT7925 accepts broadcast deauthentication/disassociation from its associated AP in the handshake and idle paths instead of waiting for a later beacon-loss event.
 
 ### docs/archive/YOGA7_WIFI_PREFER_5GHZ.md
 - yoga7 joined its home network on 2.4 GHz (ch 11), where the link stopped transmitting, because the join's one scan missed the 5 GHz AP on DFS ch 56; nothing looked again while a 2.4 GHz candidate existed. Fixed by a per-network `prefer_5ghz` switch (default on, `connect ... band=any` turns it off) and `Reconnect::wants_5ghz_rescan`, which rescans up to twice before settling for 2.4 GHz

@@ -111,6 +111,32 @@ pub enum ScanResult {
     Failed,
 }
 
+// One list keeps the optional diagnostic writer and parser in step. All values
+// are unsigned decimal; old backends omit the entire block.
+macro_rules! diagnostics {
+    ($($field:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+        pub struct Diagnostics { $(pub $field: u64,)+ }
+        impl Diagnostics {
+            fn write(&self, w: &mut Writer<'_>) -> Option<()> {
+                $(w.str(concat!(stringify!($field), "="))?;
+                  w.unsigned(self.$field)?; w.str("\n")?;)+
+                Some(())
+            }
+            fn parse(s: &mut Option<Self>, key: &[u8], value: &str) -> Option<()> {
+                match key {
+                    $(k if k == stringify!($field).as_bytes() => {
+                        s.get_or_insert_with(Self::default).$field = value.parse().ok()?;
+                    },)+
+                    _ => {}
+                }
+                Some(())
+            }
+        }
+    }
+}
+diagnostics!(state_since_us, last_disconnect_us, disconnect_source, disconnect_reason, deauths, disassocs, beacon_losses, local_leaves, rejoins, join_attempts, pairwise_rekeys, group_rekeys, eapol_drops, daemon_laps, daemon_last_lap_us, daemon_parked, rx_data, rx_group, rx_refused, rx_delivered, rx_replayed, rx_clear, rx_undecrypted, tx, tx_failed, tokens_held, tokens_freed, rxq_dropped, txq_dropped, firmware_events, dhcp_enabled, dhcp_configured, dhcp_starts, dhcp_leases, dhcp_deconfigurations, dhcp_last_event_us, resolver_ipv4, net_polls);
+
 /// Everything one read of `/dev/wifi0` reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Status {
@@ -137,6 +163,7 @@ pub struct Status {
     pub disconnects: Option<u32>,
     /// An explicit command is queued or waiting for its first outcome.
     pub command_pending: Option<bool>,
+    pub diagnostics: Option<Diagnostics>,
     pub bss: [Bss; MAX_BSS],
     pub nbss: usize,
 }
@@ -161,6 +188,7 @@ impl Status {
             connects: None,
             disconnects: None,
             command_pending: None,
+            diagnostics: None,
             bss: [Bss::EMPTY; MAX_BSS],
             nbss: 0,
         }
@@ -194,8 +222,8 @@ impl Status {
         self.retry_pending = Some(false);
     }
 
-    /// Render as text into `out`; `None` if it does not fit. 4 KiB always
-    /// does: a full table is ~24 * 120 bytes.
+    /// Render into `out`; `None` if it does not fit. 8 KiB fits the full
+    /// table plus diagnostics, even at maximum counter values.
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
         let mut w = Writer::new(out);
         w.kv_str("iface", self.iface.as_str())?;
@@ -231,6 +259,7 @@ impl Status {
         if let Some(pending) = self.command_pending {
             w.kv_str("command_pending", if pending { "yes" } else { "no" })?;
         }
+        if let Some(d) = self.diagnostics { d.write(&mut w)?; }
         for b in self.results() {
             w.str("bss ssid=")?;
             w.hex(b.ssid.as_bytes())?;
@@ -298,7 +327,7 @@ impl Status {
                 b"connects" => s.connects = Some(vs.parse().ok()?),
                 b"disconnects" => s.disconnects = Some(vs.parse().ok()?),
                 b"scans" => s.scans = vs.parse().ok()?,
-                _ => {}
+                _ => Diagnostics::parse(&mut s.diagnostics, k, vs)?,
             }
         }
         saw_state.then_some(s)
@@ -373,10 +402,13 @@ impl<'a> Writer<'a> {
     }
 
     pub fn num(&mut self, v: i64) -> Option<()> {
+        if v < 0 { self.str("-")?; }
+        self.unsigned(v.unsigned_abs())
+    }
+
+    pub fn unsigned(&mut self, mut u: u64) -> Option<()> {
         let mut buf = [0u8; 20];
         let mut i = buf.len();
-        let neg = v < 0;
-        let mut u = v.unsigned_abs();
         loop {
             i -= 1;
             buf[i] = b'0' + (u % 10) as u8;
@@ -384,9 +416,6 @@ impl<'a> Writer<'a> {
             if u == 0 {
                 break;
             }
-        }
-        if neg {
-            self.str("-")?;
         }
         self.str(core::str::from_utf8(&buf[i..]).ok()?)
     }

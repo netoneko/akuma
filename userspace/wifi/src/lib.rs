@@ -329,13 +329,14 @@ pub struct AutoProfiles {
     cooldown: Vec<(Network, u64)>,
     legacy_retry_until: Option<u64>,
     /// Since when the kernel has been retrying a network its scans miss.
-    missing_since: Option<u64>,
+    missing_since: Option<(Ssid, Option<u32>, u64)>,
     /// `wifi auto` has made its first join (the last network, without a scan).
     pub started: bool,
 }
 
 impl AutoProfiles {
     pub fn submitted(&mut self, network: Network, generation: Option<u32>) {
+        self.missing_since = None;
         self.active = Some((network, generation));
         self.legacy_retry_until = None;
     }
@@ -385,7 +386,13 @@ impl AutoProfiles {
             self.missing_since = None;
             return None;
         }
-        let since = *self.missing_since.get_or_insert(now);
+        let since = match self.missing_since {
+            Some((ssid, generation, since)) if ssid == status.ssid && generation == status.connects => since,
+            _ => {
+                self.missing_since = Some((status.ssid, status.connects, now));
+                now
+            }
+        };
         if now.saturating_sub(since) < SWITCH_GRACE_US {
             return None;
         }
@@ -435,10 +442,10 @@ pub fn valid_name(name: &str) -> bool {
 /// second one.
 #[must_use]
 pub fn name_for_ssid(ssid: &[u8]) -> String {
-    if let Ok(t) = core::str::from_utf8(ssid) {
-        if valid_name(t) {
-            return String::from(t);
-        }
+    if let Ok(t) = core::str::from_utf8(ssid)
+        && valid_name(t)
+    {
+        return String::from(t);
     }
     let mut slug = String::new();
     let mut gap = false;
@@ -489,6 +496,8 @@ pub fn printable_ssid(s: &Ssid) -> String {
     }
     out
 }
+
+pub mod debug;
 
 #[cfg(test)]
 mod tests;

@@ -249,3 +249,31 @@ fn sim_bssid_pin() {
     r.apply(&Command::Connect { iface: wlan0(), ssid, psk: None, bssid: Some([2, 0, 0, 0, 0, 1]), prefer_5ghz: true });
     assert_eq!(r.status().link, Link::Connected);
 }
+
+#[test]
+fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
+    use crate::status::{Bss, Diagnostics};
+    let mut s = Status::no_radio(wlan0());
+    // Every field, including unsigned values above i64::MAX, is exercised.
+    let keys = "state_since_us last_disconnect_us disconnect_source disconnect_reason deauths disassocs beacon_losses local_leaves rejoins join_attempts pairwise_rekeys group_rekeys eapol_drops daemon_laps daemon_last_lap_us daemon_parked rx_data rx_group rx_refused rx_delivered rx_replayed rx_clear rx_undecrypted tx tx_failed tokens_held tokens_freed rxq_dropped txq_dropped firmware_events dhcp_enabled dhcp_configured dhcp_starts dhcp_leases dhcp_deconfigurations dhcp_last_event_us resolver_ipv4 net_polls";
+    let mut text = std::string::String::from("state=down\n");
+    for key in keys.split_whitespace() {
+        use std::fmt::Write;
+        writeln!(text, "{key}={}", u64::MAX).unwrap();
+    }
+    s.diagnostics = Status::parse(text.as_bytes()).unwrap().diagnostics;
+    assert_ne!(s.diagnostics, Some(Diagnostics::default()));
+    s.nbss = crate::MAX_BSS;
+    for b in &mut s.bss {
+        *b = Bss { ssid: Ssid::new(&[255; 32]).unwrap(), bssid: [255; 6], chan: u16::MAX, signal: i8::MIN, security: crate::Security::Wpa2Psk };
+    }
+    let mut buf = [0u8; 8192];
+    let len = s.write(&mut buf).unwrap();
+    let written = core::str::from_utf8(&buf[..len]).unwrap();
+    for key in keys.split_whitespace() {
+        assert!(written.contains(&std::format!("{key}={}\n", u64::MAX)), "{key}");
+    }
+    assert_eq!(Status::parse(&buf[..len]), Some(s));
+    assert!(Status::parse(b"state=down\ndaemon_laps=18446744073709551616\n").is_none());
+    assert!(Status::parse(b"state=down\nfuture=42\n").unwrap().diagnostics.is_none());
+}

@@ -9,6 +9,7 @@ supplicant: the kernel does the WPA2 handshake. How the pieces fit:
 
 | command | does |
 |---|---|
+| `wifi debug [--out PATH] [--seconds N]` | collect a read-only drop report; default `/var/log/wifi-debug-<uptime-seconds>.txt`, 3 seconds (0–60), print path; never overwrite an existing file |
 | `wifi status` | show the link state, actual BSSID and channel, join error and driver retry, IPv4 address when associated on real radios, and whether automatic joins are paused |
 | `wifi scan` | list results strongest first with `*` beside joinable saved networks. MT7925 labels fresh, cached and unverified results and reports a failed scan |
 | `wifi list` | known networks: name, priority, autoconnect, `open`/`psk`, SSID. **Never the key** |
@@ -45,6 +46,23 @@ running.
 Network names are file names: 1–64 of `[A-Za-z0-9._-]`, not starting with a
 dot. An SSID can be anything (`ssid_hex =` in the file covers bytes that are
 not plain text).
+
+## After a drop
+
+Run `wifi debug` before reconnecting manually. Use `wifi debug --seconds 10`
+to watch recovery, or `wifi debug --out /tmp/drop.txt --seconds 0` for a
+single immediate sample. Parent directories for an explicit path must exist.
+The command creates one 0600 regular file and prints its path. An existing
+file is refused, including a default report created in the same uptime second.
+
+It does not scan, connect, disconnect, restart DHCP, or restart services.
+It works with the link down or `/dev/wifi0` absent and labels each missing
+source. It captures raw status/BSS lines, DHCP and link counters when exposed,
+IPv4 samples, non-secret profile settings, last choice/offline marker, bounded
+herd and kernel log tails (including unfiltered tails), and available IP proc
+files. It never includes profile PSKs/passphrases or derives keys. SSIDs,
+BSSIDs, IP addresses and log messages remain in the report. See
+[WIFI_DROPS_TRACE](../../docs/archive/WIFI_DROPS_TRACE.md) for interpreting it.
 
 ## As a service
 
