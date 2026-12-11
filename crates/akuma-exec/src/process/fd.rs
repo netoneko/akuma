@@ -80,6 +80,7 @@ pub fn clone_fd_refs(entry: &FileDescriptor) {
             // other still-open fd.
             (runtime().unix_sock_clone_ref)(*sock);
         }
+        FileDescriptor::DevVmix { channel, retain, .. } => retain(*channel),
         FileDescriptor::EventFd(id) => (runtime().eventfd_clone_ref)(*id),
         FileDescriptor::PtyMaster(n) => (runtime().pty_clone_ref)(*n, true),
         FileDescriptor::PtySlave(n) => (runtime().pty_clone_ref)(*n, false),
@@ -269,6 +270,7 @@ pub fn release_fd_entry(fd_num: u32, fd: FileDescriptor, holder: usize) {
         FileDescriptor::PidFd(pidfd_id) => {
             (runtime().pidfd_close)(pidfd_id);
         }
+        FileDescriptor::DevVmix { channel, release, .. } => release(channel),
         FileDescriptor::DevDsp => {
             (runtime().dsp_close)();
         }
@@ -877,5 +879,28 @@ mod fdtable_characterization_tests {
         assert!(matches!(displaced, Some(FileDescriptor::File(_))), "fd 5's old entry comes back");
         assert_eq!(position_of(&t, 5), Some(64), "fd 5 now names fd 3's description");
         assert!(t.table.lock().insert(6, file_at(0)).is_none(), "an empty target has nothing to release");
+    }
+}
+
+#[cfg(test)]
+mod virtual_playback_fd_tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static REFERENCES: AtomicUsize = AtomicUsize::new(0);
+    fn retain(id: u64) { assert_eq!(id, 123); REFERENCES.fetch_add(1, Ordering::SeqCst); }
+    fn release(id: u64) { assert_eq!(id, 123); REFERENCES.fetch_sub(1, Ordering::SeqCst); }
+    #[test]
+    fn fork_and_release_share_the_virtual_open_but_snapshots_do_not_own_refs() {
+        crate::test_support::ensure_test_runtime();
+        REFERENCES.store(1, Ordering::SeqCst);
+        let parent = SharedFdTable::new();
+        parent.alloc_fd_from(0, FileDescriptor::DevVmix { channel: 123, retain, release });
+        let snapshot = parent.table.lock().get(&0).unwrap().clone();
+        assert_eq!(REFERENCES.load(Ordering::SeqCst), 1);
+        drop(snapshot);
+        let child = parent.clone_deep_for_fork();
+        assert_eq!(REFERENCES.load(Ordering::SeqCst), 2);
+        child.close_all(); assert_eq!(REFERENCES.load(Ordering::SeqCst), 1);
+        parent.close_all(); assert_eq!(REFERENCES.load(Ordering::SeqCst), 0);
     }
 }

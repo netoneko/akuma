@@ -356,9 +356,9 @@ pub mod hda_backend {
         /// Queue PCM for playback; blocks while the device is full. Returns the
         /// bytes consumed (0 is an error).
         pub write: fn(&[u8]) -> usize,
-        /// Non-waiting PCM submission, in complete application frames.
+        /// Non-waiting PCM submission, in complete 48 kHz S16_LE stereo frames.
         pub write_step: fn(&[u8]) -> Result<usize, super::AudioError>,
-        /// Monotonic consumed PCM frames and immediately free hardware frames.
+        /// Monotonic consumed hardware frames (including mixed silence) and free frames.
         pub progress: fn() -> (u64, u32),
         /// Automatic start threshold, trigger enable, explicit start request.
         pub configure: fn(u32, bool, bool),
@@ -448,16 +448,7 @@ pub fn play(frames: &[u8]) -> Result<usize, AudioError> {
 /// Stop playback (`close` on `/dev/dsp`).
 pub fn stop() {
     match hda_backend::ops() {
-        Some(b) => {
-            loop {
-                match oss::sync_step() {
-                    Ok(true) => break,
-                    Ok(false) => (b.pause)(),
-                    Err(_) => { oss::reset(); break; }
-                }
-            }
-            oss::closed();
-        },
+        Some(b) => (b.stop)(),
         None => imp::stop(),
     }
 }

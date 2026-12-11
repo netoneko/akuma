@@ -1085,10 +1085,10 @@ pub fn init(selftest: bool) {
     p("[HDA] dac pcm caps 0x");
     hx(u64::from(h.pcm), 8);
     p("\n");
-    // A DAC without 44.1 kHz (yoga7's ALC287 does 48 kHz only) starts at 48.
-    if h.pcm != 0 && !stream::pcm_supports(h.pcm, h.rate, 16) && stream::pcm_supports(h.pcm, 48_000, 16) {
-        h.rate = 48_000;
-    }
+    // All virtual channels convert to this one hardware clock and layout.
+    h.rate = 48_000;
+    h.fmt = SampleFormat::S16;
+    h.channels = 2;
     if h.stream_setup() {
         print_verify(&mut h, first_pin, dac0);
     } else {
@@ -1114,6 +1114,7 @@ pub fn init(selftest: bool) {
         set_format: dsp_set_format,
         set_channels: dsp_set_channels,
     });
+    akuma_kernel_amd64::drivers::services::vfs::set_mixer_present(true);
     p("[HDA] ready (/dev/dsp)\n");
 
     if selftest {
@@ -1175,49 +1176,10 @@ fn dsp_stop() {
     }
 }
 
-/// Apply a parameter change only to an empty stream. Never drain or yield here;
-/// the OSS adapter owns serialization and the stream is set up on the next write.
-fn with_params(f: impl FnOnce(&mut Hda) -> bool) -> bool {
-    let mut g = HDA.lock();
-    let Some(h) = g.as_mut() else { return false };
-    if h.running { h.observe(); }
-    if h.ring.buffered() != 0 && h.configured { return false; }
-    h.stream_stop();
-    f(h)
-}
-
-fn dsp_set_rate(rate: i32) -> bool {
-    with_params(|h| {
-        if rate <= 0 { return false; }
-        let requested = rate.cast_unsigned();
-        let Some(r) = stream::rates()
-            .filter(|&r| h.pcm == 0 || stream::pcm_supports(h.pcm, r, 16))
-            .min_by_key(|&r| r.abs_diff(requested)) else { return false };
-        h.rate = r;
-        true
-    })
-}
-
-fn dsp_set_format(fmt: i32) -> bool {
-    with_params(|h| match SampleFormat::from_oss(fmt) {
-        Some(f) => {
-            h.fmt = f;
-            true
-        }
-        None => false,
-    })
-}
-
-fn dsp_set_channels(ch: i32) -> bool {
-    with_params(|h| {
-        if (1..=2).contains(&ch) {
-            h.channels = ch as u8;
-            true
-        } else {
-            false
-        }
-    })
-}
+// The physical clock/layout never follows virtual-channel negotiations.
+fn dsp_set_rate(rate: i32) -> bool { rate == 48000 }
+fn dsp_set_format(fmt: i32) -> bool { fmt == stream::AFMT_S16_LE }
+fn dsp_set_channels(ch: i32) -> bool { ch == 2 }
 
 // Each callback takes HDA for one bounded step. No callback below yields.
 fn dsp_write_step(data: &[u8]) -> Result<usize, akuma_virtio_sound::AudioError> {
@@ -1279,4 +1241,23 @@ fn dsp_params() -> (i32, i32, i32) {
         };
         (h.rate.cast_signed(), fmt, i32::from(h.channels))
     })
+}
+
+/// Dedicated kernel task: never mixes in an interrupt or while holding HDA.
+extern "C" fn mixer_daemon() -> ! {
+    loop {
+        let submitted = akuma_virtio_sound::oss::service().unwrap_or(false);
+        // Refill in bounded turns, then park when at the target or idle. A late
+        // scheduler tick is covered by the 85.3 ms queue; catch-up never holds
+        // one lock across multiple quanta. No guard survives the wait.
+        if !submitted && let Some(now) = now_us() {
+            sched::block_until_deadline(now + 1000);
+        } else { sched::yield_now(); }
+    }
+}
+
+pub fn spawn() {
+    if akuma_virtio_sound::hda_backend::up() && sched::spawn_daemon(mixer_daemon).is_none() {
+        p("[HDA] no task slot for mixer refill\n");
+    }
 }

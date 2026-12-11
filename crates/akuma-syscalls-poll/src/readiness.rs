@@ -149,6 +149,8 @@ pub enum FdState {
     /// on every call, turning a blocking-looking `poll()` into a spin. A new
     /// pollable fd kind must get its own variant, not this one.
     /// OSS playback: a complete fragment can be accepted without waiting.
+    /// Snapshot for this open description's virtual playback queue.
+    /// Free hardware space alone does not establish DSP write readiness.
     DevDsp { can_write: bool },
     Unmodelled,
 }

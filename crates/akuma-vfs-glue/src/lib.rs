@@ -1753,6 +1753,14 @@ pub(crate) fn cpuinfo_renderer() -> Option<fn(usize, &mut [u8]) -> usize> {
     *CPUINFO_RENDER.lock()
 }
 
+/// Whether the HDA software mixer has been registered.
+static MIXER_PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Announce `/dev/mixer` after the HDA software mixer backend is registered.
+pub fn set_mixer_present(present: bool) {
+    MIXER_PRESENT.store(present, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether the kernel offers `/dev/wifi0`. Set once at boot by a kernel with a
 /// wifi backend (amd64: a radio, or `wifisim`).
 static WIFI_PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -1783,6 +1791,7 @@ fn dev_probe() -> DevProbe {
     }
     DevProbe {
         audio: crate::audio_is_available(),
+        mixer: MIXER_PRESENT.load(core::sync::atomic::Ordering::Relaxed),
         framebuffer: FRAMEBUFFER_PRESENT.load(core::sync::atomic::Ordering::Relaxed),
         wifi: WIFI_PRESENT.load(core::sync::atomic::Ordering::Relaxed),
         kvm_ctl: KVM_CTL_PRESENT.load(core::sync::atomic::Ordering::Relaxed),

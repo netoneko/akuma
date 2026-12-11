@@ -4051,7 +4051,7 @@ mod fork_copy_math_tests {
             "the observed crash VA must fall inside the scanned range"
         );
         // Documents why the old 0x400000 floor skipped this binary entirely.
-        assert!(GO_CODE_END <= 0x400000, "the regression only bites below 4 MB");
+        const { assert!(GO_CODE_END <= 0x400000, "the regression only bites below 4 MB"); }
     }
 
     /// `fork_process` guards the code+brk share with `if parent.brk > code_start`,
@@ -4071,7 +4071,7 @@ mod fork_copy_math_tests {
         assert!(brk_len > 0);
         // The old floor would have underflowed this subtraction had it not been
         // guarded by `brk > code_start`.
-        assert!(GO_CODE_END <= 0x400000);
+        const { assert!(GO_CODE_END <= 0x400000); }
     }
 
     /// Ordinary musl/TCC static binaries and large PIE binaries must be

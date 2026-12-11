@@ -1424,7 +1424,7 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
     // HDA OSS uses a fixed stack buffer before the generic allocating path.
     // Keep virtio-snd's existing write chunking and blocking behavior intact.
     #[cfg(feature = "sound")]
-    if matches!(fd, akuma_exec::process::FileDescriptor::DevDsp)
+    if let akuma_exec::process::FileDescriptor::DevVmix { channel, .. } = fd
         && let Some(b) = akuma_virtio_sound::hda_backend::ops()
     {
         let _drv_bkl = DriverBklGuard::new();
@@ -1436,7 +1436,7 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
             if !src.copy_into(done, &mut buf[..n]) {
                 return if done != 0 { done as u64 } else { EFAULT };
             }
-            let (written, blocked) = match akuma_virtio_sound::oss::write_step_with_state(&buf[..n]) {
+            let (written, blocked) = match akuma_virtio_sound::oss::write_step_with_state(channel, &buf[..n]) {
                 Ok(step) => step,
                 Err(_) => return if done != 0 { done as u64 } else { EIO },
             };
@@ -2689,14 +2689,28 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
         return Ok(u64::from(fd));
     }
 
+    #[cfg(feature = "sound")]
+    if path == "/dev/mixer" && akuma_virtio_sound::hda_backend::up() {
+        let proc = akuma_exec::process::current_process_shared().ok_or(Errno::ESRCH)?;
+        let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::DevMixer);
+        if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 { proc.set_cloexec(fd); }
+        return Ok(u64::from(fd));
+    }
+
     // /dev/dsp — virtio-sound output. Only opens when a sound device was found at
     // boot (audio::is_available()); otherwise falls through to the normal path
     // (→ ENOENT), so the node simply doesn't exist when the feature is off.
     #[cfg(feature = "sound")]
     if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio_sound::is_available() {
         if let Some(proc) = akuma_exec::process::current_process_shared() {
-            let fd = proc.alloc_fd(akuma_exec::process::FileDescriptor::DevDsp);
-            akuma_virtio_sound::oss::open();
+            let entry = if akuma_virtio_sound::hda_backend::up() {
+                let channel = akuma_virtio_sound::oss::open().ok_or(Errno::EBUSY)?;
+                akuma_exec::process::FileDescriptor::DevVmix {
+                    channel, retain: akuma_virtio_sound::oss::retain,
+                    release: akuma_virtio_sound::oss::release,
+                }
+            } else { akuma_exec::process::FileDescriptor::DevDsp };
+            let fd = proc.alloc_fd(entry);
             if flags & akuma_exec::process::open_flags::O_NONBLOCK != 0 { proc.set_nonblock(fd); }
             if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
                 proc.set_cloexec(fd);
@@ -2976,6 +2990,11 @@ pub fn sys_close(fd: u32) -> u64 {
                     super::pidfd::pidfd_close(pidfd_id);
                 }
                 #[cfg(feature = "sound")]
+                akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
+                    let _drv_bkl = DriverBklGuard::new();
+                    akuma_virtio_sound::oss::close(channel);
+                }
+                #[cfg(feature = "sound")]
                 akuma_exec::process::FileDescriptor::DevDsp => {
                     akuma_virtio_sound::stop();
                 }
@@ -3194,6 +3213,17 @@ pub fn fstat_fill(fd: u32) -> Result<Stat, Errno> {
             } else {
                 ENODEV
             }
+        }
+        Some(akuma_exec::process::FileDescriptor::DevMixer) => {
+            stat = Stat { st_dev: 0, st_ino: 22, st_mode: 0o20666, st_nlink: 1,
+                st_rdev: makedev(14, 0), st_blksize: 4096, ..Default::default() };
+            0
+        }
+        Some(akuma_exec::process::FileDescriptor::DevDsp |
+            akuma_exec::process::FileDescriptor::DevVmix { .. }) => {
+            stat = Stat { st_dev: 0, st_ino: 14, st_mode: 0o20666, st_nlink: 1,
+                st_rdev: makedev(14, 3), st_blksize: 4096, ..Default::default() };
+            0
         }
         Some(akuma_exec::process::FileDescriptor::Tap { .. }) => {
             // /dev/net/tap0: char device. Linux's TUN/TAP is misc major 10, minor 200.

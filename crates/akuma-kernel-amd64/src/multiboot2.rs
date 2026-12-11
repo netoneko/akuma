@@ -518,6 +518,7 @@ fn boot_to_init(info: &BootInfo<'_>, have_net: bool, run_shell: bool) {
     let cmdline = info.cmdline();
     // The scheduler and the timer exist now: the splash can animate.
     crate::splash::spawn_daemon();
+    crate::drivers::sound_spawn();
     crate::splash::phase(1);
     // The wifi station, if `rtw89wifi` kept the card: it needs the scheduler.
     crate::drivers::wireless_spawn();

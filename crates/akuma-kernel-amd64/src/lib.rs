@@ -359,6 +359,8 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
         }
     }
 
+    drivers::sound_spawn();
+
     // The whole suite, shared with the multiboot2 entry point. It was written
     // out separately in both until 2026-09-07, and the two lists had drifted —
     // the bare-metal path was not running `fork`, `execve`, `spawn`, busybox,

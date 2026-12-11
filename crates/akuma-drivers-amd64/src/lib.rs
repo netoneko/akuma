@@ -74,6 +74,7 @@ pub fn register() {
     #[cfg(feature = "hda")]
     akuma_kernel_amd64::drivers::register_sound(akuma_kernel_amd64::drivers::Sound {
         init: hda::init,
+        spawn: hda::spawn,
     });
     #[cfg(feature = "touchpad")]
     akuma_kernel_amd64::drivers::register_pointer(akuma_kernel_amd64::drivers::Pointer {
