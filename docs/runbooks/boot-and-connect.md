@@ -100,5 +100,5 @@ complex redirects, and PATH-only exec (cannot exec arbitrary paths like
 
 ## Background
 
-- [`acceptance/archive/01_verify_apk_bootstrap.md`](../../acceptance/archive/01_verify_apk_bootstrap.md) — cold-start disk bootstrap.
+- [`docs/archive/ACCEPTANCE_01_VERIFY_APK_BOOTSTRAP.md`](../archive/ACCEPTANCE_01_VERIFY_APK_BOOTSTRAP.md) — cold-start disk bootstrap.
 - [`../reference/subsystems/boot.md`](../reference/subsystems/boot.md).

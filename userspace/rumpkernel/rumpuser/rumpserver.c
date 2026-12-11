@@ -1,5 +1,5 @@
 /*
- * rumpserver.c — step 1 toward acceptance/11: an INBOUND TCP server on the NetBSD
+ * rumpserver.c — step 1 toward docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md: an INBOUND TCP server on the NetBSD
  * rump stack, inside an Akuma box, reachable from the host. Proves bind/listen/
  * accept + recv/send over rump (the foundation an sshd needs), end-to-end through
  * /dev/net/tap0 and QEMU's net1 SLIRP hostfwd.

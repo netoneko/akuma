@@ -1001,7 +1001,7 @@ same tree.
 ## Background
 
 - `archive/AKUMA_SELF_HOSTING.md` — the full progression §1–§7j (SELF-HOSTED).
-- [`acceptance/10_selfhost_compile_akuma.md`](../../acceptance/10_selfhost_compile_akuma.md).
+- [`docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`](../archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md).
 - `scripts/loop_selfhost_kernelbuild.py` — retry loop. Note it targets the
   **`--release -j1`** build with a hardcoded `-p 2322`, and it retries in-band
   over ssh, so it does not cover the §5 flow (detached build, wedge detection,

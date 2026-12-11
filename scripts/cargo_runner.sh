@@ -154,7 +154,7 @@ case "$RUMP_NIC" in
   1|on|yes|true|TRUE)
     # RUMP_SSH_PORT - host port forwarded to :22 on the RUMP stack's SLIRP (net1),
     #                 so you can `ssh -p <port> root@localhost` straight into a
-    #                 box whose sshd listens on the NetBSD stack (acceptance/11).
+    #                 box whose sshd listens on the NetBSD stack (docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md).
     #                 Distinct from NIC0/smoltcp's 2222 (Akuma's own sshd). Default
     #                 2223; set empty to disable the forward.
     RUMP_SSH_PORT="${RUMP_SSH_PORT:-2223}"

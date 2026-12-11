@@ -1,7 +1,7 @@
 # sshd interactive-shell bridge: the "lost command output" drain fix
 
 **Status:** root-caused + fixed (2026-06-24). Decision: ship **toybox** (`toysh`)
-as the interactive login shell for the SSH-into-box demo (`acceptance/11`).
+as the interactive login shell for the SSH-into-box demo (`docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md`).
 
 This documents the investigation and every fix made while getting an SSH login
 shell to round-trip commands (`ssh -tt host` → type a command → see its output)

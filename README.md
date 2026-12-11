@@ -128,7 +128,6 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null user@localhost -
 - [`docs/runbooks/`](docs/runbooks/) — action-first procedures (debugging, building)
 - [`docs/reference/`](docs/reference/) — current-state architecture and invariants, graded A/B/C
 - [`docs/archive/`](docs/archive/) — 200+ historical investigation docs
-- [`acceptance/`](acceptance/) — numbered acceptance test playbooks
 
 ## Project Layout
 

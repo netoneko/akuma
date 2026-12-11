@@ -469,7 +469,7 @@ anything reached only from `akuma_exec::init`). When the archive says *fixed*, a
 | Develop Akuma on Akuma (build in the box, test as a KVM guest on a spare partition, Claude Remote Control) | [`runbooks/kvm-dev-loop-on-akuma.md`](runbooks/kvm-dev-loop-on-akuma.md) |
 | Run a guest as a herd service (`vm = true`, `/dev/kvm0`, `kvmctl kvmmem=`) | [`runbooks/kvm-linux-guest.md`](runbooks/kvm-linux-guest.md) § *herd runs the guest*; keys and invariants in [`reference/subsystems/kvm.md`](reference/subsystems/kvm.md) § *VMs as services* |
 | Toggle debug knobs | [`reference/subsystems/config-flags.md`](reference/subsystems/config-flags.md) |
-| Run the acceptance playbooks | [`acceptance/`](../acceptance/) |
+| What the old acceptance playbooks proved (self-host, rump IRC, meow/tcc, `cargo install`) | [`archive/ACCEPTANCE_PLAYBOOKS.md`](archive/ACCEPTANCE_PLAYBOOKS.md) |
 
 ## Subsystem reference index
 

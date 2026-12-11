@@ -4,7 +4,7 @@
 #
 # This is the artifact you install into an Akuma environment to BUILD software
 # against the NetBSD rump TCP/IP stack in-VM (e.g. sic over /dev/net/tap0 — see
-# acceptance/11_netbsd_rumpkernel_irc.md). It bundles, under a /usr prefix so it
+# docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md). It bundles, under a /usr prefix so it
 # untars straight onto a rootfs:
 #
 #   usr/lib/librump*.a            — rump kernel core + net factions

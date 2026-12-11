@@ -282,4 +282,4 @@ per-month commit counts on `main`; `docs/README.md`, `docs/reference/README.md`,
 plus direct reads of `AI_DEBUGGING.md`, `ARCHITECTURE_QUESTIONS.md`,
 `KNOWN_ISSUES.md`, `HIJACK_VS_KERNEL_PROXY.md`, `EMBASSY_REMOVAL.md`,
 `DEAD_CODE_ANALYSIS.md`, `TRIM_FAT_PART_1.md`, `BKL_PHASE7_AUDIT.md`; root
-`README.md`, `GEMINI.md`, `TRIM_FAT_REMOVAL_FEASIBILITY.md`, `acceptance/03_two_vms_agent_workflow.md`.
+`README.md`, `GEMINI.md`, `TRIM_FAT_REMOVAL_FEASIBILITY.md`, `docs/archive/ACCEPTANCE_03_TWO_VMS_AGENT_WORKFLOW.md`.

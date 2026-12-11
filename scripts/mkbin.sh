@@ -17,7 +17,7 @@
 # cargo_runner.sh needs it for KERNEL_DROPOFF's padding.
 #
 # POSIX sh, NOT bash, and objcopy is discovered rather than assumed: this runs
-# inside the guest during a self-hosted kernel build (acceptance/10), and that
+# inside the guest during a self-hosted kernel build (docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md), and that
 # rootfs has only busybox /bin/sh — no bash — and gets `objcopy` from apk
 # binutils rather than rustup's `rust-objcopy`. Same discovery order the
 # self-host runbook already documents (docs/runbooks/selfhost-kernel-build.md

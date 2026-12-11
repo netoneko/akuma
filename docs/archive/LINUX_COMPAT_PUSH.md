@@ -218,7 +218,7 @@ fd over an AF_UNIX socket, or keep `reattach` as an exception.
    `FPCACHE_UNDERSIZED_AT_LOW_RAM.md` measured `/bin/sh: can't fork: Out of memory` after ~9 sessions
    at 4.5 MB, and `EXTREME_SIZE_BUILD.md:27-49` builds sshd without `fork-sessions` for that reason.
    **sshd's own `libakuma` fork() for the shell has been the path since 2026-11-05**, so the 4 MB
-   gate (`acceptance/archive/05_meow_tcc_extreme_4mb.md`) is already exposed. I found no record of it being
+   gate (`docs/archive/ACCEPTANCE_05_MEOW_TCC_EXTREME_4MB.md`) is already exposed. I found no record of it being
    rerun after `811456e5`. A shared-page-table vfork child (AArch64 has it) avoids the CoW share of
    sshd's pages; `fork()` does not. Neither was measured here.
 4. **amd64 has no real vfork.** `clone(CLONE_VM|CLONE_VFORK)` is a CoW fork with the parent running on
@@ -382,4 +382,4 @@ box loses `SpawnOptions` and the `reattach` poll loop.
   `docs/archive/TAOXICHUAN_SSH_STDIN_PUMP.md`, `docs/archive/TAOXICHUAN_B10_SYSCALL_CENSUS.md`,
   `docs/archive/AKUMA_AMD64_PTY.md`, `docs/archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md`,
   `docs/archive/AKUMA_ARCH_CONVERGENCE_RESEARCH.md`, `docs/archive/EXTREME_SIZE_BUILD.md`,
-  `acceptance/archive/05_meow_tcc_extreme_4mb.md`.
+  `docs/archive/ACCEPTANCE_05_MEOW_TCC_EXTREME_4MB.md`.

@@ -2519,7 +2519,7 @@ already vetted, tested, upstream musl, reached through a path
 it landed same-day as the gap that named it.
 
 **Verified over SSH on QEMU `microvm`, the exact command
-`acceptance/07_tcc_static_prerequisites.md` uses on AArch64:**
+`docs/archive/ACCEPTANCE_07_TCC_STATIC_PREREQUISITES.md` uses on AArch64:**
 
 ```
 $ tcc -static -B /usr/lib/tcc -o /tmp/hello_c /tmp/hello.c

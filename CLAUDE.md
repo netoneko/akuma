@@ -501,11 +501,6 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
 - `scripts/` — Build and debug helpers
 - `overlays/devbox/` — Devbox distro rootfs + `run.sh` / `run-smoltcp.sh`
 - `bootstrap/` — Alpine apk bootstrap assets
-- `acceptance/` — Numbered acceptance test playbooks: 10, 11, 13 are the
-  live set (self-host, rump, `cargo install`-built agent); `acceptance/archive/`
-  holds the rest, superseded or subsumed — 05 (the 4 MB floor) since the
-  `extreme` feature was removed 2026-11-11
-  (`docs/archive/TRIM_FAT_PROFILES_AND_ACCEPTANCE.md`).
 - `proposals/` — In-flight design proposals
 
 Never glob or list the repo root — it has 1000+ files. Always use a specific subdirectory path.
@@ -769,8 +764,7 @@ installs the Rust host tool into `~/.local/bin` once (locked dependencies) and r
 its source is newer than the binary; `AKUMA_CLOC_REBUILD=1` forces it. The safety ratchets use its
 `--json` report. See `userspace/devtools/README.md` for architecture attribution.
 
-Acceptance playbooks live in `acceptance/` — run them end-to-end for
-integration coverage. `scripts/` has targeted harnesses too
+Integration coverage is `scripts/gate.py` and the targeted harnesses in `scripts/`
 (`ssh_harness.py`, `forktest_smp_matrix.py`, `run_selfhost_kernelbuild.py`,
 `test_sched_bklfree_ticket_fix.py`, …).
 

@@ -48,7 +48,7 @@ extern crate alloc;
 /// mechanism actually designed for this: it is an unstable cargo feature and
 /// `cargo-features` is only accepted in the workspace root manifest. Putting it
 /// there would make the root manifest nightly-cargo-only, and this tree builds
-/// itself inside the guest (`acceptance/10`) where that is a risk with no
+/// itself inside the guest (`docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`) where that is a risk with no
 /// upside.
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!(

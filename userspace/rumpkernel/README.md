@@ -88,7 +88,7 @@ carries real internet traffic:
 - ✅ **M2 (2026-06-23)** — unmodified static binaries in a `stack=rump` box have
   their AF_INET routed by the kernel to a shared boxed `rump_server`, validated
   with **`curl` (HTTPS-by-IP) and `sic` holding a live `#rumpkernel` IRC session
-  on OFTC** over the NetBSD stack. This is the `acceptance/11` capstone — see
+  on OFTC** over the NetBSD stack. This is the `docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md` capstone — see
   [`docs/archive/RUMP_SYSPROXY.md`](../../docs/archive/RUMP_SYSPROXY.md) "B-OUTCOME"
   and commit `28df3f1` *"IRC works end to end on netbsd networking stack"*.
 - ✅ **M3 (2026-06-24) — fast, full DNS+HTTP, container-class latency.** An

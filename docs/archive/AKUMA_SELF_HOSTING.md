@@ -5,7 +5,7 @@ itself**, the prerequisites that make it possible, and the kernel changes that
 were needed to give the build enough RAM.
 
 It is the reference companion to the runnable playbook
-[`acceptance/10_selfhost_compile_akuma.md`](../acceptance/10_selfhost_compile_akuma.md).
+[`docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`](ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md).
 The single-file bring-up that preceded it (`rustc hello.rs`) is in
 [`docs/RUST_TOOLCHAIN.md`](RUST_TOOLCHAIN.md).
 
@@ -161,7 +161,7 @@ during bring-up: busybox `tar -J` corrupts these large `.xz` streams (decompress
 with the real `xz` binary and pipe to `tar`), and the rust `install.sh` needs
 `bash` (Alpine ships only busybox `sh`).
 
-See `acceptance/10_selfhost_compile_akuma.md` for the exact, copy-pasteable
+See `docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md` for the exact, copy-pasteable
 preparation and the in-VM build steps.
 
 ---
@@ -1638,7 +1638,7 @@ for the final PASS/FAIL, artifact md5, and build wall-clock time.
 
 ## 9. References
 
-- Playbook: `acceptance/10_selfhost_compile_akuma.md`
+- Playbook: `docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`
 - Single-file bring-up + the fork/socketpair fixes + **fork-perf §5b**: `docs/RUST_TOOLCHAIN.md`
 - VA split / identity-map extent + boot self-test VAs: `docs/MEMORY_LAYOUT.md`
 - fork CoW cost + fix plan: `docs/COW_OPTIMIZATIONS.md`

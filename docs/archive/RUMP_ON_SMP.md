@@ -254,4 +254,4 @@ since July.
   three fiber-only workarounds it required.
 - [`RUMP_PLUS_HERD.md`](RUMP_PLUS_HERD.md), [`RUMP_SYSPROXY.md`](RUMP_SYSPROXY.md),
   [`PHASE01_BUILDRUMP.md`](PHASE01_BUILDRUMP.md), [`PHASE2_RUMPUSER.md`](PHASE2_RUMPUSER.md).
-- [`../../acceptance/11_netbsd_rumpkernel_irc.md`](../../acceptance/11_netbsd_rumpkernel_irc.md).
+- [`ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md`](ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md).

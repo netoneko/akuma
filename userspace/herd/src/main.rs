@@ -1017,7 +1017,7 @@ fn start_stopped_services(state: &mut HerdState, now_ms: u64) {
 const SYSCALL_CORE_INIT: u64 = 327;
 
 /// Multikernel: activate secondary core `idx` to run `program` as its init process
-/// (docs/MULTIKERNEL.md §6/§10, acceptance/12). This is herd, the init system, owning
+/// (docs/MULTIKERNEL.md §6/§10, docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md). This is herd, the init system, owning
 /// core activation: it hands the kernel the program path in the activation message
 /// (`MSG_CORE_INIT`), and that core spawns it LOCALLY (its ELF fetched via forwarded
 /// `open`/`read`). There is deliberately NO cross-core spawn (§7) — the process is never
@@ -1261,7 +1261,7 @@ fn start_service(state: &mut HerdState, name: &str, config: &ServiceConfig) {
     // path and that core spawns it LOCALLY (ELF fetched via forwarded open/read). There
     // is no cross-core spawn and no local pid to supervise: the process lives on core N,
     // its stdout drains to the console through core N's ring, and its exit is reaped by
-    // core N's kernel (docs/MULTIKERNEL.md §7/§10, acceptance/12 Milestone 2).
+    // core N's kernel (docs/MULTIKERNEL.md §7/§10, docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md Milestone 2).
     if config.core != 0 {
         print("[herd] Starting service: ");
         print(name);

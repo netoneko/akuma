@@ -6,7 +6,7 @@ secondary-core bring-up, forwarded syscalls, and cross-core memory/NIC
 questions that fed directly into the design of `smp-shared` (the real,
 shared-kernel SMP that shipped as the default). See
 `docs/archive/MULTIKERNEL.md`, `docs/archive/MULTIKERNEL_NETWORKING_EXPERIMENT.md`,
-and `acceptance/archive/12_multikernel_demo.md` for the history.
+and `docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md` for the history.
 
 ## Why purge rather than keep both
 
@@ -89,7 +89,7 @@ feature of its own.
 
 - `docs/archive/MULTIKERNEL.md` — 1,222 lines
 - `docs/archive/MULTIKERNEL_NETWORKING_EXPERIMENT.md` — 470 lines
-- `acceptance/archive/12_multikernel_demo.md` — 216 lines
+- `docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md` — 216 lines
 
 These stay as historical record per the archive convention (linked from new
 docs, never rewritten) — they document why multikernel was tried, which is
@@ -161,7 +161,7 @@ Also removed the "SMP / multikernel" rows/sections from every
 history — and deleted `docs/reference/subsystems/smp.md` outright (it was
 entirely about the removed feature). `docs/archive/MULTIKERNEL.md`,
 `docs/archive/MULTIKERNEL_NETWORKING_EXPERIMENT.md`, and
-`acceptance/archive/12_multikernel_demo.md` got a "removed, kept for
+`docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md` got a "removed, kept for
 historical reference" header instead, per the archive/acceptance-archive
 convention (see "Not counted" below — unchanged from the estimate).
 
@@ -178,7 +178,7 @@ the way).
 
 - `docs/archive/MULTIKERNEL.md` — original design + milestone log.
 - `docs/archive/MULTIKERNEL_NETWORKING_EXPERIMENT.md` — NIC/DNS experiment.
-- `acceptance/archive/12_multikernel_demo.md` — the demo playbook, retired.
+- `docs/archive/ACCEPTANCE_12_MULTIKERNEL_DEMO.md` — the demo playbook, retired.
 - `docs/archive/LINE_COUNT_ANALYSIS.md` — the matching before/after line-count
   re-measurement.
 - `docs/archive/DEVBOX_ISSUES.md` — Issue 3 (UART cross-core interleaving,

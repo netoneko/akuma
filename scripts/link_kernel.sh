@@ -11,7 +11,7 @@
 # the "new" arm was measured against a kernel image from the other arm.
 #
 # POSIX sh, no bashisms: this also runs INSIDE the guest during a self-hosted
-# kernel build (acceptance/10), whose rootfs has busybox /bin/sh and no bash.
+# kernel build (docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md), whose rootfs has busybox /bin/sh and no bash.
 # A `#!/bin/bash` here would fail to exec and take the whole in-guest build
 # down with it.
 #

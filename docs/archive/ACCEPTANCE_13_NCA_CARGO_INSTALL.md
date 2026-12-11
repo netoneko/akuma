@@ -236,14 +236,14 @@ tests, from both step 9 and step 10.)
 
 - `docs/archive/DEVBOX_ISSUES.md` — source of the upstream repo URL; the same
   clone target that first surfaced an unrelated devbox `git clone` deadlock.
-- `acceptance/archive/09_nca_docker_clone_compile_run.md` — the previous nca
+- `docs/archive/ACCEPTANCE_09_NCA_DOCKER_CLONE_COMPILE_RUN.md` — the previous nca
   proof, off-kernel (Docker + `disk.img` chroot, no Akuma kernel at all). This
   is the first time nca runs directly on Akuma.
 - `userspace/devtools/meow/Cargo.toml`'s `linux-net` feature (`libakuma/linux-abi`) —
   why `meow`'s *default* build is not, by itself, proof that Akuma runs stock
   Rust/Linux binaries: `meow` normally links `libakuma` directly, and only
   opts into the standard Linux syscall ABI for the rump-stack demo
-  (`acceptance/11_netbsd_rumpkernel_irc.md`). `nca` never links `libakuma` at
+  (`docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md`). `nca` never links `libakuma` at
   all — it doesn't know Akuma exists.
 - `bootstrap/etc/meow/config` — the mlx/ollama host endpoints this doc reuses.
 - `docs/archive/TRIM_FAT_PROFILES_AND_ACCEPTANCE.md` — why `acceptance/` is a

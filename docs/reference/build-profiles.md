@@ -103,7 +103,7 @@ Not in any profile. `crates/akuma-ssh`, `src/ssh/`, the in-kernel shell, the
 in-kernel editor and all kernel cryptography were **deleted** on 2026-08-10;
 every image serves SSH from the userspace `/bin/sshd`, started by herd. The
 4 MB `extreme` build was the last holdout and lost it too once
-`acceptance/archive/08` was verified passing at 4.0 MB over userspace sshd — see
+`docs/archive/ACCEPTANCE_08_MEOW_CLONE_COMPILE_RUN.md` was verified passing at 4.0 MB over userspace sshd — see
 [`../archive/BUILTIN_SSH_REMOVAL.md`](../archive/BUILTIN_SSH_REMOVAL.md).
 
 The `userspace-sshd` feature (a herd-less startup path where the kernel spawned
@@ -305,7 +305,7 @@ per-profile cache.
 ## Known inconsistencies
 
 Profile/feature pairing is enforced only by the build scripts, and some of
-the four current targets have no acceptance coverage (`acceptance/05`, `10`,
+the four current targets have no acceptance coverage (`docs/archive/ACCEPTANCE_05_MEOW_TCC_EXTREME_4MB.md`, `10`,
 `11`, `13` are the live playbooks — see `CLAUDE.md`). The `kernel_profile_size`
 cfg this section used to flag as redundant no longer exists at all: it went
 away along with the `size` profile in the same 2026-08-10 consolidation.

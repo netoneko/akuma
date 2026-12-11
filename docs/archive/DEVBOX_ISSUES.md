@@ -459,7 +459,7 @@ applet symlink step. `scripts/populate_disk.sh` *does* have the logic
 just `--full-busybox`)" comment explaining why this is the default), and
 `overlays/devbox/bootstrap.sh` step 4 lays the same set down for the
 devbox rootfs. But neither catches every image-build path:
-`disk_selfhost.img` (built per `acceptance/10_selfhost_compile_akuma.md`,
+`disk_selfhost.img` (built per `docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`,
 which calls `populate_disk.sh --with-rust-toolchain` and a separate
 Docker-based `git clone`) shipped with the applet set missing until a
 manual `DISK=disk_selfhost.img scripts/populate_disk.sh --bin-only
@@ -477,7 +477,7 @@ Two layers, both worth doing:
    image-build path that touches `/bin`. The step is already idempotent
    (it skips non-symlinks and uses `ln -sf`); the gap is *invocation*
    coverage, not logic. Specifically:
-   - `acceptance/10_selfhost_compile_akuma.md`'s prep sequence (steps
+   - `docs/archive/ACCEPTANCE_10_SELFHOST_COMPILE_AKUMA.md`'s prep sequence (steps
      1-3) should call `populate_disk.sh --bin-only --full-busybox` after
      the toolchain install and source clone, the same way a devbox
      rebuild runs through `bootstrap.sh` step 4.

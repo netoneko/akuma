@@ -160,7 +160,7 @@ mapping is written up in `docs/reference/firecracker/disk-and-volumes.md`.
   `docs/archive/AKUMA_FIRECRACKER_KVM.md` §5.1.
 - **`extreme-size` has no inbound networking under Firecracker.** It keeps the
   2 KB buffer deliberately — it boots in 4 MB of RAM, where 64 KB of BSS is 1.6%
-  of the machine, and it is a QEMU target (`acceptance/05`, the 4 MB floor). Run
+  of the machine, and it is a QEMU target (`docs/archive/ACCEPTANCE_05_MEOW_TCC_EXTREME_4MB.md`, the 4 MB floor). Run
   that profile here and RX is dead for the reason above.
 - **Audio and the framebuffer are compiled out.** Firecracker's device tree has
   no `fw_cfg` node and no sound device, and upstream implements neither, so

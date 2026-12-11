@@ -35,7 +35,7 @@ VM — has been verified and passes.
 | `bootstrap/etc/apk/` | Alpine signing keys, repo URLs, arch — pre-staged by `apk-tools` build.rs |
 | `bootstrap/etc/resolv.conf` | DNS config for the VM |
 | `bootstrap/etc/sshd/authorized_keys` | SSH public key (provisioned manually, see acceptance doc) |
-| `acceptance/01_verify_apk_bootstrap.md` | Step-by-step acceptance procedure for fresh-image bootstrap |
+| `docs/archive/ACCEPTANCE_01_VERIFY_APK_BOOTSTRAP.md` | Step-by-step acceptance procedure for fresh-image bootstrap |
 
 ## Bootstrap Model
 
@@ -64,7 +64,7 @@ sh: can't access tty; job control turned off
 ~ # exit
 ```
 
-Full procedure: [`acceptance/01_verify_apk_bootstrap.md`](../acceptance/01_verify_apk_bootstrap.md)
+Full procedure: [`docs/archive/ACCEPTANCE_01_VERIFY_APK_BOOTSTRAP.md`](ACCEPTANCE_01_VERIFY_APK_BOOTSTRAP.md)
 
 ## What Can Now Be Eliminated (Part 2)
 

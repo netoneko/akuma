@@ -81,7 +81,7 @@ with no preload at all. This is plan §10.2 generalized:
 Pro: no preload, no per-call proxy if in-process. Con: touches the hot syscall path.
 
 Until either exists, the proof path is **link the client against rump**
-(`rump_sys_*`) — hence the `sic` capstone (`acceptance/11_netbsd_rumpkernel_irc.md`).
+(`rump_sys_*`) — hence the `sic` capstone (`docs/archive/ACCEPTANCE_11_NETBSD_RUMPKERNEL_IRC.md`).
 
 **(C) Per-process ABI personality — the chosen long-term direction (future).**
 Rather than translate a foreign (Linux/musl) binary's calls, run an **actual

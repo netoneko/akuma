@@ -116,7 +116,7 @@ the detail below is what didn't fit there.
   client VM + a `llama.cpp` server VM on fixed, deterministic SLIRP ports:
   meow `ssh=2222 http=8080`, llama `ssh=2322 http=8180`). This is the one
   script in the whole audit with the most external load: it's invoked
-  directly from `acceptance/03_two_vms_agent_workflow.md`, i.e. it's part of
+  directly from `docs/archive/ACCEPTANCE_03_TWO_VMS_AGENT_WORKFLOW.md`, i.e. it's part of
   the numbered acceptance-playbook suite, not just a debug aid.
 
 ### Fork / SMP regression harnesses
