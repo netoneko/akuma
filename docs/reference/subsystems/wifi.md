@@ -58,7 +58,7 @@ herd ─ "wifi" service (/bin/wifi auto)
 | | |
 |---|---|
 | [`crates/akuma-wifi`](../../../crates/akuma-wifi/src/lib.rs) | the protocol: command grammar (`cmd`), status text writer + parser (`status`), hex (`hex`), the simulated radio (`sim`). `no_std`, no allocation, `forbid(unsafe_code)`, 16 host tests. Shared by kernel and tool, so they cannot drift |
-| [`crates/akuma-kernel-amd64/src/wifi.rs`](../../../crates/akuma-kernel-amd64/src/wifi.rs) | the device: backend selection, per-descriptor read cursors, command dispatch. `openat`/`read`/`fstat` hooks in `crates/akuma-kernel-amd64/src/fd.rs`, `write`/`close` in `crates/akuma-kernel-amd64/src/usermode.rs` |
+| [`crates/akuma-drivers-amd64/src/wifi.rs`](../../../crates/akuma-drivers-amd64/src/wifi.rs) | the device: backend selection, per-descriptor read cursors, command dispatch. `crates/akuma-kernel-amd64/src/chardev.rs` dispatches through the wireless driver registration |
 | [`userspace/wifi`](../../../userspace/wifi/README.md) | the tool. Library half (config files, PBKDF2, network choice, the `auto` policy) has 10 host tests |
 | `crates/akuma-vfs/src/dev.rs` | the `wifi0` devfs node, present when a backend registered (`akuma_vfs_glue::set_wifi_present`) |
 | `crates/akuma-exec-core` | `FileDescriptor::DevWifi` |
@@ -113,6 +113,88 @@ bss ssid=… bssid=… chan=… signal=… security=…
 ```
 
 The fields after `scans` are optional for older kernels and backends.
+
+MT7925 also reports the following optional diagnostics. Values are unsigned
+64-bit decimal. Times are boot-relative, never wall time. Zero means no event
+for event timestamps; counters start at zero. The `rx_*`, `tx`, `tx_failed`,
+queue-drop and token counters originate as 32-bit counters and may wrap.
+Driver counters are published at the end of each daemon lap; heartbeat,
+DHCP and net counters are sampled when status is read. These observations are
+not one atomic snapshot across the station, scheduler and IP stack. Other
+backends and older kernels omit these keys.
+
+| key | meaning |
+|---|---|
+| `state_since_us` | Uptime in microseconds of the last change to `state` (including scans). |
+| `last_disconnect_us` | Uptime in microseconds of the last recorded local leave or received loss. |
+| `disconnect_source` | 0 none, 1 local leave, 2 received deauth, 3 received disassoc, 4 firmware beacon loss. Retained across rejoin. |
+| `disconnect_reason` | 802.11 reason for sources 1–3; firmware reason byte for source 4. Zero before a loss. |
+| `deauths` | Received deauth frames acted on, including during handshake. |
+| `disassocs` | Received disassoc frames acted on, including during handshake. |
+| `beacon_losses` | Firmware beacon losses acted on while keyed and filtering. |
+| `local_leaves` | Local leaves attempted with a peer; includes connect-over-connected and disconnect. |
+| `rejoins` | Detected joined-link losses scheduling autonomous recovery (not every retry). |
+| `join_attempts` | Actual auth/association/handshake attempts, including direct rejoins and retries. |
+| `pairwise_rekeys` | Fresh pairwise rekeys whose hardware key installation succeeded. |
+| `group_rekeys` | Group rekeys whose hardware key installation succeeded. |
+| `eapol_drops` | Supplicant errors in the associated idle path; excludes initial handshake. |
+| `daemon_laps` | Outer station loop laps; scans and handshakes can take seconds inside one lap. |
+| `daemon_last_lap_us` | Uptime in microseconds when the most recent outer lap began. |
+| `daemon_parked` | 1 if scheduler reports daemon blocked, otherwise 0; deadline naps normally block. |
+| `rx_data` | Decoded data frames from the current peer (cumulative across joins). |
+| `rx_group` | Group-addressed decoded data frames. |
+| `rx_refused` | Normal frames refused by RX decoding. |
+| `rx_delivered` | Ethernet frames successfully queued to the stack, including A-MSDU subframes. |
+| `rx_replayed` | Frames refused by the CCMP packet-number replay check. |
+| `rx_clear` | Clear non-EAPOL data refused. |
+| `rx_undecrypted` | Protected frames lacking hardware decryption metadata. |
+| `tx` | Stack frames submitted to the station TX path. |
+| `tx_failed` | Synchronous data TX enqueue failures; does not measure over-the-air retry failure. |
+| `tokens_held` | TX frame buffers currently held by firmware (gauge). |
+| `tokens_freed` | Firmware TX-free token completions. |
+| `rxq_dropped` | Receive queue drops (contention, full queue, or oversize). |
+| `txq_dropped` | Transmit queue drops (contention, full queue, or oversize). |
+| `firmware_events` | Unsolicited MCU events observed by command waits; not a firmware-error count. |
+| `dhcp_enabled` | 1 if DHCP is enabled, otherwise 0. |
+| `dhcp_configured` | 1 if a lease is configured OR DHCP is disabled; interpret with `dhcp_enabled`. |
+| `dhcp_starts` | Client initialization plus resets on observed link-generation changes; excludes wire retransmissions. |
+| `dhcp_leases` | DHCP Configured events, including renewals. |
+| `dhcp_deconfigurations` | DHCP Deconfigured events. |
+| `dhcp_last_event_us` | Uptime in microseconds of last DHCP Configured/Deconfigured event; zero if none. |
+| `resolver_ipv4` | Configured kernel resolver as an unsigned network-order IPv4 integer (`16843009` is 1.1.1.1). |
+| `net_polls` | Stack progress counter (`poll_count`), not total poll entries. |
+
+Read until EOF: a full 24-BSS table plus diagnostics fits 8 KiB. A fresh open
+starts a new snapshot; partial reads on that descriptor keep its snapshot.
+
+MT7925 receives deauthentication/disassociation from its associated AP when
+addressed to this station or broadcast; either starts the normal recovery path.
+
+The manager's missing-network switch grace is tracked per observed SSID and
+connect generation; a new connect or submitted profile starts a new grace.
+
+### `wifi debug`
+
+`wifi debug [--out PATH] [--seconds N]` creates one text report, mode 0600,
+prints its path, and refuses an existing output file. The default is
+`/var/log/wifi-debug-<uptime-seconds>.txt`; `N` defaults to 3 and accepts 0–60.
+It takes one immediate status/IP sample and one per second for `N` seconds.
+Collection overhead can make the elapsed time longer. No scan, connect,
+disconnect, DHCP reset, control lock, or service restart is performed.
+
+The report includes raw `/dev/wifi0` status, uptime/version/klogd boot count,
+non-secret profile fields, the last-choice name and offline-marker presence,
+herd's `/var/log/herd/wifi.log` tail, start/end non-consuming kernel-ring
+snapshots (`syslog` READ_ALL, as in klogd), filtered wifi/net lines, IPv4 via
+`SIOCGIFADDR` on eth0, `/proc/net/dev`, and route/ARP/DHCP/resolver files when
+available. Missing sources are recorded independently, including a missing
+wifi device. Log tails are bounded to 128 KiB, profile reads to 16 KiB, and
+other files to their stated collector bounds. Profiles are summarized by an
+allowlist without parsing or deriving credentials; PSK/passphrase lines and
+unknown fields are omitted. The report contains SSIDs/BSSIDs and network
+metadata and is intended for local diagnosis. It does not contain packet
+captures or a full boot history. Investigation: [WIFI_DROPS_TRACE](../../archive/WIFI_DROPS_TRACE.md).
+
 The command counters advance independently of autonomous work. A real radio
 holds its command slot until the daemon publishes the outcome. Serialized
 `wifi` commands check the applicable counter and wait for the slot to clear.
@@ -123,7 +205,7 @@ after the slot clears. Each read contains the latest status snapshot.
 a snapshot. Later reads continue through it, and the read at its end returns 0
 (EOF), after which the next read takes a fresh snapshot. So `cat` shows the
 state once, and a poller just reads to EOF each time. Cursors live in a fixed
-table of 8 × 4 KiB keyed by (thread group, fd), with **no allocation** on the
+table of 8 × 8 KiB keyed by (thread group, fd), with **no allocation** on the
 path. A full table evicts the least recently used cursor, whose reader simply
 restarts at a fresh snapshot. A `fork`ed copy of the fd is its own key and so
 gets its own cursor. `close` frees it.
@@ -260,7 +342,7 @@ network's full credential, hence `0600`. Today every Akuma process is uid 0
 
 | layer | how |
 |---|---|
-| protocol | `cargo test -p akuma-wifi` (host): grammar round trips and refusals, status write-then-parse, the 4 KiB worst case, the simulator's rules |
+| protocol | `cargo test -p akuma-wifi` (host): grammar round trips and refusals, status write-then-parse, the 8 KiB diagnostic worst case, the simulator's rules |
 | tool | `cargo test -p wifi --lib --no-default-features` in `userspace/` (host): PBKDF2 against IEEE 802.11i Annex H.4 (`password`/`IEEE` → `f42c6fc5…a12e`) and against the simulator's key, config round trips including non-UTF-8 SSIDs, refusals, network choice |
 | devfs node | `cargo test -p akuma-vfs` (host): `wifi0` follows the probe, is `0600`, hidden in boxes |
 | end to end | ryzen overlay menu entry 7 (`wifisim` + the `wifitest` herd service): the real tool through the real device in the QEMU rehearsal (`DISK=nvme sh qemu.sh 7`), or on the laptop (`arm.sh 7`). The transcript goes to `/var/log/ryzen/wifitest-N.txt` on p3: scan, add, list, a wrong key failing, the right key joining, auto-choice, disconnect, forget. **Entry 15** (`wifisim=lossy` + `wifisoak`): `wifi auto` for 5 minutes against the lossy radio, `wifi status` sampled every 10 s into `wifisoak-N.txt`. Rehearsed 2026-10-12 with entry 7: both passed (`overlays/ryzen/README.md`, rows 7 and 15) |
