@@ -42,7 +42,7 @@ if let Ok(stat) = fstat(fd) {
 ## Files Modified
 
 - `userspace/libakuma/src/lib.rs` - Fixed `ReadDir::open()` to check file type
-- `userspace/scratch/src/index.rs` - Fixed `add_file()`, `add_directory()`, and `add_path()` return values
+- `userspace/devtools/scratch/src/index.rs` - Fixed `add_file()`, `add_directory()`, and `add_path()` return values
 
 ## Testing
 

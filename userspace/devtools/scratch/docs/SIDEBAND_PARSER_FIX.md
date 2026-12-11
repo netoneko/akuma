@@ -18,7 +18,7 @@ consumption. The server eventually gives up waiting and drops the connection.
 
 ## Root Cause
 
-The `SidebandState` pkt-line demuxer in `userspace/scratch/src/protocol.rs` had
+The `SidebandState` pkt-line demuxer in `userspace/devtools/scratch/src/protocol.rs` had
 two bugs that caused it to get permanently stuck on non-hex data:
 
 ### 1. Lossy hex parsing via `from_utf8().unwrap_or("0000")`
@@ -55,7 +55,7 @@ break on the same stuck bytes. The buffer grew until the TLS connection timed ou
 
 ## Fix
 
-### Strict hex validation (`userspace/scratch/src/protocol.rs`)
+### Strict hex validation (`userspace/devtools/scratch/src/protocol.rs`)
 
 Replaced the lossy `from_utf8`/`unwrap_or` pattern with explicit byte-level
 hex validation:
@@ -86,7 +86,7 @@ boundary), preventing unbounded buffer growth.
 
 ## Also fixed: chunked transfer CRLF consumption
 
-`ChunkedState::ExpectingCrlf` in `userspace/scratch/src/stream.rs` had a related
+`ChunkedState::ExpectingCrlf` in `userspace/devtools/scratch/src/stream.rs` had a related
 bug: when the trailing 2 bytes after chunk data were not `\r\n`, it transitioned
 to `ExpectingSize` without consuming them. Those stale bytes became the start of
 the next "chunk size line," causing a misparse. Fixed to always consume 2 bytes

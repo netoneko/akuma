@@ -1,3 +1,5 @@
 [workspace]
 resolver = "2"
 members = ["cloc"]
+# Guest programs built by the userspace/ workspace, not this one.
+exclude = ["scratch"]

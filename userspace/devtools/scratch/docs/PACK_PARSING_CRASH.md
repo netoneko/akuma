@@ -104,8 +104,8 @@ This matches `USER_THREAD_STACK_SIZE` (the kernel-side thread stack) which was a
 
 ## Files Modified
 
-- `userspace/scratch/src/zlib.rs` - Fixed `decompress_with_consumed()` to use streaming API
-- `userspace/scratch/src/pack.rs` - Updated `decompress_next()` to use the fix, added debug output
+- `userspace/devtools/scratch/src/zlib.rs` - Fixed `decompress_with_consumed()` to use streaming API
+- `userspace/devtools/scratch/src/pack.rs` - Updated `decompress_next()` to use the fix, added debug output
 - `userspace/build.sh` - Added scratch to the build list
 
 ## Verification
