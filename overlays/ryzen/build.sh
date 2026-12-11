@@ -30,17 +30,7 @@ cd $W/akuma || exit 1
 # left unchecked-out (amd64-bare-metal-loop.md, "Four failures to expect").
 git submodule update --init --depth 1 --force \
     crates/akuma-fbcon/vendor/spleen userspace/meow
-# tinycc: the pinned commit (4597a962) is gone from repo.or.cz — `mob` is a
-# force-pushable branch and was rewritten — so no fetch of the remote can
-# produce it. It comes from a bundle made on a checkout that still has it:
-#   (cd userspace/tcc/tinycc && git bundle create tinycc.bundle mob)
-# and copied to $W/tinycc.bundle. Without it the image has no /bin/tcc.
-git submodule init userspace/tcc/tinycc
-if [ -f $W/tinycc.bundle ]; then
-    git clone -q --no-checkout $W/tinycc.bundle userspace/tcc/tinycc
-    git -C userspace/tcc/tinycc checkout -q --force "$(git ls-tree HEAD userspace/tcc/tinycc | awk '{print $3}')"
-fi
-# tcc's build.rs passes clang's `-target`; ryzen's `cc` is gcc.
+# C sources in the build are compiled with clang; ryzen's `cc` is gcc.
 export CC=clang
 git log --oneline -1
 if [ -f $W/local.tar ]; then

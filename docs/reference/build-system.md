@@ -75,8 +75,8 @@ Oversize aborts the boot.
    [`subsystems/config-flags.md`](subsystems/config-flags.md)):
    - `--bin-only` / `--etc-only` — re-stage a single subtree (fast dev loop).
    - `--with-apk` — stage Alpine busybox world + apk symlinks.
-   - `--with-musl-dev` — stage `musl-dev` (crt objects + headers) + extract
-     `libtcc1.tar`; disk boots ready for `tcc -static`.
+   - `--with-musl-dev` — stage `musl-dev` (crt objects + headers) and Alpine's
+     `tcc` + `tcc-libs-static`; disk boots ready for `tcc -static`.
    - `--with-rust-toolchain` — download a nightly musl-host rustc/cargo/rust-src
      + `aarch64-unknown-none` target std into `/usr/local` (for self-hosting).
    - `--overlay DIR` — overlay-only: layer `DIR/.` over an already-populated
@@ -96,14 +96,12 @@ excluded from the kernel workspace). See
 
 | Flag | Effect |
 |---|---|
-| `--<name>-only` | Build a single member (e.g. `--meow-only`, `--tcc-only`, `--apk-tools-only`) |
+| `--<name>-only` | Build a single member (e.g. `--meow-only`, `--apk-tools-only`) |
 | `--with-forktest` | Also build `userspace/forktest` |
 | `--force-rebuild` | `cargo clean -p <member>` first (for members whose build.rs only declares `rerun-if-changed=build.rs`) |
 
 Special cases: `meow` ships size-optimized (rebuilds `core`/`alloc` with
-`panic=immediate-abort`, `-Crelocation-model=static`); `tcc` ships only
-`libtcc1.tar` (musl sysroot is **not** shipped — install on Akuma with
-`apk add musl-dev`); `apk-tools`/`libakuma`/`libakuma-tls`/`nca`
+`panic=immediate-abort`, `-Crelocation-model=static`); `apk-tools`/`libakuma`/`libakuma-tls`/`nca`
 produce no binary in `/bin` (their build.rs deploys directly).
 
 Built binaries land in `bootstrap/bin/` (consumed by `populate_disk.sh`).

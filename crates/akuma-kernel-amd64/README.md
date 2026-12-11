@@ -57,7 +57,10 @@ headers, the same package `apk add musl-dev` installs on the AArch64 image —
 so the AArch64 acceptance tests' own command now runs unmodified:
 `tcc -static -B /usr/lib/tcc -o /tmp/hello_c /tmp/hello.c` compiles the
 AArch64 suite's own `hello.c` (`#include <stdio.h>` + `printf`), and running
-the result prints `Hello, Akuma!` and exits 0 — verified over SSH.
+the result prints `Hello, Akuma!` and exits 0 — verified over SSH. (The tcc
+port was removed 2026-12-11; `apk add musl-dev tcc tcc-libs-static` installs Alpine's,
+and `mkdisk.sh` no longer stages `musl-dev` —
+`docs/archive/TCC_PORT_REMOVAL.md`.)
 
 Still the same day: the loader gained **static-PIE (`ET_DYN`) support**, so
 Alpine's real **`apk`** (`apk-tools-static`, `-static-pie`) runs — `apk
@@ -535,15 +538,10 @@ Two different ways a program gets onto this target, for two different reasons:
   Stage N (ext2), and stayed the shape for the ELF loader's own self-tests
   (`hello`, `fdprobe`): a loader test should not depend on the filesystem it
   is not testing. See `userspace/amd64/README.md` for how to add one.
-- **Real disk-resident programs** — `paws`, `httpd`, `sshd`, `herd` and (since
-  2026-09-04) **`tcc`** — are ordinary `cargo build -p <name> --target
-  x86_64-unknown-none --release` crates under `userspace/`, staged onto the
-  ext2 image by `amd64/mkdisk.sh` and opened by path like any other file.
-  `tcc` is not a workspace member (`userspace/tcc/Cargo.toml` is its own
-  `[workspace]` root — see `userspace/Cargo.toml`'s comment on the
-  submodule-backed crates), so `mkdisk.sh` reaches it with `--manifest-path`
-  rather than `-p tcc`; everything else about how it lands on the image is
-  the same as `paws`/`httpd`/`sshd`.
+- **Real disk-resident programs** — `paws`, `httpd`, `sshd`, `herd` — are
+  ordinary `cargo build -p <name> --target x86_64-unknown-none --release`
+  crates under `userspace/`, staged onto the ext2 image by `amd64/mkdisk.sh`
+  and opened by path like any other file.
 
 A guest program reports what it checked through its **exit status**, which the
 kernel's self-test compares against a value computed in `src/usermode.rs`. A
@@ -704,12 +702,9 @@ bare-metal boot. `SMP=1` is the single-core boot every earlier stage ran.
   `close(2)` is the one point that buffer reaches `akuma-ext2`'s `write_file`,
   which replaces a file's entire contents in one call — there is no
   incremental/partial write to the disk, and no `unlink`/`rename`/`mkdir`
-  syscall on the kernel side yet (`fd.rs`'s module header has the design, and
-  `userspace/tcc/src/amd64_shim.rs`'s header has why tcc does not need those
-  three anyway). `sshd` still does not use this — it still regenerates its
-  host key every boot, which it tolerates — nothing has wired persistence
-  *into* an existing program yet; tcc's own `-o` output is the first thing
-  that writes.
+  syscall on the kernel side yet (`fd.rs`'s module header has the design).
+  `sshd` still does not use this — it still regenerates its host key every
+  boot, which it tolerates.
 - **No device interrupts.** The block driver polls the used ring; the NIC would
   too. On the AArch64 side the NIC IRQ exists only to end the netpoll loop's
   `wfi` early, so it is an optimisation on top of that loop, not a prerequisite.

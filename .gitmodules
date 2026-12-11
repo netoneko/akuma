@@ -1,9 +1,6 @@
 [submodule "userspace/meow"]
 	path = userspace/meow
 	url = https://github.com/netoneko/meow.git
-[submodule "userspace/tcc/tinycc"]
-	path = userspace/tcc/tinycc
-	url = https://repo.or.cz/tinycc.git
 [submodule "userspace/llama.cpp/llama.cpp"]
 	path = userspace/llama.cpp/llama.cpp
 	url = https://github.com/netoneko/llama.cpp.git

@@ -1377,9 +1377,6 @@ pub mod seek_mode {
 ///
 /// Both are `#[repr(C)]` structs of plain integers, so getting this wrong
 /// never fails to compile — it silently reads one field out of another.
-/// `userspace/tcc/src/amd64_shim.rs` carries a private copy of the x86_64
-/// layout for exactly this reason; it predates this fix and its comment is the
-/// same warning.
 ///
 /// The field *names* are identical across both, so consumers
 /// (`st_mode`, `st_size`) are unchanged.

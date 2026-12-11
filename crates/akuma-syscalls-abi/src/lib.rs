@@ -851,7 +851,7 @@ pub mod legacy {
 /// valid flag on both sides and none of them is ever rejected.
 ///
 /// Taken from the musl headers this tree's own userspace is built against
-/// (`userspace/tcc/vendor/musl-dev-{aarch64,x86_64}.apk`, `bits/fcntl.h`),
+/// (Alpine's `musl-dev` for each architecture, `bits/fcntl.h`),
 /// which is the right source for this question: what matters is not what a
 /// kernel header says but what the libc in the guest actually passes.
 ///

@@ -17,7 +17,7 @@ third-party integrations. The main groups are:
   `stackstress`, `termtest`, `tokioprobe`, `vfatprobe`, `nettest`,
   `forktest`, and architecture-specific tests in `amd64`.
 - **Ports and integrations:** `apk-tools`, `llama.cpp`, `meow`,
-  `rumpkernel`, `tcc`, and the separate `graphics` workspace. Some contain
+  `rumpkernel`, and the separate `graphics` workspace. Some contain
   Git submodules and need additional setup.
 - **Experiments and host support:** `scratch`, `embed-tls-host`, and
   [`devtools`](devtools/README.md). The latter is reserved for host tools and
@@ -38,7 +38,7 @@ consumers as well.
 All userspace software in Akuma relies on two primary components:
 
 1.  **`libakuma`**: The core Rust library that provides safe wrappers for Akuma system calls.
-2.  **`musl`**: A lightweight C library used for C-compatibility and as a foundation for more complex software (like `tcc`).
+2.  **`musl`**: A lightweight C library used for C-compatibility and as a foundation for more complex software.
 
 ## Project Structure
 

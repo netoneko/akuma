@@ -7,8 +7,8 @@
 #   --bin-only             Only update /bin directory (faster for development)
 #   --etc-only             Only update /etc directory (faster for development)
 #   --with-apk             Pre-install Alpine busybox package (sets up symlinks via apk)
-#   --with-musl-dev        Pre-install musl-dev (C headers + static libs) and extract
-#                          libtcc1.tar — disk boots ready for tcc -static without apk add
+#   --with-musl-dev        Pre-install musl-dev (C headers + static libs) and Alpine's tcc
+#                          (tcc, tcc-libs-static) — disk boots ready for tcc -static
 #   --with-rust-toolchain  Pre-install a full nightly Rust toolchain (aarch64 musl host)
 #                          into the disk for self-hosting akuma. Downloads rustc, cargo,
 #                          host rust-std, the aarch64-unknown-none target std, and rust-src
@@ -159,7 +159,7 @@ APK_CMD=''
 if [ "$WITH_APK" = true ] || [ "$WITH_MUSL_DEV" = true ]; then
     APK_PKGS="busybox-static"
     if [ "$WITH_MUSL_DEV" = true ]; then
-        APK_PKGS="$APK_PKGS musl-dev"
+        APK_PKGS="$APK_PKGS musl-dev tcc tcc-libs-static"
     fi
     # apk --root reads /mnt/disk/etc/apk/arch (aarch64) and installs the right packages.
     # --no-scripts skips post-install triggers that would try to run aarch64 binaries.
@@ -167,12 +167,6 @@ if [ "$WITH_APK" = true ] || [ "$WITH_MUSL_DEV" = true ]; then
         echo 'Installing Alpine packages: $APK_PKGS ...'
         apk --root /mnt/disk --no-scripts add $APK_PKGS
     "
-    if [ "$WITH_MUSL_DEV" = true ]; then
-        APK_CMD="$APK_CMD
-        echo 'Extracting libtcc1 runtime...'
-        tar xf /mnt/disk/archives/libtcc1.tar -C /mnt/disk
-        "
-    fi
 fi
 
 # Build the nightly Rust toolchain install command (runs inside the container after copy).

@@ -248,7 +248,6 @@ Regenerate the list with `cargo metadata` in the repository root and in
 
 ## Fetched at build time, not in this repository
 
-busybox, `apk-tools-static` (both GPL-2.0), CA certificates (MPL-2.0) and other
-Alpine packages are downloaded by `scripts/populate_disk.sh`,
-`userspace/apk-tools/build.rs` and `overlays/devbox/bootstrap.sh`. `tcc`
-(LGPL-2.1) is the `userspace/tcc/tinycc` submodule. They keep their own licences.
+busybox, `apk-tools-static` (both GPL-2.0), `tcc` (LGPL-2.1), musl (MIT), CA certificates
+(MPL-2.0) and other Alpine packages are downloaded by `scripts/populate_disk.sh`,
+`amd64/mkdisk.sh`, `userspace/apk-tools/build.rs` and `overlays/devbox/bootstrap.sh`. They keep their own licences.

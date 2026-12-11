@@ -23,8 +23,8 @@ cd "$HERE/.."
 
 IMG="${1:-target/x86_64-unknown-none/release/amd64-root.img}"
 # 8 MiB was enough before a real static libc existed on this image; musl's
-# `libc.a` alone (staged 2026-09-04 so tcc can link a real `printf` — see the
-# musl staging block below) is ~9.4 MiB by itself, over the old default before
+# `libc.a` alone (staged 2026-09-04 until 2026-12-11, so a C compiler could link a
+# real `printf`) is ~9.4 MiB by itself, over the old default before
 # adding a single byte of anything else. 32 MiB covered that, `/usr/include`'s
 # ~200 files, and everything already here — but not a real `apk add`: a single
 # `curl` install (14 packages: ca-certificates, musl, brotli-libs, c-ares,
@@ -155,20 +155,6 @@ else
     echo "note: ruststd probe skipped — no x86_64-linux-musl-gcc (brew install musl-cross)" >&2
 fi
 
-# tcc, ported to this target 2026-09-04. `userspace/tcc` is not a workspace
-# member (its own `Cargo.toml` declares `[workspace]` with no members, so it
-# is its own root — see `userspace/Cargo.toml`'s comment on the
-# submodule-backed crates), hence `--manifest-path` rather than `-p tcc`.
-# `TCC_LIBTCC1` is the runtime archive + tcc's own internal headers
-# (`libtcc1-amd64.tar` — named apart from aarch64's `libtcc1.tar` so one
-# arch's build can never clobber the other's, see `userspace/tcc/build.rs`).
-TCC=""
-TCC_LIBTCC1=""
-if (cd userspace && cargo build -q --manifest-path tcc/Cargo.toml --target x86_64-unknown-none --release 2>/dev/null); then
-    TCC=$(find userspace/tcc/target/x86_64-unknown-none/release -maxdepth 1 -name tcc -type f | head -1)
-    [ -f userspace/tcc/dist/libtcc1-amd64.tar ] && TCC_LIBTCC1="userspace/tcc/dist/libtcc1-amd64.tar"
-fi
-
 # sshd with its default features, `fork-sessions` included: every target has `fork`, so a session is
 # a process (isolation, a second core). `builtin-paws` is the one extra; the defaults carry `akuma` and
 # `emergency-paws` (a `/bin/sh` link dropped by a full `/bin` directory — see the `expand_dir` comment
@@ -260,94 +246,10 @@ fi
 # `ruststd`: the Rust std probe. Run it with `INIT=/bin/ruststd`.
 [ -n "$RUSTSTD" ] && "$DEBUGFS" -w -R "write $RUSTSTD bin/ruststd" "$IMG" >/dev/null 2>&1
 
-# tcc + its runtime archive.
-if [ -n "$TCC" ]; then
-    "$DEBUGFS" -w -R "write $TCC bin/tcc" "$IMG" >/dev/null 2>&1
-    if [ -n "$TCC_LIBTCC1" ]; then
-        LIBTCC1_STAGE=$(mktemp -d)
-        tar xf "$TCC_LIBTCC1" -C "$LIBTCC1_STAGE"
-        "$DEBUGFS" -w -R "mkdir /usr" "$IMG" >/dev/null 2>&1
-        "$DEBUGFS" -w -R "mkdir /usr/lib" "$IMG" >/dev/null 2>&1
-        "$DEBUGFS" -w -R "mkdir /usr/lib/tcc" "$IMG" >/dev/null 2>&1
-        "$DEBUGFS" -w -R "mkdir /usr/lib/tcc/include" "$IMG" >/dev/null 2>&1
-        "$DEBUGFS" -w -R "write $LIBTCC1_STAGE/usr/lib/tcc/libtcc1.a usr/lib/tcc/libtcc1.a" "$IMG" >/dev/null 2>&1
-        for hdr in "$LIBTCC1_STAGE"/usr/lib/tcc/include/*; do
-            [ -f "$hdr" ] && "$DEBUGFS" -w -R "write $hdr usr/lib/tcc/include/$(basename "$hdr")" "$IMG" >/dev/null 2>&1
-        done
-        rm -rf "$LIBTCC1_STAGE"
-    fi
-    "$DEBUGFS" -w -R "mkdir /tmp" "$IMG" >/dev/null 2>&1
-
-    # A real musl static libc (2026-09-04), so tcc can link a real `printf`
-    # instead of only the libc-free `-nostdlib` shape below. `userspace/tcc/
-    # build.rs` already downloads+caches an Alpine musl-dev apk for x86_64 to
-    # get *headers* to build tcc itself against; that same apk also carries
-    # the static archive and crt objects (`usr/lib/libc.a`, `crt1.o`,
-    # `crti.o`, `crtn.o`, …) and the full musl public header tree
-    # (`usr/include/stdio.h` and friends) — apk-tools' `musl-dev` package is
-    # the same package `populate_disk.sh --with-musl-dev` installs on the
-    # AArch64 image via `apk add`, just reached here by unpacking the same
-    # apk instead of running a package manager this target does not have.
-    # `libc.a` alone is ~9.4 MiB, which is why `SIZE_MIB`'s default grew.
-    MUSL_APK="userspace/tcc/vendor/musl-dev-x86_64.apk"
-    if [ -f "$MUSL_APK" ]; then
-        MUSL_STAGE=$(mktemp -d)
-        tar xzf "$MUSL_APK" -C "$MUSL_STAGE" usr/lib usr/include
-        "$DEBUGFS" -w -R "mkdir /usr/include" "$IMG" >/dev/null 2>&1
-        # Static archives + crt objects only — `-static` never touches
-        # `libc.so`, and nothing on this target links dynamically at all yet.
-        for f in "$MUSL_STAGE"/usr/lib/*.a "$MUSL_STAGE"/usr/lib/*.o; do
-            [ -f "$f" ] && "$DEBUGFS" -w -R "write $f usr/lib/$(basename "$f")" "$IMG" >/dev/null 2>&1
-        done
-        # `debugfs` has no recursive "write a directory tree" — one `mkdir`
-        # per subdirectory (musl's public headers are one level deep: bits/,
-        # sys/, netinet/, …), then every file, mirroring by hand what
-        # `copy_dir_recursive` in `userspace/tcc/build.rs` does for tcc's own
-        # (much smaller) internal header set.
-        for d in $(find "$MUSL_STAGE/usr/include" -mindepth 1 -type d); do
-            rel=${d#"$MUSL_STAGE/usr/include/"}
-            "$DEBUGFS" -w -R "mkdir /usr/include/$rel" "$IMG" >/dev/null 2>&1
-        done
-        for f in $(find "$MUSL_STAGE/usr/include" -type f); do
-            rel=${f#"$MUSL_STAGE/usr/include/"}
-            "$DEBUGFS" -w -R "write $f usr/include/$rel" "$IMG" >/dev/null 2>&1
-        done
-        rm -rf "$MUSL_STAGE"
-    fi
-
-    # Two proof programs. `probe_tcc.c` is deliberately libc-free
-    # (`-nostdlib`, its own `_start`, a raw-`syscall` `_exit`) — a fast,
-    # independent check that tcc itself still compiles+links+writes even if
-    # something above went wrong with the musl staging. `hello.c` is the
-    # AArch64 acceptance tests' own file, byte-for-byte
-    # (`bootstrap/tmp/hello.c`) — the real `#include <stdio.h>` + `printf`
-    # test the musl staging above exists for.
-    cat > "$TMP/probe_tcc.c" <<'EOF'
-/* Deliberately libc-free — see mkdisk.sh's comment on why. */
-static void _exit_now(int code) {
-    __asm__ volatile (
-        "syscall"
-        :
-        : "a"(231), "D"(code)
-        : "rcx", "r11", "memory"
-    );
-}
-
-void _start(void) {
-    _exit_now(42);
-}
-EOF
-    "$DEBUGFS" -w -R "write $TMP/probe_tcc.c tmp/probe_tcc.c" "$IMG" >/dev/null 2>&1
-    cat > "$TMP/hello.c" <<'EOF'
-#include <stdio.h>
-
-int main() {
-  printf("Hello, Akuma!\n");
-  return 0;
-}
-EOF
-    "$DEBUGFS" -w -R "write $TMP/hello.c tmp/hello.c" "$IMG" >/dev/null 2>&1
-fi
+# No C toolchain is staged: `apk add musl-dev tcc tcc-libs-static` (or `gcc`) on
+# the box installs one that apk tracks. Until 2026-12-11 this script unpacked
+# musl-dev's `libc.a` and headers by hand, behind apk's back
+# (`docs/archive/TCC_PORT_REMOVAL.md`).
 
 # apk (2026-09-04): Alpine's real `apk-tools-static` binary, the same
 # pre-built artifact `userspace/apk-tools` stages for the AArch64 image —
@@ -769,10 +671,7 @@ printf '<html><body><h1>Akuma/amd64</h1><p>httpd, over virtio-net.</p></body></h
 
 # `/tmp`: real writes landed 2026-09-04 (`fd::sys_write_file`/`fs::write_file`),
 # and `akuma-ext2`'s `write_file` requires the parent directory to already
-# exist — it does not create one, matching `open(2)`. tcc's own acceptance
-# tests on the AArch64 side (`acceptance/archive/05_meow_tcc_extreme_4mb.md`) write
-# their output to `/tmp`, so this target's tcc port follows the same path
-# rather than inventing a different convention.
+# exist — it does not create one, matching `open(2)`.
 "$DEBUGFS" -w -R "mkdir /tmp" "$IMG" >/dev/null 2>&1
 "$DEBUGFS" -w -R "sif /tmp mode 041777" "$IMG" >/dev/null 2>&1
 

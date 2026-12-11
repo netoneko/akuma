@@ -69,13 +69,12 @@ emulates them as fallback (see `archive/ON_DEMAND_ELF_LOADER.md`).
 
 musl is **not built in-tree**. It is sourced from Alpine's apk:
 
-- Host cross-build (`userspace/tcc/build.rs`) downloads the pinned Alpine
-  aarch64 `musl-dev` apk and extracts `usr/include` to cross-compile tcc.
-- On Akuma: `apk add musl-dev` installs the libc + crt objects + headers
-  (same version the host build pulled).
+- On Akuma: `apk add musl-dev` installs the libc + crt objects + headers;
+  `scripts/populate_disk.sh --with-musl-dev` does it at image build time.
+- `amd64/mkdisk.sh` stages no libc; a box runs `apk add musl-dev` itself.
 - The kernel ships no musl sysroot of its own (`libc.tar` was retired).
-- tcc ships only `libtcc1.tar` (`libtcc1.a` + tcc internal headers); combined
-  with `apk add musl-dev` that is the complete tcc toolchain.
+- A C compiler is Alpine's too: `apk add tcc tcc-libs-static` or `gcc`. The
+  in-tree tcc port was removed 2026-12-11 (`archive/TCC_PORT_REMOVAL.md`).
 
 ## Cross-references
 

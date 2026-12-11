@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-# Every path below is relative to userspace/ (`../bootstrap/bin`, `tcc/dist`, …)
+# Every path below is relative to userspace/ (`../bootstrap/bin`, …)
 # and the nightly toolchain + aarch64-unknown-none target come from
 # userspace/{rust-toolchain.toml,.cargo/config.toml}, which cargo resolves from
 # the *working* directory. The documented invocation is `userspace/build.sh`
@@ -24,8 +24,8 @@ MEOW_SIZE_FLAGS=(
 # `.cargo/config.toml` in the repo root contributes `-Clink-arg=-Tlinker.ld` and
 # userspace/.cargo/config.toml the rest (cargo merges the two arrays). The
 # linker-script path is *relative*, and cargo runs rustc with the cwd set to the
-# workspace root — userspace/, where linker.ld lives, for a member; but meow/ or
-# tcc/ for a member that is its own workspace, where it does not exist, and the
+# workspace root — userspace/, where linker.ld lives, for a member; but meow/
+# for a member that is its own workspace, where it does not exist, and the
 # link fails with "cannot find linker script linker.ld". So make it absolute.
 #
 # CARGO_ENCODED_RUSTFLAGS (\x1f-separated, one element per argument) *replaces*
@@ -67,7 +67,6 @@ encode_rustflags() {
 # skipped rather than failing the whole build.
 EXTERNAL_MEMBERS=(
     "meow|meow|meow|meow|meow/Cargo.toml"
-    "tcc|tcc|tcc|tcc|tcc/tinycc/libtcc.c"
     "llama-cpp|llama.cpp|llama-cpp||llama.cpp/llama.cpp/CMakeLists.txt"
 )
 
@@ -170,15 +169,6 @@ if [ -n "$MEMBER_ONLY" ]; then
     BUILD_PKG="$MEMBER_ONLY"
     [ "$MEMBER_ONLY" == "ssh" ] && BUILD_PKG="sshd"
     build_member "$BUILD_PKG"
-    if [ "$MEMBER_ONLY" == "tcc" ]; then
-        # tcc ships only libtcc1.tar (libtcc1.a + tcc's internal headers). The
-        # musl sysroot is NOT shipped — install it on Akuma with `apk add musl-dev`.
-        LIBTCC1_ARCHIVE="tcc/dist/libtcc1.tar"
-        if [ -f "$LIBTCC1_ARCHIVE" ]; then
-            mkdir -p ../bootstrap/archives/
-            cp "$LIBTCC1_ARCHIVE" ../bootstrap/archives/libtcc1.tar
-        fi
-    fi
     # Members that produce no binary of their own: libraries, plus apk-tools
     # (its build script emits the apk bootstrap assets). The members whose build
     # script installs into bootstrap/bin itself are handled by member_bin_path,
@@ -219,7 +209,6 @@ MEMBERS=(
     "termtest"
     "allocstress"
     "box"
-    "tcc"
     "tar"
     "sshd"
     "llama-cpp"
@@ -231,19 +220,6 @@ MEMBERS=(
 for member in "${MEMBERS[@]}"; do
     echo "Building $member..."
     build_member "$member"
-    # Special handling for tcc to copy its runtime archive. Only libtcc1.tar is
-    # shipped (libtcc1.a + tcc internal headers); musl comes from `apk add
-    # musl-dev` on Akuma, so there is no in-tree musl sysroot / libc.tar anymore.
-    if [ "$member" == "tcc" ]; then
-        LIBTCC1_ARCHIVE="tcc/dist/libtcc1.tar"
-        if [ -f "$LIBTCC1_ARCHIVE" ]; then
-            mkdir -p ../bootstrap/archives/
-            cp "$LIBTCC1_ARCHIVE" ../bootstrap/archives/libtcc1.tar
-            echo "Copied $LIBTCC1_ARCHIVE to ../bootstrap/archives/libtcc1.tar"
-        else
-            echo "Warning: libtcc1 archive not found at $LIBTCC1_ARCHIVE"
-        fi
-    fi
 done
 
 # Create bin directory if it doesn't exist
@@ -268,7 +244,6 @@ BINARIES=(
     "termtest"
     "allocstress"
     "box"
-    "tcc"
     "tar"
     "sshd"
     # Second binary target in the `sshd` package (`src/bin/ssh/main.rs`), not
@@ -286,8 +261,8 @@ for bin in "${BINARIES[@]}"; do
     fi
 done
 
-# Copy hello world example
-cp tcc/examples/hello_world/hello.c ../bootstrap/hello.c
+# hello world example for a C compiler on the box (`apk add tcc` or `gcc`)
+printf '#include <stdio.h>\n\nint main() {\n  printf("Hello, Akuma!\\n");\n  return 0;\n}\n' > ../bootstrap/hello.c
 
 # Build mmap_file: pure-C, static musl. Used by the kernel boot self-test
 # (test_mmap_file_oom_survives) to prove a file-backed mmap larger than RAM

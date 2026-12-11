@@ -48,12 +48,6 @@ git clone --depth 1 --branch "$BRANCH" "$REPO" $W/akuma || exit 1
 cd $W/akuma || exit 1
 git submodule update --init --depth 1 --force \
     crates/akuma-fbcon/vendor/spleen userspace/meow
-# tinycc: see overlays/ryzen/build.sh. Without the bundle the image has no /bin/tcc.
-git submodule init userspace/tcc/tinycc
-if [ -f $W/tinycc.bundle ]; then
-    git clone -q --no-checkout $W/tinycc.bundle userspace/tcc/tinycc
-    git -C userspace/tcc/tinycc checkout -q --force "$(git ls-tree HEAD userspace/tcc/tinycc | awk '{print $3}')"
-fi
 export CC=clang
 git log --oneline -1
 if [ -f $W/local.tar ]; then

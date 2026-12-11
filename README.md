@@ -138,7 +138,6 @@ crates/           Extracted kernel crates
 userspace/
   libakuma/         Rust syscall wrapper library
   meow/             AI coding assistant
-  tcc/              Tiny C Compiler
   herd/             Process supervisor
   scratch/          minimal Git implementation (HTTPS only)
   sshd/             SSH-2 server (the only one)

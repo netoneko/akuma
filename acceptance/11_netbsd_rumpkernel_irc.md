@@ -32,12 +32,13 @@ shipped path used the sysproxy routing above instead, which proves the same thin
    `rump-sdk-aarch64-musl.tar.gz` (the `obj/dest.stage/usr` tree: `librump*.a` +
    `librumpnet_virtif.a` + headers `rump/*.h`) plus our `librumpuser_akuma.a` and
    the virtif backend object. Staged on the host under `bootstrap/archives/`
-   (alongside `apk-tools.tar`, `libtcc1.tar`); `populate_disk.sh` copies the
+   (alongside `apk-tools.tar`); `populate_disk.sh` copies the
    `bootstrap/` tree into the disk, landing it at the VM's `/archives` (temporary
    install path — see "Install mechanism" below).
 
 2. **herd profile** with a build toolchain available to the service:
-   - `tcc` (Akuma's own static tcc — `userspace/tcc`),
+   - `tcc` (Alpine's: `apk add tcc tcc-libs-static`, or `populate_disk.sh --with-musl-dev`;
+     Akuma's own port was removed 2026-12-11 — `docs/archive/TCC_PORT_REMOVAL.md`),
    - `scratch` symlinked as `git` (the in-VM git used by acceptance 02/08),
    - the rump SDK installed under `/usr` (libs in `/usr/lib`, headers in `/usr/include/rump`).
 
