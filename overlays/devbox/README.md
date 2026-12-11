@@ -226,7 +226,7 @@ Layered back on now that SSH-over-rump is solid:
   it for ordinary UDP-socket DNS that *is* intercepted. Build (freestanding no_std, its own
   `_start`, links with rust-lld directly):
   ```bash
-  cd userspace/meow
+  cd userspace/devtools/meow
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clinker=rust-lld -Clinker-flavor=ld.lld -Clink-self-contained=no" \
   cargo build --release --target aarch64-unknown-linux-musl --features linux-net \
     -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem

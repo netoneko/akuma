@@ -2,7 +2,7 @@
 //! docs/archive/AMD64_SPAWNED_THREAD_NEVER_RUNS.md §0 (raft child dies
 //! inside its first log write; `RAFT_STAGE` pinned it to the write).
 //!
-//! Uses meow's own trampoline (`userspace/meow/src/rt.rs`) byte-for-byte,
+//! Uses meow's own trampoline (`userspace/devtools/meow/src/rt.rs`) byte-for-byte,
 //! same flags, same TCB shape, 64 KiB stack. The child stages its progress
 //! around two writes:
 //!

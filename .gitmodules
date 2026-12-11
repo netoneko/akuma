@@ -1,5 +1,5 @@
 [submodule "userspace/meow"]
-	path = userspace/meow
+	path = userspace/devtools/meow
 	url = https://github.com/netoneko/meow.git
 [submodule "userspace/llama.cpp/llama.cpp"]
 	path = userspace/llama.cpp/llama.cpp

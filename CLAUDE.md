@@ -496,7 +496,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   return is how a failed `CPU_ON` goes unnoticed.
 - `userspace/` — ELF binaries (musl libc); current member list + one-liners: `docs/reference/userspace-layout.md`
 - `userspace/probes/` — programs that test or measure the kernel (`forktest`, the `*probe` crates, `nettest`, `probes/amd64/`)
-- `userspace/devtools/` — developer tools: `akuma-cloc` (host, its own Cargo workspace) and `scratch` (a git client for Akuma)
+- `userspace/devtools/` — developer tools: `akuma-cloc` (host, its own Cargo workspace) `scratch` (a git client for Akuma) and `meow` (submodule)
 - `docs/` — Documentation (see below)
 - `scripts/` — Build and debug helpers
 - `overlays/devbox/` — Devbox distro rootfs + `run.sh` / `run-smoltcp.sh`
@@ -790,7 +790,7 @@ passed: clippy and the host tests for code, the build for every target it touche
 Then:
 
 - **Stage only what you changed**, by path. Never `git add -A` / `git add .`: the tree routinely carries the user's
-  uncommitted work, submodule state (`userspace/meow`) and untracked results. Several tasks are several commits.
+  uncommitted work, submodule state (`userspace/devtools/meow`) and untracked results. Several tasks are several commits.
 - **Push the current branch to `origin`** (github.com/netoneko/akuma) right after the commit. **This covers branches
   only: pushing to `main` (`git push origin main`, `HEAD:main`, a merge into it) still needs the user's explicit
   permission, every time.** If you are on `main`, branch first and push the branch. A push also publishes any commit of

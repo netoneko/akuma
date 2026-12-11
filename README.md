@@ -137,12 +137,11 @@ src/              Kernel source (no_std Rust)
 crates/           Extracted kernel crates
 userspace/
   libakuma/         Rust syscall wrapper library
-  meow/             AI coding assistant
   herd/             Process supervisor
   sshd/             SSH-2 server (the only one)
   paws/             minimal shell; sshd's fallback when the shell cannot start
   probes/           programs that test and measure the kernel
-  devtools/         developer tools (line counter, scratch: a minimal git client)
+  devtools/         developer tools: line counter, scratch (git), meow (AI assistant)
 docs/             Architecture notes and design docs
 scripts/          Build and debug scripts
 config/           Configuration files

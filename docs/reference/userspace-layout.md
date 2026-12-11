@@ -37,7 +37,7 @@ the pattern to copy.
 | `copypaste` | `wl-copy`, `wl-paste`, `herdr-paste` (amd64): a file-backed userland clipboard for the console, which has no compositor. herdr and hx use it through `WAYLAND_DISPLAY=akuma-console`, and Super+V in herdr pastes. [`../../userspace/copypaste/README.md`](../../userspace/copypaste/README.md) |
 | `wifi` | Wifi manager (amd64): known networks in `/etc/wifi/<network>`, the kernel's `/dev/wifi0`, `wifi auto` as a herd service. No supplicant — the kernel does WPA2. [`../userspace/wifi.md`](../userspace/wifi.md) |
 | `box` | Container manager: `box run` (Docker images on an overlay root), `box pull`, `box build` (Dockerfiles; `commit`/`save`/`tag`/`rmi`), `box open/close/ps/inspect` |
-| `meow` | AI coding assistant — LLM chat client with filesystem/network tool calling |
+| `meow` | In `devtools/` (submodule). AI coding assistant — LLM chat client with filesystem/network tool calling |
 | ~~`nca`~~ | **Retired 2026-11-09** in favor of goose: `userspace/nca` and the `native-cli-ai` submodule are gone. History: `docs/archive/NCA_*.md` |
 | `sshd` | Userspace SSH server, plus a companion SSH client (`ssh`, a second `[[bin]]` in the same package) |
 | `paws` | Minimal first-party shell (pure `libakuma`, 8 RO-mapped pages vs busybox's 265). Today it is **`sshd`'s rescue shell**: `sshd`'s default `emergency-paws` feature retries `/bin/paws` once when the configured shell cannot be spawned, and amd64 images build `sshd` with `builtin-paws`, which runs paws *inside* `sshd` when exec itself is broken, so a box with a bad disk can still be rebooted over ssh. `amd64/run-firecracker.sh` defaults `INIT=/bin/paws`. **Not busybox/ash compatible** — hand-rolled parser, fixed builtin list, no `exec`/`printf`/`test`, unreliable pipes and redirection; do not point shell scripts at it. It began as the login shell for the 4 MB `extreme` image (removed 2026-11-11); the page counts are in [`../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md`](../archive/FPCACHE_UNDERSIZED_AT_LOW_RAM.md) |
@@ -82,7 +82,8 @@ Not shipped as part of the system. `cloc/` (`akuma-cloc`, the Rust line counter)
 member of the folder's own Cargo workspace of host programs: build it with
 `--manifest-path userspace/devtools/Cargo.toml --target <host triple>` (without `--target`,
 `userspace/.cargo/config.toml` selects musl). `scratch/`, the minimal git client, runs on
-Akuma and is built by the `userspace/` workspace (`devtools/Cargo.toml` excludes it). `cloc` —
+Akuma and is built by the `userspace/` workspace (`devtools/Cargo.toml` excludes it). `meow/`
+(submodule) is its own workspace, built by `userspace/build.sh --meow-only`. `cloc` —
 see
 [`../../userspace/devtools/README.md`](../../userspace/devtools/README.md) and
 [`crate-safety.md`](crate-safety.md) § "Not enforceable, and why".

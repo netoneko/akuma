@@ -82,7 +82,7 @@ it was a TLS-level or I/O-level failure) rather than discarding it.
 - **meow**: Streaming LLM responses now correctly report "Server returned error"
   on connection drops instead of silently treating a truncated response as
   complete. The existing `StreamResult::Error` handler at
-  `userspace/meow/src/api/client.rs` is now actually reachable.
+  `userspace/devtools/meow/src/api/client.rs` is now actually reachable.
 
 - **scratch**: Uses its own streaming implementation (`process_pack_streaming`)
   rather than libakuma-tls streaming, but `https_fetch`/`https_get` calls for

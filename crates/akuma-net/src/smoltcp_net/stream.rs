@@ -55,7 +55,7 @@ pub(crate) fn is_valid_handle(sockets: &SocketSet<'_>, handle: SocketHandle) -> 
 /// smoltcp's `get`/`get_mut` answer that with a **panic** — "handle does not
 /// refer to a valid socket" — which on bare metal halts the core and takes the
 /// box dark. This is the root cause recorded in
-/// `userspace/meow/docs/LITTER_EXPERIMENT_PHASE_4.md` §4b; the sweeps in
+/// `userspace/devtools/meow/docs/LITTER_EXPERIMENT_PHASE_4.md` §4b; the sweeps in
 /// `poll.rs`/`lifecycle.rs` already guarded themselves, the blocking syscall
 /// paths did not.
 ///

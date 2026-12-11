@@ -47,7 +47,7 @@ rm -rf $W/akuma
 git clone --depth 1 --branch "$BRANCH" "$REPO" $W/akuma || exit 1
 cd $W/akuma || exit 1
 git submodule update --init --depth 1 --force \
-    crates/akuma-fbcon/vendor/spleen userspace/meow
+    crates/akuma-fbcon/vendor/spleen userspace/devtools/meow
 export CC=clang
 git log --oneline -1
 if [ -f $W/local.tar ]; then

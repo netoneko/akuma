@@ -13,15 +13,16 @@ This guide explains how to create, build, and package new userspace applications
     `powersaved`, `copypaste`, `httpd`.
   - Tools: `hget`, `wall`, `wavplay`, `apk-tools`, and `paws`, the small shell
     `sshd` falls back to when the configured shell cannot start.
-  - Ports: `llama.cpp`, `meow`, `rumpkernel`, and the `graphics` workspace
+  - Ports: `llama.cpp`, `rumpkernel`, and the `graphics` workspace
     (the kiosk stack). Some are Git submodules.
 - **[`probes/`](../docs/reference/userspace-layout.md#userspaceprobes--kernel-probes):
   programs that test or measure the kernel**, on Akuma or on the development
   host (`embed-tls-host`). `probes/amd64/` holds the single-file programs
   embedded in the amd64 kernel image.
 - **[`devtools/`](devtools/README.md): developer tools.** `cloc` (the host line
-  counter, in `devtools/`'s own Cargo workspace) and `scratch` (the minimal git
-  client, built by the `userspace/` workspace).
+  counter, in `devtools/`'s own Cargo workspace), `scratch` (the minimal git
+  client, built by the `userspace/` workspace) and `meow` (the AI coding
+  assistant, a submodule and its own workspace).
 
 Build infrastructure is at the top level too: `Cargo.toml`, `Cargo.lock`,
 `.cargo/`, `build.sh`, and the linker scripts. Workspace membership is in

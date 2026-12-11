@@ -66,7 +66,7 @@ encode_rustflags() {
 # submodule: absent means the submodule is not checked out, and the member is
 # skipped rather than failing the whole build.
 EXTERNAL_MEMBERS=(
-    "meow|meow|meow|meow|meow/Cargo.toml"
+    "meow|devtools/meow|meow|meow|devtools/meow/Cargo.toml"
     "llama-cpp|llama.cpp|llama-cpp||llama.cpp/llama.cpp/CMakeLists.txt"
 )
 

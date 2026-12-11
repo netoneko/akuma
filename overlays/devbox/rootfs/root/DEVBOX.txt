@@ -30,7 +30,7 @@ C:        tcc -static -o hello hello.c && ./hello
 Rust:     export PATH=/usr/local/bin:$PATH
 
 Rebuild meow from source (linux ABI -> routed through rump):
-    cd /src/github.com/netoneko/akuma/userspace/meow
+    cd /src/github.com/netoneko/akuma/userspace/devtools/meow
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clinker=rust-lld -Clinker-flavor=ld.lld -Clink-self-contained=no" \
     cargo build --release --target aarch64-unknown-linux-musl --features linux-net \
         -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem

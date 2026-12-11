@@ -201,7 +201,7 @@ print("PASS (ollama)")
 ```
 
 `mlx-server` has a known finish-reason-formatting quirk that silently drops
-tool calls for `meow` specifically (`userspace/meow/docs/MLX_SERVER_TOOL_CALLS.md`)
+tool calls for `meow` specifically (`userspace/devtools/meow/docs/MLX_SERVER_TOOL_CALLS.md`)
 — `nca` uses a real JSON parser (serde), so it isn't expected to hit the same
 bug, but if step 8 (mlx) comes back empty with a fast, low-token response,
 that's the first thing to check.
@@ -239,7 +239,7 @@ tests, from both step 9 and step 10.)
 - `acceptance/archive/09_nca_docker_clone_compile_run.md` — the previous nca
   proof, off-kernel (Docker + `disk.img` chroot, no Akuma kernel at all). This
   is the first time nca runs directly on Akuma.
-- `userspace/meow/Cargo.toml`'s `linux-net` feature (`libakuma/linux-abi`) —
+- `userspace/devtools/meow/Cargo.toml`'s `linux-net` feature (`libakuma/linux-abi`) —
   why `meow`'s *default* build is not, by itself, proof that Akuma runs stock
   Rust/Linux binaries: `meow` normally links `libakuma` directly, and only
   opts into the standard Linux syscall ABI for the rump-stack demo

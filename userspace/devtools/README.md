@@ -7,6 +7,9 @@ Tools for developing Akuma rather than parts of the system:
 - `scratch/`: the minimal git client that runs on Akuma (`/bin/scratch`). It is
   built by the `userspace/` workspace (`package.workspace = "../.."`), which is
   why this workspace excludes it.
+- `meow/`: the AI coding assistant that runs on Akuma, a submodule
+  (`netoneko/meow`) with its own Cargo workspace; `userspace/build.sh --meow-only`
+  builds it.
 
 ## cloc
 

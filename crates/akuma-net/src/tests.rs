@@ -554,7 +554,7 @@ mod listener_backlog_tests {
 
 
 /// The guarded accessors behind the meow `kill -9` wedge
-/// (`userspace/meow/docs/LITTER_EXPERIMENT_PHASE_4.md` §4b).
+/// (`userspace/devtools/meow/docs/LITTER_EXPERIMENT_PHASE_4.md` §4b).
 ///
 /// A `SocketHandle` copied out of the socket table can outlive its socket: a
 /// sibling thread sharing the fd table closes it, `poll()`'s GC removes it

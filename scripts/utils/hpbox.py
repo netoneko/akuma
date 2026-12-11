@@ -31,7 +31,7 @@ A second, unrelated machine lives in this module too: the **Ryzen laptop**
 and `docs/reference/firecracker-amd64/` are named after and measured on. One
 system, no dual personality, reachable directly — no `-F /dev/null` trap, no
 port split. It runs Ollama (stable models) and is the Firecracker host for the
-`userspace/meow` litter-raft deployment (`userspace/meow/docs/LITTER_RAFT_LOOP.md`
+`userspace/devtools/meow` litter-raft deployment (`userspace/devtools/meow/docs/LITTER_RAFT_LOOP.md`
 "Deployment topology"). Found on the LAN 2026-09-20 as `192.168.1.126` — DHCP,
 so re-resolve by hostname if the address ever stops answering rather than
 assuming the box moved.

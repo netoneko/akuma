@@ -29,7 +29,7 @@ cd $W/akuma || exit 1
 # `--force`: a submodule dir with only `.git` and a matching SHA is otherwise
 # left unchecked-out (amd64-bare-metal-loop.md, "Four failures to expect").
 git submodule update --init --depth 1 --force \
-    crates/akuma-fbcon/vendor/spleen userspace/meow
+    crates/akuma-fbcon/vendor/spleen userspace/devtools/meow
 # C sources in the build are compiled with clang; ryzen's `cc` is gcc.
 export CC=clang
 git log --oneline -1
