@@ -4,6 +4,8 @@
 #
 #   kiosk-ff [url|file]                default: /etc/kiosk.url, else live.akuma.sh
 #
+# Started from a herdr pane (HERDR_PANE_ID set), kiosk draws in that pane and
+# follows it; KIOSK_HERDR=0 takes the whole screen instead.
 # Quit with Super+q or Alt+F4. Log: /var/log/kiosk-ff.log. KIOSK=path picks
 # another compositor binary; FIREFOX_FLAGS adds flags; KIOSK_WINDOWED=1 keeps
 # the toolbar (no --kiosk).

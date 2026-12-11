@@ -5,6 +5,8 @@
 #   kiosk-chromium [url|file]          default: /etc/kiosk.url, else live.akuma.sh
 #
 # Quit with Super+q or Alt+F4. Log: /var/log/kiosk-chromium.log.
+# Started from a herdr pane (HERDR_PANE_ID set), kiosk draws in that pane and
+# follows it; KIOSK_HERDR=0 takes the whole screen instead.
 # KIOSK=path picks another compositor binary; CHROMIUM_FLAGS adds flags;
 # KIOSK_WINDOWED=1 shows the tab strip and address bar.
 #

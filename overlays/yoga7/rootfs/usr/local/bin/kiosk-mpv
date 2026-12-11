@@ -5,13 +5,15 @@
 #
 # Quit with q (mpv), Super+q or Alt+F4. Log: /var/log/kiosk-mpv.log, with a
 # status line (time, dropped frames, A/V sync) printed at the end.
+# Started from a herdr pane (HERDR_PANE_ID set), kiosk draws in that pane and
+# follows it; KIOSK_HERDR=0 takes the whole screen instead.
 #
 # mpv is the bundle in /root/mpv-root (Alpine edge's mpv and its libraries, run
 # through that bundle's own musl loader; MPV_ROOT=path for another). Picture:
 # wl_shm (needs a kiosk with wp_viewporter). Sound: ALSA -> /etc/asound.conf ->
 # /dev/dsp. KIOSK=path picks another compositor binary; MPV_AO=null mutes;
 # KIOSK_NOPI=1 preloads the PI-mutex shim on a kernel without PI futexes.
-[ -n "$1" ] || { sed -n '2,12p' "$0"; exit 2; }
+[ -n "$1" ] || { sed -n '2,14p' "$0"; exit 2; }
 R=${MPV_ROOT:-/root/mpv-root}
 [ -x $R/usr/bin/mpv ] || { echo "kiosk-mpv: no mpv bundle at $R" >&2; exit 1; }
 f=$1; shift
