@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""vol: the speaker volume, through the kernel mixer's /dev/mixer (classic OSS).
+
+    vol             show master and pcm volume (0-100, left/right)
+    vol 60          set master volume to 60%
+    vol +10 / -10   raise or lower master volume by 10
+    vol pcm 80      set the pcm control instead (multiplies with master)
+
+Every player's sound goes through both controls; a player's own volume
+(mpv's 9/0, a web page's slider) applies on top. amixer/alsamixer cannot use
+/dev/mixer yet: ALSA's OSS control plugin needs SOUND_MIXER_INFO, which the
+kernel does not answer (proposals/FUTURE_WORK.md F19).
+"""
+import fcntl
+import struct
+import sys
+
+DEV = "/dev/mixer"
+CONTROLS = {"master": 0, "pcm": 4}  # SOUND_MIXER_VOLUME, SOUND_MIXER_PCM
+READ = 0x80044D00   # _IOR('M', n, int)
+WRITE = 0xC0044D00  # _IOWR('M', n, int)
+
+
+def get(f, nr):
+    v = struct.unpack("i", fcntl.ioctl(f, READ | nr, struct.pack("i", 0)))[0]
+    return v & 0xFF, (v >> 8) & 0xFF
+
+
+def put(f, nr, pct):
+    pct = max(0, min(100, pct))
+    fcntl.ioctl(f, WRITE | nr, struct.pack("i", pct | pct << 8))
+
+
+def main(args):
+    name = "master"
+    if args and args[0] in CONTROLS:
+        name = args.pop(0)
+    if len(args) > 1:
+        sys.exit(__doc__.strip())
+    with open(DEV, "rb") as f:
+        if args:
+            a = args[0]
+            try:
+                n = int(a)
+            except ValueError:
+                sys.exit(__doc__.strip())
+            left, _ = get(f, CONTROLS[name])
+            put(f, CONTROLS[name], left + n if a[0] in "+-" else n)
+        for c, nr in CONTROLS.items():
+            left, right = get(f, nr)
+            print(f"{c}: {left}%" if left == right else f"{c}: {left}% / {right}%")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
