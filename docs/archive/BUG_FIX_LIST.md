@@ -2964,6 +2964,8 @@ aren't recorded anywhere else.)
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
 
+Also scanned 2026-12-12 (`smoltcp-0.14`, merged to `main`). No counted fix: SMOLTCP_0_14_UPGRADE is a dependency upgrade (smoltcp 0.12.0 to 0.14.0); the TCP and DHCP fixes it brings are upstream's, and the faster transmit it measured on yoga7 is a consequence of them, not an Akuma fix.
+
 Also scanned 2026-12-11 (`oss-cleanroom`, merged to `main`). No counted fix: ACCEPTANCE_PLAYBOOKS and ACCEPTANCE_01..13 are the retired `acceptance/` playbooks, moved; APK_TOOLS_CRATE_BUILD_NOTES, APK_TOOLS_CRATE_REMOVAL, TCC_PORT_REMOVAL, LLAMA_CPP_PORT, LLAMA_CPP_AMD64_BUILD and LLAMA_CPP_PORT_REMOVAL record ports and their removal (the llama.cpp removal found AVX-512 advertised but not enabled, FUTURE_WORK Y7, open); AKUMA_MEDIA_ECOSYSTEM is a narrative over fixes counted in their own docs; SOUND_SOURCE_PROVENANCE is a provenance record; UNNECESSARY_LOCKS_AUDIT is a read-only audit of candidates; YOGA_CHROMIUM_HANG_HYPOTHESES is the analysis whose hypothesis 1 is counted under SOUND_DSP_LOCK_HELD_ACROSS_YIELD. The branch's other archive edits are path updates from moving `acceptance/`, `probes/` and `devtools/`.
 
 Also scanned 2026-12-04 (`minor-adjustments`, yoga7). No counted fix: YOGA7_HX_ALLOC_FAILURES is **open** by its own header (hx aborts on small allocations; the kernel gained a bounded log of memory-syscall refusals to find the cause, which is a diagnostic, not a fix).
