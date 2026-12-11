@@ -9,7 +9,7 @@ stack (devbox), see [`debug-devbox.md`](debug-devbox.md). For architecture, see
 > recurring lesson: **never `yield_now()` or block inside a preemption-disabled
 > closure** (`with_socket_handle`, `with_network`, `with_fs`).
 
-The native stack is raw smoltcp 0.12 behind a global
+The native stack is raw smoltcp 0.14.0 behind a global
 `NETWORK: Spinlock<Option<NetworkState>>` (`crates/akuma-net/src/smoltcp_net.rs`).
 The old embassy-net docs are superseded — cite the lesson, not the embassy
 mechanism.

@@ -630,7 +630,7 @@ spinning_top = "0.3"
 # `std`; no `max_level_*` feature here on purpose — filtering is the sink's job,
 # and a compile-time cap cannot be undone at runtime.
 log = { version = "0.4", default-features = false }
-smoltcp = { version = "0.12.0", default-features = false, features = ["proto-ipv4", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
+smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 akuma-timer = { path = "crates/akuma-timer" }
 # Time syscalls (clock_gettime/settime, itimers, adjtimex) and the boot-time
 # SNTP fallback for platforms with no RTC (Firecracker) — extracted from

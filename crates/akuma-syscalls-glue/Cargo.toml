@@ -52,7 +52,7 @@ akuma-virtio = { path = "../akuma-virtio" }
 akuma-boot = { path = "../akuma-boot", optional = true }
 akuma-syscalls-ipc = { path = "../akuma-syscalls-ipc", optional = true }
 spinning_top = "0.3"
-smoltcp = { version = "0.12.0", default-features = false, features = ["proto-ipv4", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
+smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 log = { version = "0.4", default-features = false }
 
 [features]

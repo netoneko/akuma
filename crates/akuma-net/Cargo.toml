@@ -54,7 +54,8 @@ akuma-dns = { path = "../akuma-dns", optional = true }
 # incident-driven rules have host tests instead of only a devbox boot.
 # See crates/akuma-net-yarn/src/lib.rs.
 akuma-net-yarn = { path = "../akuma-net-yarn", optional = true }
-smoltcp = { version = "0.12.0", default-features = false, features = ["proto-ipv4", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
+# 0.14 requires this explicit echo feature to keep answering incoming pings.
+smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 embedded-io-async = { version = "0.6", default-features = false, optional = true }
 spinning_top = "0.3"
 # NOT `max_level_off`: that feature elides every `log::` macro at COMPILE time,

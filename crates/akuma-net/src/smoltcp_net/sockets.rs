@@ -166,7 +166,7 @@ pub fn socket_create() -> Option<SocketHandle> {
         //
         // The old comment here justified `None` as avoiding a ~65KB/10ms
         // throttle on receive-heavy workloads. That does not apply to smoltcp
-        // 0.12: `immediate_ack_to_transmit()` forces an immediate ACK once one
+        // 0.14: `immediate_ack_to_transmit()` forces an immediate ACK once one
         // full MSS of unacked data has arrived (the Linux rule), and
         // `window_to_update()` forces one whenever the receive window doubles.
         // Bulk receive therefore still ACKs per segment; only the sub-MSS

@@ -1,5 +1,11 @@
 # Networking
 
+The native stack uses smoltcp **0.14.0**, with default features disabled and
+`auto-icmp-echo-reply` explicitly enabled: incoming pings to assigned addresses
+receive automatic replies without an ICMP socket. Userspace ICMP sockets remain
+unimplemented (Y8). See [the upgrade audit](../../archive/SMOLTCP_0_14_UPGRADE.md)
+for retained upstream TCP/DHCP fixes and validation limits.
+
 Current-state architecture for how packets and socket syscalls flow in Akuma.
 For the rump stack internals see [`rump-stack.md`](rump-stack.md).
 

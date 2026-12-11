@@ -714,6 +714,78 @@ mod bind_address_tests {
         )
     }
 
+    /// Exercise automatic replies with Akuma's actual feature set and no ICMP
+    /// socket. In smoltcp 0.14 this needs `auto-icmp-echo-reply` explicitly.
+    #[test]
+    fn incoming_ping_is_answered_without_an_icmp_socket() {
+        use smoltcp::phy::{ChecksumCapabilities, Device, RxToken, TxToken};
+        use smoltcp::wire::{
+            ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol,
+            Icmpv4Packet, Icmpv4Repr, IpProtocol, Ipv4Packet, Ipv4Repr,
+        };
+
+        let (mut iface, mut dev, mut set) = rig();
+        let local_hw = EthernetAddress([0x02, 0, 0, 0, 0, 1]);
+        let peer_hw = EthernetAddress([0x02, 0, 0, 0, 0, 2]);
+        let local_ip = Ipv4Address::from(NIC);
+        let peer_ip = Ipv4Address::new(10, 0, 0, 3);
+        let now = Instant::ZERO;
+        let checksums = ChecksumCapabilities::default();
+
+        // An ARP request establishes the peer's neighbor entry, just as on
+        // Ethernet, so the echo response can be sent immediately.
+        let arp = ArpRepr::EthernetIpv4 {
+            operation: ArpOperation::Request,
+            source_hardware_addr: peer_hw,
+            source_protocol_addr: peer_ip,
+            target_hardware_addr: local_hw,
+            target_protocol_addr: local_ip,
+        };
+        dev.transmit(now).unwrap().consume(14 + arp.buffer_len(), |buf| {
+            let mut frame = EthernetFrame::new_unchecked(buf);
+            frame.set_src_addr(peer_hw);
+            frame.set_dst_addr(local_hw);
+            frame.set_ethertype(EthernetProtocol::Arp);
+            arp.emit(&mut ArpPacket::new_unchecked(frame.payload_mut()));
+        });
+        iface.poll_ingress_single(now, &mut dev, &mut set);
+        dev.receive(now).expect("ARP reply").0.consume(|_| ());
+
+        let echo = Icmpv4Repr::EchoRequest { ident: 42, seq_no: 7, data: b"akuma" };
+        let ip = Ipv4Repr {
+            src_addr: peer_ip,
+            dst_addr: local_ip,
+            next_header: IpProtocol::Icmp,
+            payload_len: echo.buffer_len(),
+            hop_limit: 64,
+        };
+        dev.transmit(now).unwrap().consume(14 + ip.buffer_len() + echo.buffer_len(), |buf| {
+            let mut frame = EthernetFrame::new_unchecked(buf);
+            frame.set_src_addr(peer_hw);
+            frame.set_dst_addr(local_hw);
+            frame.set_ethertype(EthernetProtocol::Ipv4);
+            let mut packet = Ipv4Packet::new_unchecked(frame.payload_mut());
+            ip.emit(&mut packet, &checksums);
+            echo.emit(&mut Icmpv4Packet::new_unchecked(packet.payload_mut()), &checksums);
+        });
+        iface.poll_ingress_single(now, &mut dev, &mut set);
+        // smoltcp's Loopback advertises checksum offload in both directions.
+        let loopback_checksums = dev.capabilities().checksum;
+        dev.receive(now).expect("automatic ICMP echo reply").0.consume(|buf| {
+            let frame = EthernetFrame::new_checked(buf).unwrap();
+            assert_eq!(frame.dst_addr(), peer_hw);
+            let ip = Ipv4Packet::new_checked(frame.payload()).unwrap();
+            assert_eq!(ip.src_addr(), local_ip);
+            assert_eq!(ip.dst_addr(), peer_ip);
+            let icmp = Icmpv4Packet::new_checked(ip.payload()).unwrap();
+            assert_eq!(
+                Icmpv4Repr::parse(&icmp, &loopback_checksums).unwrap(),
+                Icmpv4Repr::EchoReply { ident: 42, seq_no: 7, data: b"akuma" },
+            );
+        });
+        assert_eq!(set.iter().count(), 0);
+    }
+
     /// Listen on `bound:PORT`, dial `dialled:PORT` from the same interface,
     /// and report whether the listener took the connection.
     fn reaches(bound: [u8; 4], dialled: [u8; 4]) -> bool {
