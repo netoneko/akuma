@@ -926,8 +926,8 @@ pub(super) fn sys_futex(uaddr: usize, op: i32, val: u32, timeout_ptr: UserAddr, 
             }
             woken1 + woken2
         }
-        Action::LockPi => sys_futex_lock_pi(op, uaddr, timeout_ptr, false),
-        Action::TryLockPi => sys_futex_lock_pi(op, uaddr, 0, true),
+        Action::LockPi => sys_futex_lock_pi(op, uaddr, UserAddr::new(timeout_ptr), false),
+        Action::TryLockPi => sys_futex_lock_pi(op, uaddr, UserAddr::new(0), true),
         Action::UnlockPi => sys_futex_unlock_pi(op, uaddr),
     }
 }
@@ -1013,13 +1013,13 @@ fn pi_lock_or_queue(key: (u32, usize), me: u32, queue: bool) -> Result<bool, u64
     if q.push(key, me, handle) { Ok(false) } else { Err(EAGAIN) }
 }
 
-fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout_ptr: u64, try_only: bool) -> u64 {
+fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout: UserAddr, try_only: bool) -> u64 {
     let me = akuma_exec::threading::current_thread_id() as u32;
     let key = (futex_key_tgid(fx::is_private(op), uaddr), uaddr);
 
-    let deadline = if timeout_ptr != 0 && !try_only {
+    let deadline = if !timeout.is_null() && !try_only {
         let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
-        if read_user_into(&mut ts, timeout_ptr).is_err() {
+        if read_user_into(&mut ts, timeout.get()).is_err() {
             return EFAULT;
         }
         akuma_syscalls_sync::pi::deadline_us(
