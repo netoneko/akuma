@@ -159,3 +159,8 @@ pub fn init_loopback_only(rt: NetRuntime) -> Result<(), &'static str> {
     runtime::register(rt);
     Ok(())
 }
+
+#[cfg(feature = "smoltcp")]
+pub mod icmp;
+
+pub mod proc_net;

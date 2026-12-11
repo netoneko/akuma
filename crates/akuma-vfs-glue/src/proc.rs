@@ -1197,6 +1197,16 @@ impl Filesystem for ProcFilesystem {
         let canon = canonical(path);
         let path = canon.as_str();
 
+        if matches!(path, "net/route" | "net/arp" | "net/dhcp") {
+            let mut out = akuma_primitives::console::StackWriter::<2048>::new();
+            let _ = akuma_net::proc_net::render(path, &mut out);
+            let data = out.as_str().as_bytes();
+            let data = data.get(offset..).unwrap_or(&[]);
+            let n = buf.len().min(data.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            return Ok(n);
+        }
+
         // Handle virtual files first (boxes, cores, net/tcp, sysvipc/msg,
         // mounts, filesystems, <pid>/syscalls, etc.). This list must name every
         // path `read_file` renders — `metadata` and `list_dir` advertising a
@@ -1638,6 +1648,11 @@ impl Filesystem for ProcFilesystem {
         // bytes, packets and drops are real since 2026-10-07
         // (`akuma_net::ifstats`, counted in `LoopbackAwareDevice`); the other
         // columns are untracked and read `0`.
+        if matches!(path, "net/route" | "net/arp" | "net/dhcp") {
+            let mut out = akuma_primitives::console::StackWriter::<2048>::new();
+            let _ = akuma_net::proc_net::render(path, &mut out);
+            return Ok(out.as_str().as_bytes().to_vec());
+        }
         if path == "net/dev" {
             // The column layout is `akuma-syscalls-net`, shared with the
             // `SIOCGIFCONF` path and the amd64 port. The counters are

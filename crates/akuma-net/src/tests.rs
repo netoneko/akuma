@@ -707,6 +707,57 @@ mod bind_address_tests {
         (iface, dev, SocketSet::new(alloc::vec::Vec::new()))
     }
 
+    #[test]
+    fn bound_icmp_still_gets_automatic_loopback_reply_and_raw_gets_both_ids() {
+        use smoltcp::socket::{icmp, raw};
+        use smoltcp::wire::{IpProtocol, IpVersion, Ipv4Packet};
+        let (mut iface, mut dev, mut set) = rig();
+        let mut ping = icmp::Socket::new(
+            icmp::PacketBuffer::new(alloc::vec![icmp::PacketMetadata::EMPTY; 8], alloc::vec![0; 4096]),
+            icmp::PacketBuffer::new(alloc::vec![icmp::PacketMetadata::EMPTY; 8], alloc::vec![0; 4096]),
+        );
+        ping.bind(icmp::Endpoint::Ident(42)).unwrap();
+        let ping = set.add(ping);
+        let raw = set.add(raw::Socket::new(Some(IpVersion::Ipv4), Some(IpProtocol::Icmp),
+            raw::PacketBuffer::new(alloc::vec![raw::PacketMetadata::EMPTY; 8], alloc::vec![0; 4096]),
+            raw::PacketBuffer::new(alloc::vec![raw::PacketMetadata::EMPTY; 8], alloc::vec![0; 4096]),
+        ));
+        for id in [42, 73] {
+            let mut msg = [8, 0, 0, 0, 0, 0, 0, 7, 99];
+            crate::icmp::rewrite_echo(&mut msg, id).unwrap();
+            set.get_mut::<icmp::Socket>(ping).send_slice(&msg, IpAddress::Ipv4(Ipv4Address::from(LO))).unwrap();
+        }
+        for ms in 0..20 { iface.poll(Instant::from_millis(ms), &mut dev, &mut set); }
+        let mut replies = 0;
+        while let Ok((msg, source)) = set.get_mut::<icmp::Socket>(ping).recv() {
+            assert_eq!(source, IpAddress::Ipv4(Ipv4Address::from(LO)));
+            assert_eq!(&msg[4..6], &42u16.to_be_bytes());
+            if msg[0] == 0 { replies += 1; assert_eq!(msg[8], 99); }
+        }
+        assert_eq!(replies, 1, "a bound ICMP endpoint must not suppress automatic replies");
+        let mut raw_replies = 0;
+        while let Ok(bytes) = set.get_mut::<raw::Socket>(raw).recv() {
+            let ip = Ipv4Packet::new_checked(bytes).unwrap();
+            assert_eq!(ip.src_addr().octets(), LO);
+            assert_eq!(ip.dst_addr().octets(), LO);
+            assert_eq!(ip.hop_limit(), 64);
+            if ip.payload()[0] == 0 { raw_replies += 1; }
+        }
+        assert_eq!(raw_replies, 2, "raw receives replies regardless of identifier");
+        // Raw sends retain ICMP bytes, including error messages and checksums.
+        let mut error = [0u8; 56];
+        let mut header = [0; 20];
+        crate::icmp::ipv4_header(&mut header, 36, LO, LO, 37).unwrap();
+        error[..20].copy_from_slice(&header);
+        error[20] = 3; error[21] = 1; error[28] = 0x45;
+        set.get_mut::<raw::Socket>(raw).send_slice(&error).unwrap();
+        for ms in 20..30 { iface.poll(Instant::from_millis(ms), &mut dev, &mut set); }
+        let bytes = set.get_mut::<raw::Socket>(raw).recv().unwrap();
+        let ip = Ipv4Packet::new_checked(bytes).unwrap();
+        assert_eq!(ip.hop_limit(), 37);
+        assert_eq!(ip.payload(), &error[20..]);
+    }
+
     fn tcp_socket() -> tcp::Socket<'static> {
         tcp::Socket::new(
             tcp::SocketBuffer::new(alloc::vec![0u8; 1024]),

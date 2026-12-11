@@ -198,13 +198,16 @@ impl Global {
 /// `/proc/net/*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetFile {
+    Route,
+    Arp,
+    Dhcp,
     Dev,
     Tcp,
     Udp,
 }
 
 impl NetFile {
-    pub const ALL: [Self; 3] = [Self::Dev, Self::Tcp, Self::Udp];
+    pub const ALL: [Self; 6] = [Self::Dev, Self::Tcp, Self::Udp, Self::Route, Self::Arp, Self::Dhcp];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -212,6 +215,9 @@ impl NetFile {
             Self::Dev => "dev",
             Self::Tcp => "tcp",
             Self::Udp => "udp",
+            Self::Route => "route",
+            Self::Arp => "arp",
+            Self::Dhcp => "dhcp",
         }
     }
 }

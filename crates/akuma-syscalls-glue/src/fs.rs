@@ -774,8 +774,8 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
             let to_read = count.min(limit);
             let mut temp = alloc::vec![0u8; to_read];
             let nonblock = super::net::fd_is_nonblock(fd_num as u32);
-            let result = if socket::is_udp_socket(idx) {
-                socket::socket_recv_udp(idx, &mut temp, nonblock).map(|(n, _)| n)
+            let result = if socket::is_message_socket(idx) {
+                super::net::recv_message(idx, &mut temp, nonblock).map(|(n, _)| n)
             } else {
                 socket::socket_recv(idx, &mut temp, nonblock)
             };
@@ -799,7 +799,7 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
                     // before going back to epoll. Without this reset the EPOLLET "last_ready"
                     // stays set to EPOLLIN so the next poll sees new_bits=0 and fires no event,
                     // leaving the socket unread even though more data is buffered.
-                    if !socket::is_udp_socket(idx) {
+                    if !socket::is_message_socket(idx) {
                         super::poll::epoll_on_fd_drained(fd_num as u32);
                     }
                     n as u64
@@ -1688,7 +1688,7 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                 // fault can occur inside the socket locks.
                 let _net_bkl = super::net::NetBklGuard::new();
                 let nonblock = super::net::fd_is_nonblock(fd_num as u32);
-                let result = if socket::is_udp_socket(idx) {
+                let result = if socket::is_message_socket(idx) {
                     match socket::udp_default_peer(idx) {
                         Some(peer) => socket::socket_send_udp(idx, buf_slice, peer),
                         None => Err(libc_errno::EDESTADDRREQ),

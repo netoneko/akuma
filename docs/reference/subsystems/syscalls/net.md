@@ -2,7 +2,7 @@
 
 socket / bind / listen / accept / connect / sendto / recvfrom / sendmsg /
 recvmsg / getsockopt / setsockopt / getsockname / getpeername / shutdown /
-socketpair. Source: `src/syscall/net.rs`. For the box model, native (smoltcp)
+socketpair. Source: `crates/akuma-syscalls-glue/src/net.rs`. For the box model, native (smoltcp)
 vs. rump stack routing, and `intercept_box_syscall`, see
 [`../networking.md`](../networking.md); for rump internals see
 [`../rump-stack.md`](../rump-stack.md). This doc covers only the syscall
@@ -388,3 +388,28 @@ function if you're auditing this path.
   (relevant to `EMFILE` from `sys_socket`'s `alloc_socket` failure).
 - `archive/BUN_MISSING_SYSCALLS.md`, `archive/SMOLTCP_MIGRATION_SUMMARY.md`,
   `archive/SMOLTCP_MIGRATION_CHALLENGES.md`.
+
+## Native IPv4 ICMP
+
+`socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)` and the datagram ping form reach the
+shared akuma-net socket table on both architectures. Raw send takes ICMP bytes;
+raw receive prepends a synthesized IPv4 header with received TTL. Ping sockets
+rewrite identifier/checksum and return matching echo replies without IP headers.
+Bind/getsockname expose ping identifiers as network-order `sin_port`; raw ports
+are zero. SO_TYPE distinguishes raw (3) and datagram (2). IP_TTL accepts 1..255
+or -1 for default 64; IP_HDRINCL, multicast options and SO_TIMESTAMP return
+ENOPROTOOPT. SO_RCVBUF/SO_SNDBUF remain advisory with fixed bounded queues;
+SO_BROADCAST is accepted through the existing SOL_SOCKET path. ICMP receive
+honors O_NONBLOCK, recvfrom MSG_DONTWAIT, SO_RCVTIMEO (EAGAIN) and signals (EINTR).
+The existing amd64 alarm shim and AArch64 setitimer path support SIGALRM waits.
+Unsupported nonzero TCP/UDP protocol/type combinations return EPROTONOSUPPORT.
+See [the implementation audit](../../../archive/AKUMA_PING_AND_PROC_NET.md) for
+bounds and Linux divergences, including send-queue EAGAIN, normalized raw IP
+fields, source selection and unsupported MSG_ERRQUEUE/ancillary data.
+
+Caught, unmasked SIGALRM handlers can interrupt an ICMP receive even with
+SA_RESTART, so timeout handlers can run. If such a handler returns, the ICMP
+receive reports EINTR and the caller must retry; it is not automatically
+restarted. The extra alarm check respects signal masks and ignored dispositions. TCP/UDP restart policy is
+unchanged. The implementation uses the existing yarn wait with a predicate
+supplied by shared syscall glue.

@@ -2,8 +2,8 @@
 
 The native stack uses smoltcp **0.14.0**, with default features disabled and
 `auto-icmp-echo-reply` explicitly enabled: incoming pings to assigned addresses
-receive automatic replies without an ICMP socket. Userspace ICMP sockets remain
-unimplemented (Y8). See [the upgrade audit](../../archive/SMOLTCP_0_14_UPGRADE.md)
+receive automatic replies with or without ICMP sockets. IPv4 raw ICMP and
+datagram ping sockets are supported. See [the upgrade audit](../../archive/SMOLTCP_0_14_UPGRADE.md)
 for retained upstream TCP/DHCP fixes and validation limits.
 
 Current-state architecture for how packets and socket syscalls flow in Akuma.
@@ -20,6 +20,39 @@ For the rump stack internals see [`rump-stack.md`](rump-stack.md).
 > posts one RX buffer at a time. Read
 > [Divergences from Linux](#divergences-from-linux-native-stack) before
 > concluding that a client bug is a client bug.
+
+## ICMP sockets and network proc files
+
+Both kernel families dispatch native IPv4 ICMP through the shared socket layer.
+`SOCK_DGRAM/IPPROTO_ICMP` sends echo requests with a kernel-owned identifier
+and checksum, receives matching echo replies without an IP header, and exposes
+its identifier through bind/getsockname's `sin_port`. `SOCK_RAW/IPPROTO_ICMP`
+sends caller-supplied ICMP bytes and receives all local ICMP types with a
+synthesized IPv4 header retaining the received TTL. IP_HDRINCL, multicast IP
+options and SO_TIMESTAMP return ENOPROTOOPT; IP_TTL is supported. Queues are
+bounded to eight packets and 12 KiB per direction. Maximum send payload is
+1,480 bytes. SO_RCVTIMEO and signal interruption use the existing yarn waits;
+poll/epoll/select use the shared message readiness map.
+
+Both mount the same proc filesystem. `/proc/net/route` reports the actual
+default route and connected eth0 subnet in Linux's tab-separated hex format.
+`/proc/net/arp` currently reports only the Linux header: smoltcp's neighbor cache
+has no public iterator, so the file does not enumerate its contents.
+`/proc/net/dhcp` is Akuma-specific, with a first-line comment and key=value
+lease state: enabled, state, address/prefix, router, DNS, server and server
+identifier, advertised lease seconds, obtained uptime in microseconds, and
+starts/leases/deconfigurations/last-event counters. Unavailable lease duration
+is `unknown`; absent optional values are `none`. Deconfiguration clears the
+lease fields. Static fallback addresses are not reported as DHCP leases.
+
+Details and verification limits: [ICMP/proc implementation audit](../../archive/AKUMA_PING_AND_PROC_NET.md).
+
+Caught, unmasked SIGALRM handlers can interrupt an ICMP receive even with
+SA_RESTART, so timeout handlers can run. If such a handler returns, the ICMP
+receive reports EINTR and the caller must retry; it is not automatically
+restarted. The extra alarm check respects signal masks and ignored dispositions. TCP/UDP restart policy is
+unchanged. The implementation uses the existing yarn wait with a predicate
+supplied by shared syscall glue.
 
 ## The box model
 

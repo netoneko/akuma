@@ -73,6 +73,16 @@ pub fn poll() -> bool {
                     match event {
                         dhcpv4::Event::Configured(config) => {
                             DHCP_LEASES.fetch_add(1, Ordering::Relaxed);
+                            let mut dns = [None; 3];
+                            for (slot, addr) in dns.iter_mut().zip(config.dns_servers.iter()) { *slot = Some(addr.octets()); }
+                            net.dhcp_state = akuma_syscalls_net::proc_net::DhcpState {
+                                configured: true, address: config.address.address().octets(), prefix: config.address.prefix_len(),
+                                router: config.router.map(|a| a.octets()), dns,
+                                server: Some(config.server.address.octets()), server_identifier: Some(config.server.identifier.octets()),
+                                lease_seconds: config.packet.as_ref().and_then(|p| smoltcp::wire::DhcpRepr::parse(p).ok()).and_then(|p| p.lease_duration),
+                                obtained_us: Some((runtime().uptime_us)()),
+                                ..akuma_syscalls_net::proc_net::DhcpState::default()
+                            };
                             // `addrs` was just cleared, so these cannot fail —
                             // but panicking here would kill the kernel over a
                             // DHCP lease, so degrade instead. Failures are
@@ -91,6 +101,7 @@ pub fn poll() -> bool {
                                 addr_full,
                                 loopback_full,
                             });
+                            net.iface.routes_mut().remove_default_ipv4_route();
                             if let Some(router) = config.router {
                                 let _ = net.iface.routes_mut().add_default_ipv4_route(router);
                             }
@@ -99,6 +110,7 @@ pub fn poll() -> bool {
                         }
                         dhcpv4::Event::Deconfigured => {
                             DHCP_DECONFIGURATIONS.fetch_add(1, Ordering::Relaxed);
+                            net.dhcp_state = akuma_syscalls_net::proc_net::DhcpState::default();
                             DHCP_CONFIGURED.store(false, Ordering::Release);
                             // The fallback is whatever the kernel installed at
                             // bring-up, NOT the user-mode-networking literal

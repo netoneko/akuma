@@ -152,7 +152,8 @@ fn build(
     let dhcp_handle = if enable_dhcp {
         crate::safe_print!(32, "[SmolNet] DHCP enabled\n");
         DHCP_STARTS.fetch_add(1, Ordering::Relaxed);
-        let dhcp_socket = dhcpv4::Socket::new();
+        let mut dhcp_socket = dhcpv4::Socket::new();
+        if let Some(buffer) = DHCP_PACKET.take() { dhcp_socket.set_receive_packet_buffer(buffer); }
         SOCKETS_LIVE.fetch_add(1, Ordering::Relaxed);
         Some(sockets.add(dhcp_socket))
     } else {
@@ -160,6 +161,7 @@ fn build(
     };
 
     *NETWORK.lock() = Some(NetworkState {
+        dhcp_state: akuma_syscalls_net::proc_net::DhcpState::default(),
         iface,
         sockets,
         device,

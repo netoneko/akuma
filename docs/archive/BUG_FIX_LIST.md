@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1775
-- **Docs contributing at least one fix:** 542
+- **Total distinct fixes counted:** 1781
+- **Docs contributing at least one fix:** 543
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 285 | 16.1% | 57 |
-| Memory & Virtual Memory | 207 | 11.7% | 75 |
+| Syscall / ABI Compatibility Audits | 285 | 16.0% | 57 |
+| Memory & Virtual Memory | 207 | 11.6% | 75 |
 | Scheduler & Process Management | 165 | 9.3% | 58 |
 | SMP & Locking | 144 | 8.1% | 63 |
-| Networking | 113 | 6.4% | 43 |
+| Networking | 119 | 6.7% | 44 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.5% | 15 |
-| SSH | 56 | 3.2% | 23 |
-| VFS & Filesystem | 154 | 8.7% | 51 |
+| Toolchain & Self-Hosting | 97 | 5.4% | 15 |
+| SSH | 56 | 3.1% | 23 |
+| VFS & Filesystem | 154 | 8.6% | 51 |
 | Boot & Drivers | 163 | 9.2% | 34 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
-| Containers | 81 | 4.6% | 16 |
-| **Total** | **1775** | **100.0%** | **542** |
+| Containers | 81 | 4.5% | 16 |
+| **Total** | **1781** | **100.0%** | **543** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1349,7 +1349,16 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (113 fixes, 43 docs)
+## Networking (119 fixes, 44 docs)
+
+### docs/archive/AKUMA_PING_AND_PROC_NET.md
+- Implement IPv4 raw ICMP and datagram ping sockets through the shared socket, fd, readiness and wait paths, including loopback replies and receive TTL.
+- Expose the live default route and connected subnet through Linux-format `/proc/net/route` on both kernels.
+- Make `/proc/net/arp` discoverable with the Linux header and explicitly document that smoltcp's private cache cannot be enumerated.
+- Expose DHCP lease/server/DNS state and existing lifecycle counters through `/proc/net/dhcp`, clearing lease facts on deconfiguration.
+- Replace the prior default route on every DHCP ACK, including ACKs with no router, so an omitted router cannot leave a stale gateway active.
+- Let a caught, unmasked SA_RESTART SIGALRM reach its handler during an ICMP receive, fixing BusyBox -W hanging on an unanswered ping without changing TCP/UDP wait policy.
+
 
 ### docs/archive/WIFI_DROPS_TRACE.md
 - The Wi-Fi missing-network grace timer follows the observed SSID/connect generation and resets on submission, so a manual connect completed between manager polls cannot inherit an expired timer and be switched away from immediately.

@@ -107,7 +107,7 @@ impl GuardToggle for NetBkl {
 pub(super) type NetBklGuard = ToggledGuard<NetBkl>;
 
 #[cfg(feature = "smoltcp")]
-pub(super) fn sys_socket(domain: i32, sock_type: i32, _proto: i32) -> u64 {
+pub(super) fn sys_socket(domain: i32, sock_type: i32, proto: i32) -> u64 {
     let _net_bkl = NetBklGuard::new();
     use akuma_syscalls_linux::net::sock_flags::{SOCK_CLOEXEC, SOCK_NONBLOCK};
     // Linux's split of `type`: the low four bits are the type, the rest may
@@ -126,10 +126,14 @@ pub(super) fn sys_socket(domain: i32, sock_type: i32, _proto: i32) -> u64 {
         akuma_primitives::safe_print!(96, "[syscall] socket(domain={}, type=0x{:x}): unsupported\n", domain, sock_type);
         return EAFNOSUPPORT;
     }
-    if base_type != 1 && base_type != 2 {
+    if base_type != 1 && base_type != 2 && !(base_type == 3 && proto == 1) {
         return EINVAL;
     }
-    if let Some(idx) = socket::alloc_socket(base_type) {
+    if proto != 0 && !matches!((base_type, proto), (1, 6) | (2, 17) | (2 | 3, 1)) {
+        return neg_errno(libc_errno::EPROTONOSUPPORT);
+    }
+    let allocated = if proto == 1 { socket::alloc_icmp_socket(base_type == 3) } else { socket::alloc_socket(base_type) };
+    if let Some(idx) = allocated {
         let private = akuma_exec::box_registry::is_private_ns(super::caller_box_and_pid().0);
         socket::set_private_loopback(idx, private);
         if let Some(proc) = akuma_exec::process::current_process_shared() {
@@ -146,6 +150,7 @@ pub(super) fn sys_socket(domain: i32, sock_type: i32, _proto: i32) -> u64 {
             return u64::from(fd);
         }
         // Process gone between alloc_socket and current_process.
+        socket::remove_socket(idx);
         return ESRCH;
     }
     EMFILE
@@ -498,7 +503,7 @@ pub(super) fn sys_getpeername(fd: u32, addr_ptr: UserAddr, len_ptr: UserAddr) ->
                     })
                 }).flatten()
             }
-            socket::SocketType::Datagram { peer, .. } => {
+            socket::SocketType::Datagram { peer, .. } | socket::SocketType::Icmp { peer, .. } => {
                 peer.map(|p| (p.ip, p.port))
             }
             _ => None,
@@ -632,7 +637,7 @@ pub(super) fn sys_sendto(fd: u32, buf_ptr: UserAddr, len: usize, _flags: i32, de
         None => return not_a_socket(fd),
     };
 
-    if socket::is_udp_socket(idx) {
+    if socket::is_message_socket(idx) {
         let dest = if dest_addr != 0 && addr_len >= 16 {
             if !validate_user_ptr(dest_addr, addr_len) { return EFAULT; }
             let mut sa = SockAddrIn::default();
@@ -725,13 +730,13 @@ pub(super) fn sys_recvfrom(fd: u32, buf_ptr: UserAddr, len: usize, _flags: i32, 
         Some(i) => i,
         None => return not_a_socket(fd),
     };
-    let nonblock = fd_is_nonblock(fd);
+    let nonblock = fd_is_nonblock(fd) || (socket::is_icmp_socket(idx) && _flags & 0x40 != 0);
 
-    if socket::is_udp_socket(idx) {
+    if socket::is_message_socket(idx) {
         if akuma_config::SYSCALL_DEBUG_NET_ENABLED {
             akuma_primitives::tprint!(96, "[UDP] recvfrom: fd={} len={} nonblock={}\n", fd, len, nonblock);
         }
-        match socket::socket_recv_udp(idx, &mut kernel_buf, nonblock) {
+        match recv_message(idx, &mut kernel_buf, nonblock) {
             Ok((n, from)) => {
                 if akuma_config::SYSCALL_DEBUG_NET_ENABLED {
                     let ip = from.ip;
@@ -891,6 +896,13 @@ pub(super) fn sys_setsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
         None => return not_a_socket(fd),
     };
 
+    if level == 0 && socket::is_icmp_socket(idx) {
+        if optlen < 4 || optval == 0 { return EINVAL; }
+        return match akuma_net::icmp::set_option(idx, optname, val) { Ok(()) => 0, Err(e) => neg_errno(e) };
+    }
+    if level == SOL_SOCKET && socket::is_icmp_socket(idx) && optname == 29 {
+        return neg_errno(libc_errno::ENOPROTOOPT); // SO_TIMESTAMP ancillary data is unsupported.
+    }
     match level {
         SOL_SOCKET => {
             match optname {
@@ -1077,7 +1089,7 @@ pub(super) fn sys_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
             }
             SO_TYPE => {
                 if let Some(idx) = get_socket_from_fd(fd) {
-                    if socket::is_udp_socket(idx) { 2 } else { 1 }
+                    if socket::with_socket(idx, |s| matches!(s.inner, socket::SocketType::Icmp { raw: true, .. })).unwrap_or(false) { 3 } else if socket::is_message_socket(idx) { 2 } else { 1 }
                 } else {
                     1
                 }
@@ -1473,7 +1485,7 @@ pub(super) fn sys_sendmsg(fd: u32, msg_ptr: UserAddr, _flags: i32) -> u64 {
         None => return not_a_socket(fd),
     };
 
-    if socket::is_udp_socket(idx) {
+    if socket::is_message_socket(idx) {
         let dest = if msg.msg_name != 0 && msg.msg_namelen >= 16 {
             if !validate_user_ptr(msg.msg_name, msg.msg_namelen as usize) { return EFAULT; }
             let mut sa = SockAddrIn::default();
@@ -1640,11 +1652,11 @@ pub(super) fn sys_recvmsg(fd: u32, msg_ptr: UserAddr, _flags: i32) -> u64 {
     };
     let nonblock = fd_is_nonblock(fd);
 
-    if socket::is_udp_socket(idx) {
+    if socket::is_message_socket(idx) {
         if akuma_config::SYSCALL_DEBUG_NET_ENABLED {
             akuma_primitives::tprint!(96, "[UDP] recvmsg: fd={} buflen={} nonblock={}\n", fd, kernel_buf.len(), nonblock);
         }
-        match socket::socket_recv_udp(idx, &mut kernel_buf, nonblock) {
+        match recv_message(idx, &mut kernel_buf, nonblock) {
             Ok((n, from)) => {
                 if akuma_config::SYSCALL_DEBUG_NET_ENABLED {
                     let ip = from.ip;
@@ -2436,5 +2448,29 @@ pub(super) fn dispatch_setsockopt(fd: u32, level: i32, optname: i32, optval: u64
     {
         let _ = (fd, level, optname, optval, optlen);
         super::net_enetdown()
+    }
+}
+
+/// A caught alarm has to reach its handler even when signal(3) installed it
+/// with SA_RESTART. Keep this exception on ICMP; existing TCP/UDP waits retain
+/// their restart policy. No signal state is consumed before return-to-user.
+#[cfg(feature = "smoltcp")]
+fn icmp_alarm_pending() -> bool {
+    let tid = akuma_exec::threading::current_thread_id();
+    let pending = akuma_exec::threading::pending_signals_raw(tid);
+    let mask = akuma_exec::threading::thread_signal_mask();
+    if pending & !mask & (1 << 13) == 0 { return false; }
+    let caught = akuma_exec::process::current_process_shared().is_some_and(|p| {
+        matches!(p.signal_actions.actions.lock()[13].handler, akuma_exec::process::SignalHandler::UserFn(_))
+    });
+    akuma_syscalls_net::icmp_alarm_interrupt(pending, mask, caught)
+}
+
+#[cfg(feature = "smoltcp")]
+pub(super) fn recv_message(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<(usize, socket::SocketAddrV4), i32> {
+    if socket::is_icmp_socket(idx) {
+        akuma_net::icmp::recv_interruptible(idx, buf, nonblock, icmp_alarm_pending)
+    } else {
+        socket::socket_recv_udp(idx, buf, nonblock)
     }
 }

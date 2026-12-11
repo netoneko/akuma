@@ -557,7 +557,10 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
                 socket::socket_add_waker(idx, w.clone());
             }
 
-            if socket::is_udp_socket(idx) {
+            if socket::is_icmp_socket(idx) {
+                let (can_recv, can_send) = akuma_net::icmp::ready(idx);
+                FdState::Udp { can_recv, can_send }
+            } else if socket::is_udp_socket(idx) {
                 match super::net::socket_get_udp_handle(idx) {
                     Some(handle) => {
                         let can_recv = akuma_net::smoltcp_net::udp_can_recv(handle);

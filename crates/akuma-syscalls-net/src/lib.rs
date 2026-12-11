@@ -372,3 +372,25 @@ mod tests {
         assert!(lines[3].trim_start().starts_with("eth0:"));
     }
 }
+
+pub mod proc_net;
+
+/// ICMP must reach a caught SIGALRM handler to let BusyBox's -W exit.
+/// A blocked or ignored alarm must not shorten the receive.
+#[must_use]
+pub const fn icmp_alarm_interrupt(pending: u64, mask: u64, caught: bool) -> bool {
+    caught && pending & !mask & (1 << 13) != 0
+}
+
+#[cfg(test)]
+mod icmp_alarm_tests {
+    #[test]
+    fn only_a_caught_unmasked_alarm_interrupts() {
+        let alarm = 1 << 13;
+        assert!(super::icmp_alarm_interrupt(alarm, 0, true));
+        assert!(!super::icmp_alarm_interrupt(alarm, alarm, true));
+        assert!(!super::icmp_alarm_interrupt(alarm, 0, false));
+        assert!(!super::icmp_alarm_interrupt(1 << 9, 0, true));
+        assert!(!super::icmp_alarm_interrupt(0, 0, true));
+    }
+}

@@ -144,6 +144,7 @@ pub mod socket_const {
 
 #[cfg(feature = "smoltcp")]
 pub enum SocketType {
+    Icmp { handle: SocketHandle, raw: bool, peer: Option<SocketAddrV4>, ttl: u8 },
     /// A connected or connecting socket (one smoltcp handle)
     Stream(SocketHandle),
     /// A listening socket (manages a pool of smoltcp handles)
@@ -548,6 +549,7 @@ pub fn remove_socket(idx: usize) {
                     }
                 }
                 SocketType::Datagram { handle, .. } => smoltcp_net::udp_socket_close(handle),
+                SocketType::Icmp { handle, .. } => crate::icmp::close(handle),
             }
         }
     });
@@ -613,7 +615,7 @@ pub fn set_socket_keepalive(idx: usize, enabled: bool) {
                 }
             }
             // UDP has no connection to keep alive.
-            SocketType::Datagram { .. } => {}
+            SocketType::Datagram { .. } | SocketType::Icmp { .. } => {}
         });
     });
 }
@@ -690,9 +692,17 @@ pub fn socket_timeout(idx: usize, is_recv: bool) -> Option<u64> {
 /// it polled. The targeted parks that registered a waker on the socket first
 /// were removed 2026-11-11 (`akuma-net-yarn`'s `ParkKind` docs).
 #[cfg(feature = "smoltcp")]
-fn wait_until<F>(mut condition: F, timeout_us: Option<u64>) -> Result<(), i32>
+fn wait_until<F>(condition: F, timeout_us: Option<u64>) -> Result<(), i32>
 where F: FnMut() -> bool
 {
+    wait_until_interruptible(condition, timeout_us, || (runtime().is_current_interrupted)())
+}
+
+/// The same yarn wait, with an additional caller-supplied signal-delivery check.
+#[cfg(feature = "smoltcp")]
+fn wait_until_interruptible<F: FnMut() -> bool, I: FnMut() -> bool>(
+    mut condition: F, timeout_us: Option<u64>, mut interrupted: I,
+) -> Result<(), i32> {
     let start = (runtime().uptime_us)();
     let mut machine = WaitMachine::new(start, timeout_us, active_wait_policy());
 
@@ -728,7 +738,7 @@ where F: FnMut() -> bool
             poll_epoch: smoltcp_net::poll_count() as u64,
             progress,
             condition_met,
-            interrupted: !condition_met && (runtime().is_current_interrupted)(),
+            interrupted: !condition_met && interrupted(),
         };
 
         match machine.lap_end(&obs) {
@@ -812,7 +822,7 @@ fn smoltcp_handle_for(idx: usize) -> Option<(SocketHandle, bool)> {
     with_table(|table| match table.get(idx)?.inner {
         SocketType::Stream(h) => Some((h, false)),
         SocketType::Datagram { handle, .. } => Some((handle, true)),
-        SocketType::Listener { .. } => None,
+        SocketType::Listener { .. } | SocketType::Icmp { .. } => None,
     })
 }
 
@@ -1069,12 +1079,14 @@ fn occupies_port(sock: &KernelSocket, wants_tcp: bool, ip: [u8; 4], port: u16) -
         SocketType::Listener { local_port, .. } => wants_tcp && *local_port == port,
         SocketType::Stream(_) => wants_tcp && sock.bind_port == Some(port),
         SocketType::Datagram { .. } => !wants_tcp && sock.bind_port == Some(port),
+        SocketType::Icmp { .. } => false,
     };
     same_port && bind_addrs_overlap(sock.bind_ip, ip)
 }
 
 #[cfg(feature = "smoltcp")]
 pub fn socket_bind(idx: usize, addr: SocketAddrV4) -> Result<(), i32> {
+    if is_icmp_socket(idx) { return crate::icmp::bind(idx, addr); }
     // Before the table lock, not under it: `NETWORK` nests inside
     // `SOCKET_TABLE` elsewhere (`socket_listen`), but there is no reason to
     // hold both for a read of the interface's address list.
@@ -1361,6 +1373,11 @@ pub fn socket_accept(idx: usize, nonblock: bool) -> Result<(usize, SocketAddrV4)
 
 #[cfg(feature = "smoltcp")]
 pub fn socket_connect(idx: usize, addr: SocketAddrV4, nonblock: bool) -> Result<(), i32> {
+    if is_icmp_socket(idx) {
+        return with_table(|t| {
+            if let Some(KernelSocket { inner: SocketType::Icmp { peer, .. }, .. }) = t.get_mut(idx) { *peer = Some(addr); Ok(()) } else { Err(libc_errno::EBADF) }
+        });
+    }
     let is_dgram = with_table(|table| {
         if let Some(sock) = table.get(idx) {
             matches!(&sock.inner, SocketType::Datagram { .. })
@@ -1717,6 +1734,7 @@ pub fn socket_recv(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<usize, 
 
 #[cfg(feature = "smoltcp")]
 pub fn socket_send_udp(idx: usize, buf: &[u8], dest: SocketAddrV4) -> Result<usize, i32> {
+    if is_icmp_socket(idx) { return crate::icmp::send(idx, buf, dest); }
     let handle = with_table(|table| {
         if let Some(KernelSocket { inner: SocketType::Datagram { handle, .. }, bind_port, .. }) = table.get_mut(idx) {
             if bind_port.is_none() {
@@ -1749,6 +1767,7 @@ pub fn socket_send_udp(idx: usize, buf: &[u8], dest: SocketAddrV4) -> Result<usi
 
 #[cfg(feature = "smoltcp")]
 pub fn socket_recv_udp(idx: usize, buf: &mut [u8], nonblock: bool) -> Result<(usize, SocketAddrV4), i32> {
+    if is_icmp_socket(idx) { return crate::icmp::recv(idx, buf, nonblock); }
     let (handle, rcvtimeo) = with_table(|table| {
         if let Some(sock @ KernelSocket { inner: SocketType::Datagram { handle, .. }, .. }) = table.get(idx) {
             Some((*handle, sock.rcvtimeo_us))
@@ -1941,7 +1960,7 @@ pub fn tcp_recv_snapshot(idx: usize) -> Option<TcpRecvSnapshot> {
 #[must_use]
 #[cfg(feature = "smoltcp")]
 pub fn udp_default_peer(idx: usize) -> Option<SocketAddrV4> {    with_table(|table| {
-        if let Some(KernelSocket { inner: SocketType::Datagram { peer, .. }, .. }) = table.get(idx) {
+        if let Some(KernelSocket { inner: SocketType::Datagram { peer, .. } | SocketType::Icmp { peer, .. }, .. }) = table.get(idx) {
             *peer
         } else {
             None
@@ -2026,6 +2045,7 @@ pub fn list_sockets() -> Vec<SocketStat> {
                         backlog: (listening, pending, dead),
                     });
                 }
+                SocketType::Icmp { .. } => {},
                 SocketType::Datagram { peer, .. } => {
                     let (ip, port) = peer.map_or(([0;4], 0), |p| (p.ip, p.port));
                     stats.push(SocketStat {
@@ -2069,3 +2089,38 @@ pub fn list_sockets() -> Vec<SocketStat> {
 /// See `akuma_primitives::errno` and
 /// `docs/archive/TRIM_FAT_EMBARASSING_DUPLICATIONS.md` §5.7.
 pub use akuma_primitives::errno as libc_errno;
+
+/// ICMP is message-oriented; syscall read/write paths share datagram marshalling.
+#[cfg(feature = "smoltcp")]
+#[must_use]
+pub fn is_icmp_socket(idx: usize) -> bool {
+    with_socket(idx, |s| matches!(s.inner, SocketType::Icmp { .. })).unwrap_or(false)
+}
+#[cfg(feature = "smoltcp")]
+#[must_use]
+pub fn is_message_socket(idx: usize) -> bool {
+    with_socket(idx, |s| matches!(s.inner, SocketType::Datagram { .. } | SocketType::Icmp { .. })).unwrap_or(false)
+}
+#[cfg(feature = "smoltcp")]
+pub(crate) fn wait_icmp(condition: impl FnMut() -> bool, timeout: Option<u64>, alarm_pending: fn() -> bool) -> Result<(), i32> {
+    timeout_is_eagain(wait_until_interruptible(condition, timeout, || {
+        (runtime().is_current_interrupted)() || alarm_pending()
+    }))
+}
+#[cfg(feature = "smoltcp")]
+#[must_use]
+pub fn alloc_icmp_socket(raw: bool) -> Option<usize> {
+    // Reuse the socket table and its per-socket bookkeeping, without creating a UDP socket.
+    let handle = crate::icmp::create(raw)?;
+    let socket = KernelSocket {
+        inner: SocketType::Icmp { handle, raw, peer: None, ttl: 64 },
+        bind_port: None, bind_ip: INADDR_ANY,
+        box_id: (runtime().current_box_id)(), private_loopback: false,
+        tcp_nodelay: false, keepalive: false, rcvtimeo_us: None, sndtimeo_us: None,
+        wakers: Spinlock::new(Vec::new()), refs: 1, connect_timed_out: false,
+        was_connected: false, recv_shutdown: false,
+    };
+    let idx = with_table(|t| t.insert(socket));
+    if idx.is_none() { crate::icmp::close(handle); }
+    idx
+}

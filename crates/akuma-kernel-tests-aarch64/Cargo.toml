@@ -49,5 +49,5 @@ akuma-vfs = { path = "../akuma-vfs" }
 akuma-vfs-glue = { path = "../akuma-vfs-glue" }
 akuma-virtio = { path = "../akuma-virtio" }
 log = { version = "0.4", default-features = false }
-smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
+smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 spinning_top = "0.3"

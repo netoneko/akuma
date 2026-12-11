@@ -17,7 +17,7 @@ akuma-vfs-glue = { path = "../akuma-vfs-glue" }
 log = { version = "0.4", default-features = false }
 spinning_top = "0.3"
 akuma-irq-lock = { path = "../akuma-irq-lock" }
-smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
+smoltcp = { version = "0.14.0", default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"], optional = true }
 
 # The AArch64 machine half: the GIC (`irq::register_handler`, the scheduler SGI in
 # `timer`) and the boot-time machine map (`platform`). Target-gated so the crate

@@ -33,4 +33,4 @@ spinning_top = "0.3"
 akuma-virtio = { path = "../akuma-virtio" }
 # This crate owns the `smoltcp::phy::Device` impls, so it depends on smoltcp.
 # That is deliberate — see the crate docs' "Why smoltcp is here".
-smoltcp = { version = "0.14.0", optional = true, default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"] }
+smoltcp = { version = "0.14.0", optional = true, default-features = false, features = ["proto-ipv4", "auto-icmp-echo-reply", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp", "medium-ethernet", "alloc", "async", "socket-dhcpv4"] }

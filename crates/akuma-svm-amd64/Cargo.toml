@@ -30,4 +30,4 @@ workspace = true
 # stack drives the gateway's connections in the tests.
 [dev-dependencies]
 akuma-ryzen-amd64 = { path = "../akuma-ryzen-amd64" }
-smoltcp = { version = "0.14.0", default-features = false, features = ["std", "proto-ipv4", "auto-icmp-echo-reply", "socket-tcp", "socket-udp", "medium-ethernet"] }
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "proto-ipv4", "auto-icmp-echo-reply", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp", "medium-ethernet"] }

@@ -109,6 +109,7 @@ pub fn static_ipv4() -> StaticIpv4 {
 }
 
 pub struct NetworkState {
+    pub dhcp_state: akuma_syscalls_net::proc_net::DhcpState,
     pub iface: Interface,
     pub sockets: SocketSet<'static>,
     pub device: LoopbackAwareDevice,
@@ -258,3 +259,5 @@ pub fn dhcp_diagnostics() -> DhcpDiagnostics {
         last_event_us: DHCP_LAST_EVENT_US.load(Ordering::Relaxed),
     }
 }
+
+pub(crate) static DHCP_PACKET: TakeOnce<[u8; 1500]> = TakeOnce::new([0; 1500]);

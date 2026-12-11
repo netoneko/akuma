@@ -199,6 +199,7 @@ errno_table! {
     /// Distinct from `EPROTONOSUPPORT`: the protocol exists, this socket is the
     /// wrong type for it.
     EPROTOTYPE = 91;
+    ENOPROTOOPT = 92;
     EPROTONOSUPPORT = 93;
     /// Returned by the extended-attribute syscall arms. Must be encoded as
     /// `x0 = -95` (`0xffff_ffa9`), never `!95` — that is `-96`
@@ -347,6 +348,7 @@ mod tests {
             ("ENOTSOCK", ENOTSOCK, 88),
             ("EMSGSIZE", EMSGSIZE, 90),
             ("EPROTOTYPE", EPROTOTYPE, 91),
+            ("ENOPROTOOPT", ENOPROTOOPT, 92),
             ("EPROTONOSUPPORT", EPROTONOSUPPORT, 93),
             ("EAFNOSUPPORT", EAFNOSUPPORT, 97),
             ("EADDRNOTAVAIL", EADDRNOTAVAIL, 99),
