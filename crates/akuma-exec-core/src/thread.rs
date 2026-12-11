@@ -406,12 +406,12 @@ mod tests {
         // Derived, not literal: MAX_THREADS is profile-dependent (256 normally, 64 on
         // the size profiles). Pinning the literal here is what made the constant look
         // safe to raise while three tests silently encoded the old value.
-        assert!(MAX_THREADS >= 64, "MAX_THREADS must leave room for the reserved range");
+        const { assert!(MAX_THREADS >= 64, "MAX_THREADS must leave room for the reserved range"); }
         assert!(MAX_THREADS.is_power_of_two(), "MAX_THREADS should stay a power of two");
         assert_eq!(IRQ_FRAME_SIZE, 304 + 528, "IRQ_FRAME_SIZE = 304 + 528");
         assert_eq!(IRQ_FRAME_SIZE, 832, "IRQ_FRAME_SIZE should be 832 bytes");
-        assert!(EXCEPTION_STACK_SIZE > 0, "EXCEPTION_STACK_SIZE must be positive");
-        assert!(EXCEPTION_STACK_SIZE >= 32 * 1024, "EXCEPTION_STACK_SIZE should be at least 32KB");
+        const { assert!(EXCEPTION_STACK_SIZE > 0, "EXCEPTION_STACK_SIZE must be positive"); }
+        const { assert!(EXCEPTION_STACK_SIZE >= 32 * 1024, "EXCEPTION_STACK_SIZE should be at least 32KB"); }
     }
 
     // --- Context::zero() and Context::is_valid() ---

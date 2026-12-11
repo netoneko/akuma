@@ -236,6 +236,11 @@ pub enum FileDescriptor {
     /// virtio-sound output device (`/dev/dsp`). Writes stream PCM frames to the
     /// kernel audio driver; ioctl sets OSS format/channels/rate.
     DevDsp,
+    /// Classic OSS master/PCM software gain controls (no playback slot).
+    DevMixer,
+    /// HDA virtual playback open description. Callbacks keep this data crate
+    /// independent of the audio device; fd-table copies/releases own references.
+    DevVmix { channel: u64, retain: fn(u64), release: fn(u64) },
     /// The framebuffer (`/dev/fb0`): the Linux fbdev ioctls and a
     /// write-combining `mmap` of the pixels. Only the amd64 kernel opens one —
     /// it is the one with a boot-loader framebuffer — and it holds the screen's

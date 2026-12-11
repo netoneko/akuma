@@ -27,55 +27,83 @@ OSS program ─ write/ioctl/poll ─► syscall glue ─► akuma_virtio_sound::
 
 `/dev/dsp` and HDA exist only in a kernel built with `--features sound`.
 
-### OSS playback
+### OSS playback and software mixing
 
-`crates/akuma-oss` owns the OSS wire ABI, bounded buffer geometry and
-application-byte accounting. `akuma-virtio-sound::oss` owns the fixed device state;
-`akuma-syscalls-glue` serves the ioctl, open, stack-buffered write and readiness paths.
-The amd64 backend implements the extended `hda_backend::Ops`. The AArch64
-virtio-snd backend retains its existing three parameter ioctls and blocking PCM path.
+`akuma-oss` owns the wire ABI, geometry and application-byte counters;
+`akuma-vmix` owns eight fixed virtual channels and linear rate conversion;
+`akuma-virtio-sound::oss` serializes their non-waiting backend steps.
+Each HDA open of `/dev/dsp` or `/dev/audio` gets its own generation-tagged channel.
+The ninth concurrent open returns `EBUSY`. Dup/fork share the original channel;
+independent opens have independent parameters, queues, triggers and counters.
+AArch64 virtio-snd retains its existing single-stream behavior and three parameter
+ioctls, and has no software mixer node.
 
-Supported ioctls: `RESET`/`HALT`, `SYNC`, `SPEED`, `STEREO`, `SETFMT`, `CHANNELS`,
-`GETBLKSIZE`, `POST`, `SETFRAGMENT`, `GETFMTS`, `GETOSPACE`, `NONBLOCK`, `GETCAPS`,
-`GETTRIGGER`, `SETTRIGGER`, `GETOPTR`, `GETODELAY`, `SOUND_PCM_READ_RATE/BITS/CHANNELS`,
-and `OSS_GETVERSION`. Unknown OSS requests return `ENOTTY`. There is no recording,
-mmap, duplex, mixer, or independent multi-stream mixing capability.
+The physical HDA stream always uses **48 kHz, S16_LE, stereo**. Each virtual
+channel accepts U8, S16_LE, S24_LE (low 24 bits of a 32-bit word), or S32_LE
+(`0x1000`), mono/stereo, and exact rates from 8,000 through 192,000 Hz.
+Positive rates outside this range negotiate the nearest endpoint; zero queries the current rate.
+Mono is duplicated into stereo. A rational phase accumulator interpolates
+linearly and persists across writes and mix calls. There is no anti-alias
+low-pass filter for downsampling; applications needing that filtering can
+convert before writing. The mixer sums in wide integers and saturates once.
+No other channel is restarted or reset when a channel joins or leaves.
 
-* Geometry is in application bytes. SETFRAGMENT is a bounded hint; queries report
-  the accepted geometry. A late/repeated valid hint leaves the active geometry alone.
-* U8, S16_LE, S24_LE (LSB-aligned in a 32-bit word), and S32_LE accept mono/stereo;
-  DMA always receives S16 stereo. The OSS S32 code is `0x1000`.
-* GETOSPACE reports immediately writable bytes and whole writable fragments.
-  GETODELAY reports queued application bytes; it does not measure the analog DAC
-  pipeline. GETOPTR excludes underrun/tail silence, wraps bytes at 2^32, reports a
-  pointer modulo logical buffer capacity, and consumes fragment transitions only
-  after successful copyout.
-* O_NONBLOCK, FIONBIO and NONBLOCK are honored. A full queue gives a short write
-  or EAGAIN; blocking writes yield with every sound lock dropped and honor signals.
-  Split PCM frames persist across writes in an eight-byte staging buffer.
-* poll/select/epoll report writable when a whole logical fragment fits. The
-  existing timed poll backstop observes DMA progress without an IRQ wakeup.
-  A full/short write re-arms EPOLLOUT using the existing write-blocked helper,
-  even if DMA frees space before the next edge-triggered readiness scan.
-* Normal writes start at one logical fragment. Disabling the output trigger
-  before writing permits prefill; re-enabling starts queued audio immediately.
-  As in the OSS manual, SETTRIGGER is not a pause/resume API after playback starts.
-  Once data is submitted with output enabled, disabling has no effect until SYNC
-  or RESET; a second opener cannot inhibit restart of the shared active stream.
-  POST explicitly starts queued audio; RESET immediately discards it.
-* SYNC and close drain in individual backend steps, including the existing 100 ms
-  hardware tail padding. Writes see backpressure during drain. An interrupted
-  SYNC resets the queue and returns EINTR, releasing that backpressure.
-  Drain enables output in both OSS state and HDA before submitting partial frames,
-  and leaves automatic playback enabled for surviving writers after completion.
-  RESET cancels both drain states and restores enabled output immediately.
-* Opens share one physical stream. Opening during playback does not reset it;
-  identical parameter negotiations remain valid. Changing active parameters is
-  rejected; RESET permits fresh negotiation. Closing any descriptor drains that
-  shared stream. This is not a per-open mixer and does not advertise MULTI.
+Supported playback ioctls: `RESET`/`HALT`, `SYNC`, `SPEED`, `STEREO`, `SETFMT`,
+`CHANNELS`, `GETBLKSIZE`, `POST`, `SETFRAGMENT`, `GETFMTS`, `GETOSPACE`, `NONBLOCK`,
+`GETCAPS`, `GETTRIGGER`, `SETTRIGGER`, `GETOPTR`, `GETODELAY`,
+`SOUND_PCM_READ_RATE/BITS/CHANNELS`, `GETPLAYVOL`, `SETPLAYVOL`, `OSS_GETVERSION`.
+Unknown requests return `ENOTTY`; capture, mmap and duplex are not advertised.
 
-The clean-room scope, source inventory and validation record are in
-[`OSS_CLEANROOM_REWRITE.md`](../../../archive/OSS_CLEANROOM_REWRITE.md).
+* Each channel has a 32 KiB raw-byte ring (256 KiB total), with geometry in
+  application bytes. The default is eight 4 KiB fragments. SETFRAGMENT is a
+  bounded hint; queries report the accepted frame-aligned geometry. Late or
+  repeated valid hints leave it unchanged. Partial frames persist across writes.
+* `GETOSPACE` and write readiness depend only on this channel's software space.
+  A complete fragment is the readiness threshold. O_NONBLOCK/FIONBIO/NONBLOCK
+  writes return partial progress or EAGAIN when full. Blocking writes yield
+  outside every sound lock and honor interruption; short/full writes rearm
+  EPOLLOUT through the existing write-blocked helper.
+* `GETOPTR` advances when source bytes are consumed into the mix, excluding
+  silence, and wraps its byte counter at 2^32. Its pointer wraps at logical
+  capacity; fragment transitions are acknowledged only after successful copyout.
+* `GETODELAY` includes unmixed application bytes **and** the remaining hardware
+  distance to this channel's tail, converted to application bytes. When data is
+  still unmixed, it includes the existing mixed queue it must follow.
+  Empty channels exclude unrelated audio appended after their last sample.
+  Analog DAC pipeline latency is not measured.
+* A channel starts automatically at one fragment. Disable-before-prefill and
+  explicit enable/POST work independently per channel. SETTRIGGER is not a
+  pause/resume interface after start; use RESET to discard queued source audio.
+* `SYNC` and the last explicit close wait only for that channel's queued audio
+  and hardware tail, without stopping or draining another channel. A partial
+  final frame is padded with digital silence and counted only for bytes written.
+  Interrupted SYNC resets that channel and returns EINTR. Process-exit/exec/dup2
+  release cannot wait: final release starts a daemon-owned drain, and its slot
+  is recycled after that tail is consumed. Already mixed audio cannot be removed
+  individually: RESET can leave up to 85.3 ms in the physical queue.
+
+Hardware startup prebuffers 1,024 frames (21.333 ms); drains and exhausted
+short output explicitly start a smaller queue. This prevents a quiet DAC from
+starting on one quantum before the refill task yields.
+
+A dedicated kernel daemon refills at most **256 output frames per turn** (5.33 ms),
+with a 4,096-frame target ahead of the observed DMA position (**85.33 ms**).
+It yields between successful quanta and parks for 1 ms when idle or at the target;
+scheduler lateness is absorbed by that target. Writes and status operations can
+also perform one refill step. No audio mixing runs in an IRQ. Hardware underruns
+use HDA's existing recovery; scheduler stalls longer than the target can cause
+an audible underrun. Source rings add only their actual queued duration.
+At 48 kHz S16 stereo their default full capacity is 170.67 ms per channel.
+
+`/dev/mixer` implements classic stereo `SOUND_MIXER_READ/WRITE_VOLUME` and
+`SOUND_MIXER_READ/WRITE_PCM`, plus DEVMASK/STEREODEVS (VOLUME|PCM), RECMASK=0,
+CAPS=0 and GETVERSION. Values pack left in bits 7:0 and right in 15:8, clamped
+individually to 0..100. VOLUME and PCM multiply as master gains before clipping.
+`GETPLAYVOL`/`SETPLAYVOL` set only this open channel's gain. All defaults are
+100%; these controls do not alter codec amplifier programming.
+
+The allocation-free state, lock bounds, source inventory and validation record
+are in [`OSS_VMIX_CLEANROOM.md`](../../../archive/OSS_VMIX_CLEANROOM.md).
 
 ### OSS for ALSA programs
 
@@ -90,7 +118,7 @@ programs and observing them is fine; their source (LGPL) is not read for Akuma's
   probe answers (`GETCAPS`, `GETFMTS`, `CHANNELS`) does not change the outcome, so the kernel cannot fix it. Chromium
   derives its latency from the stream, so only some streams come out silent (`PcmSetParams: default, Invalid argument`
   in its log). `CHROMIUM_FLAGS=--audio-buffer-size=1024` moves the request.
-* `alsamixer` finds no card: there is no ALSA ctl or `/dev/mixer` (FUTURE_WORK F13).
+* `alsamixer` still requires an ALSA control device; `/dev/mixer` supplies classic OSS controls only.
 * To see what a program asks of the device, preload a small `ioctl` logger (`LD_PRELOAD`, built with p5's gcc)
   that prints every `'P'`-group request with its argument and result (p5 has no strace).
 
@@ -103,8 +131,10 @@ across a wait: `Hda::write`, `push_silence` and `drain_step` return when the rin
 full, and `dsp_write`/`drain` call `pause()` with the lock dropped. Control ioctls
 reach `HDA.lock()` holding the BKL, so a holder that yields wedges every core
 ([SOUND_DSP_LOCK_HELD_ACROSS_YIELD](../../../archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md)).
-Readiness and accounting take the device lock and then HDA for one bounded
-observation. The lock order is always OSS state -> HDA; neither is held across a yield.
+Readiness and accounting take the VMIX lock and then HDA for one bounded
+observation. The lock order is always VMIX -> HDA; neither is held across a yield.
+GETOPTR user copy runs unlocked; an epoch and acknowledgement mark preserve
+fragment transitions when playback or RESET happens during the copy.
 
 ### Controllers and codecs
 
@@ -114,7 +144,7 @@ observation. The lock order is always OSS state -> HDA; neither is held across a
 * `akuma_hda::quirks::PIN_OVERRIDES`: per-board pin configs keyed on codec vendor
   and AFG subsystem id (`F20`), for pins firmware marks N/A that the board wires
   (yoga7's ALC287 bass speakers, pin `0x17`). The boot log prints `pin overrides N`.
-* A DAC without 44.1 kHz starts at 48 kHz.
+* Every DAC uses 48 kHz; virtual channels convert their own source rates.
 
 The registered backend adds non-waiting submission, progress, trigger, reset,
 parameter query and drain-step callbacks. Legacy `play` and the virtio-snd path

@@ -1,669 +1,522 @@
-//! Shared physical playback state. Locks cover a single backend step only.
-//!
-//! Multiple opens share this device (there is no software mixer).
-use crate::hda_backend::{self, Ops};
+//! Per-open HDA virtual playback. Lock order: VMIX -> HDA, never the reverse.
+//! Every hold is one bounded step, with preemption inhibited; no step waits.
+#![forbid(unsafe_code)]
+use crate::{AudioError, hda_backend};
 use akuma_oss::{self as abi, Geometry, Playback};
+use akuma_primitives::PreemptGuard;
+use akuma_vmix::{Mixer, QUANTUM, RING_BYTES};
 use spinning_top::Spinlock;
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent OSS setup, trigger, drain and lifecycle flags"
-)]
+/// Hardware frames mixed ahead of the DMA position: 85.3 ms at 48 kHz. On the
+/// QEMU rig 2048 (42.7 ms) underran while a second player set up its channel,
+/// 8192 (one whole source ring) emptied a channel faster than aplay refilled it;
+/// 4096 was clean in both (docs/archive/OSS_VMIX_CLEANROOM.md § Rig results).
+const AHEAD: u64 = 4096;
 struct Device {
-    accounting: Playback,
-    last_frames: u64,
-    frame: u32,
-    pending: [u8; 8],
-    pending_len: usize,
-    enabled: bool,
-    started: bool,
-    triggered: bool,
-    fragment_set: bool,
-    draining: bool,
-    closed: bool,
+    mixer: Mixer,
+    submitted: u64,
+    initialized: bool,
+    pending: [u8; QUANTUM * 4],
+    len: usize,
+    offset: usize,
 }
-impl Device {
-    fn new(b: Ops) -> Self {
-        let (_, fmt, channels) = (b.params)();
-        let frame = sample_bytes(fmt) * channels.cast_unsigned();
-        let (_, free) = (b.progress)();
-        let geometry = Geometry::request(0x0010_000c, free * frame, frame).unwrap_or(Geometry {
-            fragment: frame * 16,
-            fragments: 2,
-        });
-        Self {
-            accounting: Playback::new(geometry),
-            last_frames: (b.progress)().0,
-            frame,
-            pending: [0; 8],
-            pending_len: 0,
-            enabled: true,
-            started: false,
-            triggered: false,
-            fragment_set: false,
-            draining: false,
-            closed: false,
-        }
-    }
-    fn refresh(&mut self, b: Ops) -> u32 {
+static DEVICE: Spinlock<Device> = Spinlock::new(Device {
+    mixer: Mixer::new(),
+    submitted: 0,
+    initialized: false,
+    pending: [0; QUANTUM * 4],
+    len: 0,
+    offset: 0,
+});
+
+fn state<R>(f: impl FnOnce(&mut Device) -> R) -> R {
+    let _preempt = PreemptGuard::new();
+    f(&mut DEVICE.lock())
+}
+
+/// No waiting, no interrupt work, at most 256 output frames across eight channels.
+/// The daemon calls this independently of syscalls; writes also help refill.
+pub fn service() -> Result<bool, AudioError> {
+    let Some(b) = hda_backend::ops() else {
+        return Ok(false);
+    };
+    state(|d| {
         let (played, free) = (b.progress)();
-        self.accounting
-            .consume(played.saturating_sub(self.last_frames) * u64::from(self.frame));
-        self.last_frames = played;
-        free
-    }
-    fn accept(&mut self, bytes: u32) {
-        self.accounting.accept(bytes);
-        self.started |= bytes != 0;
-        self.triggered |= self.enabled && bytes != 0;
-    }
-    fn configure(&self, b: Ops, force: bool) {
-        (b.configure)(
-            self.accounting.geometry.fragment / self.frame,
-            self.enabled,
-            force,
-        );
-    }
-}
-static DEVICE: Spinlock<Option<Device>> = Spinlock::new(None);
-
-fn sample_bytes(fmt: i32) -> u32 {
-    match fmt {
-        abi::AFMT_U8 => 1,
-        abi::AFMT_S24_LE => 4,
-        abi::AFMT_S32_LE => 4,
-        _ => 2,
-    }
-}
-
-/// Open initializes a quiet device, and leaves an already active shared stream alone.
-pub fn open() {
-    if let Some(b) = hda_backend::ops() {
-        let mut g = DEVICE.lock();
-        if g.as_ref()
-            .is_none_or(|d| d.closed && d.accounting.delay() == 0)
-        {
-            *g = Some(Device::new(b));
+        if !d.initialized {
+            // Boot's optional HDA self-test may have advanced the hardware clock.
+            d.submitted = played;
+            d.initialized = true;
         }
-    }
-}
-
-/// Forget the session after close drained it; other open descriptors can start anew.
-pub fn closed() {
-    if let Some(d) = DEVICE.lock().as_mut() {
-        d.closed = true;
-    }
-}
-
-/// A non-waiting write. Zero means backpressure, including an in-progress drain.
-///
-/// Partial PCM frames are retained in a fixed staging buffer across write calls.
-pub fn write_step(data: &[u8]) -> Result<usize, crate::AudioError> {
-    write_step_with_state(data).map(|(bytes, _)| bytes)
-}
-
-/// Submit and return whether the step witnessed less than one writable fragment.
-///
-/// The edge notification must use this snapshot, before a new DMA observation
-/// on any core can hide the queue's full-to-free transition.
-pub fn write_step_with_state(data: &[u8]) -> Result<(usize, bool), crate::AudioError> {
-    let Some(b) = hda_backend::ops() else {
-        return Ok((0, true));
-    };
-    let mut g = DEVICE.lock();
-    let d = g.get_or_insert_with(|| Device::new(b));
-    let free_frames = d.refresh(b);
-    if d.draining {
-        return Ok((0, true));
-    }
-    let room = d.accounting.free().min(
-        free_frames
-            .saturating_mul(d.frame)
-            .saturating_sub(d.pending_len as u32),
-    ) as usize;
-    let data = &data[..data.len().min(room)];
-    if data.is_empty() {
-        return Ok((0, room < d.accounting.geometry.fragment as usize));
-    }
-    d.closed = false;
-    d.configure(b, false);
-    let frame = d.frame as usize;
-    let mut done = 0;
-    if d.pending_len != 0 {
-        let n = (frame - d.pending_len).min(data.len());
-        d.pending[d.pending_len..d.pending_len + n].copy_from_slice(&data[..n]);
-        if d.pending_len + n == frame && (b.write_step)(&d.pending[..frame])? != frame {
-            return Ok((0, true));
-        }
-        d.pending_len = (d.pending_len + n) % frame;
-        done += n;
-    }
-    let whole = (data.len() - done) / frame * frame;
-    if whole != 0 {
-        let n = match (b.write_step)(&data[done..done + whole]) {
-            Ok(n) => n,
-            Err(e) if done == 0 => return Err(e),
-            Err(_) => {
-                d.accept(done as u32);
-                return Ok((done, room - done < d.accounting.geometry.fragment as usize));
+        for c in &mut d.mixer.channels {
+            if c.refs == 0 && c.draining && c.queued() == 0 && c.tail <= played {
+                c.draining = false;
             }
-        };
-        done += n;
-        if n != whole {
-            d.accept(done as u32);
-            return Ok((done, room - done < d.accounting.geometry.fragment as usize));
+        }
+        if d.len == 0 {
+            let active = d.mixer.channels.iter().any(|c| {
+                (c.refs != 0 || c.draining) && ((c.enabled && c.queued() != 0) || c.tail > played)
+            });
+            let room = AHEAD
+                .saturating_sub(d.submitted.saturating_sub(played))
+                .min(u64::from(free))
+                .min(QUANTUM as u64) as usize;
+            if !active || room == 0 {
+                return Ok(false);
+            }
+            d.len = d.mixer.mix(&mut d.pending[..room * 4], d.submitted);
+            d.offset = 0;
+        }
+        // Prebuffer one default source fragment before starting a quiet DAC.
+        // This avoids starting on the first 5.3 ms quantum and then yielding
+        // before the next one. Exhausted short output and drains force start.
+        (b.configure)(1024, true, false);
+        let n = (b.write_step)(&d.pending[d.offset..d.len])?;
+        d.submitted += (n / 4) as u64;
+        d.offset += n;
+        if d.offset == d.len {
+            d.len = 0;
+            d.offset = 0;
+        }
+        if n != 0 {
+            let force = d.mixer.channels.iter().any(|c| c.draining)
+                || !d
+                    .mixer
+                    .channels
+                    .iter()
+                    .any(|c| c.enabled && c.queued() != 0);
+            if force {
+                (b.configure)(1024, true, true);
+            }
+        }
+        Ok(n != 0)
+    })
+}
+
+#[must_use]
+pub fn open() -> Option<u64> {
+    state(|d| d.mixer.open())
+}
+pub fn retain(id: u64) {
+    state(|d| {
+        if let Some(c) = d.mixer.get(id) {
+            c.refs += 1;
+        }
+    });
+}
+/// Process teardown cannot wait. The daemon drains and recycles the last reference.
+pub fn release(id: u64) {
+    state(|d| {
+        if let Some(c) = d.mixer.get(id) {
+            c.refs -= 1;
+            if c.refs == 0 {
+                c.begin_drain();
+            }
+        }
+    });
+}
+/// Explicit close drains the last reference, with every lock dropped at each pause.
+pub fn close(id: u64) {
+    let last = state(|d| d.mixer.get(id).is_some_and(|c| c.refs == 1));
+    if last && let Some(b) = hda_backend::ops() {
+        loop {
+            match sync_step(id) {
+                Ok(true) => break,
+                Ok(false) => (b.pause)(),
+                Err(_) => {
+                    reset(id);
+                    break;
+                }
+            }
         }
     }
-    if done < data.len() {
-        let n = data.len() - done;
-        d.pending[..n].copy_from_slice(&data[done..]);
-        d.pending_len = n;
-        done += n;
-    }
-    d.accept(done as u32);
-    Ok((done, room - done < d.accounting.geometry.fragment as usize))
+    release(id);
 }
 
-/// Poll/select/epoll use one complete writable fragment as OSS's low water mark.
+pub fn write_step_with_state(id: u64, data: &[u8]) -> Result<(usize, bool), AudioError> {
+    service()?;
+    let result = state(|d| {
+        let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
+        let n = c.write(data);
+        Ok((n, !c.can_write()))
+    });
+    // Leave submission to the next service opportunity so simultaneous writers
+    // can join the same period. Already queued hardware is bounded by AHEAD.
+    result
+}
 #[must_use]
-pub fn can_write() -> bool {
-    let Some(b) = hda_backend::ops() else {
-        return crate::is_available();
-    };
-    let mut g = DEVICE.lock();
-    let d = g.get_or_insert_with(|| Device::new(b));
-    let free = d
-        .refresh(b)
-        .saturating_mul(d.frame)
-        .saturating_sub(d.pending_len as u32);
-    !d.draining && d.accounting.free().min(free) >= d.accounting.geometry.fragment
+pub fn can_write(id: u64) -> bool {
+    let _ = service();
+    state(|d| d.mixer.get(id).is_some_and(|c| c.can_write()))
 }
-
-/// One drain step. The caller waits outside all sound locks and may retry.
-pub fn sync_step() -> Result<bool, crate::AudioError> {
-    let Some(b) = hda_backend::ops() else {
-        return Ok(true);
-    };
-    let mut g = DEVICE.lock();
-    let Some(d) = g.as_mut() else {
-        return Ok((b.drain_step)());
-    };
-    d.draining = true;
-    // Drain overrides disabled prefill for the entire shared session. Keep
-    // software and hardware in agreement, including after another fd closes.
-    // Do this before submitting the staged frame, which may need DMA progress.
-    d.enabled = true;
-    d.triggered = true;
-    d.configure(b, true);
-    d.refresh(b);
-    if d.pending_len != 0 {
-        let (_, fmt, _) = (b.params)();
-        d.pending[d.pending_len..d.frame as usize].fill(if fmt == abi::AFMT_U8 { 128 } else { 0 });
-        if (b.write_step)(&d.pending[..d.frame as usize])? == 0 {
+pub fn sync_step(id: u64) -> Result<bool, AudioError> {
+    let b = hda_backend::ops().ok_or(AudioError::NotInitialized)?;
+    state(|d| {
+        if let Some(c) = d.mixer.get(id) {
+            c.begin_drain();
+        }
+    });
+    service()?;
+    let played = (b.progress)().0;
+    state(|d| {
+        let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
+        if c.queued() != 0 || c.tail > played {
             return Ok(false);
         }
-        d.pending_len = 0;
-    }
-    if !(b.drain_step)() {
-        return Ok(false);
-    }
-    d.accounting.consume(u64::MAX);
-    d.last_frames = (b.progress)().0;
-    d.draining = false;
-    d.triggered = false;
-    Ok(true)
+        c.draining = false;
+        c.triggered = false;
+        Ok(true)
+    })
+}
+/// Discard only this channel's unmixed data. Already submitted output cannot be
+/// unmixed; at most AHEAD/48000 seconds of the old channel remains in DMA.
+pub fn reset(id: u64) {
+    state(|d| {
+        if let Some(c) = d.mixer.get(id) {
+            c.reset();
+        }
+    });
 }
 
-/// Reset drops queued audio and resets counters, retaining negotiated geometry.
-pub fn reset() {
-    let Some(b) = hda_backend::ops() else { return };
-    let mut g = DEVICE.lock();
-    (b.reset)();
-    if let Some(d) = g.as_mut() {
-        d.accounting = Playback::new(d.accounting.geometry);
-        d.last_frames = (b.progress)().0;
-        d.pending_len = 0;
-        d.started = false;
-        d.triggered = false;
-        d.enabled = true;
-        d.draining = false;
-    }
+pub fn scalar(id: u64, cmd: u32, value: i32) -> Result<i32, AudioError> {
+    service()?;
+    let b = hda_backend::ops().ok_or(AudioError::NotInitialized)?;
+    let played = (b.progress)().0;
+    state(|d| {
+        let mix_end = d.submitted + ((d.len - d.offset) / 4) as u64;
+        let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
+        let invalid = AudioError::InvalidParam;
+        match cmd {
+            abi::GETCAPS => Ok(abi::CAP_TRIGGER | abi::CAP_OUTPUT),
+            abi::GETFMTS => Ok(abi::FORMATS),
+            abi::GETPLAYVOL => Ok(pack_volume(c.volume)),
+            abi::SETPLAYVOL => {
+                c.volume = unpack_volume(value);
+                Ok(pack_volume(c.volume))
+            }
+            abi::GETVERSION => Ok(0x040000),
+            abi::READ_RATE => Ok(c.rate.cast_signed()),
+            abi::READ_BITS => Ok((c.format.bytes() as u32 * 8).cast_signed()),
+            abi::READ_CHANNELS => Ok(i32::from(c.channels)),
+            abi::GETBLKSIZE => {
+                c.started = true;
+                Ok(c.accounting.geometry.fragment.cast_signed())
+            }
+            abi::GETODELAY => Ok(c.delay(played, mix_end).cast_signed()),
+            abi::GETTRIGGER => Ok(if c.enabled { abi::ENABLE_OUTPUT } else { 0 }),
+            abi::SETTRIGGER => {
+                if value & !abi::ENABLE_OUTPUT != 0 {
+                    return Err(invalid);
+                }
+                if value == 0 && c.triggered {
+                    return Ok(abi::ENABLE_OUTPUT);
+                }
+                c.enabled = value != 0;
+                if c.enabled {
+                    c.triggered = c.queued() != 0;
+                }
+                Ok(value)
+            }
+            abi::POST => {
+                c.triggered = c.enabled;
+                Ok(0)
+            }
+            abi::SETFRAGMENT => {
+                let geometry = Geometry::request(
+                    value.cast_unsigned(),
+                    RING_BYTES as u32,
+                    c.frame_bytes() as u32,
+                )
+                .ok_or(invalid)?;
+                if !c.started && !c.fragment_set {
+                    c.accounting = Playback::new(geometry);
+                    c.fragment_set = true;
+                }
+                Ok(value)
+            }
+            abi::SPEED | abi::SETFMT | abi::CHANNELS | abi::STEREO => {
+                let current = match cmd {
+                    abi::SPEED => c.rate.cast_signed(),
+                    abi::SETFMT => match c.format {
+                        akuma_vmix::SampleFormat::U8 => abi::AFMT_U8,
+                        akuma_vmix::SampleFormat::S16 => abi::AFMT_S16_LE,
+                        akuma_vmix::SampleFormat::S24 => abi::AFMT_S24_LE,
+                        akuma_vmix::SampleFormat::S32 => abi::AFMT_S32_LE,
+                    },
+                    abi::STEREO => i32::from(c.channels) - 1,
+                    _ => i32::from(c.channels),
+                };
+                if value == current || (value == 0 && cmd != abi::STEREO) {
+                    return Ok(current);
+                }
+                if c.started || c.queued() != 0 || c.draining || c.tail > played {
+                    return Err(invalid);
+                }
+                match cmd {
+                    // Exact arbitrary rates within a bounded 24:1 conversion ratio.
+                    abi::SPEED if value > 0 => c.rate = value.cast_unsigned().clamp(8000, 192000),
+                    abi::SETFMT => {
+                        c.format = akuma_vmix::SampleFormat::from_oss(value).ok_or(invalid)?;
+                    }
+                    abi::CHANNELS if (1..=2).contains(&value) => c.channels = value as u8,
+                    abi::STEREO if (0..=1).contains(&value) => c.channels = (value + 1) as u8,
+                    _ => return Err(invalid),
+                }
+                c.accounting = Playback::new(
+                    c.accounting
+                        .geometry
+                        .reframe(RING_BYTES as u32, c.frame_bytes() as u32)
+                        .ok_or(invalid)?,
+                );
+                Ok(if cmd == abi::SPEED {
+                    c.rate.cast_signed()
+                } else {
+                    value
+                })
+            }
+            _ => Err(invalid),
+        }
+    })
 }
-
-/// Return scalar query values or negotiate settings. Err means EINVAL/EBUSY
-/// at the syscall boundary. Unsupported commands are left to ENOTTY there.
-pub fn scalar(cmd: u32, value: i32) -> Result<i32, crate::AudioError> {
-    let b = hda_backend::ops().ok_or(crate::AudioError::InvalidParam)?;
-    let mut g = DEVICE.lock();
-    let d = g.get_or_insert_with(|| Device::new(b));
-    d.refresh(b);
-    let (rate, fmt, channels) = (b.params)();
-    let invalid = crate::AudioError::InvalidParam;
-    match cmd {
-        abi::GETCAPS => Ok(abi::CAP_TRIGGER | abi::CAP_OUTPUT),
-        abi::GETFMTS => Ok(abi::FORMATS),
-        abi::GETVERSION => Ok(0x040000),
-        abi::READ_RATE => Ok(rate),
-        abi::READ_BITS => Ok((sample_bytes(fmt) * 8).cast_signed()),
-        abi::READ_CHANNELS => Ok(channels),
-        abi::GETBLKSIZE => {
-            d.started = true;
-            Ok(d.accounting.geometry.fragment.cast_signed())
-        }
-        abi::GETODELAY => Ok(d.accounting.delay().cast_signed()),
-        abi::GETTRIGGER => Ok(if d.enabled { abi::ENABLE_OUTPUT } else { 0 }),
-        abi::SETTRIGGER => {
-            if value & !abi::ENABLE_OUTPUT != 0 {
-                return Err(invalid);
-            }
-            // The OSS manual requires disabling before prefill; SETTRIGGER
-            // is not pause/resume. A late disable has no effect on a shared
-            // active stream (including a drain), so other writers keep running.
-            if value == 0 && d.triggered {
-                return Ok(abi::ENABLE_OUTPUT);
-            }
-            d.enabled = value & abi::ENABLE_OUTPUT != 0;
-            d.triggered |= d.enabled && d.accounting.delay() != 0;
-            d.configure(b, d.enabled);
-            Ok(value)
-        }
-        abi::POST => {
-            d.triggered |= d.enabled && d.accounting.delay() != 0;
-            d.configure(b, true);
-            Ok(0)
-        }
-        abi::SETFRAGMENT => {
-            let hint = value.cast_unsigned();
-            if !(4..=30).contains(&(hint & 0xffff)) || !(2..=0x7fff).contains(&(hint >> 16)) {
-                return Err(invalid);
-            }
-            // The specification defines this as a hint, never a guarantee.
-            // A second opener cannot resize an active physical stream.
-            if d.started || d.fragment_set {
-                return Ok(value);
-            }
-            let free = (b.progress)().1;
-            let geometry =
-                Geometry::request(value.cast_unsigned(), free * d.frame, d.frame).ok_or(invalid)?;
-            d.accounting = Playback::new(geometry);
-            d.fragment_set = true;
-            d.configure(b, false);
-            Ok(value)
-        }
-        abi::SPEED | abi::SETFMT | abi::CHANNELS | abi::STEREO => {
-            if value == 0 && cmd != abi::STEREO {
-                return Ok(match cmd {
-                    abi::SPEED => rate,
-                    abi::SETFMT => fmt,
-                    _ => channels,
-                });
-            }
-            let current = match cmd {
-                abi::SPEED => rate,
-                abi::SETFMT => fmt,
-                abi::STEREO => channels - 1,
-                _ => channels,
-            };
-            if value == current {
-                return Ok(current);
-            }
-            if d.started || d.accounting.delay() != 0 || d.draining {
-                return Err(invalid);
-            }
-            let ok = match cmd {
-                abi::SPEED => (b.set_rate)(value),
-                abi::SETFMT => (b.set_format)(value),
-                abi::CHANNELS => (b.set_channels)(value),
-                _ => (0..=1).contains(&value) && (b.set_channels)(value + 1),
-            };
-            if !ok {
-                return Err(invalid);
-            }
-            let (rate, fmt, channels) = (b.params)();
-            let new_frame = sample_bytes(fmt) * channels.cast_unsigned();
-            // Preserve the fragment hint in bytes, aligned to the new PCM frame.
-            let old = d.accounting.geometry;
-            let max = (b.progress)().1 * new_frame;
-            let geometry = old.reframe(max, new_frame).ok_or(invalid)?;
-            d.accounting = Playback::new(geometry);
-            d.frame = new_frame;
-            Ok(match cmd {
-                abi::SPEED => rate,
-                abi::SETFMT => fmt,
-                abi::STEREO => channels - 1,
-                _ => channels,
-            })
-        }
-        _ => Err(invalid),
-    }
-}
-
 #[must_use]
-pub fn space() -> abi::AudioBufInfo {
-    let Some(b) = hda_backend::ops() else {
-        return abi::AudioBufInfo::default();
+pub fn space(id: u64) -> abi::AudioBufInfo {
+    let _ = service();
+    state(|d| {
+        d.mixer
+            .get(id)
+            .map_or_else(abi::AudioBufInfo::default, |c| {
+                c.started = true;
+                let mut info = c.accounting.space();
+                if c.draining {
+                    info.bytes = 0;
+                    info.fragments = 0;
+                }
+                info
+            })
+    })
+}
+pub fn position(id: u64, copyout: impl FnOnce(&abi::CountInfo) -> bool) -> bool {
+    let _ = service();
+    let snapshot = state(|d| {
+        d.mixer.get(id).map(|c| {
+            (
+                c.accounting.position(),
+                c.accounting.position_mark(),
+                c.epoch,
+            )
+        })
+    });
+    let Some((info, mark, epoch)) = snapshot else {
+        return false;
     };
-    let mut g = DEVICE.lock();
-    let d = g.get_or_insert_with(|| Device::new(b));
-    let physical = d
-        .refresh(b)
-        .saturating_mul(d.frame)
-        .saturating_sub(d.pending_len as u32);
-    d.started = true;
-    let mut info = d.accounting.space();
-    info.bytes = info.bytes.min(physical.cast_signed());
-    info.fragments = info.bytes / info.fragsize;
-    if d.draining {
-        info.bytes = 0;
-        info.fragments = 0;
+    // User copy can prefault pages: never do it with an audio lock or IRQ mask.
+    if !copyout(&info) {
+        return false;
     }
-    info
+    state(|d| {
+        if let Some(c) = d.mixer.get(id)
+            && c.epoch == epoch
+        {
+            c.accounting.acknowledge_through(mark);
+        }
+    });
+    true
 }
 
-/// Copyout is performed while the position remains unacknowledged. This fixed
-/// callback avoids losing fragment transitions on EFAULT or racing another query.
-pub fn position(copyout: impl FnOnce(&abi::CountInfo) -> bool) -> bool {
-    let Some(b) = hda_backend::ops() else {
-        return false;
-    };
-    let mut g = DEVICE.lock();
-    let d = g.get_or_insert_with(|| Device::new(b));
-    d.refresh(b);
-    if !copyout(&d.accounting.position()) {
-        return false;
-    }
-    d.accounting.acknowledge_position();
-    true
+fn unpack_volume(value: i32) -> [u8; 2] {
+    [(value as u8).min(100), ((value >> 8) as u8).min(100)]
+}
+fn pack_volume(value: [u8; 2]) -> i32 {
+    i32::from(value[0]) | (i32::from(value[1]) << 8)
+}
+
+/// Legacy /dev/mixer controls affect all channels, before the final clip.
+/// Unknown commands remain ENOTTY at the syscall boundary.
+#[must_use]
+pub fn mixer_scalar(cmd: u32, value: i32) -> Option<i32> {
+    state(|d| match cmd {
+        abi::MIXER_READ_VOLUME => Some(pack_volume(d.mixer.volume)),
+        abi::MIXER_WRITE_VOLUME => {
+            d.mixer.volume = unpack_volume(value);
+            Some(pack_volume(d.mixer.volume))
+        }
+        abi::MIXER_READ_PCM => Some(pack_volume(d.mixer.pcm)),
+        abi::MIXER_WRITE_PCM => {
+            d.mixer.pcm = unpack_volume(value);
+            Some(pack_volume(d.mixer.pcm))
+        }
+        abi::MIXER_DEVMASK | abi::MIXER_STEREODEVS => Some(abi::MIXER_MASK),
+        abi::MIXER_RECMASK | abi::MIXER_CAPS => Some(0),
+        abi::GETVERSION => Some(0x040000),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hda_backend::Ops;
+    use std::vec::Vec;
     struct Fake {
-        queued: u32,
-        threshold: u32,
         played: u64,
-        format: i32,
-        channels: i32,
-        enabled: bool,
-        running: bool,
-        drain_pending: bool,
-        last: [u8; 8],
-        fault: Option<crate::AudioError>,
+        queued: u32,
+        output: Vec<u8>,
+        fault: bool,
     }
     static FAKE: Spinlock<Fake> = Spinlock::new(Fake {
-        queued: 0,
-        threshold: 1,
         played: 0,
-        format: abi::AFMT_S16_LE,
-        channels: 2,
-        enabled: true,
-        running: false,
-        drain_pending: false,
-        last: [0; 8],
-        fault: None,
+        queued: 0,
+        output: Vec::new(),
+        fault: false,
     });
-    fn submit(data: &[u8]) -> usize {
-        let mut f = FAKE.lock();
-        let frame = sample_bytes(f.format) * f.channels.cast_unsigned();
-        let n = (data.len() as u32 / frame).min(16384 - f.queued);
-        f.queued += n;
-        if f.enabled && f.queued >= f.threshold {
-            f.running = true;
-        }
-        let bytes = (n * frame) as usize;
-        if bytes != 0 {
-            let last = bytes.min(8);
-            f.last[..last].copy_from_slice(&data[bytes - last..bytes]);
-        }
-        bytes
-    }
-    fn submit_step(data: &[u8]) -> Result<usize, crate::AudioError> {
-        if let Some(e) = FAKE.lock().fault {
-            return Err(e);
-        }
-        Ok(submit(data))
-    }
-    fn advance(frames: u32) {
-        let mut f = FAKE.lock();
-        if f.running {
-            let n = frames.min(f.queued);
-            f.queued -= n;
-            f.played += u64::from(n);
-        }
-    }
     fn progress() -> (u64, u32) {
         let f = FAKE.lock();
-        (f.played, 16384 - f.queued)
+        (f.played, 4096 - f.queued)
     }
-    fn configure(threshold: u32, enabled: bool, force: bool) {
+    fn write(data: &[u8]) -> Result<usize, AudioError> {
         let mut f = FAKE.lock();
-        f.threshold = threshold;
-        f.enabled = enabled;
-        if enabled && f.queued != 0 && (force || f.queued >= threshold) {
-            f.running = true;
+        if f.fault {
+            return Err(AudioError::IoError);
         }
+        let n = data.len().min(512).min((4096 - f.queued) as usize * 4);
+        f.output.extend_from_slice(&data[..n]);
+        f.queued += n as u32 / 4;
+        Ok(n)
     }
-    fn discard() {
+    fn advance(n: u32) {
         let mut f = FAKE.lock();
-        f.queued = 0;
-        f.running = false;
-        f.drain_pending = false;
+        let n = n.min(f.queued);
+        f.queued -= n;
+        f.played += u64::from(n);
     }
-    fn drain() -> bool {
-        let mut f = FAKE.lock();
-        f.enabled = true; // HDA forces output on to drain even disabled prefill.
-        if !f.drain_pending {
-            f.drain_pending = true;
-            return false;
-        }
-        f.played += u64::from(f.queued) + 4800; // hardware tail silence is not user audio
-        f.queued = 0;
-        f.running = false;
-        f.drain_pending = false;
-        true
+    fn configure(_: u32, enabled: bool, _: bool) {
+        assert!(enabled);
     }
-    fn params() -> (i32, i32, i32) {
-        let f = FAKE.lock();
-        (48000, f.format, f.channels)
-    }
-    fn set_format(fmt: i32) -> bool {
-        FAKE.lock().format = fmt;
-        true
-    }
-    fn set_channels(ch: i32) -> bool {
-        if !(1..=2).contains(&ch) {
-            return false;
-        }
-        FAKE.lock().channels = ch;
-        true
+    fn forbidden() {
+        panic!("per-open operation must not stop/reset the physical stream");
     }
     fn pause() {
-        assert!(DEVICE.try_lock().is_some(), "no device lock across a wait");
+        assert!(DEVICE.try_lock().is_some());
+        advance(256);
     }
-    fn pos() -> abi::CountInfo {
-        let mut v = abi::CountInfo::default();
-        assert!(position(|p| {
-            v = *p;
-            true
-        }));
-        v
-    }
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn setup() {
-        *DEVICE.lock() = None;
-        discard();
-        {
-            let mut f = FAKE.lock();
-            f.format = abi::AFMT_S16_LE;
-            f.channels = 2;
-            f.enabled = true;
-            f.fault = None;
-        }
+        state(|d| {
+            for c in &mut d.mixer.channels {
+                c.reset();
+                c.refs = 0;
+            }
+            d.mixer.volume = [100; 2];
+            d.mixer.pcm = [100; 2];
+            d.initialized = false;
+            d.submitted = 0;
+            d.len = 0;
+            d.offset = 0;
+        });
+        let mut f = FAKE.lock();
+        f.played = 0;
+        f.queued = 0;
+        f.fault = false;
+        f.output.clear();
+        drop(f);
         hda_backend::register(Ops {
-            write: submit,
-            write_step: submit_step,
-            stop: discard,
+            write: |_| panic!("blocking backend"),
+            write_step: write,
             progress,
             configure,
-            reset: discard,
-            drain_step: drain,
+            reset: forbidden,
+            drain_step: || panic!("global drain"),
             pause,
-            params,
-            set_rate: |_| true,
-            set_format,
-            set_channels,
+            params: || (48000, abi::AFMT_S16_LE, 2),
+            stop: forbidden,
+            set_rate: |_| panic!("physical negotiation"),
+            set_format: |_| panic!("physical negotiation"),
+            set_channels: |_| panic!("physical negotiation"),
         });
-        open();
     }
-
-    #[test]
-    fn playback_protocol_with_a_nonwaiting_backend() {
-        let _serial = TEST_LOCK.lock().unwrap();
-        setup();
-        assert_eq!(
-            scalar(abi::GETCAPS, 0).unwrap(),
-            abi::CAP_TRIGGER | abi::CAP_OUTPUT
-        );
-        assert!(scalar(abi::SETFRAGMENT, -1).is_err());
-        assert_eq!(scalar(abi::SETFRAGMENT, 0x0004_0004).unwrap(), 0x0004_0004);
-        assert_eq!(space().bytes, 64);
-        assert!(can_write());
-        scalar(abi::SETTRIGGER, 0).unwrap();
-        assert_eq!(write_step(&[1, 2, 3]).unwrap(), 3);
-        assert_eq!(FAKE.lock().queued, 0);
-        assert_eq!(write_step(&[4]).unwrap(), 1);
-        assert_eq!(&FAKE.lock().last[..4], &[1, 2, 3, 4]);
-        advance(1);
-        assert_eq!(pos().bytes, 0); // disabled: position is stationary
-        assert_eq!(write_step_with_state(&[0; 100]).unwrap(), (60, true)); // geometry bounds the write
-        assert_eq!(write_step(&[0; 4]).unwrap(), 0);
-        assert!(!can_write());
-        assert_eq!(space().bytes, 0);
-        scalar(abi::SETTRIGGER, abi::ENABLE_OUTPUT).unwrap();
-        advance(5);
-        assert!(!position(|_| false)); // EFAULT must not consume fragment transitions
-        assert_eq!(
-            pos(),
-            abi::CountInfo {
-                bytes: 20,
-                blocks: 1,
-                ptr: 20
-            }
-        );
-        assert_eq!(pos().blocks, 0);
-        assert!(can_write());
-        assert_eq!(space().bytes, 20);
-        open(); // A second opener does not reset the active stream.
-        assert_eq!(scalar(abi::SPEED, 48000).unwrap(), 48000);
-        assert_eq!(scalar(abi::SETFRAGMENT, 0x0010_000c).unwrap(), 0x0010_000c);
-        assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 44);
-        assert!(!sync_step().unwrap());
-        assert_eq!(write_step(&[0; 4]).unwrap(), 0);
-        assert!(!can_write());
-        assert!(sync_step().unwrap());
-        assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 0);
-        assert_eq!(pos().bytes, 64); // excludes the simulated 4800 frames of tail silence
-        reset();
-        assert_eq!(pos().bytes, 0);
-        closed();
-        open();
-        scalar(abi::SETFMT, abi::AFMT_U8).unwrap();
-        scalar(abi::CHANNELS, 1).unwrap();
-        assert_eq!(write_step(&[128; 16]).unwrap(), 16);
-        scalar(abi::POST, 0).unwrap();
-        advance(10);
-        assert_eq!(pos().bytes, 10); // application bytes, not 16-bit stereo DMA bytes
-        reset();
-        closed();
-        open();
-        scalar(abi::SETFMT, abi::AFMT_S32_LE).unwrap();
-        scalar(abi::CHANNELS, 2).unwrap();
-        assert_eq!(write_step(&[0; 17]).unwrap(), 17);
-        scalar(abi::POST, 0).unwrap();
-        advance(1);
-        assert_eq!(pos().bytes, 8);
-        assert!(!sync_step().unwrap());
-        assert!(sync_step().unwrap());
-        assert_eq!(pos().bytes, 17);
-        crate::stop(); // also verifies pause is called without DEVICE held
-        open();
-        assert_eq!(pos().bytes, 0);
-        FAKE.lock().fault = Some(crate::AudioError::IoError);
-        assert!(write_step(&[0; 8]).is_err()); // device failure must not become EAGAIN
-        FAKE.lock().fault = None;
-        assert_eq!(write_step(&[0; 3]).unwrap(), 3);
-        FAKE.lock().fault = Some(crate::AudioError::IoError);
-        assert!(sync_step().is_err()); // caller resets and reports EIO
-        reset();
-        FAKE.lock().fault = None;
-        assert!(can_write());
+    fn position_bytes(id: u64) -> u32 {
+        let mut bytes = 0;
+        assert!(position(id, |p| {
+            bytes = p.bytes;
+            true
+        }));
+        bytes
     }
-
     #[test]
-    fn disabled_prefill_close_releases_a_surviving_writer() {
-        let _serial = TEST_LOCK.lock().unwrap();
+    fn independent_channels_lifecycle_accounting_and_submission_errors() {
         setup();
-        open(); // two descriptors share the stream
-        scalar(abi::SETFRAGMENT, 0x0004_0004).unwrap();
-        scalar(abi::SETTRIGGER, 0).unwrap();
-        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
-        assert_eq!(write_step(&[0; 4]).unwrap(), 0); // surviving writer waits
-        assert!(!sync_step().unwrap()); // second descriptor closes
-        assert!(!can_write());
-        assert!(sync_step().unwrap());
-        closed();
-        assert!(can_write());
-        // Complete the rest of dd without another open or explicit trigger.
-        for _ in 0..200 {
-            assert_eq!(write_step(&[0; 64]).unwrap(), 64);
-            advance(16);
-            assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 0);
-            assert!(can_write());
+        let a = open().unwrap();
+        let b = open().unwrap();
+        assert_eq!(mixer_scalar(abi::MIXER_DEVMASK, 0), Some(17));
+        assert_eq!(mixer_scalar(abi::MIXER_WRITE_VOLUME, 0xffff), Some(0x6464));
+        assert_eq!(mixer_scalar(abi::MIXER_WRITE_PCM, 0x3232), Some(0x3232));
+        assert_eq!(mixer_scalar(abi::MIXER_READ_PCM, 0), Some(0x3232));
+        assert!(mixer_scalar(0xc004_4dfe, 0).is_none());
+        assert_eq!(scalar(a, abi::SETPLAYVOL, 0x1932).unwrap(), 0x1932);
+        assert_eq!(scalar(b, abi::GETPLAYVOL, 0).unwrap(), 0x6464);
+        for id in [a, b] {
+            scalar(id, abi::SETFRAGMENT, 0x0004_0004).unwrap();
+            scalar(id, abi::SETTRIGGER, 0).unwrap();
         }
-        assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
-        crate::stop();
-    }
-
-    #[test]
-    fn trigger_reset_and_overlapping_drains_leave_writers_progressing() {
-        let _serial = TEST_LOCK.lock().unwrap();
-        setup();
-        scalar(abi::SETFRAGMENT, 0x0004_0004).unwrap();
-        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
-        assert_eq!(write_step(&[0; 4]).unwrap(), 0);
-        // Another opener can request prefill without stopping the active stream.
-        assert_eq!(scalar(abi::SETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
-        assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
-        advance(16);
-        assert!(can_write());
-        for during_drain in [false, true] {
-            reset(); // HALT and RESET share this implementation
-            scalar(abi::SETTRIGGER, 0).unwrap();
-            assert_eq!(write_step(&[0; 63]).unwrap(), 63); // staged partial frame
-            if during_drain {
-                assert!(!sync_step().unwrap());
-                assert_eq!(write_step(&[0; 4]).unwrap(), 0);
-                assert_eq!(scalar(abi::SETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
-            }
-            reset(); // cancels backend drain and software backpressure together
-            assert!(can_write());
-            assert_eq!(scalar(abi::GETTRIGGER, 0).unwrap(), abi::ENABLE_OUTPUT);
-            assert_eq!(write_step(&[0; 64]).unwrap(), 64);
-            advance(16);
-            assert_eq!(scalar(abi::GETODELAY, 0).unwrap(), 0);
+        assert_eq!(scalar(b, abi::SPEED, 1).unwrap(), 8000);
+        assert_eq!(scalar(b, abi::SPEED, i32::MAX).unwrap(), 192000);
+        scalar(b, abi::SPEED, 44100).unwrap();
+        scalar(b, abi::SETFMT, abi::AFMT_U8).unwrap();
+        scalar(b, abi::CHANNELS, 1).unwrap();
+        assert_eq!(scalar(a, abi::READ_RATE, 0).unwrap(), 48000);
+        assert_eq!(scalar(b, abi::READ_RATE, 0).unwrap(), 44100);
+        assert_eq!(write_step_with_state(a, &[0; 100]).unwrap(), (64, true));
+        assert!(!can_write(a));
+        assert!(can_write(b));
+        assert_eq!(position_bytes(a), 0);
+        assert_eq!(write_step_with_state(b, &[128; 3]).unwrap().0, 3);
+        assert_eq!(scalar(a, abi::GETODELAY, 0).unwrap(), 64);
+        scalar(a, abi::SETTRIGGER, abi::ENABLE_OUTPUT).unwrap();
+        scalar(b, abi::SETTRIGGER, abi::ENABLE_OUTPUT).unwrap();
+        assert!(!position(a, |_| {
+            assert!(DEVICE.try_lock().is_some());
+            false
+        }));
+        assert_eq!(position_bytes(a), 64);
+        assert!(scalar(a, abi::GETODELAY, 0).unwrap() > 0); // mixed but not played
+        assert!(can_write(a));
+        // Reset/close the second channel never calls physical reset or drain.
+        reset(b);
+        assert_eq!(position_bytes(b), 0);
+        assert_eq!(position_bytes(a), 64);
+        retain(a);
+        close(a);
+        assert!(can_write(a)); // duplicated fd keeps its channel
+        release(b); // teardown is nonwaiting, including disabled prefill
+        advance(4096);
+        service().unwrap();
+        let b2 = open().unwrap();
+        assert_ne!(b, b2);
+        assert!(scalar(b, abi::READ_RATE, 0).is_err());
+        reset(a);
+        scalar(a, abi::SETFRAGMENT, 0x0004_0004).unwrap();
+        write_step_with_state(a, &[0; 64]).unwrap();
+        FAKE.lock().fault = true;
+        assert!(service().is_err()); // mixed period retained across backend failure
+        FAKE.lock().fault = false;
+        service().unwrap();
+        assert_eq!(position_bytes(a), 64);
+        assert!(!sync_step(a).unwrap());
+        close(a); // waits through unlocked pause; no global stream stop
+        assert!(scalar(a, abi::READ_RATE, 0).is_err());
+        reset(b2);
+        scalar(b2, abi::SETTRIGGER, 0).unwrap();
+        assert_eq!(write_step_with_state(b2, &[0; 17]).unwrap().0, 17);
+        assert_eq!(position_bytes(b2), 0);
+        close(b2); // partial stereo frame gets silence padding, only 17 bytes counted
+        service().unwrap();
+        for _ in 0..8 {
+            assert!(open().is_some());
         }
-        assert!(!sync_step().unwrap());
-        assert!(sync_step().unwrap()); // another closer completes the shared drain
-        closed();
-        // A waiting closer can start its own drain; neither leaves a latch set.
-        assert!(!sync_step().unwrap());
-        assert!(sync_step().unwrap());
-        closed();
-        assert_eq!(write_step(&[0; 64]).unwrap(), 64);
-        advance(16);
-        assert!(can_write());
-        crate::stop();
+        assert!(open().is_none());
+        std::println!(
+            "Device={} Mixer={} Channel={} bytes",
+            core::mem::size_of::<Device>(),
+            core::mem::size_of::<Mixer>(),
+            core::mem::size_of::<akuma_vmix::Channel>()
+        );
     }
 }

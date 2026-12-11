@@ -97,11 +97,19 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
     }
 
     #[cfg(feature = "sound")]
-    if matches!(proc.get_fd(fd), Some(akuma_exec::process::FileDescriptor::DevDsp))
-        && akuma_virtio_sound::hda_backend::up()
+    if matches!(proc.get_fd(fd), Some(akuma_exec::process::FileDescriptor::DevMixer)) {
+        let mut value = 0i32;
+        if cmd & 0x4000_0000 != 0 && read_user_into(&mut value, arg).is_err() { return EFAULT; }
+        let Some(value) = akuma_virtio_sound::oss::mixer_scalar(cmd, value) else { return ENOTTY };
+        if cmd & 0x8000_0000 != 0 && write_user_val(arg, &value).is_err() { return EFAULT; }
+        return 0;
+    }
+
+    #[cfg(feature = "sound")]
+    if let Some(akuma_exec::process::FileDescriptor::DevVmix { channel, .. }) = proc.get_fd(fd)
         && ((cmd >> 8) & 0xff == u32::from(b'P') || cmd == akuma_oss::GETVERSION)
     {
-        return dsp_ioctl(fd, cmd, arg);
+        return dsp_ioctl(fd, channel, cmd, arg);
     }
 
     match cmd {
@@ -690,22 +698,22 @@ pub(super) fn sys_get_cpu_stats(ptr: UserAddr, max: usize) -> u64 {
 
 /// HDA's OSS playback ABI. The legacy virtio-snd three-ioctl path stays above.
 #[cfg(feature = "sound")]
-fn dsp_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
+fn dsp_ioctl(fd: u32, channel: u64, cmd: u32, arg: u64) -> u64 {
     use akuma_oss as oss;
     use akuma_virtio_sound::oss as device;
     match cmd {
-        oss::RESET => { device::reset(); 0 }
+        oss::RESET => { device::reset(channel); 0 }
         oss::SYNC => {
             let _drv_bkl = super::fs::DriverBklGuard::new();
             let Some(b) = akuma_virtio_sound::hda_backend::ops() else { return ENOTTY };
             loop {
-                match device::sync_step() {
+                match device::sync_step(channel) {
                     Ok(true) => break,
                     Ok(false) => {},
-                    Err(_) => { device::reset(); return EIO; }
+                    Err(_) => { device::reset(channel); return EIO; }
                 }
                 if akuma_exec::process::is_current_interrupted() {
-                    device::reset(); // release drain backpressure before returning
+                    device::reset(channel); // release drain backpressure before returning
                     return EINTR;
                 }
                 (b.pause)();
@@ -717,18 +725,22 @@ fn dsp_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
             0
         }
         oss::GETOSPACE => {
-            if write_user_val(arg, &device::space()).is_err() { EFAULT } else { 0 }
+            if write_user_val(arg, &device::space(channel)).is_err() { EFAULT } else { 0 }
         }
         oss::GETOPTR => {
-            if device::position(|v| write_user_val(arg, v).is_ok()) { 0 } else { EFAULT }
+            if device::position(channel, |v| write_user_val(arg, v).is_ok()) { 0 } else { EFAULT }
         }
         oss::SPEED | oss::STEREO | oss::SETFMT | oss::CHANNELS | oss::SETFRAGMENT
         | oss::SETTRIGGER | oss::POST | oss::GETBLKSIZE | oss::GETFMTS | oss::GETCAPS
         | oss::GETTRIGGER | oss::GETODELAY | oss::READ_RATE | oss::READ_BITS
-        | oss::READ_CHANNELS | oss::GETVERSION => {
+        | oss::READ_CHANNELS | oss::GETVERSION | oss::GETPLAYVOL | oss::SETPLAYVOL => {
             let mut value = 0i32;
             if cmd & 0x4000_0000 != 0 && read_user_into(&mut value, arg).is_err() { return EFAULT; }
-            let Ok(value) = device::scalar(cmd, value) else { return EINVAL };
+            let value = match device::scalar(channel, cmd, value) {
+                Ok(value) => value,
+                Err(akuma_virtio_sound::AudioError::IoError) => return EIO,
+                Err(_) => return EINVAL,
+            };
             if cmd & 0x8000_0000 != 0 && write_user_val(arg, &value).is_err() { return EFAULT; }
             0
         }

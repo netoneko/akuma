@@ -88,8 +88,12 @@ const STATIC_NODES: &[DevNode] = &[
     DevNode { name: "ptmx",    is_block: false, perm: 0o666, major: 5, minor: 2, ino: 18 },
 ];
 
-/// The two nodes that exist only when a virtio-sound device was found. Both
-/// name the same PCM sink, matching `sys_openat`'s `"/dev/dsp" || "/dev/audio"`.
+/// Master software gain node, present only with an HDA mixer backend.
+const MIXER_NODES: &[DevNode] = &[
+    DevNode { name: "mixer", is_block: false, perm: 0o666, major: 14, minor: 0, ino: 22 },
+];
+
+/// PCM aliases, present with either HDA or virtio-snd.
 const AUDIO_NODES: &[DevNode] = &[
     DevNode { name: "dsp",   is_block: false, perm: 0o666, major: 14, minor: 3, ino: 14 },
     DevNode { name: "audio", is_block: false, perm: 0o666, major: 14, minor: 4, ino: 15 },
@@ -145,6 +149,8 @@ const BLOCK_NODES: &[DevNode; MAX_BLOCK_SLOTS] = &[
 pub struct DevProbe {
     /// A virtio-sound device was found at boot (`audio::is_available()`).
     pub audio: bool,
+    /// HDA software mixer registered (virtio-snd does not provide this node).
+    pub mixer: bool,
     /// A framebuffer is available to userspace (`/dev/fb0`).
     pub framebuffer: bool,
     /// A wifi backend is registered (`/dev/wifi0`).
@@ -193,6 +199,7 @@ fn all_nodes(probe: DevProbe) -> impl Iterator<Item = &'static DevNode> {
     STATIC_NODES
         .iter()
         .chain(AUDIO_NODES.iter().filter(move |_| probe.audio))
+        .chain(MIXER_NODES.iter().filter(move |_| probe.mixer))
         .chain(FB_NODES.iter().filter(move |_| probe.framebuffer))
         .chain(WIFI_NODES.iter().filter(move |_| probe.wifi))
         .chain(KVM_CTL_NODES.iter().filter(move |_| probe.kvm_ctl))
@@ -236,7 +243,7 @@ mod tests {
 
     /// A host probe: sound device present, two disks, not in a box.
     fn host() -> DevProbe {
-        DevProbe { audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b0011, in_box: false }
+        DevProbe { mixer: false, audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b0011, in_box: false }
     }
 
     /// Collecting is the test's own convenience — the crate itself never does.
@@ -300,7 +307,7 @@ mod tests {
 
     #[test]
     fn inodes_are_unique() {
-        let p = DevProbe { audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: false };
+        let p = DevProbe { mixer: false, audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: false };
         let mut inos: Vec<u64> = list(p).map(|n| n.ino).collect();
         let total = inos.len();
         inos.sort_unstable();
@@ -311,7 +318,7 @@ mod tests {
     /// Every table entry must be reachable by name, or it can never be `stat`ed.
     #[test]
     fn every_listed_node_is_also_lookupable() {
-        let p = DevProbe { audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: false };
+        let p = DevProbe { mixer: false, audio: true, framebuffer: false, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: false };
         for node in list(p) {
             assert_eq!(lookup(p, node.name).as_ref(), Some(node), "{}", node.name);
         }
@@ -319,13 +326,13 @@ mod tests {
 
     #[test]
     fn a_box_gets_no_listing_at_all() {
-        let p = DevProbe { audio: true, framebuffer: true, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: true };
+        let p = DevProbe { mixer: false, audio: true, framebuffer: true, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: true };
         assert_eq!(list(p).count(), 0);
     }
 
     #[test]
     fn a_box_never_sees_host_hardware() {
-        let p = DevProbe { audio: true, framebuffer: true, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: true };
+        let p = DevProbe { mixer: false, audio: true, framebuffer: true, wifi: false, kvm_ctl: false, kvm_api: false, block_slots: 0b1111, in_box: true };
         for name in ["vda", "vdb", "vdc", "vdd", "dsp", "audio", "random", "urandom"] {
             assert!(lookup(p, name).is_none(), "{name} must not leak into a box");
         }
@@ -384,5 +391,19 @@ mod tests {
         assert_eq!((n.mode(), n.major, n.minor), (0o20666, 5, 2));
         assert!(names(DevProbe::default()).contains(&"ptmx"));
         assert!(names(DevProbe { in_box: true, ..Default::default() }).is_empty(), "boxes list nothing");
+    }
+}
+
+#[cfg(test)]
+mod mixer_tests {
+    use super::*;
+    #[test]
+    fn mixer_requires_its_own_backend() {
+        assert!(lookup(DevProbe { audio: true, ..DevProbe::default() }, "mixer").is_none());
+        let p = DevProbe { mixer: true, ..DevProbe::default() };
+        let node = lookup(p, "mixer").unwrap();
+        assert_eq!((node.major, node.minor), (14, 0));
+        assert!(list(p).any(|n| n.name == "mixer"));
+        assert!(lookup(DevProbe { in_box: true, ..p }, "mixer").is_none());
     }
 }

@@ -21,6 +21,8 @@ pub struct Sound {
     /// Find the controller, bring it and its codec up and register `/dev/dsp`'s backend.
     /// `selftest` (the `hdatest` command-line flag) also plays a test tone.
     pub init: fn(selftest: bool),
+    /// Start the bounded playback refill task after scheduler bring-up.
+    pub spawn: fn(),
 }
 
 static SOUND: Registered<Sound> = Registered::new("no sound driver registered");
@@ -35,6 +37,11 @@ pub fn sound_init(selftest: bool) {
     if let Some(d) = SOUND.get() {
         (d.init)(selftest);
     }
+}
+
+/// Start sound service once the scheduler runs. No-op without a sound driver.
+pub fn sound_spawn() {
+    if let Some(d) = SOUND.get() { (d.spawn)(); }
 }
 
 /// Backlight: the panel's own luminance, the lever `crate::power` drives with the user's
@@ -904,7 +911,7 @@ pub fn keyboard_has_byte() -> bool {
 pub mod services {
     /// The VFS's view of driver-owned device nodes.
     pub mod vfs {
-        pub use akuma_vfs_glue::{set_kvm_present, set_wifi_present};
+        pub use akuma_vfs_glue::{set_kvm_present, set_mixer_present, set_wifi_present};
     }
     /// The EGA text line, the output of last resort before any console exists.
     pub mod boot {

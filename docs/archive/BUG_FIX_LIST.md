@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1771
-- **Docs contributing at least one fix:** 539
+- **Total distinct fixes counted:** 1772
+- **Docs contributing at least one fix:** 540
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.5% | 15 |
 | SSH | 56 | 3.2% | 23 |
 | VFS & Filesystem | 154 | 8.7% | 51 |
-| Boot & Drivers | 162 | 9.1% | 33 |
+| Boot & Drivers | 163 | 9.2% | 34 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1771** | **100.0%** | **539** |
+| **Total** | **1772** | **100.0%** | **540** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2203,7 +2203,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (162 fixes, 33 docs)
+## Boot & Drivers (163 fixes, 34 docs)
+
+### docs/archive/OSS_VMIX_CLEANROOM.md
+- Independent `/dev/dsp` opens interleaved samples into one shared physical queue, garbling concurrent playback; eight fixed software channels now convert and sum independently, with per-open OSS accounting, triggers, drain, reset and readiness
 
 ### docs/archive/OSS_CLEANROOM_REWRITE.md
 - A shared OSS writer could fill a permanently disabled stream after another descriptor drained and closed; drains now enable output in software and HDA together, and late trigger-disable requests leave active playback running

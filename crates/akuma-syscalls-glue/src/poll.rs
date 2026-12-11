@@ -761,10 +761,8 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
             can_read: requested & ep::EPOLLIN != 0 && crate::hooks::dev_tun_has_frame(),
         },
         #[cfg(feature = "sound")]
-        akuma_exec::process::FileDescriptor::DevDsp => {
-            if akuma_virtio_sound::hda_backend::up() {
-                FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write() }
-            } else { FdState::Unmodelled }
+        akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
+            FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write(channel) }
         },
         _ => FdState::Unmodelled,
     };

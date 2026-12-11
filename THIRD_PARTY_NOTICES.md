@@ -224,6 +224,7 @@ here:
 
 | Where | The fact | From | Licence |
 |---|---|---|---|
+| `crates/akuma-oss/src/lib.rs` (mixer/PLAYVOL constants) | VOLUME/PCM control indices, support masks, and GET/SETPLAYVOL request number 24 | FreeBSD `sys/sys/soundcard.h` (supplied as `freebsd-soundcard.h`), Hannu Savolainen / 4Front Technologies, Luigi Rizzo | BSD-2-Clause |
 | `crates/akuma-hda/src/controller.rs` (`AMD_SNOOP_REG`, `amd_snoop`) | AMD HD Audio controllers enable PCIe snoop through config byte `0x42`: mask `0xf8`, enable `0x02` | FreeBSD `sys/dev/sound/pci/hda/hdac.c` (`hdac_pcie_snoop[]`), by Stephane E. Potvin, Ariff Abdullah and Alexander Motin | BSD-2-Clause |
 
 The record of what was read, when and by whom: `docs/archive/SOUND_SOURCE_PROVENANCE.md`. `crates/akuma-ieee80211` and `crates/akuma-wpa` implement the

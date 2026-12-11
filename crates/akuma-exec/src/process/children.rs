@@ -1823,7 +1823,7 @@ mod child_channel_drain_tests {
         // Child writes output, then exits (mirrors busybox flushing stdio at _exit).
         ch.write(b"HELLO_FROM_CHILD");
         ch.set_exited(0);
-        register_child_channel(pid, ch.clone(), parent);
+        register_child_channel(pid, ch, parent);
 
         // The wait* path reaps the zombie. Output is still buffered, so the channel
         // MUST be kept (returns false = not removed) — otherwise the parent's
