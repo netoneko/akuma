@@ -24,3 +24,4 @@ libakuma = { path = "../libakuma", optional = true }
 akuma-wifi = { path = "../../crates/akuma-wifi" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.10", default-features = false }
+akuma-syscalls-linux = { path = "../../crates/akuma-syscalls-linux" }

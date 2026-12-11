@@ -168,6 +168,13 @@ pub struct Goodbye {
 }
 
 impl Goodbye {
+    /// An AP may send a group-addressed leave to all its stations, for
+    /// example when shutting down. Do not wait for beacon loss in that case.
+    #[must_use]
+    pub fn applies_to(&self, ap: &Addr, station: &Addr) -> bool {
+        self.from == *ap && (self.to == *station || self.to == [0xff; 6])
+    }
+
     #[must_use]
     pub fn parse(f: &[u8]) -> Option<Self> {
         let h = Hdr::parse(f)?;
@@ -559,5 +566,26 @@ mod tests {
         let g = Goodbye::parse(&f).unwrap();
         assert!(g.deauth);
         assert_eq!((g.from, g.reason), (AP, 15));
+    }
+}
+
+#[cfg(test)]
+mod goodbye_delivery_tests {
+    use super::Goodbye;
+    #[test]
+    fn ap_leave_reaches_the_station_by_unicast_or_broadcast_only() {
+        let ap = [2, 0, 0, 0, 0, 1];
+        let station = [2, 0, 0, 0, 0, 2];
+        for deauth in [false, true] {
+            let mut g = Goodbye { from: ap, to: station, deauth, reason: 3 };
+            assert!(g.applies_to(&ap, &station));
+            g.to = [0xff; 6];
+            assert!(g.applies_to(&ap, &station), "broadcast leave must not await beacon loss");
+            g.to = [2, 0, 0, 0, 0, 3];
+            assert!(!g.applies_to(&ap, &station));
+            g.to = [0xff; 6];
+            g.from = [2, 0, 0, 0, 0, 4];
+            assert!(!g.applies_to(&ap, &station), "another AP is not our link");
+        }
     }
 }

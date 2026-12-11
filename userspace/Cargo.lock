@@ -91,6 +91,10 @@ name = "akuma-not-even-once"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-pod"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-primitives"
 version = "0.1.0"
 dependencies = [
@@ -107,6 +111,13 @@ dependencies = [
  "ed25519-dalek",
  "hmac",
  "sha2",
+]
+
+[[package]]
+name = "akuma-syscalls-linux"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
 ]
 
 [[package]]
@@ -1017,6 +1028,7 @@ dependencies = [
 name = "wifi"
 version = "0.1.0"
 dependencies = [
+ "akuma-syscalls-linux",
  "akuma-wifi",
  "libakuma",
  "pbkdf2",

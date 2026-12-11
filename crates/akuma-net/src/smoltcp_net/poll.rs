@@ -57,6 +57,7 @@ pub fn poll() -> bool {
                     && let Some(handle) = net.dhcp_handle
                 {
                     net.sockets.get_mut::<dhcpv4::Socket>(handle).reset();
+                    DHCP_STARTS.fetch_add(1, Ordering::Relaxed);
                 }
                 net.seen_link_gen = generation;
             }
@@ -68,8 +69,10 @@ pub fn poll() -> bool {
             if let Some(handle) = net.dhcp_handle {
                 let event = net.sockets.get_mut::<dhcpv4::Socket>(handle).poll();
                 if let Some(event) = event {
+                    DHCP_LAST_EVENT_US.store((runtime().uptime_us)(), Ordering::Relaxed);
                     match event {
                         dhcpv4::Event::Configured(config) => {
+                            DHCP_LEASES.fetch_add(1, Ordering::Relaxed);
                             // `addrs` was just cleared, so these cannot fail —
                             // but panicking here would kill the kernel over a
                             // DHCP lease, so degrade instead. Failures are
@@ -95,6 +98,7 @@ pub fn poll() -> bool {
                             DHCP_CONFIGURED.store(true, Ordering::Release);
                         }
                         dhcpv4::Event::Deconfigured => {
+                            DHCP_DECONFIGURATIONS.fetch_add(1, Ordering::Relaxed);
                             DHCP_CONFIGURED.store(false, Ordering::Release);
                             // The fallback is whatever the kernel installed at
                             // bring-up, NOT the user-mode-networking literal

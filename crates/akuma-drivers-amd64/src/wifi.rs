@@ -27,7 +27,7 @@
 //! descriptor has a read cursor over a snapshot taken at its first read. When
 //! the cursor reaches the end, that read returns 0 and the next one takes a
 //! fresh snapshot — a poller just reads to EOF each time. Cursors live in a
-//! fixed table keyed by (thread group, fd), **no allocation**: `SLOTS` of 4 KiB,
+//! fixed table keyed by (thread group, fd), **no allocation**: `SLOTS` of 8 KiB,
 //! which holds the largest status (`MAX_BSS` results of 32-byte SSIDs). A table
 //! that is full evicts the oldest cursor (its reader merely restarts at a fresh
 //! snapshot). A `fork`ed child's copy of the fd is a different key — its own
@@ -52,7 +52,7 @@ use akuma_kernel_amd64::drivers::services::serial;
 /// The one interface name this kernel answers to.
 const IFACE: &[u8] = b"wlan0";
 /// Bytes one snapshot may take; the largest status fits (`akuma-wifi` tests it).
-const SNAP: usize = 4096;
+const SNAP: usize = 8192;
 /// Concurrent readers with a cursor.
 const SLOTS: usize = 8;
 /// Longest command a single `write` is parsed from.

@@ -151,6 +151,7 @@ fn build(
 
     let dhcp_handle = if enable_dhcp {
         crate::safe_print!(32, "[SmolNet] DHCP enabled\n");
+        DHCP_STARTS.fetch_add(1, Ordering::Relaxed);
         let dhcp_socket = dhcpv4::Socket::new();
         SOCKETS_LIVE.fetch_add(1, Ordering::Relaxed);
         Some(sockets.add(dhcp_socket))

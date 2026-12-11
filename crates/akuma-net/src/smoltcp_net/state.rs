@@ -234,3 +234,27 @@ pub(crate) fn mark_release() {
 /// of assumed, and the call site is safe.
 pub(crate) static SOCKET_STORAGE: TakeOnce<[SocketStorage<'static>; MAX_SOCKETS]> =
     TakeOnce::new([SocketStorage::EMPTY; MAX_SOCKETS]);
+
+/// DHCP lifecycle observations, read without taking NETWORK. A restart counts
+/// initialization or a queued-link reset, not individual wire retransmissions.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DhcpDiagnostics {
+    pub starts: u64,
+    pub leases: u64,
+    pub deconfigurations: u64,
+    pub last_event_us: u64,
+}
+pub(crate) static DHCP_STARTS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DHCP_LEASES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DHCP_DECONFIGURATIONS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DHCP_LAST_EVENT_US: AtomicU64 = AtomicU64::new(0);
+
+#[must_use]
+pub fn dhcp_diagnostics() -> DhcpDiagnostics {
+    DhcpDiagnostics {
+        starts: DHCP_STARTS.load(Ordering::Relaxed),
+        leases: DHCP_LEASES.load(Ordering::Relaxed),
+        deconfigurations: DHCP_DECONFIGURATIONS.load(Ordering::Relaxed),
+        last_event_us: DHCP_LAST_EVENT_US.load(Ordering::Relaxed),
+    }
+}

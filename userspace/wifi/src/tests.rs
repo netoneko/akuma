@@ -464,3 +464,54 @@ fn last_network_is_tried_first_only_if_still_known_and_autoconnect() {
     assert!(last_choice(&known, "cafe").is_none(), "autoconnect = false");
     assert!(last_choice(&known, "gone").is_none(), "forgotten since");
 }
+
+#[test]
+fn submitting_a_profile_restarts_its_missing_network_grace() {
+    let known = [net("home", b"Onyxia", true, 0), net("gana", b"Gana", true, 0)];
+    let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+    s.link = Link::Failed;
+    s.error = Error::NotFound;
+    s.retry_pending = Some(true);
+    s.ssid = known[0].ssid;
+    let mut p = AutoProfiles::default();
+    // No alternative in this scan: the old timer remains armed.
+    assert!(p.switch_target(0, &s, &known).is_none());
+    // A manual command or a newly submitted profile must get its own grace,
+    // even when the manager never observed an intermediate associating state.
+    p.submitted(known[1].clone(), Some(2));
+    s.ssid = known[1].ssid;
+    s.bss[0] = bss(b"Onyxia", 1, -60, Security::Wpa2Psk);
+    s.nbss = 1;
+    let now = crate::SWITCH_GRACE_US * 2;
+    assert!(p.switch_target(now, &s, &known).is_none());
+    assert!(p.switch_target(now + crate::SWITCH_GRACE_US, &s, &known).is_some());
+}
+
+
+#[test]
+fn missing_network_grace_follows_observed_command_identity() {
+    let known = [net("home", b"Onyxia", true, 0), net("gana", b"Gana", true, 0)];
+    for new_ssid in [known[0].ssid, known[1].ssid] {
+        let mut s = Status::no_radio(IfName::new(b"wlan0").unwrap());
+        s.link = Link::Failed;
+        s.error = Error::NotFound;
+        s.retry_pending = Some(true);
+        s.ssid = known[1].ssid;
+        s.connects = Some(1);
+        let mut p = AutoProfiles::default();
+        assert!(p.switch_target(0, &s, &known).is_none());
+        // A manual connect finishes between two manager observations. The
+        // intermediate associating state is never sampled, even for the same SSID.
+        s.ssid = new_ssid;
+        s.connects = Some(2);
+        s.bss[0] = if new_ssid == known[0].ssid {
+            bss(b"Gana", 1, -60, Security::Wpa2Psk)
+        } else {
+            bss(b"Onyxia", 1, -60, Security::Wpa2Psk)
+        };
+        s.nbss = 1;
+        let now = crate::SWITCH_GRACE_US * 2;
+        assert!(p.switch_target(now, &s, &known).is_none(), "new command gets a full grace");
+        assert!(p.switch_target(now + crate::SWITCH_GRACE_US, &s, &known).is_some());
+    }
+}

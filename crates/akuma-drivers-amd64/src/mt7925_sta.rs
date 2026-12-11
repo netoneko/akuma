@@ -46,7 +46,7 @@ use akuma_mt7925::station::{RESCANS_FOR_5GHZ, Reconnect, Wanted};
 use akuma_mt7925::tx::Txd;
 use akuma_net::queued::FRAME_MAX;
 use akuma_wifi::cmd::{Command, CommandSlot};
-use akuma_wifi::status::{Bss, Error as JoinError, Link, ScanResult, Status};
+use akuma_wifi::status::{Bss, Diagnostics, Error as JoinError, Link, ScanResult, Status};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_wpa::eapol::{self, Action, Supplicant};
 use spinning_top::Spinlock;
@@ -165,6 +165,7 @@ pub fn adopt(card: Card, mac: [u8; 6]) {
     if let Some(iface) = IfName::new(b"wlan0") {
         let mut s = Status::no_radio(iface);
         s.radio = "mt7925";
+        s.diagnostics = Some(Diagnostics::default());
         s.connects = Some(0);
         s.disconnects = Some(0);
         s.retry_pending = Some(false);
@@ -202,6 +203,22 @@ pub fn write_status(out: &mut [u8]) -> Option<usize> {
         status.command_pending = Some(request.is_busy());
         status
     };
+    let mut status = status;
+    if let Some(d) = status.diagnostics.as_mut() {
+        d.daemon_laps = LAPS.load(Ordering::Relaxed);
+        d.daemon_last_lap_us = LAST_LAP_US.load(Ordering::Acquire);
+        let slot = SLOT.load(Ordering::Acquire);
+        d.daemon_parked = u64::from(slot != usize::MAX && akuma_kernel_amd64::drivers::services::sched::is_blocked(slot));
+        d.dhcp_enabled = u64::from(akuma_net::smoltcp_net::is_dhcp_enabled());
+        d.dhcp_configured = u64::from(akuma_net::smoltcp_net::is_dhcp_configured());
+        let dhcp = akuma_net::smoltcp_net::dhcp_diagnostics();
+        d.dhcp_starts = dhcp.starts;
+        d.dhcp_leases = dhcp.leases;
+        d.dhcp_deconfigurations = dhcp.deconfigurations;
+        d.dhcp_last_event_us = dhcp.last_event_us;
+        d.resolver_ipv4 = u64::from(u32::from_be_bytes(akuma_net::smoltcp_net::static_ipv4().dns));
+        d.net_polls = akuma_net::smoltcp_net::poll_count() as u64;
+    }
     status.write(out)
 }
 
@@ -246,8 +263,30 @@ pub fn stop() {
 
 fn with_status(f: impl FnOnce(&mut Status)) {
     if let Some(s) = STATUS.lock().as_mut() {
+        let before = s.link;
         f(s);
+        if before != s.link && let Some(d) = s.diagnostics.as_mut() {
+            d.state_since_us = now_us();
+        }
     }
+}
+
+// Records survive recovery and explicit commands; no credentials or frames.
+fn note_disconnect(source: u64, reason: u16) {
+    with_status(|s| {
+        if let Some(d) = s.diagnostics.as_mut() {
+            d.last_disconnect_us = now_us();
+            d.disconnect_source = source;
+            d.disconnect_reason = u64::from(reason);
+            match source {
+                1 => d.local_leaves += 1,
+                2 => d.deauths += 1,
+                3 => d.disassocs += 1,
+                4 => d.beacon_losses += 1,
+                _ => {}
+            }
+        }
+    });
 }
 
 fn now_us() -> u64 {
@@ -476,6 +515,7 @@ extern "C" fn daemon() -> ! {
                 }
             }
         }
+        st.publish_stats(card);
         if req.is_some() {
             REQUEST.lock().finish();
         }
@@ -484,6 +524,27 @@ extern "C" fn daemon() -> ! {
 }
 
 impl Station {
+    fn publish_stats(&self, card: &Card) {
+        with_status(|s| {
+            if let Some(d) = s.diagnostics.as_mut() {
+                d.rx_data = u64::from(self.stats.rx_data);
+                d.rx_group = u64::from(self.stats.rx_group);
+                d.rx_refused = u64::from(RX_REFUSED.load(Ordering::Relaxed));
+                d.rx_delivered = u64::from(self.stats.delivered);
+                d.rx_replayed = u64::from(self.stats.rx_replay);
+                d.rx_clear = u64::from(self.stats.rx_clear);
+                d.rx_undecrypted = u64::from(self.stats.rx_undecrypted);
+                d.tx = u64::from(self.stats.tx);
+                d.tx_failed = u64::from(self.stats.tx_failed);
+                d.tokens_held = u64::from(card.tx_in_flight());
+                d.tokens_freed = u64::from(card.tx_freed);
+                d.rxq_dropped = u64::from(LINK.rx_dropped.load(Ordering::Relaxed));
+                d.txq_dropped = u64::from(LINK.tx_dropped.load(Ordering::Relaxed));
+                d.firmware_events = u64::from(card.unsolicited);
+            }
+        });
+    }
+
     fn set_beacon_filter(&mut self, card: &mut Card, enabled: bool) -> bool {
         if self.beacon_filter == Some(enabled) {
             return true;
@@ -758,6 +819,7 @@ impl Station {
             if stopped() {
                 break;
             }
+            with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.join_attempts += 1; } });
             say_dec("join attempt", u64::from(attempt));
             match self.attempt(card, ssid, psk, &ap, extra.dtim) {
                 Ok(()) => return Ok(()),
@@ -938,23 +1000,24 @@ impl Station {
             }
             let mut out = [0u8; eapol::HDR_LEN + eapol::MAX_KEY_DATA];
             let mut step: Option<Result<Action, eapol::Drop>> = None;
-            let mut gone: Option<u16> = None;
+            let mut gone: Option<Goodbye> = None;
             let mut buf = [0u8; 2048];
             drain(card, |fr| {
                 if step.is_some() {
                     return;
                 }
                 let f = plain(fr, &mut buf);
-                if let Some(g) = Goodbye::parse(f).filter(|g| g.from == ap.bssid && g.to == mac) {
-                    gone = Some(g.reason);
+                if let Some(g) = Goodbye::parse(f).filter(|g| g.applies_to(&ap.bssid, &mac)) {
+                    gone = Some(g);
                 } else if let Some(d) =
                     Data::parse(f, false).filter(|d| d.bssid == ap.bssid && d.ethertype == sta::ETHERTYPE_EAPOL)
                 {
                     step = Some(peer.supplicant.handle(d.payload, &mut out));
                 }
             });
-            if let Some(reason) = gone {
-                say_dec("sent away during the handshake, reason", u64::from(reason));
+            if let Some(g) = gone {
+                note_disconnect(if g.deauth { 2 } else { 3 }, g.reason);
+                say_dec("sent away during the handshake, reason", u64::from(g.reason));
                 return Err(if mic_failures > 0 { JoinError::AuthFailed } else { JoinError::Timeout });
             }
             let Some(step) = step else {
@@ -1019,6 +1082,7 @@ impl Station {
     }
 
     fn link_lost(&mut self) {
+        with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.rejoins += 1; } });
         self.clear_peer();
         akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         self.reconnect.link_lost(now_us());
@@ -1040,6 +1104,7 @@ impl Station {
     fn leave(&mut self, card: &mut Card) {
         let Some(peer) = self.peer.as_ref() else { return };
         let (bssid, rate) = (peer.ap.bssid, peer.ap.band().basic_rates_idx());
+        note_disconnect(1, sta::REASON_LEAVING);
         let mut f = [0u8; akuma_ieee80211::frame::HDR_LEN + 2];
         if let Some(n) = sta::deauth(&mut f, &bssid, &self.mac, sta::REASON_LEAVING) {
             let d = Txd { wcid: join::AP_WCID, fixed_rate: Some(rate), protect: false, pid: None };
@@ -1080,14 +1145,14 @@ impl Station {
         let bssid = peer.ap.bssid;
         let mut out = [0u8; eapol::HDR_LEN + eapol::MAX_KEY_DATA];
         let mut step: Option<Result<Action, eapol::Drop>> = None;
-        let mut gone: Option<u16> = None;
+        let mut gone: Option<Goodbye> = None;
         let mut delivered = 0u32;
         let stats = &mut self.stats;
         let mut buf = [0u8; 2048];
         drain(card, |fr| {
             let f = plain(fr, &mut buf);
-            if let Some(g) = Goodbye::parse(f).filter(|g| g.from == bssid && g.to == mac) {
-                gone = Some(g.reason);
+            if let Some(g) = Goodbye::parse(f).filter(|g| g.applies_to(&bssid, &mac)) {
+                gone = Some(g);
                 return;
             }
             let protected = fr.body.len() > 1 && fr.body[1] & 0x40 != 0;
@@ -1127,9 +1192,11 @@ impl Station {
             }
         });
         let beacon_loss = card.take_beacon_loss().filter(|_| self.beacon_filter == Some(true));
-        if let Some(reason) = gone {
-            say_dec("sent away by the access point, reason", u64::from(reason));
+        if let Some(g) = gone {
+            note_disconnect(if g.deauth { 2 } else { 3 }, g.reason);
+            say_dec("sent away by the access point, reason", u64::from(g.reason));
         } else if let Some(event) = beacon_loss {
+            note_disconnect(4, u16::from(event.reason));
             say_dec("firmware reported beacon loss, reason", u64::from(event.reason));
         }
         if gone.is_some() || beacon_loss.is_some() {
@@ -1158,6 +1225,9 @@ impl Station {
             self.next_report = now_us() + LINK_REPORT_US;
             link_report(card, &self.stats);
         }
+        if matches!(step, Some(Err(_))) {
+            with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.eapol_drops += 1; } });
+        }
         match step {
             Some(Ok(Action::Complete { len, fresh: false, .. })) => {
                 // Message 3 again: the access point missed message 4.
@@ -1178,6 +1248,7 @@ impl Station {
                         nap(POLL_MS);
                     }
                     if install_keys(card, &peer.ap.bssid, &tk, gtk.idx, &gtk.key).is_ok() {
+                        with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.pairwise_rekeys += 1; } });
                         peer.replay.pairwise_rekeyed();
                         peer.replay.group_rekeyed();
                         say_dec("eapol: pairwise rekey: keys installed, group key id", u64::from(gtk.idx));
@@ -1189,6 +1260,7 @@ impl Station {
                 if let Some(n) = join::key(&mut b, &peer.ap.bssid, Key::Group { keyid: gtk.idx }, &gtk.key)
                     && Self::uni(card, Stage::Key, uni::STA_REC_UPDATE, &b[..n]).is_ok()
                 {
+                    with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.group_rekeys += 1; } });
                     peer.replay.group_rekeyed();
                     say_dec("eapol: group rekey, key id", u64::from(gtk.idx));
                 }
