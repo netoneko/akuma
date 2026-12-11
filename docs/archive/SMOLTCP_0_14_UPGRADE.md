@@ -186,6 +186,30 @@ real Ethernet ping and DHCP renewal/rejoin under real traffic remain necessary
 before calling this a fully validated merge. In particular, measure the new
 egress drain's NETWORK lock hold under load; no performance claim is made.
 
+## On the metal (2026-12-11, yoga7, after review)
+
+The ryzen/yoga7 release profile (`--features no-tests,vfat,ext4,sound`), the one the clone could not
+build without the font, builds in the main checkout: 27.1 MB, `mt7925` present. Booted on yoga7
+(MT7925, home access point on channel 56, −50/−51 dBm in both boots):
+
+- the MT7925 join and the DHCP lease (192.168.1.183) work; `/dev/wifi0` shows `dhcp_leases=1`,
+  `tx_failed=0`, `rxq_dropped=0`, `txq_dropped=0` after the tests below;
+- `ping` from the workstation: 5/5 answered, 5.0–14.1 ms (the automatic echo reply);
+- DNS and outbound HTTP from yoga: `nslookup dl-cdn.alpinelinux.org`, then `wget` of the edge
+  APKINDEX (538,258 bytes);
+- bulk TCP over ssh, 16 MB of random data each way, md5 identical, two runs per kernel, same boot
+  entry, the previous kernel (smoltcp 0.12.0, `1456b688`) booted between them for an A/B:
+
+| kernel | upload to yoga | download from yoga |
+|---|---|---|
+| smoltcp 0.12.0 | 0.56, 0.53 MB/s | 0.31, 0.30 MB/s |
+| smoltcp 0.14.0 | 0.54, 0.54 MB/s | 0.78, 0.81 MB/s |
+
+Yoga sending is about 2.6× faster on 0.14; receiving is unchanged. Yoga is the TCP sender in the
+faster direction, which fits the retransmission/RTO and MSS fixes listed above; which of them is
+responsible was not isolated. DHCP renewal across a lease expiry and a rejoin after a drop were not
+exercised in this run.
+
 ## Y8 follow-up contract
 
 Y8 can use one 0.14.0 API throughout native networking. Automatic echo replies
