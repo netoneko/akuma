@@ -1669,6 +1669,7 @@ dependencies = [
  "akuma-oss",
  "akuma-primitives",
  "akuma-virtio",
+ "akuma-vmix",
  "spinning_top 0.3.0",
  "virtio-drivers",
  "zerocopy",
@@ -1681,6 +1682,14 @@ version = "0.1.0"
 [[package]]
 name = "akuma-vm-spec"
 version = "0.1.0"
+
+[[package]]
+name = "akuma-vmix"
+version = "0.1.0"
+dependencies = [
+ "akuma-hda",
+ "akuma-oss",
+]
 
 [[package]]
 name = "akuma-wifi"

@@ -24,6 +24,20 @@ pub const READ_RATE: u32 = 0x8004_5002;
 pub const READ_BITS: u32 = 0x8004_5005;
 pub const READ_CHANNELS: u32 = 0x8004_5006;
 pub const GETVERSION: u32 = 0x8004_4d76;
+// Volume command indices and masks: permitted FreeBSD sys/sys/soundcard.h
+// (Hannu Savolainen / 4Front Technologies; Luigi Rizzo), BSD-2-Clause.
+// Direction bits remain Akuma's asm-generic/x86 ABI, as for playback above.
+pub const GETPLAYVOL: u32 = 0x8004_5018;
+pub const SETPLAYVOL: u32 = 0xc004_5018;
+pub const MIXER_READ_VOLUME: u32 = 0x8004_4d00;
+pub const MIXER_WRITE_VOLUME: u32 = 0xc004_4d00;
+pub const MIXER_READ_PCM: u32 = 0x8004_4d04;
+pub const MIXER_WRITE_PCM: u32 = 0xc004_4d04;
+pub const MIXER_DEVMASK: u32 = 0x8004_4dfe;
+pub const MIXER_STEREODEVS: u32 = 0x8004_4dfb;
+pub const MIXER_RECMASK: u32 = 0x8004_4dfd;
+pub const MIXER_CAPS: u32 = 0x8004_4dfc;
+pub const MIXER_MASK: i32 = (1 << 0) | (1 << 4);
 pub const ENABLE_OUTPUT: i32 = 2;
 pub const CAP_TRIGGER: i32 = 0x1000;
 pub const CAP_OUTPUT: i32 = 0x20000;
@@ -108,6 +122,10 @@ impl Geometry {
     }
 }
 
+/// A fragment acknowledgement token, valid for this accounting epoch.
+#[derive(Clone, Copy)]
+pub struct PositionMark(u64);
+
 /// Monotonic totals exclude underrun silence. The wire counter wraps at 2^32;
 /// fragment transitions are consumed only by a successful GETOPTR copyout.
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +176,14 @@ impl Playback {
                 .min(i32::MAX as u64) as i32,
             ptr: (self.played % u64::from(self.geometry.capacity())) as i32,
         }
+    }
+    /// Capture before an unlocked user copy; callers must reject marks after RESET.
+    #[must_use]
+    pub fn position_mark(&self) -> PositionMark {
+        PositionMark(self.played / u64::from(self.geometry.fragment))
+    }
+    pub fn acknowledge_through(&mut self, mark: PositionMark) {
+        self.reported_blocks = self.reported_blocks.max(mark.0.min(self.played / u64::from(self.geometry.fragment)));
     }
     pub fn acknowledge_position(&mut self) {
         self.reported_blocks = self.played / u64::from(self.geometry.fragment);
@@ -273,5 +299,19 @@ mod tests {
         p.accept(1);
         p.consume(4);
         assert_eq!(p.delay(), 0);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    #[test]
+    fn unlocked_copyout_acknowledges_only_the_captured_fragment_transitions() {
+        let mut p = Playback::new(Geometry { fragment: 16, fragments: 8 });
+        p.accept(128); p.consume(16); let first = p.position_mark();
+        p.consume(32); let later = p.position_mark();
+        p.acknowledge_through(first); assert_eq!(p.position().blocks, 2);
+        p.acknowledge_through(later); p.acknowledge_through(first);
+        assert_eq!(p.position().blocks, 0);
     }
 }

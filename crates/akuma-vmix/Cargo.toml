@@ -1,0 +1,13 @@
+[package]
+name = "akuma-vmix"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "Bounded allocation-free OSS virtual playback channels and linear resampling"
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-oss = { path = "../akuma-oss" }
+akuma-hda = { path = "../akuma-hda" }
