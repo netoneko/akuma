@@ -7,9 +7,9 @@
     vol pcm 80      set the pcm control instead (multiplies with master)
 
 Every player's sound goes through both controls; a player's own volume
-(mpv's 9/0, a web page's slider) applies on top. amixer/alsamixer cannot use
-/dev/mixer yet: ALSA's OSS control plugin needs SOUND_MIXER_INFO, which the
-kernel does not answer (proposals/FUTURE_WORK.md F19).
+(mpv's 9/0, a web page's slider) applies on top. This is the volume control:
+amixer/alsamixer are not wired to /dev/mixer, and need not be. To be ported to
+a no_std Rust binary with herdr keys and a status item (proposals/FUTURE_WORK.md F20).
 """
 import fcntl
 import struct

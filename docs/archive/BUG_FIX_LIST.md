@@ -13,14 +13,14 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1774
-- **Docs contributing at least one fix:** 541
+- **Total distinct fixes counted:** 1775
+- **Docs contributing at least one fix:** 542
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 285 | 16.1% | 57 |
-| Memory & Virtual Memory | 206 | 11.6% | 74 |
+| Memory & Virtual Memory | 207 | 11.7% | 75 |
 | Scheduler & Process Management | 165 | 9.3% | 58 |
 | SMP & Locking | 144 | 8.1% | 63 |
 | Networking | 113 | 6.4% | 43 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 101 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.6% | 16 |
-| **Total** | **1774** | **100.0%** | **541** |
+| **Total** | **1775** | **100.0%** | **542** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -419,7 +419,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - the MT7925 station cleared its scan results after every failed join, so nothing above it could see what its scans had found; kept after `not-found`
 - a scan that missed every known network at `wifi auto` startup (8 of 44 starts) cost a 10-60 s backoff; the last network joined is now tried first with no scan, and a lost link retries the lost access point directly before scanning
 
-## Memory & Virtual Memory (206 fixes, 74 docs)
+## Memory & Virtual Memory (207 fixes, 75 docs)
 
 ### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
 - `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`
@@ -776,6 +776,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - ELF `PT_LOAD` segments were unvalidated, `vaddr + memsz` could wrap; `validate_load_segments` checks once before any rounding
 - `akuma-mmu` range checks wrapped `va_start + len + PAGE_SIZE - 1`; `page_span` treats a wrapping range as not mapped
 - `prefault_user_range` and `madvise(WILLNEED)` rounded unchecked; `checked_add` plus `page_ceil`
+
+### docs/archive/APK_STATIC_PIE_LOADER.md
+- The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
 ## Scheduler & Process Management (165 fixes, 58 docs)
 
@@ -2960,6 +2963,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-11 (`oss-cleanroom`, merged to `main`). No counted fix: ACCEPTANCE_PLAYBOOKS and ACCEPTANCE_01..13 are the retired `acceptance/` playbooks, moved; APK_TOOLS_CRATE_BUILD_NOTES, APK_TOOLS_CRATE_REMOVAL, TCC_PORT_REMOVAL, LLAMA_CPP_PORT, LLAMA_CPP_AMD64_BUILD and LLAMA_CPP_PORT_REMOVAL record ports and their removal (the llama.cpp removal found AVX-512 advertised but not enabled, FUTURE_WORK Y7, open); AKUMA_MEDIA_ECOSYSTEM is a narrative over fixes counted in their own docs; SOUND_SOURCE_PROVENANCE is a provenance record; UNNECESSARY_LOCKS_AUDIT is a read-only audit of candidates; YOGA_CHROMIUM_HANG_HYPOTHESES is the analysis whose hypothesis 1 is counted under SOUND_DSP_LOCK_HELD_ACROSS_YIELD. The branch's other archive edits are path updates from moving `acceptance/`, `probes/` and `devtools/`.
 
 Also scanned 2026-12-04 (`minor-adjustments`, yoga7). No counted fix: YOGA7_HX_ALLOC_FAILURES is **open** by its own header (hx aborts on small allocations; the kernel gained a bounded log of memory-syscall refusals to find the cause, which is a diagnostic, not a fix).
 

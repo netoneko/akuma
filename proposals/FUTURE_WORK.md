@@ -30,14 +30,12 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | F2 | **Large-binary exec is still ~2× a `cat` of the file**: Chromium's 299 MB binary execs in 18 s on the NVMe rig against 10 s to read it (was 108 s until the loader stopped resolving the path per 64 KiB window, [record](../docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md)); amd64 loads eagerly and does not preempt kernel code, so each Chromium child's exec takes a core for that long | Browser start time; a core is gone per concurrent exec | Profile the eager load (page alloc + copy vs the read); demand-page large binaries on amd64 too |
 | F3 | kiosk on a sub-rectangle of `/dev/fb0` placed from herdr's pane geometry ([plan](KIOSK_RS_FRAMEBUFFER.md#status-and-plan-on-branch-kiosk-rs-fb-2026-11-30)) | herdr and Chromium side by side without kitty graphics | Chromium in a herdr pane on the yoga, resized with the pane |
 | F7 | **`getrusage`/`times` lose the CPU time of exited threads**: `akuma_exec::process::group_cpu_time_us` sums only live threads, so ffmpeg's `-benchmark` reports `utime=0.003s` for a 1.7 s decode whose worker threads have joined ([VIDEO_FFMPEG_FRAMEBUFFER](../docs/archive/VIDEO_FFMPEG_FRAMEBUFFER.md)) | Every benchmark that reads its own CPU time at the end under-reports; `time(1)` too | accumulate a dying thread's time into its group (the leader's row) and add it in `group_cpu_time_us` |
-| F11 | **Chromium `<video>` with sound plays silence**: the audio utility opens `/dev/dsp` and writes zeros for the clip's length, `Media`/`VideoFrameCompositor` sit in futex waits, the BKL spin counter reaches 33 M ([record](../docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md) § Open) | Chromium is the kiosk's browser; mpv and aplay already play | Reproduce on the yoga (`kiosk-chromium clip.mp4`) and on the rig with Chromium's media logging; find what the renderer waits on. **2026-12-10, on the clean-room OSS layer:** `kiosk-chromium /root/video-test/bbb-1080-audio.mp4` on the yoga held `/dev/dsp` and played 0:30/0:30 in real time, but nobody listened; one listen closes or confirms this ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) |
 | F12 | **A `/proc` reader hangs while Chromium starts**: `readlink /proc/*/fd/*`, `cat /proc/*/cmdline`, `ps`, `pgrep` stopped for good, twice taking the whole guest with it (output cut mid-line) ([record](../docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md) § Open) | `ps` on a box running a browser can wedge it; the yoga dropped off the network during such a loop | Reduce: a loop of `/proc` reads against a process in a long `execve`; check which lock the `/proc` path takes against exec and fork |
-| F13 | **No mixer**: no `/dev/mixer` or ALSA ctl, so mpv prints "Mixer attach error" and nothing sets the volume ([record](../docs/archive/SOUND_YOGA7_ALSA_AND_PI_FUTEXES.md)) | Volume is fixed at the DAC level the driver picks | OSS `SOUND_MIXER_*` on `/dev/mixer` over the DAC amp, then alsa-plugins' `ctl_oss` |
-| F14 | **`/dev/dsp` is one shared stream, and `close` waits without bound**: since the clean-room layer (2026-12-10) writes and `SYNC` give way to signals and a second opener cannot change active parameters, but there is still no `EBUSY`, any opener's `close` drains the shared stream, and `close` (`akuma_virtio_sound::stop`) loops on drain steps with no bound and no signal check ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md); [earlier](../docs/archive/SOUND_DSP_LOCK_HELD_ACROSS_YIELD.md) § Still open) | A stalled controller leaves a process stuck in `close`; two audio programs share one stream | `EBUSY` on a second open (OSS behaviour); bound the close drain by the stream's lap time |
+| F14 | **`close` on `/dev/dsp` waits without bound**: since the software mixer (2026-12-11) each open has its own channel, so one player's `close` drains only its own audio, but the last close of a channel (`akuma_virtio_sound::oss::close`, `crates/akuma-virtio-sound/src/oss.rs`) still loops on `sync_step` with no deadline and no signal check ([record](../docs/archive/OSS_VMIX_CLEANROOM.md)) | A stalled controller leaves a process stuck in `close` | Bound the close drain by the channel's queued time plus the hardware queue (`AHEAD`), and stop on a pending signal as `SNDCTL_DSP_SYNC` already does |
 | F16 | **YouTube in Chromium stops at 0:42**: on the 2026-12-10 kiosk boot (entry 9, kernel `e42f2590`) every load of `youtu.be/8Myur8gGo9I` stopped at 0:42–0:43 with "Something went wrong", one launched with `--mute-audio`; the page kept re-fetching `generate_204` ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) | The same video played in Chromium that morning on another boot; a stream fetch that fails at one point is a network or TLS fault in the kernel until shown otherwise | Reproduce with Chromium's net log (`--log-net-log`) and `[PSTATS]` for its network threads; compare entry 0's everyday boot |
 | F17 | **ALSA's OSS plugin refuses latencies just off its power-of-two periods**: `snd_pcm_set_params` fails with "Unable to set period time" (`aplay -B 42652` fails, `-B 42666` passes), whatever the device answers ([record](../docs/archive/OSS_CLEANROOM_REWRITE.md) § On yoga7) | Chromium derives its latency from the stream, so some videos play silent | `--audio-buffer-size` does not help: at 44.1 kHz `snd_pcm_set_params` is refused for every latency from 40 to 60 ms. Stopgap 2026-12-11: `kiosk-chromium` preloads `alsa-retry.so` (`overlays/yoga7/rootfs/usr/local/lib/alsa-retry/`), which retries with a longer latency. Closes when `/dev/dsp` takes 44.1 kHz itself (the kernel mixer resamples) so ALSA's plug no longer converts, or with a native ALSA or PulseAudio-protocol path |
 | F18 | **Sound quality on yoga7 is poor**: Bandcamp in `kiosk-chromium` plays (2026-12-11, with the alsa-retry shim) but sounds bad by ear; not yet measured, so whether it is resampling (ALSA's plug down to 48 kHz, then `/dev/dsp`'s linear resampler once the mixer lands), underruns, the codec's gain/EQ or clipping is unknown | Music playback is the kiosk's main use after video | Record the same track through the rig (`scripts/sound/vmix_wave.py`) and on the metal; compare plug-converted vs direct 44.1 kHz into `/dev/dsp`; count underruns (`[HDA] playback underruns`); consider a better resampler than linear if that is the cause |
-| F19 | **`amixer`/`alsamixer` cannot open `/dev/mixer`**: ALSA's OSS control plugin (`ctl_oss`, installed on yoga7) fails with "Cannot get mixer info" because the kernel does not answer `SOUND_MIXER_INFO` (2026-12-11) | No ALSA volume UI; `vol` (`overlays/yoga7/rootfs/usr/local/bin/vol`) sets master/PCM through the classic OSS ioctls meanwhile | Answer `SOUND_MIXER_INFO` (id, name, modify counter, from the OSS spec / FreeBSD `soundcard.h`) and whatever else `ctl_oss` asks for (observe with strace, do not read alsa-plugins), then add `ctl.!default { type oss device /dev/mixer }` to `rootfs/etc/asound.conf` |
+| F20 | **`vol` is a Python script** (`overlays/yoga7/rootfs/usr/local/bin/vol`, 2026-12-11), so it needs Python on p5 and starts an interpreter per call; and the volume is invisible and has no keys: herdr's status bar does not show it and the laptop's volume keys do nothing | Volume is set by typing `vol` in a pane | Port `vol` to a `no_std` Rust binary on `libakuma` (like `userspace/copypaste`), with its argument parsing host-tested; add a herdr status-bar item that runs `vol` and shows the level, and bind the volume up/down/mute keys to `vol +5`/`vol -5`/a mute toggle in herdr's config (as `super+v` runs `herdr-paste`). Check first which key events the kernel reports for the volume keys (`akuma_keys::csiu`; `cat -v` in a pane) |
 | F15 | **Wifi: no grace on beacon loss, and the first join of a boot still scans**: the link is torn down on the firmware's beacon-loss event; joining the remembered access point with no scan at all needs a hint in `connect`. The missed-scan and chased-network cases are fixed ([record](../docs/archive/YOGA7_WIFI_MISSED_SCANS.md), [proposal](WIFI_IMPROVEMENTS.md)) | Seconds per beacon loss; one kernel scan per boot | § 1 and § 2 of the proposal |
 | F5 | Maybe replace the kiosk-rs fork (`userspace/graphics/kiosk-rs`, github.com/netoneko/kiosk-rs branch `akuma`) with our own compositor: upstream is ~6.9k lines of Rust, and our `akuma` backend is already ~1.2k of them | One fewer fork to rebase; only the one-client fullscreen policy and the Smithay handlers are used | Decide once F3 (herdr panes) shows how much kiosk policy survives; then either keep the fork or write a crate in `userspace/graphics/` |
 
@@ -161,7 +159,7 @@ Merged 2026-11-28 as a proof of concept (`akuma-kernel-wasm`, `akuma-kernel-wasm
 
 <!-- BEGIN GENERATED -->
 
-Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outside `docs/archive`, 1589 inside; 396 also say fixed/done/resolved and are flagged `maybe resolved`). All **unverified**.
+Generated by `scripts/future_work_scan.py`: **1890 hits in 604 files** (298 outside `docs/archive`, 1592 inside; 393 also say fixed/done/resolved and are flagged `maybe resolved`). All **unverified**.
 
 ## Inventory: Live docs, runbooks, scripts and code comments
 
@@ -304,46 +302,46 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 
 ### docs/README.md (40)
 
-- L54: / **amd64 boot suite under TCG at SMP=4 stops in 'sigregs'**: the log ends with ~8 '[sig!] ... sig=11 ... addr=0x0 -&gt; handler' / '[MM] fault REFUSED ... why=no-region…
-- L69: / **Taoxichuan / Shanghai / Denver:** a program with one thread blocked in 'accept'/'connect'/'recv' and another that should wake from 'sleep' (or connect) makes no prog…  _(maybe resolved)_
-- L81: / **amd64:** 'strace_err' shows 'nr=285 … -&gt; -38' (82 per headless-Chromium run); 'fallocate' answers 'ENOSYS' / x86_64 'fallocate' had no row, though glue had the ar…  _(maybe resolved)_
-- L91: / **amd64:** 'goose' prints 'locking protocol' (SQLite code 15), 'goose --version' (or any Rust program that runs 'main' on a spawned thread, or 'nca run') prints its ou…  _(maybe resolved)_
-- L110: / **amd64:** 'herd stop &lt;svc&gt;' (or 'herd disable') logs 'Stop requested' but the process keeps running; a following 'herd start' would launch a second copy / **Aku…  _(maybe resolved)_
-- L111: / **amd64 bare metal:** the box answers ping but port 2222 is refused after boot; 'herd start sshd' at the console works and gives a *high* pid / **OPEN (2026-10-08); pa…  _(maybe resolved)_
-- L129: / **Taoxichuan:** a process dies with '[Fault] ring3 PageFault ... -- task killed' where it installed a SIGSEGV handler (a guard-page probe, a GC barrier) / Expected on …
-- L134: / A kernel panic that contradicts its own message — 'Process table full (256 slots, 246 reclaimable RETIRED)' / The collector is starved, not the table exhausted. 'regis…  _(maybe resolved)_
-- L138: / **amd64:** a stalled network peer (e.g. a backend HTTP response that never completes) wedges the whole box — '[BKL] stuck: owner=N' for tens of seconds straight, ssh t…  _(maybe resolved)_
-- L140: / **Firecracker (AArch64):** vCPUs pegged at ~91% for hours, console silent, last lines a few '[bkls&gt;]' samples and no '[BKL] stuck' / **Open; leading hypothesis foun…  _(maybe resolved)_
-- L141: / **ryzen host (Akuma 'smp=8', 'kvm0' guest running real work):** ssh dies, then the box resets itself to Pop after ~60 s; host console a growing '[bkls&gt;] core=N ... …
-- L166: / **amd64:** a file reads back with **some 4 KiB blocks holding stale old data** (a rewritten config showing log text; a pushed kernel image whose md5 changes minutes af…  _(maybe resolved)_
-- L170: / **ryzen, Akuma on wifi:** the box is not reachable for several minutes after the one-shot boots (ARP for the station MAC finds nothing, then it appears) / **OPEN, meas…
-- L176: / **amd64:** Claude Code's '/login' code prompt ignores paste, Esc and Enter after ~45 s idle there (plain typing worked before); claude's main thread spins in 'epoll_pw…
-- L180: / **amd64:** a thread that dies by fault or group-fatal signal leaves per-slot state standing — a leaked 'Process' and a 'ps' row that never goes away, '[TRAMP-MISMATCH]…
-- L202: / A long-running campaign of repeated in-guest builds dies around the 9th trial: '[OOM] allocation of N bytes failed (heap ~755MB / ~796MB used)', rustc exits **137**, t…  _(maybe resolved)_
-- L207: / '/bin/sh: can't fork: Out of memory' after a few SSH sessions on a 4–4.5 MB box, no '[OOM]' line (contrast: the execve-leak class always prints '[OOM]') / **OPEN.** Fi…
-- L212: / 'SCM_RIGHTS' fd passing does nothing ('recvmsg' returns no ancillary data), or 'SO_PEERCRED' reports **uid 0** for every peer / **Both are known gaps, not bugs.** Anci…
-- L214: / 'scripts/build_devbox.sh' (the rump-only devbox) fails with dozens of 'unresolved module or unlinked crate \'smoltcp\'' errors / A '#[cfg(feature = "smoltcp")]' has dr…  _(maybe resolved)_
-- L219: / A multi-threaded CPU workload collapses when adding threads (llama.cpp '-t 1' fast, '-t 2+' 10-100x slower, all cores burning) while separate processes scale fine / Th…  _(maybe resolved)_
-- L231: / 'box run &lt;official image&gt;' prints 'failed to spawn …/docker-entrypoint.sh', or starts and then does nothing at all / Two different things. 'failed to spawn' = 's…  _(maybe resolved)_
-- L234: / 'e2fsck' after a 'cargo clean' reports inode and block **bitmap differences** ('-NNNN'): the deleted files have 'Links: 0' and a 'dtime' but still hold their blocks, a…  _(maybe resolved)_
-- L235: / 'rm' of a file that was mapped or open does not free its space: 'df' does not move after the 'unlink', after 'munmap'/'close', or even after the process exits, until s…  _(maybe resolved)_
-- L251: / '[SGI] POOL contended, skipped N ticks' climbing without bound; console still printing but ssh dead; onset during '[Cleanup] Thread N recycled' churn / **OPEN.** Not a…
-- L275: / A process is SIGSEGV'd for OOM (or tcc/meow fails at the 'extreme-size' 4 MB floor) while the box plainly has free memory moments later / Candidate: the user-page esca…
-- L284: / 'git clone' hangs or wedges / ['runbooks/debug-devbox.md'](runbooks/debug-devbox.md) / ['runbooks/debug-network.md'](runbooks/debug-network.md). Original pipe-deadlock…
-- L286: / 'box grab &lt;name&gt;' does not reattach — no output, an error, or the wrong process / **OPEN, reported 2026-09-07, not reproduced.** A regression: this worked before…
-- L295: / The terminal **stutters** — a TUI (nca) redraws in visible steps, output arrives in bursts, and it gets worse while the network is busy / **FIXED 2026-08-18.** Not net…  _(maybe resolved)_
-- L334: / ext2 writes feel slow — a build's 'create'/'unlink' churn, 'rm -rf' of a tree, 'tar -x' — even on a **healthy** image (distinct from the damaged-image slowdown at the …
-- L337: / **Every** syscall feels expensive, not just one subsystem — and you want the investigation, not just the numbers / ['archive/AKUMA_SYSCALL_PERFORMANCE_AUDIT.md'](archi…  _(maybe resolved)_
-- L340: / A file written by multiple threads of one process (shared fd, 'CLONE_FILES') comes out with corrupted/torn content but the right total size — no crash, no error / Was …  _(maybe resolved)_
-- L343: / 'free'/'uptime'/'df'/native-'ifconfig' broken, or want a read-only rootfs and the minimal busybox applet set for dev / Clustered gap inventory (procfs '/proc/{meminfo,…  _(maybe resolved)_
-- L354: / A '-j4' build stalls with waiters parked in untimed 'FUTEX_WAIT' for hundreds of seconds, ~3 % CPU, but **no** '[FUTEX-ORPHAN]' and correct key namespaces / Usually **…
-- L367: / A multi-threaded process 'fork's and dies 'EXIT=139' writing one of its **own globals**, '[WPF] cow_ref=0 lazy_self=NONE eager=NONE ap_rw=true' / **FIXED 2026-08-08, r…  _(maybe resolved)_
-- L393: / 'cargo build' of a big third-party workspace fails on the first registry deps with 'could not execute process \'rustc …\' (never executed) / Bad address (os error 14)'…
-- L395: / A guest TCP client hangs forever reading a response whose **first byte is delayed** &gt;~5 s (e.g. nca↔Ollama with a slow-prefill model), while instant responses on th…
-- L449: / A kernel change builds '--release' but not 'extreme-size', or 'cargo build' left a stale 'akuma.bin', or a wall-clock A/B looks too good / ['archive/EXT2_WRITEBACK_FOL…
-- L453: / Work on the **amd64 bare-metal** path — PCI enumeration, the USB keyboard, machine reset / 'crates/akuma-kernel-amd64/src/pci.rs' + 'crates/akuma-pci' enumerate config…
-- L454: / Understand why a program that runs on Linux misbehaves after a syscall on amd64 — a value it had before the call comes back wrong / The kernel's 'syscall_entry' used t…  _(maybe resolved)_
-- L521: **Still undocumented (deferred gap list):** audio ('src/audio.rs'), Tier C /
+- L55: / **amd64 boot suite under TCG at SMP=4 stops in 'sigregs'**: the log ends with ~8 '[sig!] ... sig=11 ... addr=0x0 -&gt; handler' / '[MM] fault REFUSED ... why=no-region…
+- L70: / **Taoxichuan / Shanghai / Denver:** a program with one thread blocked in 'accept'/'connect'/'recv' and another that should wake from 'sleep' (or connect) makes no prog…  _(maybe resolved)_
+- L83: / **amd64:** 'strace_err' shows 'nr=285 … -&gt; -38' (82 per headless-Chromium run); 'fallocate' answers 'ENOSYS' / x86_64 'fallocate' had no row, though glue had the ar…  _(maybe resolved)_
+- L93: / **amd64:** 'goose' prints 'locking protocol' (SQLite code 15), 'goose --version' (or any Rust program that runs 'main' on a spawned thread, or 'nca run') prints its ou…  _(maybe resolved)_
+- L112: / **amd64:** 'herd stop &lt;svc&gt;' (or 'herd disable') logs 'Stop requested' but the process keeps running; a following 'herd start' would launch a second copy / **Aku…  _(maybe resolved)_
+- L113: / **amd64 bare metal:** the box answers ping but port 2222 is refused after boot; 'herd start sshd' at the console works and gives a *high* pid / **OPEN (2026-10-08); pa…  _(maybe resolved)_
+- L131: / **Taoxichuan:** a process dies with '[Fault] ring3 PageFault ... -- task killed' where it installed a SIGSEGV handler (a guard-page probe, a GC barrier) / Expected on …
+- L136: / A kernel panic that contradicts its own message — 'Process table full (256 slots, 246 reclaimable RETIRED)' / The collector is starved, not the table exhausted. 'regis…  _(maybe resolved)_
+- L140: / **amd64:** a stalled network peer (e.g. a backend HTTP response that never completes) wedges the whole box — '[BKL] stuck: owner=N' for tens of seconds straight, ssh t…  _(maybe resolved)_
+- L142: / **Firecracker (AArch64):** vCPUs pegged at ~91% for hours, console silent, last lines a few '[bkls&gt;]' samples and no '[BKL] stuck' / **Open; leading hypothesis foun…  _(maybe resolved)_
+- L143: / **ryzen host (Akuma 'smp=8', 'kvm0' guest running real work):** ssh dies, then the box resets itself to Pop after ~60 s; host console a growing '[bkls&gt;] core=N ... …
+- L168: / **amd64:** a file reads back with **some 4 KiB blocks holding stale old data** (a rewritten config showing log text; a pushed kernel image whose md5 changes minutes af…  _(maybe resolved)_
+- L172: / **ryzen, Akuma on wifi:** the box is not reachable for several minutes after the one-shot boots (ARP for the station MAC finds nothing, then it appears) / **OPEN, meas…
+- L178: / **amd64:** Claude Code's '/login' code prompt ignores paste, Esc and Enter after ~45 s idle there (plain typing worked before); claude's main thread spins in 'epoll_pw…
+- L182: / **amd64:** a thread that dies by fault or group-fatal signal leaves per-slot state standing — a leaked 'Process' and a 'ps' row that never goes away, '[TRAMP-MISMATCH]…
+- L204: / A long-running campaign of repeated in-guest builds dies around the 9th trial: '[OOM] allocation of N bytes failed (heap ~755MB / ~796MB used)', rustc exits **137**, t…  _(maybe resolved)_
+- L209: / '/bin/sh: can't fork: Out of memory' after a few SSH sessions on a 4–4.5 MB box, no '[OOM]' line (contrast: the execve-leak class always prints '[OOM]') / **OPEN.** Fi…
+- L214: / 'SCM_RIGHTS' fd passing does nothing ('recvmsg' returns no ancillary data), or 'SO_PEERCRED' reports **uid 0** for every peer / **Both are known gaps, not bugs.** Anci…
+- L216: / 'scripts/build_devbox.sh' (the rump-only devbox) fails with dozens of 'unresolved module or unlinked crate \'smoltcp\'' errors / A '#[cfg(feature = "smoltcp")]' has dr…  _(maybe resolved)_
+- L221: / A multi-threaded CPU workload collapses when adding threads (llama.cpp '-t 1' fast, '-t 2+' 10-100x slower, all cores burning) while separate processes scale fine / Th…  _(maybe resolved)_
+- L233: / 'box run &lt;official image&gt;' prints 'failed to spawn …/docker-entrypoint.sh', or starts and then does nothing at all / Two different things. 'failed to spawn' = 's…  _(maybe resolved)_
+- L236: / 'e2fsck' after a 'cargo clean' reports inode and block **bitmap differences** ('-NNNN'): the deleted files have 'Links: 0' and a 'dtime' but still hold their blocks, a…  _(maybe resolved)_
+- L237: / 'rm' of a file that was mapped or open does not free its space: 'df' does not move after the 'unlink', after 'munmap'/'close', or even after the process exits, until s…  _(maybe resolved)_
+- L253: / '[SGI] POOL contended, skipped N ticks' climbing without bound; console still printing but ssh dead; onset during '[Cleanup] Thread N recycled' churn / **OPEN.** Not a…
+- L277: / A process is SIGSEGV'd for OOM (or tcc/meow fails at the 'extreme-size' 4 MB floor) while the box plainly has free memory moments later / Candidate: the user-page esca…
+- L286: / 'git clone' hangs or wedges / ['runbooks/debug-devbox.md'](runbooks/debug-devbox.md) / ['runbooks/debug-network.md'](runbooks/debug-network.md). Original pipe-deadlock…
+- L288: / 'box grab &lt;name&gt;' does not reattach — no output, an error, or the wrong process / **OPEN, reported 2026-09-07, not reproduced.** A regression: this worked before…
+- L297: / The terminal **stutters** — a TUI (nca) redraws in visible steps, output arrives in bursts, and it gets worse while the network is busy / **FIXED 2026-08-18.** Not net…  _(maybe resolved)_
+- L336: / ext2 writes feel slow — a build's 'create'/'unlink' churn, 'rm -rf' of a tree, 'tar -x' — even on a **healthy** image (distinct from the damaged-image slowdown at the …
+- L339: / **Every** syscall feels expensive, not just one subsystem — and you want the investigation, not just the numbers / ['archive/AKUMA_SYSCALL_PERFORMANCE_AUDIT.md'](archi…  _(maybe resolved)_
+- L342: / A file written by multiple threads of one process (shared fd, 'CLONE_FILES') comes out with corrupted/torn content but the right total size — no crash, no error / Was …  _(maybe resolved)_
+- L345: / 'free'/'uptime'/'df'/native-'ifconfig' broken, or want a read-only rootfs and the minimal busybox applet set for dev / Clustered gap inventory (procfs '/proc/{meminfo,…  _(maybe resolved)_
+- L356: / A '-j4' build stalls with waiters parked in untimed 'FUTEX_WAIT' for hundreds of seconds, ~3 % CPU, but **no** '[FUTEX-ORPHAN]' and correct key namespaces / Usually **…
+- L369: / A multi-threaded process 'fork's and dies 'EXIT=139' writing one of its **own globals**, '[WPF] cow_ref=0 lazy_self=NONE eager=NONE ap_rw=true' / **FIXED 2026-08-08, r…  _(maybe resolved)_
+- L395: / 'cargo build' of a big third-party workspace fails on the first registry deps with 'could not execute process \'rustc …\' (never executed) / Bad address (os error 14)'…
+- L397: / A guest TCP client hangs forever reading a response whose **first byte is delayed** &gt;~5 s (e.g. nca↔Ollama with a slow-prefill model), while instant responses on th…
+- L451: / A kernel change builds '--release' but not 'extreme-size', or 'cargo build' left a stale 'akuma.bin', or a wall-clock A/B looks too good / ['archive/EXT2_WRITEBACK_FOL…
+- L455: / Work on the **amd64 bare-metal** path — PCI enumeration, the USB keyboard, machine reset / 'crates/akuma-kernel-amd64/src/pci.rs' + 'crates/akuma-pci' enumerate config…
+- L456: / Understand why a program that runs on Linux misbehaves after a syscall on amd64 — a value it had before the call comes back wrong / The kernel's 'syscall_entry' used t…  _(maybe resolved)_
+- L523: **Still undocumented (deferred gap list):** audio ('src/audio.rs'), Tier C /
 
 ### docs/reference/README.md (2)
 
@@ -531,9 +529,9 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 
 ### docs/reference/subsystems/wifi.md (3)
 
-- L275: ## Known gaps
-- L314: times out after 108 ms; RX and the join work regardless. Open: what that
-- L361: steps). Readiness-on-state-change is the natural next step once a real radio
+- L357: ## Known gaps
+- L396: times out after 108 ms; RX and the join work regardless. Open: what that
+- L443: steps). Readiness-on-state-change is the natural next step once a real radio
 
 ### docs/runbooks/README.md (1)
 
@@ -637,33 +635,6 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 ### docs/userspace/sshd.md (1)
 
 - L9: - 'EXEC_CHANNEL_LARGE_OUTPUT_TRUNCATION.md' — **open**: exec output &gt;1 MiB is
-
-### proposals/AKUMA_MM_CONVERGENCE.md (2)
-
-- L5: deferred there because it cannot be done one call at a time.*  _(maybe resolved)_
-- L14: / 3. pin set in the shared 'UserAddressSpace' / **done** (2026-11-12): 'akuma_user_space::MappingPins' held by both structs, methods shared. AArch64 pins on 'push_lazy_r…  _(maybe resolved)_
-
-### proposals/AKUMA_ONE_EXIT.md (2)
-
-- L44: step 3. Still open on amd64: 'orphanthr''s thread-child case (a child of an already-exited
-- L73: - **Open on amd64, found by step 1's gate and older than it:** a child forked by a worker thread
-
-### proposals/KIOSK_SPEEDUPS.md (2)
-
-- L3: Status 2026-11-30, landed (not yet measured on metal): the yoga kiosk entries run on every core (no 'nosmp'); kiosk-rs schedules the flip from frame start (code rank 1),…  _(maybe resolved)_
-- L46: / **6** / **Shorten repeated Chromium exec if launch or new-renderer creation dominates.** The current loader streams file windows into eager segment mappings. Ordinary …
-
-### proposals/ONE_BIG_KERNEL_LOCK.md (1)
-
-- L3: **Status: proposal, not started.** Deferred to the big merge on purpose: the merge decides the
-
-### proposals/PREVENTING_BROKEN_MAIN.md (1)
-
-- L12: / 4 / (skipped by decision) CI (GitHub Actions) running 'premerge_build.sh --fast' on every push to a branch and the full set on PRs to main; branch protection requires …
-
-### proposals/WAKEUP_LATENCY_UNDER_LOAD.md (1)
-
-- L3: **Status: proposal, not started.** Deferred to after the big merge. The measurements below are
 
 ### proposals/WIFI_IMPROVEMENTS.md (1)
 
@@ -2269,51 +2240,51 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 - L561: - 'test_mmap_file_oom_survives' halted the whole boot suite at its PMM-conservation assert because the deferred process-teardown chain (thread-slot recycle → 'unregister…  _(maybe resolved)_
 - L611: (Fixes finding F-1 of 'EXT2_WRITEBACK_DESIGN.md' plus the keying half of D-9. D-9's capacity half is still open, and the doc's "a defect found and left alone" is by its …  _(maybe resolved)_
 - L630: - 'drain_pending_ttbr_frees' 'swap_remove'd 'PendingAsFree' entries into a local 'Vec' and only then freed them, on a deferred-reclaim path documented as running on an a…  _(maybe resolved)_
-- L818: - Go Build SIGSEGV four-bug follow-up (2026-03-26), incl. 'alloc_mmap' straddle bug
-- L840: (Bug 5, NULL pointer deref, was still open at time of writing — not counted)
-- L892: - 'write_stdin' ('process/channel.rs') used the same drop-oldest FIFO semantics as the (already-fixed) stdout side, so stdin past 'MAX_BUFFER_SIZE' (1 MiB) was silently …  _(maybe resolved)_
-- L904: - 'exit_group' paid its full 2 s kill-grace per multithreaded process: a thread parked in an untimed 'FUTEX_WAIT' (or any yarn-driven blocking wait) was woken by the def…  _(maybe resolved)_
-- L964: - the reap was not a reclaim drain site, so a **parent** collecting a child left a whole image outstanding — the child's own drain ran before the retire, the idle loop d…
-- L1092: stale-core-id BKL wedge, and deferred-pending-kill fixes are counted there,
-- L1095: - 'process_tests.rs''s 'test_kill_thread_group_reaps_futex_blocked_sibling' fabricated a futex-parked sibling from a bare claimed thread slot forced into WAITING — a sta…  _(maybe resolved)_
-- L1106: - BKL fair-FIFO ticket leak — self-healing acquire added (root mechanism still open, but the deadlock itself is resolved)  _(maybe resolved)_
-- L1113: - Terminated-thread lock leak — hard-terminated siblings stranded locks held mid-EL1 (fixed via deferred pending-kill)  _(maybe resolved)_
-- L1157: - 'cleanup_process_fds''s 'strong_count == 1' gate never fired for externally-killed multithreaded groups (deferred reclaim), stranding pipes/sockets
-- L1371: - 'sys_pselect6' had no 'should_interrupt_blocking_syscall()' check, which 'epoll_pwait' and 'ppoll' both had: a process blocked in 'select()' could not be interrupted b…
-- L1476: - scrolling the framebuffer console redrew a near-full screen per printed line, which on a television reads as a tear sweeping down the picture; mitigated by scrolling 8…
-- L1614: - Allocator leak — userspace deferred free queue too small during 'realloc'-heavy operations
-- L1767: ### docs/archive/EXT2_WRITEBACK_FOLLOWUP_FIXES.md
-- L1878: - Unauthenticated remote crash: 'process_unencrypted_packet'/'process_encrypted_packet' computed 'packet_len - padding_len - 1' from client-controlled bytes with no chec…  _(maybe resolved)_
-- L1981: - Two threads sharing a fd ('CLONE_FILES' — any pair of 'pthread_create'd siblings) calling 'write()' close together could corrupt each other's output: 'sys_write' read …  _(maybe resolved)_
-- L2011: (2026-08-26 follow-up only. Fixes A, B and D-lite of that section are write-deferral/zero-fill optimizations with no defect attached and are not counted; these two are t…
-- L2023: - One lost pin set a single global overflow flag, which made 'is_pinned' conservative for every inode at once; overflow is now accounted per hash region, so a lost pin c…
-- L2173: - 'inode_pin::is_pinned' still answered 'true' when it walked a full 32-slot window without finding the key, though 'acquire' only ever records a pin inside that window …
-- L2176: - ext2 finished an unlink deferred by a pin only at the next unlink, rename or inode allocation, though the pin itself goes at an 'munmap', a 'close' or a reap, none of …
-- L2236: - §3.7 'SCTLR_EL1.SA0' — KVM's reset value enables EL0 SP-alignment checking where QEMU's does not, killing every userspace binary deterministically at the same instruct…
-- L2522: - 'suspend_until_signal' ('pause', 'rt_sigsuspend') never read the deferred kill request a group exit posts, so a sleeper outlived its group in a freed address space; it…
-- L2559: (The 'akuma-exec' crate split itself is a refactor and is not counted; these are the defects it surfaced and fixed along the way. The 'akuma-bkl' dead-'RawRwSpinlock' de…  _(maybe resolved)_
-- L2610: (Harness fixes only. Of the doc's two identity-cache findings, **Finding A — the syscall epilogue reusing the prologue's 'Process' across an open-ended dispatch — was fi…  _(maybe resolved)_
-- L2857: - 'validate_nested_root' used a bare 'starts_with', accepting a sibling subtree ('/containers/box10' as a "child" of '/containers/box1') as well as unresolved '..' and r…
-- L2902: - 'spawn_ext' loading a binary over 'HEAP_SLURP_MAX' took the deferred path, which needs lazy-region faults that amd64's '#PF' handler does not serve, and reset the mach…
-- L2957: Also scanned 2026-12-04 ('minor-adjustments', yoga7). No counted fix: YOGA7_HX_ALLOC_FAILURES is **open** by its own header (hx aborts on small allocations; the kernel g…
-- L2965: Also scanned 2026-10-20 (the amd64 metal, signal-return and '/proc' work, 16 archive docs added or edited). Counted above: AARCH64_SMP_HOOKS_RACE, AMD64_TLB_STUCK_MMAP_R…
-- L2969: Also scanned 2026-09-30 (the 'even-more-cats' branch, 12 archive docs touched, ahead of closing it). Issues in the kot agent and the teahouse litter are out of scope for…  _(maybe resolved)_
-- L2971: Also scanned 2026-09-24 (55 commits, 19 archive docs touched — the litter on the metal, the kot mesh and the teahouse — ahead of merging). Seven of those docs carry no c…  _(maybe resolved)_
-- L2977: Also scanned 2026-09-02 (the 'oof-part-2' branch — 'akuma-exec' -&gt; '#![forbid(unsafe_code)]', ahead of merging it). AKUMA_EXEC_FORBID_UNSAFE is the campaign's complet…  _(maybe resolved)_
-- L2983: Also scanned 2026-08-27 (the 'obviously-more-fixes' branch, ahead of closing it for the syscalls-refactor branch): AKUMA_SYSCALL_PERFORMANCE_AUDIT (the 'getpid' floor ta…  _(maybe resolved)_
-- L2985: Also re-scanned 2026-08-25 (the 'more-fixes' branch, ahead of merging it): BENCHMARK_PERFOMANCE_ATTEMPT_1 (a benchmark record; its one actionable finding — nginx's lost …  _(maybe resolved)_
-- L2993: Also re-scanned 2026-08-15 (the whole branch's unaudited archive docs, ahead of closing it): CARGO_HEAP_NULL_RC (the task brief for the cargo-null-'Rc' hunt; explicitly …  _(maybe resolved)_
-- L2995: Also re-scanned 2026-08-12: CARGO_CRATES_IO_CONNECT_FAIL (root cause isolated, "fix not yet chosen" — five options, none landed; **fixed 2026-08-20, now counted under Ne…  _(maybe resolved)_
-- L2997: Also re-scanned 2026-08-21 (the 'improve-portability' branch's archive docs, ahead of closing it — the list had not been touched in the branch's 19 commits): PORTING_POS…  _(maybe resolved)_
-- L2999: docs/archive: 4MB_STABLE_AGENT, AI_DEBUGGING, ARCHITECTURE, BKL_DRIVERS_CARVE_OUT, BKL_PHASE7B_PPOLL_CARVE_OUT (piece 2 reverted after A/B caught real corruption), BKL_P…  _(maybe resolved)_
-- L3009: Also scanned 2026-10-22 (the 'kvm-linux-rung' branch — the Linux guest under the SVM hypervisor, phases 5 through 8). Counted above: AKUMA_KVM_LINUX_GUEST, five fixes (t…
-- L3011: Also scanned 2026-10-23 (the 'kvm-part-1' branch — the SVM hypervisor, 'kvm0' guests under herd, the '/dev/kvm' node, affinity, '/dev/net/tun', the goose-glm dev cycle, …
-- L3015: Also scanned 2026-11-02 (closing 'rust-org-il-experiment', 536 commits and about 70 archive docs, most of them the Taoxichuan experiment and its cleanup). Counted above:…  _(maybe resolved)_
-- L3017: Also scanned 2026-11-03 (the Infinity run on Taoxichuan and what it left open). Counted above: EXT2_DIRENT_TYPE_WITHOUT_FILETYPE, KVM_GUEST_4GIB_PVH_HANDOFF, UNIX_SOCKET…
-- L3019: Also scanned 2026-11-08 (closing 'post-release-improvements', 136 commits, the Shanghai middleware work, the unsafe-reduction rounds and the ETXTBSY and signal fixes). C…  _(maybe resolved)_
-- L3021: Also scanned 2026-11-16 (closing 'ouch', 29 commits ahead of main, 27 of them not merges: the pre-AMI security audit and its fixes, the userspace review of sshd, box and…  _(maybe resolved)_
-- L3025: Also scanned 2026-11-18 ('more-improvements': real bubblewrap and codex's sandbox on private mount namespaces, the three platform kernels building again, herd, the secco…
-- L3027: Also scanned 2026-11-20 ('ecosystem-demo-stage1', 39 commits: the box-0 policy follow-up, the merge gate, the ecosystem demo stages 1-2, Denver box wiring). Counted abov…
+- L821: - Go Build SIGSEGV four-bug follow-up (2026-03-26), incl. 'alloc_mmap' straddle bug
+- L843: (Bug 5, NULL pointer deref, was still open at time of writing — not counted)
+- L895: - 'write_stdin' ('process/channel.rs') used the same drop-oldest FIFO semantics as the (already-fixed) stdout side, so stdin past 'MAX_BUFFER_SIZE' (1 MiB) was silently …  _(maybe resolved)_
+- L907: - 'exit_group' paid its full 2 s kill-grace per multithreaded process: a thread parked in an untimed 'FUTEX_WAIT' (or any yarn-driven blocking wait) was woken by the def…  _(maybe resolved)_
+- L967: - the reap was not a reclaim drain site, so a **parent** collecting a child left a whole image outstanding — the child's own drain ran before the retire, the idle loop d…
+- L1095: stale-core-id BKL wedge, and deferred-pending-kill fixes are counted there,
+- L1098: - 'process_tests.rs''s 'test_kill_thread_group_reaps_futex_blocked_sibling' fabricated a futex-parked sibling from a bare claimed thread slot forced into WAITING — a sta…  _(maybe resolved)_
+- L1109: - BKL fair-FIFO ticket leak — self-healing acquire added (root mechanism still open, but the deadlock itself is resolved)  _(maybe resolved)_
+- L1116: - Terminated-thread lock leak — hard-terminated siblings stranded locks held mid-EL1 (fixed via deferred pending-kill)  _(maybe resolved)_
+- L1160: - 'cleanup_process_fds''s 'strong_count == 1' gate never fired for externally-killed multithreaded groups (deferred reclaim), stranding pipes/sockets
+- L1378: - 'sys_pselect6' had no 'should_interrupt_blocking_syscall()' check, which 'epoll_pwait' and 'ppoll' both had: a process blocked in 'select()' could not be interrupted b…
+- L1483: - scrolling the framebuffer console redrew a near-full screen per printed line, which on a television reads as a tear sweeping down the picture; mitigated by scrolling 8…
+- L1621: - Allocator leak — userspace deferred free queue too small during 'realloc'-heavy operations
+- L1774: ### docs/archive/EXT2_WRITEBACK_FOLLOWUP_FIXES.md
+- L1885: - Unauthenticated remote crash: 'process_unencrypted_packet'/'process_encrypted_packet' computed 'packet_len - padding_len - 1' from client-controlled bytes with no chec…  _(maybe resolved)_
+- L1988: - Two threads sharing a fd ('CLONE_FILES' — any pair of 'pthread_create'd siblings) calling 'write()' close together could corrupt each other's output: 'sys_write' read …  _(maybe resolved)_
+- L2018: (2026-08-26 follow-up only. Fixes A, B and D-lite of that section are write-deferral/zero-fill optimizations with no defect attached and are not counted; these two are t…
+- L2030: - One lost pin set a single global overflow flag, which made 'is_pinned' conservative for every inode at once; overflow is now accounted per hash region, so a lost pin c…
+- L2180: - 'inode_pin::is_pinned' still answered 'true' when it walked a full 32-slot window without finding the key, though 'acquire' only ever records a pin inside that window …
+- L2183: - ext2 finished an unlink deferred by a pin only at the next unlink, rename or inode allocation, though the pin itself goes at an 'munmap', a 'close' or a reap, none of …
+- L2246: - §3.7 'SCTLR_EL1.SA0' — KVM's reset value enables EL0 SP-alignment checking where QEMU's does not, killing every userspace binary deterministically at the same instruct…
+- L2532: - 'suspend_until_signal' ('pause', 'rt_sigsuspend') never read the deferred kill request a group exit posts, so a sleeper outlived its group in a freed address space; it…
+- L2569: (The 'akuma-exec' crate split itself is a refactor and is not counted; these are the defects it surfaced and fixed along the way. The 'akuma-bkl' dead-'RawRwSpinlock' de…  _(maybe resolved)_
+- L2620: (Harness fixes only. Of the doc's two identity-cache findings, **Finding A — the syscall epilogue reusing the prologue's 'Process' across an open-ended dispatch — was fi…  _(maybe resolved)_
+- L2867: - 'validate_nested_root' used a bare 'starts_with', accepting a sibling subtree ('/containers/box10' as a "child" of '/containers/box1') as well as unresolved '..' and r…
+- L2912: - 'spawn_ext' loading a binary over 'HEAP_SLURP_MAX' took the deferred path, which needs lazy-region faults that amd64's '#PF' handler does not serve, and reset the mach…
+- L2969: Also scanned 2026-12-04 ('minor-adjustments', yoga7). No counted fix: YOGA7_HX_ALLOC_FAILURES is **open** by its own header (hx aborts on small allocations; the kernel g…
+- L2977: Also scanned 2026-10-20 (the amd64 metal, signal-return and '/proc' work, 16 archive docs added or edited). Counted above: AARCH64_SMP_HOOKS_RACE, AMD64_TLB_STUCK_MMAP_R…
+- L2981: Also scanned 2026-09-30 (the 'even-more-cats' branch, 12 archive docs touched, ahead of closing it). Issues in the kot agent and the teahouse litter are out of scope for…  _(maybe resolved)_
+- L2983: Also scanned 2026-09-24 (55 commits, 19 archive docs touched — the litter on the metal, the kot mesh and the teahouse — ahead of merging). Seven of those docs carry no c…  _(maybe resolved)_
+- L2989: Also scanned 2026-09-02 (the 'oof-part-2' branch — 'akuma-exec' -&gt; '#![forbid(unsafe_code)]', ahead of merging it). AKUMA_EXEC_FORBID_UNSAFE is the campaign's complet…  _(maybe resolved)_
+- L2995: Also scanned 2026-08-27 (the 'obviously-more-fixes' branch, ahead of closing it for the syscalls-refactor branch): AKUMA_SYSCALL_PERFORMANCE_AUDIT (the 'getpid' floor ta…  _(maybe resolved)_
+- L2997: Also re-scanned 2026-08-25 (the 'more-fixes' branch, ahead of merging it): BENCHMARK_PERFOMANCE_ATTEMPT_1 (a benchmark record; its one actionable finding — nginx's lost …  _(maybe resolved)_
+- L3005: Also re-scanned 2026-08-15 (the whole branch's unaudited archive docs, ahead of closing it): CARGO_HEAP_NULL_RC (the task brief for the cargo-null-'Rc' hunt; explicitly …  _(maybe resolved)_
+- L3007: Also re-scanned 2026-08-12: CARGO_CRATES_IO_CONNECT_FAIL (root cause isolated, "fix not yet chosen" — five options, none landed; **fixed 2026-08-20, now counted under Ne…  _(maybe resolved)_
+- L3009: Also re-scanned 2026-08-21 (the 'improve-portability' branch's archive docs, ahead of closing it — the list had not been touched in the branch's 19 commits): PORTING_POS…  _(maybe resolved)_
+- L3011: docs/archive: 4MB_STABLE_AGENT, AI_DEBUGGING, ARCHITECTURE, BKL_DRIVERS_CARVE_OUT, BKL_PHASE7B_PPOLL_CARVE_OUT (piece 2 reverted after A/B caught real corruption), BKL_P…  _(maybe resolved)_
+- L3021: Also scanned 2026-10-22 (the 'kvm-linux-rung' branch — the Linux guest under the SVM hypervisor, phases 5 through 8). Counted above: AKUMA_KVM_LINUX_GUEST, five fixes (t…
+- L3023: Also scanned 2026-10-23 (the 'kvm-part-1' branch — the SVM hypervisor, 'kvm0' guests under herd, the '/dev/kvm' node, affinity, '/dev/net/tun', the goose-glm dev cycle, …
+- L3027: Also scanned 2026-11-02 (closing 'rust-org-il-experiment', 536 commits and about 70 archive docs, most of them the Taoxichuan experiment and its cleanup). Counted above:…  _(maybe resolved)_
+- L3029: Also scanned 2026-11-03 (the Infinity run on Taoxichuan and what it left open). Counted above: EXT2_DIRENT_TYPE_WITHOUT_FILETYPE, KVM_GUEST_4GIB_PVH_HANDOFF, UNIX_SOCKET…
+- L3031: Also scanned 2026-11-08 (closing 'post-release-improvements', 136 commits, the Shanghai middleware work, the unsafe-reduction rounds and the ETXTBSY and signal fixes). C…  _(maybe resolved)_
+- L3033: Also scanned 2026-11-16 (closing 'ouch', 29 commits ahead of main, 27 of them not merges: the pre-AMI security audit and its fixes, the userspace review of sshd, box and…  _(maybe resolved)_
+- L3037: Also scanned 2026-11-18 ('more-improvements': real bubblewrap and codex's sandbox on private mount namespaces, the three platform kernels building again, herd, the secco…
+- L3039: Also scanned 2026-11-20 ('ecosystem-demo-stage1', 39 commits: the box-0 policy follow-up, the merge gate, the ecosystem demo stages 1-2, Denver box wiring). Counted abov…
 
 </details>
 
@@ -3627,6 +3598,12 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 
 </details>
 
+<details><summary>docs/archive/OSS_VMIX_CLEANROOM.md (1)</summary>
+
+- L273: Still open: why opening a second channel stalls the mixer for over 42 ms (a rate-limited
+
+</details>
+
 <details><summary>docs/archive/PAGE_TABLE_UAF_BKL_STORM.md (8)</summary>
 
 - L137: / no TLB+TTBR shootdown) or a refcount that drops early. That is the next step.
@@ -4790,6 +4767,13 @@ Generated by `scripts/future_work_scan.py`: **1896 hits in 608 files** (307 outs
 - L592: The existing scratch '/tmp/codex-tcc/instrumented-site/' copies of the site host/runner print wasm linear-memory sizes and Node max RSS. For this follow-up, the scratch …
 - L631: python3 /tmp/codex-tcc/measure-followup.py
 - L682: ## Open questions
+
+</details>
+
+<details><summary>docs/archive/WIFI_DROPS_TRACE.md (2)</summary>
+
+- L117: (see WIFI_FUZZ_AND_LOSSY_SIM and the reference's known gaps). Do not change it
+- L296: - [AKUMA_WIFI_MT7925](AKUMA_WIFI_MT7925.md), awake follow-up and beacon-loss/command completion.
 
 </details>
 
