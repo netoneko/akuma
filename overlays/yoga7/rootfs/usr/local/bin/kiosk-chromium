@@ -19,6 +19,10 @@
 if [ "$1" = --child ]; then
     shift
     [ -f /root/mpv-root/nopi.so ] && [ -n "$KIOSK_NOPI" ] && export LD_PRELOAD=/root/mpv-root/nopi.so
+    # 44.1 kHz audio (Bandcamp): ALSA's plug-over-OSS refuses every latency Chromium
+    # asks snd_pcm_set_params for, and the page plays silently; the shim retries
+    # with a longer one (/usr/local/lib/alsa-retry/alsa-retry.c, built on the box).
+    [ -f /usr/local/lib/alsa-retry.so ] && export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD }/usr/local/lib/alsa-retry.so"
     exec /usr/lib/chromium/chromium "$@"
 fi
 arg=${1:-$(cat /etc/kiosk.url 2>/dev/null)}
