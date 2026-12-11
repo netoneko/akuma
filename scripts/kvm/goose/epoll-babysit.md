@@ -36,7 +36,7 @@ Then the gates: `goose --version` prints `1.52.0`; `goose run -t "reply with the
   only if goose's idle CPU makes it matter. Say which one is in the tree.
 * Gate amd64-only code with `cfg`, keep amd64-only crates out of `default-members` (this has broken the aarch64 build twice). `scripts/check_unsafe_budget.py` must stay green (budget for `taoxichuan/src` is 55).
   Console output through `safe_print!` only. Allocation on the syscall path is justified in the RESULT file.
-* Behaviour is pinned by tests: host tests in the crates; a **differential** run of `userspace/epollprobe` (C, builds with `x86_64-linux-musl-gcc`: `userspace/epollprobe/c/build.sh`, and `scripts/epoll_suite.py --linux`
+* Behaviour is pinned by tests: host tests in the crates; a **differential** run of `userspace/probes/epollprobe` (C, builds with `x86_64-linux-musl-gcc`: `userspace/probes/epollprobe/c/build.sh`, and `scripts/epoll_suite.py --linux`
   runs the same static binary on Linux) - same probe, Linux vs Taoxichuan, outputs compared. A new probe is allowed only if that list says why none fits.
 * Do not regress the fixed point or the memory floor: after the work, the in-guest build still finishes and `scripts/kvm/goose/cow_leak_gate.py --cycles 20` still reports `delta=0`.
 * Docs in the same commits (`taoxichuan/docs/reference/syscalls.md` rows for 213/232/233/281/291, `gaps.md`, the status table); an incident gets an `archive/` doc; `docs/archive/BUG_FIX_LIST.md` if a bug is fixed.

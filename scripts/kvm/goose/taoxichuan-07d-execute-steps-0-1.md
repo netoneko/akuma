@@ -16,7 +16,7 @@ change or rebuild the host kernel and never write `/boot/akuma-amd64*`. The gate
 ## Read first (the plan is the spec; read it fully, then only what it points at)
 1. `docs/archive/TAOXICHUAN_STAGE7_TRIM_PLAN.md` (§2 step table, §3 H2/H3, §6 unknowns).
 2. `docs/reference/subsystems/fdtable.md` and `docs/reference/subsystems/syscalls/fs.md` for the per-fd-kind rules the routing must obey.
-3. The probes the plan names: `userspace/ext2probe/c`, `userspace/abiprobe/c`, `userspace/forktest/c_stress/` (one-liners in
+3. The probes the plan names: `userspace/probes/ext2probe/c`, `userspace/probes/abiprobe/c`, `userspace/forktest/c_stress/` (one-liners in
    `docs/reference/userspace-layout.md`). Use one if a gate surprises you; keep any new probe under `scripts/kvm/goose/probes/`.
 
 ## Composition rule (mandatory; stages 1-4 had it, stages 6-7 lost it)

@@ -207,12 +207,12 @@ done
 [ -n "$FDPROBE" ] && "$DEBUGFS" -w -R "write $FDPROBE bin/fdprobe" "$IMG" >/dev/null 2>&1
 # The behavioural isolation probe (`userspace/amd64/isoprobe`): run as init, it execs itself by this path.
 [ -n "$ISOPROBE" ] && "$DEBUGFS" -w -R "write $ISOPROBE bin/isoprobe" "$IMG" >/dev/null 2>&1
-# The C ext2 probes (`userspace/ext2probe/c/build.sh`). Static musl, no
+# The C ext2 probes (`userspace/probes/ext2probe/c/build.sh`). Static musl, no
 # `libakuma` — which is why they exist: the Rust `ext2probe` beside them does not
 # build for x86_64, so its measurements could not be run on this kernel at all.
 # `pin_reclaim` is the `unlink`-of-a-mapped-file space-leak gate.
 for P in pin_reclaim read_syscall_cost fs_ops_cost; do
-    SRC="userspace/ext2probe/c/x86_64/$P"
+    SRC="userspace/probes/ext2probe/c/x86_64/$P"
     [ -f "$SRC" ] && "$DEBUGFS" -w -R "write $SRC bin/$P" "$IMG" >/dev/null 2>&1
 done
 [ -n "$PAWS" ] && "$DEBUGFS" -w -R "write $PAWS bin/paws" "$IMG" >/dev/null 2>&1

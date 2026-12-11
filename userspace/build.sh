@@ -284,10 +284,10 @@ echo "mmap_file (C) copied to bootstrap/bin/"
 # tiny, and a probe that is not on the disk does not get run.
 echo "Building read_syscall_cost (C, syscall/read cost probe)..."
 (
-    cd ext2probe/c
+    cd probes/ext2probe/c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o read_syscall_cost read_syscall_cost.c
 )
-cp ext2probe/c/read_syscall_cost ../bootstrap/bin/
+cp probes/ext2probe/c/read_syscall_cost ../bootstrap/bin/
 echo "read_syscall_cost (C) copied to bootstrap/bin/"
 
 # Build futex_op_cost: the same construction, one subsystem over. Every arm is a
@@ -297,10 +297,10 @@ echo "read_syscall_cost (C) copied to bootstrap/bin/"
 # source header and docs/archive/AKUMA_EXTRACT_SYSCALLS.md §8).
 echo "Building futex_op_cost (C, futex op cost probe)..."
 (
-    cd futexprobe/c
+    cd probes/futexprobe/c
     aarch64-linux-musl-gcc -static -O2 -Wall -Wextra -o futex_op_cost futex_op_cost.c
 )
-cp futexprobe/c/futex_op_cost ../bootstrap/bin/
+cp probes/futexprobe/c/futex_op_cost ../bootstrap/bin/
 echo "futex_op_cost (C) copied to bootstrap/bin/"
 
 # mprotectlb + clonearg: deterministic thread-spawn / mprotect probes. Both are

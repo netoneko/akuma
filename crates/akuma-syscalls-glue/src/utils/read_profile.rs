@@ -49,7 +49,7 @@
 //! This is what makes the read-path stages falsifiable: `pro_epi` measured
 //! 500 ns while a whole undisturbed `getpid` round trip measured 440 ns, and a
 //! stage cannot cost more than the syscall containing it. Drive it with the
-//! probe's floor arm (`userspace/ext2probe/c/read_syscall_cost.c`).
+//! probe's floor arm (`userspace/probes/ext2probe/c/read_syscall_cost.c`).
 //!
 //! Note the resolution floor: the counter ticks at 41.7 ns on this machine, so
 //! every `min` is a multiple of that and a lever worth less cannot be resolved
@@ -279,7 +279,7 @@ mod enabled {
     ///
     /// Meaningful only when consecutive profiled reads really are consecutive
     /// syscalls — a `dd` puts a `write(2)` in between and inflates this
-    /// legitimately. Use a read-only loop (`userspace/ext2probe/c/read_syscall_cost.c`
+    /// legitimately. Use a read-only loop (`userspace/probes/ext2probe/c/read_syscall_cost.c`
     /// with `--read-mode`) to read it as "cost outside the kernel".
     static LAST_EXIT: AtomicU64 = AtomicU64::new(0);
     static GAP_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -309,7 +309,7 @@ mod enabled {
     /// `getpid` runs the same `handle_syscall` prologue and epilogue. Rather
     /// than reason about which, instrument `getpid` with the identical spans and
     /// read the difference off. `nr` 172 is `getpid` on aarch64; the probe's
-    /// floor arm drives it (`userspace/ext2probe/c/read_syscall_cost.c`).
+    /// floor arm drives it (`userspace/probes/ext2probe/c/read_syscall_cost.c`).
     const FLOOR_NR: u64 = 172;
     static FLOOR_EXC: AtomicU64 = AtomicU64::new(0);
     static FLOOR_EXC_MIN: AtomicU64 = AtomicU64::new(u64::MAX);

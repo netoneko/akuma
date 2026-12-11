@@ -44,7 +44,7 @@ jrunscript, jwebserver, keytool, rmiregistry`, **no javac/jar**). Result:
 - **`getcpu` is unserved on x86_64 too**: `rg getcpu amd64/ crates/akuma-tokio-kernel*
   crates/akuma-syscalls*` → no hits; `docs/reference/subsystems/syscalls.md` has no getcpu row.
   The taoxichuan blocker 2 transfers as a hypothesis the probe must confirm on denver.
-- W^X on this kernel generation: `userspace/jitprobe/README.md` (2026-10-04, kernel 0.0.8)
+- W^X on this kernel generation: `userspace/probes/jitprobe/README.md` (2026-10-04, kernel 0.0.8)
   says single-call W|X is refused `EINVAL` while RW→`mprotect(R+X)` **works**; the attempt doc
   (aarch64 tokio kernel) says `EACCES` by design (`akuma-syscalls-mem::wx`). Either answer is a
   gap for HotSpot's reserve-and-execute path; the `rwx` arm records which, not why.
@@ -53,8 +53,8 @@ jrunscript, jwebserver, keytool, rmiregistry`, **no javac/jar**). Result:
 
 | piece | path | use |
 |---|---|---|
-| probe shape (arms in forked children, named verdict lines, `JITPROBE OK/FAIL`) | `userspace/jitprobe/c/jit_probe.c` + `build.sh` + README | the `jvmprobe` skeleton; its `wx_mmap`/`rw_to_rx` arms are the `rwx` arm's precedent |
-| probe runtime precedent (static musl, named `STEP PASS`, bounded, exit codes, `RESULT PASS`) | `userspace/tokioprobe/` (on branch; binary already proven in the phase-0 image) | line conventions + the guest-image placement (`/bin`) |
+| probe shape (arms in forked children, named verdict lines, `JITPROBE OK/FAIL`) | `userspace/probes/jitprobe/c/jit_probe.c` + `build.sh` + README | the `jvmprobe` skeleton; its `wx_mmap`/`rw_to_rx` arms are the `rwx` arm's precedent |
+| probe runtime precedent (static musl, named `STEP PASS`, bounded, exit codes, `RESULT PASS`) | `userspace/probes/tokioprobe/` (on branch; binary already proven in the phase-0 image) | line conventions + the guest-image placement (`/bin`) |
 | rig + probe driver shape (free slot → boot → **ssh round trip** → probe → always stop) | `denver/vm-probe.sh`, rig at `/root/denver/w/` (D4) | `denver/probe-method.sh` is this script with new arms |
 | image build trick | taoxichuan attempt doc: root via **`mke2fs -d`** from a staging tree | the JDK image; host has `mke2fs` 1.47.4 (`-d` supported), `debugfs` for extracting the proven 64 MiB image |
 | toolchain | host gcc is Alpine/musl: `gcc -static` produced a static-pie musl ELF (verified this session) | probes build **on-box**, no rustup/musl-cross (both absent; `tokioprobe`'s `build-musl.sh` path is *not* runnable here) |

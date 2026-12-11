@@ -69,7 +69,7 @@ readiness bit that never *transitions*, so `revents & !last_ready` is always 0.
 Do this first; it is one command and it halves the search space.
 
 ```bash
-userspace/ncaprobe/build-musl.sh --serve
+userspace/probes/ncaprobe/build-musl.sh --serve
 ```
 
 ```bash
@@ -80,13 +80,13 @@ curl -s -o /tmp/ncaprobe http://10.0.2.2:8899/ncaprobe && chmod +x /tmp/ncaprobe
 
 ```bash
 # host — the SAME binary on real Linux
-cd userspace/ncaprobe/target/aarch64-unknown-linux-musl/release
+cd userspace/probes/ncaprobe/target/aarch64-unknown-linux-musl/release
 docker run --rm --platform linux/arm64 -v "$PWD":/p:ro alpine /p/ncaprobe tokio
 ```
 
 Passing on Linux and timing out on Akuma is proof of a kernel defect, and it
 retires "maybe the app is misusing the API" permanently. See
-`userspace/ncaprobe/README.md`.
+`userspace/probes/ncaprobe/README.md`.
 
 ### 2. Reduce to the mechanism
 
@@ -199,5 +199,5 @@ Numbers a healthy kernel produced on 2026-08-17 (`MEMORY=2048`, `-smp 1`):
   — where `epoll_on_fd_drained` / `epoll_on_fd_write_blocked` came from.
 - [`../reference/subsystems/config-flags.md`](../reference/subsystems/config-flags.md)
   — `SYSCALL_DEBUG_EPOLL_EDGE` and the other tracing knobs.
-- [`../../userspace/ncaprobe/README.md`](../../userspace/ncaprobe/README.md)
+- [`../../userspace/probes/ncaprobe/README.md`](../../userspace/probes/ncaprobe/README.md)
   — the probe, the Linux A/B, and how to add another.

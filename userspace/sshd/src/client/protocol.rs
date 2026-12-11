@@ -119,7 +119,7 @@ const RECONNECT_DELAY_BASE_MS: u64 = 2_000;
 const RECONNECT_DELAY_CAP_MS: u64 = 30_000;
 
 /// Raw mode flags (`akuma_tty::mode_flags`), duplicated locally the same
-/// way `userspace/termtest` does — libakuma doesn't re-export them.
+/// way `userspace/probes/termtest` does — libakuma doesn't re-export them.
 mod mode_flags {
     pub const RAW_MODE_ENABLE: u64 = 0x01;
     pub const RAW_MODE_DISABLE: u64 = 0x02;

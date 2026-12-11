@@ -9,7 +9,7 @@ This document outlines the known technical limitations of the current userspace 
 > [`PROCESS_PER_SESSION.md`](PROCESS_PER_SESSION.md). §2's premise — that
 > `libakuma` exposes no way to get concurrency — was also wrong: `fork()` was
 > always available, it just had no wrapper. There is one now
-> (`libakuma::fork`), and `userspace/forkprobe` proves it works from a `no_std`
+> (`libakuma::fork`), and `userspace/probes/forkprobe` proves it works from a `no_std`
 > binary.
 >
 > Everything in §1-§2 still applies verbatim if you build with

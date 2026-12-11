@@ -155,7 +155,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   each previously cost a `-j4` self-host build to find. The crate decides; the
   lock, the IRQ masking, the in-hold user read and every wake stay in
   `src/syscall/sync.rs`. Gates: `scripts/futex_suite.py` (correctness) and
-  `userspace/futexprobe/` + `scripts/benchmarks/futex_ab_run.sh` (cost, run
+  `userspace/probes/futexprobe/` + `scripts/benchmarks/futex_ab_run.sh` (cost, run
   A/B/A — `docs/reference/subsystems/syscalls/sync.md`).
   `akuma-syscalls-poll` is the third family (2026-08-29): the fd-state ->
   event-bits **readiness map**, the interest list and `epoll_ctl`'s errno set,
@@ -171,7 +171,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   the readiness edge. Seven known divergences from Linux are preserved and
   pinned rather than fixed. Gates: `scripts/epoll_suite.py` (correctness;
   `--linux` runs the same static binary on real Linux to prove the probe) and
-  `userspace/epollprobe/` + `scripts/benchmarks/epoll_ab_run.sh` (cost, run
+  `userspace/probes/epollprobe/` + `scripts/benchmarks/epoll_ab_run.sh` (cost, run
   A/B/A — `docs/reference/subsystems/syscalls/poll.md`).
   `akuma-syscalls-mem` is the fourth family (2026-08-29): `sys_mmap`'s
   **mapping-kind plan** (lazy vs eager, file-backed, shared-writable,
@@ -190,7 +190,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `len` at the syscall boundary (`docs/archive/AKUMA_EXTRACT_MMAP.md` §10.1).
   Gates: `scripts/mem_suite.py` (correctness — runs the ten `c_stress` memory
   probes, refuses to score a *silent* probe as a pass, treats `DIVERGE` as green)
-  and `userspace/memprobe/` + `scripts/benchmarks/mem_ab_run.sh` (cost, run
+  and `userspace/probes/memprobe/` + `scripts/benchmarks/mem_ab_run.sh` (cost, run
   A/B/A — `docs/reference/subsystems/syscalls/mem.md`). `mem_op_cost` takes a
   third argument `hostile`; `hostile=0` skips the two arms a pre-fix kernel
   cannot survive, which is what lets a baseline arm run at all.

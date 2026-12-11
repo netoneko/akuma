@@ -41,10 +41,10 @@ grep -E '^=====' "$OUT/suite.$LABEL.log" || true
 echo "[arm $LABEL] suite: $SUITE"
 
 echo "[arm $LABEL] timing"
-userspace/epollprobe/c/build.sh > /dev/null
+userspace/probes/epollprobe/c/build.sh > /dev/null
 python3 - "$PORT" <<'PY'
 import base64, subprocess, sys
-b = open("userspace/epollprobe/c/epoll_op_cost", "rb").read()
+b = open("userspace/probes/epollprobe/c/epoll_op_cost", "rb").read()
 subprocess.run(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "LogLevel=ERROR", "-p", sys.argv[1], "root@localhost",
                 "base64 -d > /tmp/epoll_op_cost && chmod +x /tmp/epoll_op_cost"],

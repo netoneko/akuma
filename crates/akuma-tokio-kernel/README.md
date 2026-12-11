@@ -427,13 +427,13 @@ setsid /bin/herd vm-run vm.spec </dev/null > vm.log 2>&1 &
 
 ## Run tokio on it
 
-`userspace/tokioprobe` is the smallest check that tokio works: a multi-thread runtime, a child process through
+`userspace/probes/tokioprobe` is the smallest check that tokio works: a multi-thread runtime, a child process through
 `tokio::process`, and an HTTPS request with reqwest and rustls. It needs DNS and a `uname` on `PATH`, and
 builds for either target (`ARCH` names the kernel's):
 
 ```bash
-(cd userspace/tokioprobe && ARCH=x86_64 ./build-musl.sh)       # -> bootstrap/bin/tokioprobe.x86_64
-(cd userspace/tokioprobe && ARCH=aarch64 ./build-musl.sh)      # -> bootstrap/bin/tokioprobe
+(cd userspace/probes/tokioprobe && ARCH=x86_64 ./build-musl.sh)       # -> bootstrap/bin/tokioprobe.x86_64
+(cd userspace/probes/tokioprobe && ARCH=aarch64 ./build-musl.sh)      # -> bootstrap/bin/tokioprobe
 echo "nameserver 10.0.2.3" > $W/resolv.conf                      # QEMU user networking's resolver
 cat > $W/cmds2 <<EOF
 write $PWD/bootstrap/bin/tokioprobe.x86_64 /bin/tokioprobe

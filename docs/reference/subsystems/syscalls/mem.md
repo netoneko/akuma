@@ -116,7 +116,7 @@ hypervisors). `getuid` is `FastPath::Leaf` and costs **0.72x** Akuma's own
 `getpid`; the same call on Linux is 1.00x of its own — that tier has no Linux
 counterpart.
 
-Reproduce the Linux side with `userspace/memprobe/c/build.sh --push-lima fc`.
+Reproduce the Linux side with `userspace/probes/memprobe/c/build.sh --push-lima fc`.
 
 **A `mprotect` bug this gate found — fixed 2026-08-29, and the fix is four
 changes because the bug was four writers.** A child writing to a page its parent
@@ -519,7 +519,7 @@ stale pointer keeps faulting rather than landing in a live mapping.
 
 ### `mmap_scale` — placement cost against region count
 
-`userspace/memprobe/c/mmap_scale.c`, one static musl binary for both
+`userspace/probes/memprobe/c/mmap_scale.c`, one static musl binary for both
 architectures and for Linux (the rule the rest of this family follows). It mmaps
 one page at a time and reports the per-call minimum bucketed by how many
 mappings the process already holds, so a placement cost that is linear in the

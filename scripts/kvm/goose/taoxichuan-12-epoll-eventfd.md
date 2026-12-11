@@ -37,7 +37,7 @@ A WRONG row that changes the plan is reported in RESULT as soon as you commit.
 `grep -n -i "epoll\|Tokio\|nr=291" docs/README.md docs/runbooks/*.md` and read the matching rows before any source read; write the rows (or "no row") in RESULT-X.md.
 
 ## Probe discovery
-`userspace/epollprobe/` (C, per-syscall behaviour: `userspace/epollprobe/c/build.sh`, `x86_64-linux-musl-gcc`), `scripts/epoll_suite.py --linux` (runs the same static binary on Linux), `scripts/benchmarks/epoll_ab_run.sh`. Use the differential: same static probe, Linux vs Taoxichuan, outputs compared. A new probe only if
+`userspace/probes/epollprobe/` (C, per-syscall behaviour: `userspace/probes/epollprobe/c/build.sh`, `x86_64-linux-musl-gcc`), `scripts/epoll_suite.py --linux` (runs the same static binary on Linux), `scripts/benchmarks/epoll_ab_run.sh`. Use the differential: same static probe, Linux vs Taoxichuan, outputs compared. A new probe only if
 this list says why none fits; it goes in `userspace/`, never `/tmp`. To run a probe in the guest: add the binary to `rs.goose.orig` with `debugfs -w`, boot it with `gdev.sh /path/to/probe args`.
 
 ## Guest facts (verified)

@@ -10,8 +10,8 @@ the RED phase proves the probes themselves before any pass claims anything.
 
 ## You have
 
-- Probe precedents in-tree: `userspace/jitprobe/c/jit_probe.c` (one binary, named arms, crashes
-  read as CRASH, `JITPROBE OK` marker) and `userspace/tokioprobe/` (named `STEP PASS` lines,
+- Probe precedents in-tree: `userspace/probes/jitprobe/c/jit_probe.c` (one binary, named arms, crashes
+  read as CRASH, `JITPROBE OK` marker) and `userspace/probes/tokioprobe/` (named `STEP PASS` lines,
   bounded timeouts, `RESULT PASS`, static musl). `mwprobe` itself is on the Mac only — the style
   survives in these two.
 - The rig: `denver/vm-probe.sh`'s shape (free slot → boot → ssh round trip → probe → always

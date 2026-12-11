@@ -1939,7 +1939,7 @@ pub fn dispatch_smoke_test(t: &mut Suite, have_fs: bool) {
 ///
 /// # Why it is measured here and not with `mem_fault_cost`
 ///
-/// It cannot be measured from ring 3 on this target. `userspace/memprobe/c/`
+/// It cannot be measured from ring 3 on this target. `userspace/probes/memprobe/c/`
 /// exists and both its instruments build for `x86_64-linux-musl`, but every
 /// arm of them is timed with `clock_gettime(CLOCK_MONOTONIC)` and **this
 /// kernel's clock has 10 ms granularity**: `net::uptime_us` is

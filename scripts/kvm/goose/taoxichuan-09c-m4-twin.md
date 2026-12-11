@@ -16,7 +16,7 @@ in the agent log "Stage 8, sessions T-Y" and plan § 3: re-derive the band arith
 ## Read first (in order; `sed -n` the named parts)
 1. Plan §§ 1, 3, 5 (above). 2. `crates/akuma-kernel-amd64/src/exec_runtime.rs` (the registration twin; 642 lines; read `runtime()` at ~189 and each hook's body only for the fields marked "real" in plan § 1).
 3. `crates/akuma-kernel-amd64/src/sched.rs` ~800-850 (hook registration, `X86ArchHooks` at 834-846) and `Machine` (the per-slot side table). 4. `taoxichuan/src/child.rs` lines 60-110 (the statics) and the `fork_arm`/`exec_replace`/`child_exit` users of them.
-**Probes**: the M4 gate is `userspace/forkprobe` (slice 3); this session's gate is behavioural equivalence, so reuse `scripts/kvm/goose/run_pipes.sh` (P1-P5) and the F1 spot check. Do not write a new probe.
+**Probes**: the M4 gate is `userspace/probes/forkprobe` (slice 3); this session's gate is behavioural equivalence, so reuse `scripts/kvm/goose/run_pipes.sh` (P1-P5) and the F1 spot check. Do not write a new probe.
 
 ## Premises (re-run each check before your first edit; one line per row in RESULT-pc.md: HOLDS / WRONG (what you saw) / UNCHECKED)
 | # | premise | read-only check | supervisor saw |

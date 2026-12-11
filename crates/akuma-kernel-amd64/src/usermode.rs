@@ -542,7 +542,7 @@ extern "C" fn syscall_handler(
     // it, so its reported time is `calls x 10 ms x P(tick lands in it)`, which
     // is an unbiased estimator of total time with a standard error of one
     // whole tick per sample. At 59 043 `mmap` calls per `rustc` that read 8.27
-    // s against a per-call cost measured (`userspace/memprobe/c/mmap_scale.c`)
+    // s against a per-call cost measured (`userspace/probes/memprobe/c/mmap_scale.c`)
     // at 7.7 us — 0.45 s — and there is no way to tell from the number alone
     // which of the two is wrong. `tsc_uptime_us` is the resolution this target
     // already has (`clock_gettime` moved onto it, see this file's

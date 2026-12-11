@@ -364,7 +364,7 @@ fn serve(listener: TcpListener, ssh_config: config::SshdConfig) -> ! {
     // connection is simply *inherited* — no fd has to be passed anywhere, which
     // is what `docs/MISSING_SOCKET_MACHINERY.md` concluded was impossible after
     // surveying `sys_spawn`, `SCM_RIGHTS` and procfs, but never `fork()`.
-    // `userspace/forkprobe` is the standing proof that all of this holds for a
+    // `userspace/probes/forkprobe` is the standing proof that all of this holds for a
     // `no_std` libakuma binary specifically.
     let mut live_sessions: usize = 0;
 

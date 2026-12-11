@@ -33,7 +33,7 @@ change to the read path can move. `--keep-dirty` shows the rejects too.
 The kernel's window dump costs ~55 ms of serial console per 256 reads, inside a
 `read(2)`. The `bs=...:` lines below are printed so you can see the workload ran,
 not so you can compare them to anything. Per-read wall cost comes from a plain
-`--release` build and `userspace/ext2probe/c/read_syscall_cost.c`.
+`--release` build and `userspace/probes/ext2probe/c/read_syscall_cost.c`.
 
 # Reading the output
 

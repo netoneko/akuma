@@ -431,7 +431,7 @@ needs raising.
 
 ## Performance characteristics
 
-Measured with `userspace/ext2probe` (the `ext2probe-host` binary — see
+Measured with `userspace/probes/ext2probe` (the `ext2probe-host` binary — see
 [Testing](#testing)): `Ext2Filesystem` over an in-RAM copy of a real image, with a
 `BlockDevice` shim that counts every call and buckets it by on-disk region. Call
 counts are the metric because each `write_bytes` is one synchronous busy-polled
@@ -677,7 +677,7 @@ Fixtures are real ext2 images (`mkfs.ext2 -b 4096`); regenerate with
 
 ### Device-I/O probe
 
-The `ext2probe-host` binary in `userspace/ext2probe` drives create / write /
+The `ext2probe-host` binary in `userspace/probes/ext2probe` drives create / write /
 read / delete / flat-directory / deep-lookup workloads through this crate and
 prints device `read_bytes` / `write_bytes` call counts bucketed by region — the
 "baseline → now" numbers in [Performance](#performance-characteristics). It

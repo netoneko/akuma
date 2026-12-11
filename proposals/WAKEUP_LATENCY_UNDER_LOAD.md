@@ -73,7 +73,7 @@ still sets the slice length for step 3's fairness.
 - Also: `ncaprobe pollbench` (the epoll timeout path), `pthread_kill_eintr` ×20, and bulk
   throughput (the 128 MB download from `SCHEDULING_INVESTIGATION.md`). The SGI fix cost 2× bulk
   throughput at SMP=4 at one point, so throughput is a gate too.
-- The probes: `userspace/ncaprobe` (`build-musl.sh` for AArch64; for x86_64,
+- The probes: `userspace/probes/ncaprobe` (`build-musl.sh` for AArch64; for x86_64,
   `cargo build --release --target x86_64-unknown-linux-musl` with the musl-gcc linker and
   `-C link-arg=-static`) and `userspace/forktest/c_stress/pthread_kill_eintr.c`
   (`x86_64-linux-musl-gcc -static -O2 -pthread`).

@@ -34,10 +34,10 @@ tail -1 "$OUT/suite.$LABEL.log"
 echo "[arm $LABEL] suite: $SUITE"
 
 echo "[arm $LABEL] timing"
-userspace/futexprobe/c/build.sh > /dev/null
+userspace/probes/futexprobe/c/build.sh > /dev/null
 python3 - "$PORT" <<'PY'
 import base64, subprocess, sys
-b = open("userspace/futexprobe/c/futex_op_cost", "rb").read()
+b = open("userspace/probes/futexprobe/c/futex_op_cost", "rb").read()
 subprocess.run(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "LogLevel=ERROR", "-p", sys.argv[1], "root@localhost",
                 "base64 -d > /tmp/futex_op_cost && chmod +x /tmp/futex_op_cost"],

@@ -24,8 +24,8 @@ Usage:
       --compare before.json
 
 The probe binary must already be in the guest (userspace/build.sh puts it at
-/bin/futex_op_cost; userspace/futexprobe/c/build.sh --push-akuma <port> pushes a
-rebuilt one into a running VM). See `userspace/futexprobe/c/futex_op_cost.c` for
+/bin/futex_op_cost; userspace/probes/futexprobe/c/build.sh --push-akuma <port> pushes a
+rebuilt one into a running VM). See `userspace/probes/futexprobe/c/futex_op_cost.c` for
 what each arm measures and `docs/archive/AKUMA_SYSCALL_PERFORMANCE_AUDIT.md`
 for the method the probe follows.
 """

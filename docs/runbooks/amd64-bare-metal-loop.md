@@ -991,7 +991,7 @@ uninterruptible `nanosleep` passed this check for a day
 
 ### Timing anything from ring 3 does not work here
 
-`userspace/memprobe/c/`'s two instruments build and run on this target and
+`userspace/probes/memprobe/c/`'s two instruments build and run on this target and
 **measure nothing**: every arm is timed with `clock_gettime`, and this kernel's
 clock has 10 ms granularity all the way down (`net::uptime_us` is
 `lapic::ticks() * 10_000`). A 1000-iteration `mmap` control reads exactly one

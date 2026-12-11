@@ -25,7 +25,7 @@ Three things changed under you since session L, read them before the first boot:
 2. `RESULT-L.md` (on the box, `/root/dev-cycle/taoxichuan-s7/`) - § 4 and § 5 (the hang, the `select` arm, the two tolerated unhandled syscalls: `Ftruncate` (77) and nr 40, which is `sendfile`).
 3. `scripts/kvm/goose/run_gates.sh` - the A group and W1 group (the self-contained pattern), and the head comments.
 4. `docs/archive/KVM_GUEST_DISK_856_MIB_RACE.md` - the fixed start-order race behind item 3.
-Probes: `userspace/abiprobe` and `userspace/ext2probe` if a syscall's bytes need checking; `userspace/nettest` for a network symptom.
+Probes: `userspace/probes/abiprobe` and `userspace/probes/ext2probe` if a syscall's bytes need checking; `userspace/probes/nettest` for a network symptom.
 
 ## Composition rule (mandatory)
 `taoxichuan/` is a **composition root**, not a kernel written from scratch. It is 4,856 newly written lines with 19 `akuma-*` path dependencies (`grep -c '^akuma-' taoxichuan/Cargo.toml`).

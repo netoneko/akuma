@@ -92,7 +92,7 @@ It serves `/health`, `/delay/<s>`, `/gap/<pre>/<gap>`, `/sse/<gap>/<n>`,
 Build and ship the probes:
 
 ```bash
-userspace/nettest/rust/build-musl.sh    # -> bootstrap/bin/nettest-{std,reqwest}
+userspace/probes/nettest/rust/build-musl.sh    # -> bootstrap/bin/nettest-{std,reqwest}
 scripts/populate_disk.sh                # -> /bin in the image
 ```
 
@@ -100,7 +100,7 @@ Take the **host control** first, so you know the server and the probes are
 sound before you blame the kernel:
 
 ```bash
-cd userspace/nettest/rust/stdlib && cargo build --release --target "$(rustc -vV | grep '^host:' | cut -d' ' -f2)"
+cd userspace/probes/nettest/rust/stdlib && cargo build --release --target "$(rustc -vV | grep '^host:' | cut -d' ' -f2)"
 target/$(rustc -vV | grep '^host:' | cut -d' ' -f2)/release/nettest-std sweep http://127.0.0.1:18080
 ```
 

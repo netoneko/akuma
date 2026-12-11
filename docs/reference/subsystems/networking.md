@@ -429,7 +429,7 @@ not even detect the loss. `socket_recv`/`socket_send` now take the per-socket
 timeout (`KernelSocket::{rcvtimeo_us,sndtimeo_us}`, `None` = forever).
 Regression: `socket_timeout_option_roundtrip` in the boot suite.
 
-`userspace/nettest/rust/` has probes that measure every row above from inside
+`userspace/probes/nettest/rust/` has probes that measure every row above from inside
 the guest — `nettest-std rcvtimeo` and `nettest-std sweep` in particular. The
 procedure is [`../../runbooks/debug-delayed-first-byte.md`](../../runbooks/debug-delayed-first-byte.md).
 
@@ -486,7 +486,7 @@ producing a garbage name and `ifconfig: : error fetching interface
 information: Device not found`. Padding the record to the full 40 bytes fixed
 it. `sys_ioctl_siocgifconf` in `src/syscall/net.rs` has the record layout.
 
-**Test coverage: `nettest-connect ifconfig`** (`userspace/nettest/rust/connect`),
+**Test coverage: `nettest-connect ifconfig`** (`userspace/probes/nettest/rust/connect`),
 added the same day specifically because the stride bug above was caught by a
 one-off manual `ifconfig` run, not by anything repeatable — every other check
 on this path up to that point was "run `ifconfig`, read the output." It calls

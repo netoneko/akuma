@@ -27,7 +27,7 @@ Table stage 6 (`apk add curl`) is about half done: offline `apk add` passes and 
 (no internet, no TLS), `apk add curl` (and `/etc/apk/world`), and `curl --version` running. Write `/root/dev-cycle/taoxichuan-s7/PLAN-stage6-rest.md` (copy to
 `docs/archive/TAOXICHUAN_STAGE6_REST_PLAN.md`, commit, push `litter`). Read first, selectively: `docs/archive/TAOXICHUAN_STAGE6_PLAN.md` (§3 network, §4 clock, M4-M6),
 `docs/archive/TAOXICHUAN_STAGE7_TRIM_PLAN.md` (steps 2-4: where the trim fits), `docs/archive/KVM_OUTBOUND_NETWORKING.md` (the host's DNS forwarder at `10.0.2.3`),
-`docs/reference/subsystems/syscalls/time.md` and `crates/akuma-syscalls-time` (the SNTP client and what is callable), `docs/archive/APK_MISSING_SYSCALLS.md`, and `userspace/nettest`
+`docs/reference/subsystems/syscalls/time.md` and `crates/akuma-syscalls-time` (the SNTP client and what is callable), `docs/archive/APK_MISSING_SYSCALLS.md`, and `userspace/probes/nettest`
 (`nettest-std` is a ready client). The plan must contain: (1) the syscall/feature gap per milestone, diffed against what `taoxichuan/src` serves today, each row with the existing crate or
 `crates/akuma-kernel-amd64/src` function that already does it and a verdict (depend / extract / write new); (2) how the LAN mirror is built and served reproducibly (which packages, signed or `--allow-untrusted`,
 how its checksums are compared with a Linux reference); (3) the clock: cheapest correct source; (4) dynamic linking: is `curl` static or does it need `PT_INTERP`/`ld-musl`, and what the

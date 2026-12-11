@@ -24,7 +24,7 @@ not yet read. `vm-dev` may still be running with `vm-serve-mc` halted. There may
 4. `scripts/kvm/goose/boot_dev.sh` and `scripts/kvm/goose/run_gates.sh` (head comments only) - how the dev guest is booted and judged (console first).
 5. `docs/archive/MINIMAL_SELF_HOSTING_EXPERIMENT.md` - § Process and § Session protocol.
 (Docs are in the checkout under `docs/`; the front door is `docs/README.md`.)
-**Probes already exist - use one before writing a new one.** `userspace/nettest` has `std::net` and libcurl client probes; `abiprobe` checks syscall behaviour (`userspace/build.sh --<name>-only`).
+**Probes already exist - use one before writing a new one.** `userspace/probes/nettest` has `std::net` and libcurl client probes; `abiprobe` checks syscall behaviour (`userspace/build.sh --<name>-only`).
 busybox `nslookup` is in the guest image.
 
 ## Composition rule (mandatory)

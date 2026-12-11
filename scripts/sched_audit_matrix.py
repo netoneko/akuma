@@ -146,7 +146,7 @@ def qemu_cmd(binary, disk, smp, mem, rump=False):
 def start_servers():
     """Serve the probe binary and the download payload to the guest."""
     procs = []
-    probe_dir = os.path.join(REPO, "userspace/ncaprobe/target/aarch64-unknown-linux-musl/release")
+    probe_dir = os.path.join(REPO, "userspace/probes/ncaprobe/target/aarch64-unknown-linux-musl/release")
     if not os.path.exists(os.path.join(probe_dir, "ncaprobe")):
         sys.exit(f"ncaprobe not built: {probe_dir}/ncaprobe (userspace/build.sh --ncaprobe-only)")
     os.makedirs(BIG_DIR, exist_ok=True)

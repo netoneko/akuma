@@ -54,7 +54,7 @@ All of that predates this work. What was genuinely unknown was whether a
 `no_std` libakuma binary could fork at all — `elftest` issues a raw `clone()`
 but only `CLONE_VFORK|CLONE_VM` immediately followed by `execve`, so no libakuma
 code had ever run in a forked child's own address space.
-`userspace/forkprobe` settles that and stays in the tree as the regression
+`userspace/probes/forkprobe` settles that and stays in the tree as the regression
 guard: it checks the fork itself, CoW isolation of post-fork heap writes, an
 `accept()`ed socket used from a forked child (twice, sequentially, to exercise
 the refcount), and 24 concurrent children.

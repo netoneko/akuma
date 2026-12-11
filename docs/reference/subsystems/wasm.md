@@ -100,7 +100,7 @@ KWEMU_LIB_DIR=... cargo rustc --release -Zbuild-std=core,alloc --target wasm64-u
 ## Verify
 
 `poc/akuma/build.sh test` runs, each to its exit status and an expected line: `nettest` (a timed `nanosleep`, a `getaddrinfo` over UDP to the fake resolver, a blocking `connect` + GET, a non-blocking `connect` + `poll` + 100 KB body, a refused port, a `poll` timeout), `dyntest` (a dynamic program: Alpine's `ld-musl` as interpreter, `DT_NEEDED` `libfoo.so`, GOT relocations, `dlopen`/`dlsym` of `libbar.so`), `sigtest` (handlers and `rt_sigreturn` with FP state kept, `SA_SIGINFO`, blocked-then-pending, `SIG_IGN`, a pipe `read` interrupted with `EINTR` and restarted under `SA_RESTART`, `nanosleep` never restarted, `sigsuspend`, `SIGCHLD`, `SA_RESETHAND`, default `SIGTERM`/`SIGKILL`), `pipetest` (`pipe`, `fork`, `dup2`, `execve` of `/bin/echoargs`, `wait4` statuses, 20 KB through a 4 KiB pipe so both ends block, `kill`, `ECHILD`, fork isolation; all frames are back at exit), `fstest` (stdio, `stat`, `readdir`, `lseek`, `ENOENT`, a 16 KB read from the archive; then write across pages, `O_EXCL`/`O_APPEND`, `ftruncate` and holes, `rename`, symlinks, `chdir`/`getcwd`, `rmdir`, copy-up of an archive file), musl `hello` (exit 42, TLS, argv,
-envp), Akuma's own `userspace/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
+envp), Akuma's own `userspace/probes/hello` and `echo2` (`aarch64-unknown-none`, libakuma), and unkernel's eight CPU
 guests (integer, crypto, atomics, LSE, FP, three SIMD) through *this* kernel's page tables and syscalls.
 `?trace` on the page (`run-chrome.py --trace`) prints every syscall and fault.
 

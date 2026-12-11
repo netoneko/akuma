@@ -157,7 +157,7 @@ run verbatim after supplying the toolchain it names from the box's gentoo musl g
 export PATH=/root/shanghai/w/bin:$PATH
 export CC_x86_64_unknown_linux_musl=x86_64-linux-musl-gcc
 export AR_x86_64_unknown_linux_musl=x86_64-linux-musl-ar
-cd userspace/tokioprobe && cargo build --release --locked --target x86_64-unknown-linux-musl -j4
+cd userspace/probes/tokioprobe && cargo build --release --locked --target x86_64-unknown-linux-musl -j4
 # -> bootstrap/bin/tokioprobe.x86_64  (2,286,568 bytes, ELF x86-64, static-pie, stripped)
 ```
 

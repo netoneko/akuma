@@ -132,7 +132,7 @@ the vsyscall page lives in the kernel-half VA range, mapped user-executable glob
    consequence. Absence precedent: no sibling serves this; there is nothing to copy, only an
    ABI to serve. The loader's `STACK_WORDS_MAX` comment ("the auxv grew past what … budgets")
    is the warning this pass heeds by *gating* `AUX_N` 14→15 behind the feature.
-2. **The metal's docs name the gap as a class**: `userspace/ext2probe/c/read_syscall_cost.c`
+2. **The metal's docs name the gap as a class**: `userspace/probes/ext2probe/c/read_syscall_cost.c`
    ("on Akuma … no vDSO — `clock_gettime` is a real `svc`"),
    `docs/archive/AKUMA_SYSCALLS_TOKIO_DEP_ANALYSIS.md` ("`clock_gettime` … no vDSO on Akuma"),
    `docs/reference/subsystems/syscalls/signal.md` (~L291, runtimes "that rely on the vDSO").

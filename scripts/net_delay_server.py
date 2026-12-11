@@ -3,7 +3,7 @@
 
 Run this on the macOS host; the guest reaches it at 10.0.2.2:<port> over SLIRP
 with no `hostfwd` rule (guest -> host is always allowed). It is the target for
-`nettest-std` and `nettest-reqwest` (`userspace/nettest/rust/`), and it is the
+`nettest-std` and `nettest-reqwest` (`userspace/probes/nettest/rust/`), and it is the
 "host side" the minimal repro in `docs/archive/SOCKET_DELAYED_FIRST_BYTE_HANG.md`
 asks for -- generalised, so one server covers the whole sweep instead of a
 per-delay one-liner.

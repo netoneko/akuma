@@ -1,6 +1,6 @@
 /* jvmprobe - the phase-1 probe suite (lesson 2, plan §Part I): every gate is a probe,
  * written before the kernel code that would close it. One static musl C binary, named
- * arms, jitprobe's shape (userspace/jitprobe/c/jit_probe.c): a crashy arm runs in a
+ * arms, jitprobe's shape (userspace/probes/jitprobe/c/jit_probe.c): a crashy arm runs in a
  * forked child and reads as CRASH, never kills the suite. Each arm prints its own
  * NAME-prefixed verdict line so the phase-2 gates can grep one name each:
  *

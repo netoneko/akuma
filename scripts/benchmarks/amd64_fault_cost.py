@@ -7,7 +7,7 @@
 it pushes the probe over ssh and runs it in a live devbox. Neither half of that
 works out of the box on this target —
 
-  * `userspace/memprobe/c/build.sh` compiles with `aarch64-linux-musl-gcc` only;
+  * `userspace/probes/memprobe/c/build.sh` compiles with `aarch64-linux-musl-gcc` only;
   * the box's Firecracker boots with no NIC at all, so there is nothing to ssh
     to, and even locally an ssh round trip needs `INIT=/bin/sshd` and a booted
     userland before the probe can start.
@@ -57,7 +57,7 @@ sys.path.insert(0, os.path.join(REPO, "scripts", "utils"))
 
 from amd64_mem_trials import inject_local  # noqa: E402
 
-PROBE_SRC = pathlib.Path(REPO) / "userspace/memprobe/c"
+PROBE_SRC = pathlib.Path(REPO) / "userspace/probes/memprobe/c"
 OUTDIR = PROBE_SRC / "x86_64"
 CC = "x86_64-linux-musl-gcc"
 IMG = os.path.join(REPO, "target/x86_64-unknown-none/release/amd64-root.img")

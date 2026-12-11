@@ -16,7 +16,7 @@ Decisions already made (do not reopen): preemption by timer is the NEXT slice (t
 3. `RESULT-pc.md` and the agent log section "Stage 8, session pc" (the hooks table real/no-op/stub; why `exit_cross` is a naked function: the compiler must not touch registers around a crossing).
 4. The amd64 fork story, for the bugs it already paid for: `grep -il "fork_process" docs/archive/*.md`, then `AKUMA_AMD64_COW.md`, `AKUMA_AMD64_FORK_VS_THREADS_SEGV.md`, `AKUMA_AMD64_5B_SLICE2.md`, `AKUMA_AMD64_C2_SLICES_6_7.md`.
 5. `docs/reference/subsystems/` entries for the scheduler/smp and `docs/README.md`'s symptom matrix. When a gate fails, `grep -n -i "<error text>" docs/README.md docs/runbooks/*.md` BEFORE reading source, and write the matching rows (or "no row") in RESULT-pd.md.
-**Probes already exist - use one before writing a new one**: `userspace/forkprobe`, `userspace/forktest/c_stress/` (`grandfork.c`, `bssfork.c`, `spawnprobe.c`, `killtree.c`), `userspace/ncaprobe`; table in `docs/reference/userspace-layout.md`. Check that the one you pick speaks this kernel's Linux x86_64 ABI before building it.
+**Probes already exist - use one before writing a new one**: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/` (`grandfork.c`, `bssfork.c`, `spawnprobe.c`, `killtree.c`), `userspace/probes/ncaprobe`; table in `docs/reference/userspace-layout.md`. Check that the one you pick speaks this kernel's Linux x86_64 ABI before building it.
 
 ## Premises (write HOLDS / WRONG / UNCHECKED per row in RESULT-pd.md before your first edit; ~10 calls)
 | # | premise | how to check |

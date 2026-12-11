@@ -315,7 +315,7 @@ scripts/futex_suite.py --port 2322
 
 `futexops` (op-by-op vs Linux), `futexkey` (cross-address-space key leak,
 deterministic) and `futextest` (7 phases of real pthread traffic) are the
-correctness gate; `userspace/futexprobe/c/futex_op_cost.c` with
+correctness gate; `userspace/probes/futexprobe/c/futex_op_cost.c` with
 `scripts/benchmarks/futex_op_ab.py` is the cost gate. Arms cannot be
 interleaved, so use A/B/A — see
 [`../../../archive/AKUMA_EXTRACT_SYSCALLS.md`](../../../archive/AKUMA_EXTRACT_SYSCALLS.md)

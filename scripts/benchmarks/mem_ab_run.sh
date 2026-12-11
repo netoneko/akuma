@@ -41,14 +41,14 @@ grep -E '^=====' "$OUT/suite.$LABEL.log" || true
 echo "[arm $LABEL] suite: $SUITE"
 
 echo "[arm $LABEL] timing"
-userspace/memprobe/c/build.sh > /dev/null
+userspace/probes/memprobe/c/build.sh > /dev/null
 python3 - "$PORT" <<'PY'
 import base64, subprocess, sys
 # Both probes: `mem_op_cost` (no arm faults or allocates) and `mem_fault_cost`
 # (every arm does). They answer different questions and an arm run against the
 # wrong build is worse than no number.
 for probe in ("mem_op_cost", "mem_fault_cost"):
-    b = open(f"userspace/memprobe/c/{probe}", "rb").read()
+    b = open(f"userspace/probes/memprobe/c/{probe}", "rb").read()
     subprocess.run(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                     "-o", "LogLevel=ERROR", "-p", sys.argv[1], "root@localhost",
                     f"base64 -d > /tmp/{probe} && chmod +x /tmp/{probe}"],

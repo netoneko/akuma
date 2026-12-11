@@ -10,7 +10,7 @@ phase table; lesson 3).
 machine: it builds a multi-thread tokio runtime (epoll), runs `uname -a` through `tokio::process`
 (pipe2, clone/execve, wait4, SIGCHLD), fetches a page over HTTPS (DNS, non-blocking connect,
 TLS), and prints `RUNTIME PASS`, `UNAME PASS …`, `HTTPS PASS …`, `RESULT PASS`
-(`userspace/tokioprobe/src/main.rs`, shanghai branch). `UNAME PASS Linux denver …` proves the
+(`userspace/probes/tokioprobe/src/main.rs`, shanghai branch). `UNAME PASS Linux denver …` proves the
 uname half of the gate; the probe running at all proves the "boots tokio" half; the kernel
 itself proves the scaffold.
 

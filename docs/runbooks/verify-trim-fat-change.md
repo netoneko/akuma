@@ -486,8 +486,8 @@ is no single marker to quote. Reach for them by symptom:
 
 | Probe | Reach for it when |
 |---|---|
-| `ncaprobe <mode>` (`userspace/ncaprobe/`, build with its `build-musl.sh`) | The change touches **epoll/ET edges, pipes, pidfd, `waitid` or pty**. Modes: `tokio`, `eofedge`, `ptyedge`, `epoll`, `cross`, `fds`, `waitid`, `timeoutleak`, `raw`. Written for [`../archive/TOKIO_PIPE_EPOLL_HANG.md`](../archive/TOKIO_PIPE_EPOLL_HANG.md); every mode is built to run **unchanged under Docker on real Linux**, and that A/B is the whole point |
-| `nettest-std`, `nettest-reqwest` (`userspace/nettest/rust/{stdlib,reqwest}/`) | A guest TCP client hangs when the server's **first response byte is delayed**. The pair cuts a four-layer client (tokio + hyper + reqwest + rustls) into one axis at a time: `nettest-std` is the dependency-free half, `nettest-reqwest` is nca's exact stack. Same command grammar and same `[probe]` line vocabulary, so the two runs diff directly. Background: [`../archive/SOCKET_DELAYED_FIRST_BYTE_HANG.md`](../archive/SOCKET_DELAYED_FIRST_BYTE_HANG.md) |
+| `ncaprobe <mode>` (`userspace/probes/ncaprobe/`, build with its `build-musl.sh`) | The change touches **epoll/ET edges, pipes, pidfd, `waitid` or pty**. Modes: `tokio`, `eofedge`, `ptyedge`, `epoll`, `cross`, `fds`, `waitid`, `timeoutleak`, `raw`. Written for [`../archive/TOKIO_PIPE_EPOLL_HANG.md`](../archive/TOKIO_PIPE_EPOLL_HANG.md); every mode is built to run **unchanged under Docker on real Linux**, and that A/B is the whole point |
+| `nettest-std`, `nettest-reqwest` (`userspace/probes/nettest/rust/{stdlib,reqwest}/`) | A guest TCP client hangs when the server's **first response byte is delayed**. The pair cuts a four-layer client (tokio + hyper + reqwest + rustls) into one axis at a time: `nettest-std` is the dependency-free half, `nettest-reqwest` is nca's exact stack. Same command grammar and same `[probe]` line vocabulary, so the two runs diff directly. Background: [`../archive/SOCKET_DELAYED_FIRST_BYTE_HANG.md`](../archive/SOCKET_DELAYED_FIRST_BYTE_HANG.md) |
 
 ### Performance guards (syscall-dispatch and read-path changes)
 
@@ -500,7 +500,7 @@ altitudes, all added 2026-08-25..27:
 
 | Tool | Altitude |
 |---|---|
-| `userspace/ext2probe/c/read_syscall_cost.c` (build: `userspace/ext2probe/c/build.sh`) | **One `read(2)`, split into fixed and per-byte cost.** Three arms — `zero` (`/dev/zero`, no filesystem), `file` (warm `pread`), `null` (zero-length read = the fixed cost, *measured* rather than fitted). Built musl-static from one source for **both** kernels, so an Akuma number and a Linux number differ by the kernel and nothing else |
+| `userspace/probes/ext2probe/c/read_syscall_cost.c` (build: `userspace/probes/ext2probe/c/build.sh`) | **One `read(2)`, split into fixed and per-byte cost.** Three arms — `zero` (`/dev/zero`, no filesystem), `file` (warm `pread`), `null` (zero-length read = the fixed cost, *measured* rather than fitted). Built musl-static from one source for **both** kernels, so an Akuma number and a Linux number differ by the kernel and nothing else |
 | [`scripts/benchmarks/read_path_ab.py`](../../scripts/benchmarks/read_path_ab.py) | The same split **inferred** from outside, by fitting a line through two block sizes (`--sweep`). The two disagreeing is itself a finding |
 | [`scripts/benchmarks/read_stage_profile.py`](../../scripts/benchmarks/read_stage_profile.py) + `--features read-profile` (`src/syscall/utils/read_profile.rs`) | Splits that one syscall into **kernel-side stages** |
 

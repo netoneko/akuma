@@ -12,7 +12,7 @@ single revert is clean. What must NOT change: any byte the guest sees. apk, busy
 
 ## Read first (in order; `sed -n` windows of 60 lines or less, never whole files)
 1. `docs/archive/TAOXICHUAN_STAGE7_TRIM_PLAN.md` - § 2 (step 2 row) and § 4 (new dependencies) - what the plan expects. Its gate for step 2 names `abi_write_probe`: **that probe is built for aarch64 only
-   (`userspace/abiprobe/c/build.sh` uses `aarch64-linux-musl-gcc`) and cannot run in this guest; use the W1 gate below instead.**
+   (`userspace/probes/abiprobe/c/build.sh` uses `aarch64-linux-musl-gcc`) and cannot run in this guest; use the W1 gate below instead.**
 2. `docs/archive/TAOXICHUAN_STAGE6_REST_PLAN.md` - § 0 (the `akuma-syscalls-linux` / `-abi` rows) and § 5 (trim interleaving).
 3. `crates/akuma-syscalls-linux/src/{stat,dirent,uts,time}.rs` - the public API only (`grep -n "pub " <file> | head -40`); `crates/akuma-syscalls-abi/src/lib.rs` head comment and the `Syscall` enum's decode.
 4. How `crates/akuma-kernel-amd64/src/` consumes them: `grep -rn "akuma_syscalls_linux\|akuma_syscalls_abi" crates/akuma-kernel-amd64/src/ | head -30` - copy the call shape, do not invent one.

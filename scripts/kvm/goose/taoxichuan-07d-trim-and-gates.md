@@ -18,7 +18,7 @@ open (`OpenFile::Null`) is implemented and not yet gated. Write-after-create (H3
 2. `docs/reference/subsystems/fdtable.md` - the fd table vocabulary the kernel shares (what an fd can be, dup/close semantics).
 3. `docs/reference/subsystems/vfs.md` - the VFS write path and the ext2 mount; and `docs/archive/AKUMA_EXT2_CLEANUP.md` for the
    ext2 write side (inode/bitmap/size updates).
-4. `userspace/ext2probe` (create / sequential write / sequential read / list) and `userspace/abiprobe`: existing guest-side probes
+4. `userspace/probes/ext2probe` (create / sequential write / sequential read / list) and `userspace/probes/abiprobe`: existing guest-side probes
    for exactly these paths; `docs/reference/userspace-layout.md` has their one-liners and build commands.
 5. The probes below (this is the fun part).
 6. Your own `RESULT-A.md` and the commit messages `git log --oneline -8` on the branch.
@@ -30,16 +30,16 @@ kernel and runnable as plain ELFs in a guest. `docs/reference/userspace-layout.m
 build with the repo's musl toolchain on the box (`userspace/build.sh --<name>-only`, or compile the single `.c` with
 `musl-gcc -static`). The Taoxichuan guest implements a subset of Linux, so a probe that dies on a missing syscall is itself a
 finding: the kernel's `[sc] unhandled` line names it.
-- `userspace/ext2probe/c/` - `fs_ops_cost.c` (create / seq write / seq read / list-dir / delete on ext2) and
+- `userspace/probes/ext2probe/c/` - `fs_ops_cost.c` (create / seq write / seq read / list-dir / delete on ext2) and
   `read_syscall_cost.c`; static musl, one binary for Linux and Akuma (the file side of H3). `build.sh` + a prebuilt
   `x86_64/` directory are there.
-- `userspace/abiprobe/c/abi_write_probe.c` - every syscall that writes a kernel struct into a user buffer, checked byte for
+- `userspace/probes/abiprobe/c/abi_write_probe.c` - every syscall that writes a kernel struct into a user buffer, checked byte for
   byte against what real Linux produces; run the same binary on both and diff the reports. `build.sh --push-akuma PORT` pushes
   a rebuilt probe into a running guest without a reboot.
 - `userspace/forktest/c_stress/` - ~100 pure-C musl-static control probes (open/dup/pipe/fd/clock/...): `ls` it and pick the ones
   whose names match the gate.
-- `userspace/nettest/` - libcurl / `std::net` + `poll(2)` clients (needs more syscalls; a good stretch goal for stage 8).
-- `userspace/epollprobe`, `memprobe`, `futexprobe` - per-syscall behaviour and cost for the poll, memory and futex families.
+- `userspace/probes/nettest/` - libcurl / `std::net` + `poll(2)` clients (needs more syscalls; a good stretch goal for stage 8).
+- `userspace/probes/epollprobe`, `memprobe`, `futexprobe` - per-syscall behaviour and cost for the poll, memory and futex families.
 Write a 20-line probe of your own for anything the existing ones do not cover, and keep it under `scripts/kvm/goose/probes/`
 so the next session finds it. Explore: you are free to spend a boot or two on curiosity if a probe shows something odd.
 

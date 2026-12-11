@@ -269,7 +269,7 @@ Papercuts surfaced by dogfooding, to fix later:
   bug or a misconfiguration of the image's tcc is open. **Workaround: pass `-static`,
   or use `clang`.** The practical consequence is that tcc is not a usable way to
   build an in-guest probe — build probes on the host with `aarch64-linux-musl-gcc`
-  and push them in (`userspace/abiprobe/c/build.sh --push-akuma`).
+  and push them in (`userspace/probes/abiprobe/c/build.sh --push-akuma`).
 - **`/bin/rump_server` is ~13 MB** — the box-0 network stack binary is huge (it dominates
   the image and its cold-load demand-paging). Trim it down later (strip / drop unused rump
   components / link-time GC).

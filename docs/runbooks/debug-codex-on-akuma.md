@@ -77,7 +77,7 @@ kernel as a guest of `/dev/kvm0` on a RAM-copied image (nothing persists), with 
 failing call, plus every `kill`/`tkill`/`tgkill` with target and signal). Use a **copy** of the kernel
 (`/boot/akuma-guest-<name>`), never the host's `/boot/akuma-amd64*` (see `overlays/ryzen-akuma-dev/env.sh`).
 
-**Put files in the image without mounting it** (Akuma has no loop device): `userspace/ext2probe`'s `ext2put`, on a *copy* of the
+**Put files in the image without mounting it** (Akuma has no loop device): `userspace/probes/ext2probe`'s `ext2put`, on a *copy* of the
 image, with the guest stopped:
 
 ```sh

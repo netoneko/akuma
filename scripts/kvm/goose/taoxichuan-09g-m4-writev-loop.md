@@ -17,7 +17,7 @@ Copy `PLAN-pf.md` to `PLAN-pg.md`, mark what pf proved, and write what is left: 
 1. `RESULT-pf.md` (hand-off, Gates final, Hooks table) and `PLAN-pf.md` §5.
 2. `docs/archive/TAOXICHUAN_M4_SCHED_LITE_PLAN.md` and `docs/archive/TAOXICHUAN_PROCESS_MODEL_PLAN.md`.
 3. `docs/README.md` symptom matrix; `docs/reference/subsystems/` entries for the scheduler, SMP, console and tty.
-Probes already exist: `userspace/forkprobe`, `userspace/forktest/c_stress/`, `userspace/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
+Probes already exist: `userspace/probes/forkprobe`, `userspace/forktest/c_stress/`, `userspace/probes/nettest/` (table in `docs/reference/userspace-layout.md`), host tests in the owning crate (`cargo test -p <crate> --target $HOST`).
 
 ## Premises (HOLDS / WRONG / UNCHECKED per row in RESULT-pg.md before your first edit; about 8 calls)
 | # | premise | how to check |

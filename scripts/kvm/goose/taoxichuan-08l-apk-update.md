@@ -20,10 +20,10 @@ apk-tools 3 appends the architecture itself, so the repositories line is `http:/
 ## Read first (in order; `sed -n` windows of 60 lines or less, never whole files)
 1. `docs/archive/TAOXICHUAN_STAGE6_REST_PLAN.md` - § 2 (the LAN mirror, steps 2-4) and § 5 (the M3 row) - what the plan expects.
 2. `scripts/kvm/goose/run_gates.sh` - the head comments, H1 (how the host listener and the guest fetch are driven), D1/D2, W1 (the self-contained group pattern).
-3. `userspace/ext2probe/src/bin/devroot_ensure.rs` - the host-side image writer that already puts `/etc/resolv.conf` and `/bin/nslookup` on the per-boot COPY; it is where a `/etc/apk/repositories` line belongs.
+3. `userspace/probes/ext2probe/src/bin/devroot_ensure.rs` - the host-side image writer that already puts `/etc/resolv.conf` and `/bin/nslookup` on the per-boot COPY; it is where a `/etc/apk/repositories` line belongs.
 4. `scripts/kvm/goose/boot_dev.sh` (the `.orig` copy + `devroot-ensure` + kernel install) and `scripts/kvm/goose/mirror.sh` head.
 5. `docs/archive/KVM_OUTBOUND_NETWORKING.md` - § Verified: how the relay reaches a LAN address.
-Probes: `userspace/nettest` (`std::net` and libcurl clients) if a network symptom needs isolating; busybox `wget` is the proven client (H1).
+Probes: `userspace/probes/nettest` (`std::net` and libcurl clients) if a network symptom needs isolating; busybox `wget` is the proven client (H1).
 
 ## Composition rule (mandatory)
 `taoxichuan/` is a **composition root**, not a kernel written from scratch. It is 4,744 newly written lines and has 18 `akuma-*` path dependencies (`grep -c '^akuma-' taoxichuan/Cargo.toml`).

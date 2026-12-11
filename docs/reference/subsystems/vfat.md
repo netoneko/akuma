@@ -122,7 +122,7 @@ FAT=16 SIZE_MIB=64 sh amd64/run-vfat.sh   # virtio-blk, -M microvm (FAT=12 SIZE_
 sh amd64/run-vfat-nvme.sh                 # NVMe ESP, -M q35, root on USB; also checks a decoy partition is byte-identical
 ```
 
-`userspace/vfatprobe` is the guest half (mount, `mkdir`, create, rewrite
+`userspace/probes/vfatprobe` is the guest half (mount, `mkdir`, create, rewrite
 longer/shorter, append, long names, rename, unlink, `rmdir`, unmount, remount,
 re-verify). It needs no busybox; on an image with one, `mount -t vfat` is the
 same syscall.
