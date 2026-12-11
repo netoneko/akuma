@@ -16,7 +16,7 @@ third-party integrations. The main groups are:
   `jitprobe`, `memprobe`, `ncaprobe`, `seccomp_probe`, `shareprobe`,
   `stackstress`, `termtest`, `tokioprobe`, `vfatprobe`, `nettest`,
   `forktest`, and architecture-specific tests in `amd64`.
-- **Ports and integrations:** `apk-tools`, `llama.cpp`, `meow`, `rio`,
+- **Ports and integrations:** `apk-tools`, `llama.cpp`, `meow`,
   `rumpkernel`, `tcc`, and the separate `graphics` workspace. Some contain
   Git submodules and need additional setup.
 - **Experiments and host support:** `scratch`, `embed-tls-host`, and
