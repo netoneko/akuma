@@ -28,5 +28,5 @@
   "crates/akuma-tokio-kernel-core": 6,
   "crates/akuma-tty": 4,
   "crates/akuma-vfs": 11,
-  "crates/akuma-vfs-glue": 20
+  "crates/akuma-vfs-glue": 21
 }
