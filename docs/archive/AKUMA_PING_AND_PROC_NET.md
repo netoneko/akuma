@@ -237,3 +237,18 @@ six bullets for this archive record. The branch sweep used origin/main (no
 local main ref); its merge base is HEAD, with no committed branch changes.
 All cargo commands ran offline. Exact commands, exit codes, timings, transient
 failures and logs are in the companion report. No commit or push was made.
+
+## On the metal (2026-12-12, yoga7, after review)
+
+The ryzen/yoga7 release profile (`--features no-tests,vfat,ext4,sound`, 27.1 MB) booted on yoga7
+(MT7925, channel 56, −51 dBm), with BusyBox from the yoga image:
+
+- `ping -c3 1.1.1.1`: 3/3, 51.6–52.4 ms, TTL 55, exit 0. `ping 127.0.0.1`: 2/2. `ping` by name
+  (`dl-cdn.alpinelinux.org`): 2/2. `ping -c50 -i0.2` to the router: 50/50, 2.3–6.4 ms.
+- `ping -c2 -W2` to an absent host: 100% loss, exit 1, returned after 3.0 s.
+- Pings *to* yoga from the workstation: 4/4 (the automatic reply still answers with ICMP sockets
+  compiled in).
+- `route -n`: the default route via 192.168.1.1 and the connected 192.168.1.0/24, both on
+  `eth0` — yoga's interface is `wlan0`, an open item (`proposals/FUTURE_WORK.md` Y8).
+- `/proc/net/dhcp`: configured, 192.168.1.183/24, router and DNS 192.168.1.1, lease 43200 s.
+- `/proc/net/arp`: header only, as designed above.
