@@ -78,6 +78,7 @@ prepare() (
     install -m 0755 "$stage/sbin/apk.static" "$root/bin/apk"
     printf '%s\n' "$alpine" > "$root/etc/apk/repositories"
     printf 'nameserver 10.0.2.3\n' > "$root/etc/resolv.conf"
+    install -m 0644 overlays/devbox-amd64/rootfs/etc/profile "$root/etc/profile"
     local applets applet
     applets=$("$root/bin/busybox.static" --list)
     for applet in $applets; do
@@ -93,7 +94,7 @@ prepare() (
 
 boot() {
     local kernel=$out/seed.elf
-    local cmdline='virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6 init=/bin/busybox.static initargs=sh'
+    local cmdline='virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6 init=/bin/busybox.static initargs=sh,-l'
     local -a disk_mode=()
     if [[ ${1:-} == rebuilt ]]; then
         kernel=$out/rebuilt.elf

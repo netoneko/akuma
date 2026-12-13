@@ -1,9 +1,7 @@
 #!/bin/sh
 # Run from the Akuma serial shell. The staged source tree has no Git metadata.
 set -eu
-export HOME=/root CARGO_HOME=/root/.cargo
-export PATH=/usr/local/rust/bin:/usr/bin:/bin
-export LD_LIBRARY_PATH=/usr/local/rust/lib
+. /etc/profile
 export CARGO_TERM_PROGRESS_WHEN=never
 AKUMA_SHA_OVERRIDE=$(cat /root/source-revision)
 export AKUMA_SHA_OVERRIDE

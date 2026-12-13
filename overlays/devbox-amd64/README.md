@@ -51,6 +51,19 @@ Once the shell starts, kernel diagnostics stay in `dmesg` so the console is
 clear for the demo. Set `SELFHOST_VERBOSE=1` when running `boot` to see them
 live. Early boot output and fatal errors still appear on the terminal.
 
+The BusyBox login shell loads `/etc/profile`, so `rustc`, `cargo`, `apk`, and
+installed tools are available directly. The prompt uses Tokyo Night colors.
+
+To build the kernel directly from the Akuma shell, run:
+
+```sh
+cd /src/akuma
+cargo build --locked --offline -p akuma --target x86_64-unknown-none --release --features no-tests
+```
+
+Use `sh /root/selfhost-build.sh` for the demo's clean build and checksum, which
+`extract` uses to verify the guest-built ELF.
+
 QEMU provides DHCP and a DNS proxy at `10.0.2.3`. Images created by `prepare`
 use that resolver and include Alpine's package manager, repository keys, and
 CA certificates. At the first Akuma shell, try installing a package:
