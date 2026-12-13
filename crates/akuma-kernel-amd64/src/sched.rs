@@ -1838,8 +1838,9 @@ pub fn spawn_daemon_on(entry: extern "C" fn() -> !, cpu: usize) -> Option<usize>
     spawn_pinned(entry, cpu, false)
 }
 
-/// [`spawn_daemon_on`] on a large stack (`LARGE_STACK_SIZE`, 128 KiB, kernel and trap
-/// each): for a daemon whose call chains need more than [`STACK_SIZE`] — the KVM VM task
+/// [`spawn_daemon_on`] on a large stack (`LARGE_STACK_SIZE`, 128 KiB, kernel and trap each).
+///
+/// For a daemon whose call chains need more than [`STACK_SIZE`] — the KVM VM task
 /// and its vCPU workers (`docs/archive/KERNEL_STACK_FRAMES.md`). A stack has no guard
 /// page, so an overflow corrupts the heap instead of faulting: measure before choosing
 /// (`scripts/check_stack_frames.py --chains`).
