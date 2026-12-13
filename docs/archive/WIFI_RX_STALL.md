@@ -255,6 +255,15 @@ stronger stranger. An entry of the wanted network is never evicted. A plain
 (all 0), so there it only makes room for the wanted network. Test:
 `a_full_scan_table_makes_room_for_the_wanted_network`.
 
+The same day the table itself went from 24 to 256 entries (`MAX_BSS`), so a
+plain `wifi scan` lists the 5 GHz networks too. 24 had been sized to fit an
+8 KiB read snapshot on 2026-10-06, not to a real scan. At 256 the table is about
+11 KiB against 32 KiB kernel stacks, so the status, the scan tables and the
+beacon facts moved to statics, `write_status` renders in place, and the
+snapshot slots grew to 48 KiB (`STATUS_TEXT_MAX`, tested against the worst case).
+Two whole-`Slot` assignments in `wifi.rs`, already an 8 KiB stack temporary
+each, became field resets.
+
 Still open from boot 80: why the ch 11 access point acked auth and never
 answered. With the table fixed, rotation moves on to the 5 GHz candidates
 instead, so this no longer pins the station.

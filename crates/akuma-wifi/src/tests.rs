@@ -137,7 +137,8 @@ fn status_round_trips_and_fits_4k() {
     let mut buf = [0u8; 4096];
     let n = s.write(&mut buf).unwrap();
     assert_eq!(Status::parse(&buf[..n]), Some(s));
-    // A full table of 32-byte SSIDs still fits a 4 KiB read.
+    // A full table of 32-byte SSIDs fits the snapshot size.
+    let mut buf = std::vec![0u8; crate::STATUS_TEXT_MAX];
     let mut full = s;
     full.nbss = crate::MAX_BSS;
     for b in &mut full.bss {
@@ -267,9 +268,16 @@ fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
     for b in &mut s.bss {
         *b = Bss { ssid: Ssid::new(&[255; 32]).unwrap(), bssid: [255; 6], chan: u16::MAX, signal: i8::MIN, security: crate::Security::Wpa2Psk };
     }
-    let mut buf = [0u8; 8192];
+    let mut buf = std::vec![0u8; crate::STATUS_TEXT_MAX];
     let len = s.write(&mut buf).unwrap();
     let written = core::str::from_utf8(&buf[..len]).unwrap();
+    // The worst case is inside the budgets the snapshot size is built from.
+    let header = written.find("\nbss ").unwrap() + 1;
+    assert!(header <= crate::STATUS_HEADER_MAX, "header {header}");
+    for line in written[header..].lines() {
+        assert!(line.len() < crate::BSS_LINE_MAX, "{} bytes: {line}", line.len());
+    }
+    assert_eq!(written[header..].lines().count(), crate::MAX_BSS);
     for key in keys.split_whitespace() {
         assert!(written.contains(&std::format!("{key}={}\n", u64::MAX)), "{key}");
     }
@@ -291,28 +299,33 @@ fn disconnect_log_names_match_wire_sources() {
 #[test]
 fn a_full_scan_table_makes_room_for_the_wanted_network() {
     use crate::status::{Admit, Bss, admit};
+    const CAP: usize = crate::MAX_BSS;
     let ssid = |s: &[u8]| Ssid::new(s).unwrap();
-    let bss = |name: &[u8], last: u8, chan: u16, signal: i8| Bss {
-        ssid: ssid(name), bssid: [2, 0, 0, 0, 0, last], chan, signal, security: Security::Wpa2Psk,
+    let bss = |name: &[u8], id: u16, chan: u16, signal: i8| {
+        let [hi, lo] = id.to_be_bytes();
+        Bss { ssid: ssid(name), bssid: [2, 0, 0, 0, hi, lo], chan, signal, security: Security::Wpa2Psk }
     };
     let home = ssid(b"home");
+    // Boot 80: the table is full of 2.4 GHz strangers when channel 60 comes.
+    // Everything at -40 but the last two: -80, then -90, the weakest.
+    let (second, weakest) = (CAP - 2, CAP - 1);
     let mut table = std::vec::Vec::new();
-    for i in 0..crate::MAX_BSS as u8 {
-        assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"n", i, 1, -40), Some(&home)), Admit::Append);
-        table.push(bss(b"n", i, 1 + u16::from(i) % 13, -40 - i8::try_from(i).unwrap()));
+    for i in 0..CAP {
+        let id = u16::try_from(i).unwrap();
+        assert_eq!(admit(&table, CAP, &bss(b"n", id, 1, -40), Some(&home)), Admit::Append);
+        let signal = if i == weakest { -90 } else if i == second { -80 } else { -40 };
+        table.push(bss(b"n", id, 1 + id % 13, signal));
     }
-    // Boot 80: the table is full of 2.4 GHz neighbours when channel 60 is reached.
-    let weakest = crate::MAX_BSS - 1;
-    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"home", 200, 60, -80), Some(&home)), Admit::Replace(weakest));
+    assert_eq!(admit(&table, CAP, &bss(b"home", 1000, 60, -95), Some(&home)), Admit::Replace(weakest));
     // A stranger gets in only by being stronger than the weakest stranger.
-    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 201, 36, -90), Some(&home)), Admit::Drop);
-    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 202, 36, -41), Some(&home)), Admit::Replace(weakest));
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1001, 36, -95), Some(&home)), Admit::Drop);
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1002, 36, -85), Some(&home)), Admit::Replace(weakest));
     // The wanted network's entries are never evicted, even when weakest.
-    table[weakest] = bss(b"home", 200, 60, -90);
-    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 203, 36, -30), Some(&home)), Admit::Replace(weakest - 1));
+    table[weakest] = bss(b"home", 1000, 60, -90);
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1003, 36, -30), Some(&home)), Admit::Replace(second));
     // A table of nothing but the wanted network drops everything new.
     let all_home: std::vec::Vec<Bss> = (0..4).map(|i| bss(b"home", i, 1, -50)).collect();
     assert_eq!(admit(&all_home, 4, &bss(b"home", 9, 60, -20), Some(&home)), Admit::Drop);
     // With nothing wanted (a plain `wifi scan`) the strongest are kept.
-    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"y", 204, 36, -10), None), Admit::Replace(weakest));
+    assert_eq!(admit(&table, CAP, &bss(b"y", 1004, 36, -10), None), Admit::Replace(weakest));
 }

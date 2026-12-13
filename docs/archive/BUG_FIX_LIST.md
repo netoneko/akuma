@@ -1358,7 +1358,7 @@ aren't recorded anywhere else.)
 - Local MT7925 leave printed AP deauthentication despite source 1; log the shared recorded source and remove the misleading sentence.
 - Wi-Fi debug copied terminal instructions and noisy prefixes into filtered kernel/log sections and omitted DNS; clean CSI/OSC/control bytes before filtering and slice mixed lines at their first tag.
 - Shared route text and Wi-Fi debug hardcoded eth0 for the amd64 Wi-Fi NIC; opt in to a named route formatter from the selected NIC and use that name in the report, preserving AArch64 output.
-- The 24-entry scan table was first-come and swept 2.4 GHz first, so a crowded 2.4 GHz band hid every 5 GHz access point and the station retried one unanswering AP for 25 minutes (boot 80); a full table now evicts its weakest entry not of the wanted network (`akuma_wifi::status::admit`, MT7925 and rtw89).
+- The 24-entry scan table was first-come and swept 2.4 GHz first, so a crowded 2.4 GHz band hid every 5 GHz access point and the station retried one unanswering AP for 25 minutes (boot 80); a full table now evicts its weakest entry not of the wanted network (`akuma_wifi::status::admit`, MT7925 and rtw89), and the table holds 256 (statics, in-place rendering, 48 KiB snapshots).
 
 ### docs/archive/AKUMA_PING_AND_PROC_NET.md
 - Implement IPv4 raw ICMP and datagram ping sockets through the shared socket, fd, readiness and wait paths, including loopback replies and receive TTL.

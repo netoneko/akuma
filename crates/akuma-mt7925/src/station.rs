@@ -1,7 +1,7 @@
 //! AP selection and reconnect policy used by the PCIe station.
 
 use akuma_wifi::status::{Bss, Error};
-use akuma_wifi::{Bssid, MAX_BSS, PSK_LEN, Security, Ssid};
+use akuma_wifi::{Bssid, PSK_LEN, Security, Ssid};
 
 const FIRST_RETRY_MS: u64 = 1_000;
 const MAX_RETRY_MS: u64 = 30_000;
@@ -32,11 +32,15 @@ pub struct Wanted {
 
 type Candidate = (Bssid, u16);
 
+/// Access points a rotation remembers having failed. Not `MAX_BSS`: the
+/// station lives on the daemon's 32 KiB stack, and a network has far fewer.
+pub const TRIED_MAX: usize = 32;
+
 pub struct Reconnect {
     wanted: Option<Wanted>,
     at_us: Option<u64>,
     last_delay_ms: u64,
-    tried: [Candidate; MAX_BSS],
+    tried: [Candidate; TRIED_MAX],
     ntried: usize,
 }
 
@@ -46,7 +50,7 @@ impl Default for Reconnect {
             wanted: None,
             at_us: None,
             last_delay_ms: 0,
-            tried: [([0; 6], 0); MAX_BSS],
+            tried: [([0; 6], 0); TRIED_MAX],
             ntried: 0,
         }
     }

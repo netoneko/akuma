@@ -199,17 +199,35 @@ backends and older kernels omit these keys.
 | `stall_evt_ring_cpu` | Retained event ring CPU doorbell register at last timeout; compare with packed host head. |
 | `stall_rx_silence_us` | Retained receive-silence duration at last timeout. Retained stall fields are zero until rx_stalls > 0. |
 
-Read until EOF: a full 24-BSS table plus diagnostics fits 8 KiB. A fresh open
+Read until EOF: the longest status fits one 48 KiB snapshot (§ Scan table). A fresh open
 starts a new snapshot; partial reads on that descriptor keep its snapshot.
 
 MT7925 receives deauthentication/disassociation from its associated AP when
 addressed to this station or broadcast; either starts the normal recovery path.
 
-A scan keeps at most `MAX_BSS` (24) access points. When the table is full, a new
+### Scan table
+
+A scan keeps at most `MAX_BSS` (256) access points. When the table is full, a new
 one evicts the weakest entry that is not of the wanted network, if it is of the
 wanted network or stronger; an entry of the wanted network is never evicted
-(`akuma_wifi::status::admit`, both drivers). First-come admission let a crowded
-2.4 GHz band hide every 5 GHz access point ([boot 80](../../archive/WIFI_RX_STALL.md)).
+(`akuma_wifi::status::admit`, both drivers). First-come admission into a 24-entry
+table let a crowded 2.4 GHz band hide every 5 GHz access point
+([boot 80](../../archive/WIFI_RX_STALL.md)).
+
+At 256 a table of `Bss` is about 11 KiB and amd64 kernel stacks are 32 KiB, so:
+
+- **Never copy a `Status` or a scan table onto a kernel stack.** The drivers keep
+  the status, the scan being collected (`SCAN`, `FOUND`) and the per-AP beacon
+  facts (`EXTRA`) in `static`s, patch and render the status in place under its
+  lock (`write_status`), and copy tables with `copy_from_slice`. `adopt` builds a
+  `Status` by value only because it runs from `init` on the 256 KiB boot stack.
+- **A `/dev/wifi0` snapshot is `STATUS_TEXT_MAX`** (48 KiB: an 8 KiB header budget
+  plus 256 lines of at most 160 bytes), one per reader slot, 8 slots. A slot is
+  reset field by field, never by assigning a whole `Slot`. The worst case is
+  tested against both budgets (`diagnostics_round_trip_with_maximum_counters_and_full_scan`).
+- `Reconnect` remembers at most `TRIED_MAX` (32) failed access points.
+
+### Receive liveness and scan timing (MT7925)
 
 The MT7925 receive-liveness monitor runs only with a connected peer. It resets
 on association changes. AP data or A-MSDU frames reset silence (beacons do not),

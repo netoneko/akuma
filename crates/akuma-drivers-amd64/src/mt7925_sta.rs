@@ -86,6 +86,19 @@ static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
 static MAC: Spinlock<[u8; 6]> = Spinlock::new([0; 6]);
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
+
+/// The scan being collected, and what the latest good scan's beacons said of
+/// each access point. Statics because at `MAX_BSS` they are 11 KiB and 3 KiB,
+/// too much for the daemon's 32 KiB stack. Only the daemon takes them; the scan
+/// takes `SCAN` per beacon, never across a nap.
+static SCAN: Spinlock<ScanTable> =
+    Spinlock::new(ScanTable { found: [Bss::EMPTY; MAX_BSS], extra: [NO_EXTRA; MAX_BSS] });
+static EXTRA: Spinlock<[Extra; MAX_BSS]> = Spinlock::new([NO_EXTRA; MAX_BSS]);
+
+struct ScanTable {
+    found: [Bss; MAX_BSS],
+    extra: [Extra; MAX_BSS],
+}
 static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 static SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -198,28 +211,34 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    let status = {
-        let request = REQUEST.lock();
-        let mut status = (*STATUS.lock())?;
-        status.command_pending = Some(request.is_busy());
-        status
-    };
-    let mut status = status;
+    // Live values first, outside the status lock: the network calls take the
+    // stack's own lock.
+    let slot = SLOT.load(Ordering::Acquire);
+    let parked = slot != usize::MAX && akuma_kernel_amd64::drivers::services::sched::is_blocked(slot);
+    let dhcp_enabled = akuma_net::smoltcp_net::is_dhcp_enabled();
+    let dhcp_configured = akuma_net::smoltcp_net::is_dhcp_configured();
+    let dhcp = akuma_net::smoltcp_net::dhcp_diagnostics();
+    let dns = akuma_net::smoltcp_net::static_ipv4().dns;
+    let polls = akuma_net::smoltcp_net::poll_count() as u64;
+    let busy = REQUEST.lock().is_busy();
+    // Patched and rendered in place: the status carries `MAX_BSS` results
+    // (about 11 KiB), and a copy of it would sit on this 32 KiB syscall stack.
+    let mut guard = STATUS.lock();
+    let status = guard.as_mut()?;
+    status.command_pending = Some(busy);
     if let Some(d) = status.diagnostics.as_mut() {
         d.daemon_progress_us = PROGRESS_US.load(Ordering::Acquire);
         d.daemon_laps = LAPS.load(Ordering::Relaxed);
         d.daemon_last_lap_us = LAST_LAP_US.load(Ordering::Acquire);
-        let slot = SLOT.load(Ordering::Acquire);
-        d.daemon_parked = u64::from(slot != usize::MAX && akuma_kernel_amd64::drivers::services::sched::is_blocked(slot));
-        d.dhcp_enabled = u64::from(akuma_net::smoltcp_net::is_dhcp_enabled());
-        d.dhcp_configured = u64::from(akuma_net::smoltcp_net::is_dhcp_configured());
-        let dhcp = akuma_net::smoltcp_net::dhcp_diagnostics();
+        d.daemon_parked = u64::from(parked);
+        d.dhcp_enabled = u64::from(dhcp_enabled);
+        d.dhcp_configured = u64::from(dhcp_configured);
         d.dhcp_starts = dhcp.starts;
         d.dhcp_leases = dhcp.leases;
         d.dhcp_deconfigurations = dhcp.deconfigurations;
         d.dhcp_last_event_us = dhcp.last_event_us;
-        d.resolver_ipv4 = u64::from(u32::from_be_bytes(akuma_net::smoltcp_net::static_ipv4().dns));
-        d.net_polls = akuma_net::smoltcp_net::poll_count() as u64;
+        d.resolver_ipv4 = u64::from(u32::from_be_bytes(dns));
+        d.net_polls = polls;
     }
     status.write(out)
 }
@@ -396,7 +415,6 @@ struct LinkStats {
 
 struct Station {
     mac: [u8; 6],
-    extra: [Extra; MAX_BSS],
     peer: Option<Peer>,
     reconnect: Reconnect,
     roc_token: u8,
@@ -498,7 +516,6 @@ extern "C" fn daemon() -> ! {
     };
     let mut st = Station {
         mac: *MAC.lock(),
-        extra: [NO_EXTRA; MAX_BSS],
         peer: None,
         reconnect: Reconnect::default(),
         roc_token: 0,
@@ -648,8 +665,6 @@ impl Station {
             s.link = Link::Scanning;
         });
         self.scan_seq = self.scan_seq.wrapping_add(1) & 0x7f;
-        let mut found = [Bss::EMPTY; MAX_BSS];
-        let mut extra = [NO_EXTRA; MAX_BSS];
         let mut n = 0;
         let mut beacons = 0u32;
         let wanted = self.reconnect.wanted().map(|w| w.ssid);
@@ -676,6 +691,8 @@ impl Station {
                     let Some(b) = beacon::parse(f.body, false) else { continue };
                     beacons += 1;
                     let signal = ((i16::from(f.rcpi) - 220) / 2) as i8;
+                    let mut table = SCAN.lock();
+                    let ScanTable { found, extra } = &mut *table;
                     if let Some(i) = found[..n].iter().position(|e| e.bssid == b.bssid) {
                         found[i].signal = found[i].signal.max(signal);
                         continue;
@@ -731,11 +748,11 @@ impl Station {
             _ => " networks (scan failed)\n",
         });
         if outcome != ScanResult::Failed {
-            self.extra = extra;
+            EXTRA.lock().copy_from_slice(&SCAN.lock().extra);
         }
         with_status(|s| {
             if outcome != ScanResult::Failed {
-                s.bss = found;
+                s.bss.copy_from_slice(&SCAN.lock().found);
                 s.nbss = n;
             }
             if requested {
@@ -839,7 +856,7 @@ impl Station {
 
     /// What the latest scan's beacon said of `bss`, else what the last join's did.
     fn extra_for(&self, bss: &Bss) -> Extra {
-        self.extra
+        EXTRA.lock()
             .iter()
             .find(|e| e.bssid == bss.bssid)
             .copied()

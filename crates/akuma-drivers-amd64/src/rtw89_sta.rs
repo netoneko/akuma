@@ -116,6 +116,10 @@ static ADOPTED: AtomicBool = AtomicBool::new(false);
 /// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
 const TX_PER_LAP: usize = akuma_net::queued::SLOTS;
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
+/// The sweep being collected. A static because at `MAX_BSS` it is 11 KiB, too
+/// much for the daemon's 32 KiB stack; the sweep takes it per frame, never
+/// across a nap.
+static FOUND: Spinlock<[Bss; MAX_BSS]> = Spinlock::new([Bss::EMPTY; MAX_BSS]);
 static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Signature of the access points the last scan printed (see `scan`).
@@ -206,12 +210,12 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    let status = {
-        let request = REQUEST.lock();
-        let mut status = (*STATUS.lock())?;
-        status.command_pending = Some(request.is_busy());
-        status
-    };
+    let busy = REQUEST.lock().is_busy();
+    // Rendered in place: the status carries `MAX_BSS` results (about 11 KiB),
+    // and a copy of it would sit on this 32 KiB syscall stack.
+    let mut guard = STATUS.lock();
+    let status = guard.as_mut()?;
+    status.command_pending = Some(busy);
     status.write(out)
 }
 
@@ -529,7 +533,6 @@ impl Station {
         } else {
             script::scan_order(self.wanted.map_or(0, |w| w.chan), &mut order)
         };
-        let mut found = [Bss::EMPTY; MAX_BSS];
         let mut n = 0;
         let mut beacons = 0u32;
         let mut hit = false;
@@ -558,6 +561,7 @@ impl Station {
                     if b.ssid.is_empty() {
                         return;
                     }
+                    let mut found = FOUND.lock();
                     if found[..n].iter().any(|e| e.bssid == b.bssid) {
                         return;
                     }
@@ -591,6 +595,7 @@ impl Station {
         // A rejoining station scans every second: the report is printed only
         // when the set of access points changed, or it fills the log ring and
         // pushes out whatever made the link drop.
+        let found = FOUND.lock();
         let mut sig = n as u32;
         for b in &found[..n] {
             sig = (sig ^ fnv1a(&b.bssid)).wrapping_mul(0x0100_0193);
@@ -615,7 +620,7 @@ impl Station {
             serial::puts("\n");
         }
         with_status(|s| {
-            s.bss = found;
+            s.bss.copy_from_slice(&*found);
             s.nbss = n;
             if target.is_none() {
                 s.scans = s.scans.wrapping_add(1);
