@@ -20,7 +20,7 @@
   .top-links { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:1.5rem; align-items:center; font-size:.72rem; text-transform:uppercase; letter-spacing:.1em; }
   .top-links a { text-decoration:none; color:#c8c9cb; }
   .top-links a:hover { color:var(--cyan); }
-  .hero { display:grid; grid-template-columns:1.1fr .9fr; gap:4rem; align-items:center; padding:clamp(5rem,10vw,9rem) 0 5rem; }
+  .hero { display:grid; grid-template-columns:1.1fr .9fr; gap:4rem; align-items:center; padding:clamp(2.75rem,5vw,4.5rem) 0 3rem; }
   .eyebrow, .label { color:var(--cyan); font-size:.7rem; letter-spacing:.16em; text-transform:uppercase; }
   .eyebrow::before { content:'●'; color:var(--pink); margin-right:.75rem; }
   h1 { font-family:Arial,Helvetica,sans-serif; font-size:clamp(3.2rem,8vw,7.2rem); letter-spacing:-.075em; line-height:.82; margin:1.8rem 0; text-transform:uppercase; }
@@ -40,7 +40,7 @@
   .terminal-code { color:#b8b9bd; border-top:1px solid var(--line); padding-top:1.25rem; font-size:.72rem; line-height:2; }
   .terminal-code b { color:var(--cyan); font-weight:normal; }
   .terminal-code .dim { color:#777d85; }
-  .about { border-top:1px solid var(--line); padding:4rem 0; display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:clamp(2rem,5vw,5rem); align-items:start; }
+  .about { padding:3rem 0 4rem; display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:clamp(2rem,5vw,5rem); align-items:start; }
   .about h2 { font:700 clamp(2rem,4vw,3.5rem)/1 Arial,Helvetica,sans-serif; letter-spacing:-.05em; margin:0 0 1.8rem; }
   .about p { color:#c2c4c7; font-size:clamp(.9rem,1.2vw,1rem); line-height:1.75; margin:0 0 1.2rem; }
   .about p:last-child { margin-bottom:0; }
@@ -74,6 +74,34 @@
   .section-head { display:flex; align-items:end; justify-content:space-between; gap:2rem; margin-bottom:2rem; }
   .section-head h2 { font:700 clamp(2.2rem,5vw,4.5rem)/.95 Arial,Helvetica,sans-serif; letter-spacing:-.055em; margin:.8rem 0 0; text-transform:uppercase; }
   .section-head p { color:var(--muted); max-width:22rem; line-height:1.6; font-size:.8rem; margin:0; }
+  .try-console { border:1px solid #63505e; background:#0d0f15; box-shadow:8px 8px 0 #ff3c7820; }
+  .try-console-header { display:flex; align-items:center; gap:1rem; padding:1rem clamp(1.25rem,3vw,2.5rem); background:#19151e; border-bottom:1px solid #63505e; }
+  .try-console-header h2 { margin:0; font-size:.85rem; letter-spacing:.09em; text-transform:uppercase; }
+  .try-lights { display:flex; gap:.35rem; }
+  .try-lights span { width:.48rem; height:.48rem; border-radius:50%; border:1px solid #91667b; }
+  .try-lights span:first-child { background:var(--pink); border-color:var(--pink); }
+  .try-options { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  .try-option { position:relative; min-width:0; padding:clamp(1.25rem,4vw,3rem); }
+  .try-option h3 { margin:0 0 .65rem; font:700 clamp(2rem,4vw,3.5rem)/1 Arial,Helvetica,sans-serif; letter-spacing:-.055em; }
+  .try-option p { margin:0 0 1.4rem; color:#d2cbd1; font-size:.85rem; line-height:1.65; }
+  .try-browser { isolation:isolate; overflow:hidden; border-right:1px solid #63505e; background:linear-gradient(90deg,#291520 8%,#291520b8 60%,#29152022),repeating-linear-gradient(0deg,#ffb5cf18 0 1px,transparent 1px 5px),#43172d; }
+  .try-browser::before { content:''; position:absolute; z-index:-1; inset:0; background:radial-gradient(ellipse at 100% 50%,#ff3c7833,transparent 65%); }
+  .try-browser code { color:var(--ink); }
+  .try-mark { position:absolute; z-index:-1; right:-.06em; bottom:-.28em; color:#ff83aa26; font:bold clamp(9rem,19vw,17rem)/1 Arial,sans-serif; user-select:none; }
+  .try-launch { color:var(--ink); border-color:#ff8aaf; background:#3a192d; }
+  .try-command-line { display:flex; align-items:baseline; gap:.75rem; padding:.9rem; border:1px solid #3b5b60; border-left:3px solid var(--cyan); background:#111e23; color:var(--cyan); font-size:.8rem; line-height:1.5; }
+  .try-command { min-width:0; margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .try-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem 1rem; margin-top:.8rem; font-size:.75rem; }
+  .try-copy { background:transparent; border:1px solid #557579; color:var(--cyan); cursor:pointer; font:inherit; padding:.45rem .65rem; }
+  .try-copy:hover { background:var(--cyan); color:var(--bg); }
+  .try-copy:focus-visible { outline:2px solid var(--cyan); outline-offset:4px; }
+  .try-script, .try-copy-status { color:#c2c4c7; }
+  .try-script:hover { color:var(--cyan); }
+  .try-hardware { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:clamp(1rem,3vw,3rem); border-top:1px solid #63505e; background:#11171d; }
+  .try-hardware h3 { margin:0; }
+  .try-hardware p { margin:0 0 .65rem; }
+  .try-hardware p:last-child { margin:0; }
+  .try-hardware code { color:var(--cyan); }
   .talks { display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--line); border:1px solid var(--line); }
   .talk { background:var(--panel); padding:clamp(1.5rem,3vw,2.5rem); display:flex; flex-direction:column; min-width:0; min-height:380px; text-decoration:none; transition:background .2s; }
   .talk:hover { background:#1a1921; }
@@ -95,14 +123,15 @@
   .footer-inner { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
   footer a { color:var(--ink); text-decoration:none; }
   footer a:hover { color:var(--cyan); }
-  @media (max-width:800px) { .hero { grid-template-columns:1fr; gap:3rem; padding-top:4rem; } .terminal { max-width:35rem; } .akuma-logo { font-size:clamp(.45rem,1.25vw,.7rem); } .about,.talks,.more,.kernel-tiles { grid-template-columns:1fr; } .stats-grid { grid-template-columns:repeat(2,1fr); } .talk { min-height:340px; } .talk-banner { font-size:clamp(.36rem, 1.5vw, .65rem); } .section-head { align-items:start; flex-direction:column; } }
+  @media (max-width:800px) { .hero { grid-template-columns:1fr; gap:3rem; padding-top:2.5rem; } .terminal { max-width:35rem; } .akuma-logo { font-size:clamp(.45rem,1.25vw,.7rem); } .about,.talks,.more,.kernel-tiles,.try-options { grid-template-columns:1fr; } .stats-grid { grid-template-columns:repeat(2,1fr); } .talk { min-height:340px; } .talk-banner { font-size:clamp(.36rem, 1.5vw, .65rem); } .section-head { align-items:start; flex-direction:column; } }
+  @media (max-width:800px) { .try-browser { border-right:0; border-bottom:1px solid #63505e; } .try-hardware { grid-template-columns:1fr; } }
   @media (max-width:480px) { .wrap { width:calc(100% - 2rem); } .top-links { gap:.8rem; font-size:.63rem; } h1 { font-size:clamp(2.8rem,12.8vw,4rem); } .section { padding:4rem 0; } .terminal-inner { padding:1.5rem 1rem; } }
 </style>
 </head>
 <body>
 <header class="wrap topbar">
   <a class="brand" href="/" aria-label="Akuma home"><span class="brand-mark" aria-hidden="true">悪</span> AKUMA</a>
-  <nav class="top-links" aria-label="Main navigation"><a href="#talks">Talks</a><a href="https://tokyorider.bandcamp.com/album/omegashima">Soundtrack ↗</a><a href="https://www.linkedin.com/in/netoneko/">LinkedIn ↗</a><a href="https://github.com/netoneko/akuma">GitHub ↗</a></nav>
+  <nav class="top-links" aria-label="Main navigation"><a href="#try-it">Try it</a><a href="#talks">Talks</a><a href="https://tokyorider.bandcamp.com/album/omegashima">Soundtrack ↗</a><a href="https://www.linkedin.com/in/netoneko/">LinkedIn ↗</a><a href="https://github.com/netoneko/akuma">GitHub ↗</a></nav>
 </header>
 <main class="wrap">
   <section class="hero" aria-labelledby="hero-title">
@@ -145,6 +174,42 @@ fn main(kernel: akuma_tokio_kernel::Kernel) -&gt; ! {
         .run_init()
 }
 </code></pre>
+      </div>
+    </div>
+  </section>
+  <section id="try-it" aria-labelledby="try-it-title">
+    <div class="try-console">
+      <div class="try-console-header">
+        <span class="try-lights" aria-hidden="true"><span></span><span></span><span></span></span>
+        <h2 id="try-it-title">Try it yourself</h2>
+      </div>
+      <div class="try-options">
+        <div class="try-option try-browser">
+          <span class="try-mark" aria-hidden="true">悪</span>
+          <h3>Boot in your browser</h3>
+	  <p>An Alpine shell running on Akuma in WebAssembly in Chrome or Firefox. Comes with <code>tcc</code> and <code>micropython</code> for your convenience.</p>
+          <a class="button try-launch" href="https://live.akuma.sh/">OPEN LIVE DEMO <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="try-option">
+          <h3>Run in your terminal</h3>
+          <p>Launch the WebAssembly build with networking and Node.js 24+.</p>
+          <div class="try-command-line">
+            <span aria-hidden="true">$</span>
+            <pre class="try-command"><code id="try-command">curl -fsSL https://live.akuma.sh/run.sh | sh</code></pre>
+          </div>
+          <div class="try-actions">
+            <button class="try-copy" id="try-copy" type="button" hidden>Copy command</button>
+            <a class="try-script" href="https://live.akuma.sh/run.sh">View run.sh <span aria-hidden="true">↗</span></a>
+            <span class="try-copy-status" id="try-copy-status" role="status"></span>
+          </div>
+        </div>
+      </div>
+      <div class="try-option try-hardware">
+        <h3>Run on your own hardware</h3>
+        <div>
+          <p>Akuma started as <code>aarch64</code> bare metal kernel and its first metal boot was Firecracker over KVM on AWS <code>m6g.metal</code> on Amazon Graviton CPU.</p>
+          <p>It runs on <code>amd64</code> as a standalone fully functional system, and on <code>aarch64</code> as KVM or HVF guest. It also runs on 64 bit WASM runtimes with <code>aarch64</code> Alpine userland.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -195,7 +260,7 @@ fn main(kernel: akuma_tokio_kernel::Kernel) -&gt; ! {
  /    \/  \/    \/  \/    \/  \/    \        https://akuma.sh/
 _/                                    \_     Beans System Debauchery:
   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~       kernel for Clojure
-</pre><div class="features"><span>Rust / Tokio</span><span>Python</span><span>amd64</span><span>aarch64</span><span>JVM</span><span class="partial">Containers · experimental</span></div></article>
+</pre><div class="features"><span>Rust / Tokio</span><span>Python</span><span>amd64</span><span>aarch64</span><span>JVM</span><span class="partial">Containers (optional)</span></div></article>
       <article class="kernel-tile"><h3>Taoxichuan</h3><p class="kernel-description">A self-hosting kernel born from an experiment with open models.</p><pre class="kernel-art" aria-label="Taoxichuan banner">                                   ||==================||
        )  (                        ||   TAOXICHUAN     ||
       (    )                       ||                  ||
@@ -290,5 +355,22 @@ _/                                    \_     Beans System Debauchery:
   </section>
 </main>
 <footer><div class="wrap footer-inner"><span>悪魔 / AKUMA &nbsp;·&nbsp; BSD 2-Clause &nbsp;·&nbsp; by <a href="https://www.linkedin.com/in/netoneko/">Kirill Maksimov ↗</a></span><a href="https://github.com/netoneko/akuma">SOURCE CODE ↗</a></div></footer>
+<script>
+  if (navigator.clipboard?.writeText) {
+    const copyButton = document.getElementById('try-copy');
+    const command = document.getElementById('try-command');
+    const status = document.getElementById('try-copy-status');
+    copyButton.hidden = false;
+    copyButton.addEventListener('click', async () => {
+      status.textContent = '';
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        status.textContent = 'Copied';
+      } catch {
+        status.textContent = 'Select the command to copy it.';
+      }
+    });
+  }
+</script>
 </body>
 </html>
