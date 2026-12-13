@@ -94,6 +94,7 @@ prepare() (
 
 boot() {
     local kernel=$out/seed.elf
+    local cpus
     local cmdline='virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6 init=/bin/busybox.static initargs=sh,-l'
     local -a disk_mode=()
     if [[ ${1:-} == rebuilt ]]; then
@@ -104,8 +105,14 @@ boot() {
         cmdline+=' serial_quiet'
     fi
     [[ -f $image && -s $kernel ]] || { echo 'Run prepare or extract first.' >&2; exit 1; }
+    cpus=$(nproc)
+    if (( cpus < 2 )); then
+        cpus=2
+    elif (( cpus > 4 )); then
+        cpus=4
+    fi
     exec qemu-system-x86_64 -M microvm -accel kvm -cpu host \
-        -m 6144 -smp 1 -global virtio-mmio.force-legacy=false \
+        -m 6144 -smp "$cpus" -global virtio-mmio.force-legacy=false \
         -kernel "$kernel" -drive "file=$image,if=none,format=raw,id=d0" \
         -device virtio-blk-device,drive=d0,bus=virtio-mmio-bus.0 \
         -netdev user,id=n0 -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.1 \

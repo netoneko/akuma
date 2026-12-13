@@ -11,7 +11,7 @@ uname -a
 rustc --version
 rm -f /root/selfhost.sha256
 cargo clean
-cargo build --locked --offline -p akuma --target x86_64-unknown-none --release --features no-tests -j1
+cargo build --locked --offline -p akuma --target x86_64-unknown-none --release --features no-tests
 checksum=$(sha256sum target/x86_64-unknown-none/release/akuma)
 printf '%s\n' "${checksum%% *}" > /root/selfhost.sha256
 cat /root/selfhost.sha256

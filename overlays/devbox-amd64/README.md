@@ -9,9 +9,10 @@ network access through QEMU's user-mode network. The build inside it uses the
 staged dependencies offline and produces a second Akuma kernel.
 
 On Debian or Ubuntu, install the host tools below and have `rustup` on `PATH`.
-The VM uses 6 GiB of RAM. Allow about 8 GiB of free disk space for preparation
-and the build, plus space for the Rust toolchains. Check that your account can
-read and write `/dev/kvm` before preparing the image.
+The VM uses 6 GiB of RAM and 2–4 vCPUs, based on the CPUs available to the host
+process. Cargo uses the CPUs visible in the guest. Allow about 8 GiB of free
+disk space for preparation and the build, plus space for the Rust toolchains.
+Check that your account can read and write `/dev/kvm` before preparing the image.
 
 ```sh
 sudo apt install build-essential binutils ca-certificates curl e2fsprogs git qemu-system-x86
@@ -42,7 +43,7 @@ bash overlays/devbox-amd64/selfhost.sh boot rebuilt
 
 For a screen share, start at the first guest shell. Keep the terminal visible
 through the clean build, then boot the extracted kernel. The clean build took
-about 2½ minutes in the local KVM rehearsal. If the live slot is short,
+about 90 seconds with four vCPUs in the local KVM rehearsal. If the live slot is short,
 complete the clean build during rehearsal, keep `rebuilt.elf` available, and
 show the matching checksum and second boot during the talk. The files are
 under `target/selfhost-amd64/`.
