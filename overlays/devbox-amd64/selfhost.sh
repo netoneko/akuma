@@ -13,6 +13,19 @@ mkdir -p "$out"
 exec 9>"$out/lock"
 flock -n 9 || { echo 'The self-host demo is already in use.' >&2; exit 1; }
 
+build_seed() {
+    CARGO_TARGET_DIR=$out/seed-target \
+        cargo "$@" build --locked -p akuma --target "$target" --release --features no-tests
+}
+
+rebuild_kernel() {
+    [[ -f $image ]] || { echo 'Run prepare first.' >&2; exit 1; }
+    build_seed
+    cp "$out/seed-target/$target/release/akuma" "$out/seed.elf.new"
+    mv -f "$out/seed.elf.new" "$out/seed.elf"
+    echo "Rebuilt the host boot kernel at $out/seed.elf."
+}
+
 prepare() (
     if [[ $(uname -s)/$(uname -m) != Linux/x86_64 ]]; then
         echo 'Prepare this demo on x86_64 Linux.' >&2
@@ -42,8 +55,7 @@ prepare() (
 
     (
         cd "$root/src/akuma"
-        AKUMA_SHA_OVERRIDE=$revision CARGO_TARGET_DIR=$out/seed-target \
-            cargo "+$nightly" build --locked -p akuma --target "$target" --release --features no-tests
+        AKUMA_SHA_OVERRIDE=$revision build_seed "+$nightly"
         cargo "+$nightly" vendor --locked > "$stage/vendor.toml"
         printf '\n' >> .cargo/config.toml
         cat "$stage/vendor.toml" >> .cargo/config.toml
@@ -113,8 +125,9 @@ extract() (
 
 case "$*" in
     prepare) prepare ;;
+    rebuild-kernel) rebuild_kernel ;;
     boot) boot ;;
     'boot rebuilt') boot rebuilt ;;
     extract) extract ;;
-    *) echo "Usage: $0 {prepare|boot|extract|boot rebuilt}" >&2; exit 2 ;;
+    *) echo "Usage: $0 {prepare|rebuild-kernel|boot|extract|boot rebuilt}" >&2; exit 2 ;;
 esac

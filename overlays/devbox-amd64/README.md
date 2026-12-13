@@ -46,6 +46,12 @@ complete the clean build during rehearsal, keep `rebuilt.elf` available, and
 show the matching checksum and second boot during the talk. The files are
 under `target/selfhost-amd64/`.
 
+To try a local kernel edit with an existing demo image, quit QEMU and run
+`bash overlays/devbox-amd64/selfhost.sh rebuild-kernel`, then run `boot` again.
+This builds the kernel from your working tree on Linux. The guest still has
+the source snapshot from `prepare`. To self-host a newer revision, move
+`target/selfhost-amd64/` aside and run `prepare` at that commit.
+
 ## Small userspace bring-up image
 
 For userspace bring-up, `run.sh` wraps `amd64/run.sh`, which calls
