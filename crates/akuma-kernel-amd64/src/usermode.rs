@@ -215,11 +215,11 @@ fn trace_cstr(ptr: u64, buf: &mut [u8; 256]) -> &str {
 
 /// How many memory refusals this boot has logged; see [`memory_refusal_logged`].
 static MEMORY_REFUSAL_LOGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-/// Memory refusals logged per boot with no `strace_err`.
+/// Memory refusals logged per boot beyond the usual `strace_err` errno filter.
 const MEMORY_REFUSAL_LOG_CAP: u32 = 64;
 
-/// Whether this call is a refused memory request that gets an `[sc!]` line even
-/// without `strace_err`, for the first [`MEMORY_REFUSAL_LOG_CAP`] of a boot:
+/// Whether `strace_err` should also log this refused memory request, up to
+/// [`MEMORY_REFUSAL_LOG_CAP`] per boot:
 /// `mmap`/`mprotect`/`mremap` failing **with any errno**, or `brk` declining to
 /// move (it reports that by returning the old break, below the one asked for).
 ///
@@ -235,8 +235,7 @@ const MEMORY_REFUSAL_LOG_CAP: u32 = 64;
 /// Added 2026-12-04: helix on yoga7 aborted with `memory allocation of 296
 /// bytes failed` and `tree-sitter failed to allocate 320 bytes` fourteen times
 /// in one boot with 14 GB free, and nothing in the kernel log named the call
-/// that refused (`docs/archive/YOGA7_HX_ALLOC_FAILURES.md`). A healthy boot has
-/// none of these, hence no flag.
+/// that refused (`docs/archive/YOGA7_HX_ALLOC_FAILURES.md`).
 fn memory_refusal_logged(nr: u64, a1: u64, a4: u64, r: u64) -> bool {
     const ENOMEM: u64 = 0u64.wrapping_sub(12);
     const MREMAP_MAYMOVE: u64 = 1;
@@ -682,11 +681,10 @@ extern "C" fn syscall_handler(
     // `mmap` address is "negative" as an `i64` and is not a failure).
     // `EAGAIN`, `EINTR` and `ETIMEDOUT` are what a polling, waiting program
     // returns all day, and none of them is a missing file or a missing row.
-    if (r >= 0u64.wrapping_sub(4095)
-        && SYSCALL_TRACE_ERRORS.load(Ordering::Relaxed)
-        && !matches!(r.wrapping_neg(), 4 | 11 | 110))
+    if (SYSCALL_TRACE_ERRORS.load(Ordering::Relaxed)
+        && ((r >= 0u64.wrapping_sub(4095) && !matches!(r.wrapping_neg(), 4 | 11 | 110))
+            || memory_refusal_logged(nr, a1, a4, r)))
         || trace_nr_selected(nr)
-        || memory_refusal_logged(nr, a1, a4, r)
     {
         trace_error(nr, a1, a2, a3, a4, r);
     }

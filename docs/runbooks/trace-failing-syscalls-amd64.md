@@ -28,9 +28,9 @@ single `tprint!` so SMP cannot shred it:
   `crates/akuma-kernel-amd64/src/usermode.rs`: `open`, `stat`, `execve`, `mkdir`, `unlink`,
   `symlink`, `readlink`, every `*at`, `rename*`, `statx`, …). For an `*at`
   call the dirfd is `a1`.
-- **Without `strace_err`** the first 64 memory refusals of a boot print the same line anyway:
-  `mmap`/`mprotect`/`mremap` (`nr=9`/`10`/`25`) answering `-12`, and `brk` (`nr=12`) returning a
-  break below the one asked for. A healthy boot has none; grep any klog for `nr=9 ` / `nr=12 `.
+- With `strace_err`, the trace also catches `brk` (`nr=12`) returning a break
+  below the requested address. This is a refusal even though the return value
+  is an address. The extra memory refusal checks share a 64-line budget per boot.
 - `EAGAIN`, `EINTR` and `ETIMEDOUT` are left out; a polling program returns
   them all day. **That hides a `clone` refused at the thread ceiling**, which
   is also `EAGAIN` (Fix 19 of the Chromium work: the GPU process `CHECK`ed on
