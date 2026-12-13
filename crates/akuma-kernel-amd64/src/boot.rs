@@ -456,7 +456,7 @@ pub fn before_init() {
 }
 
 /// Apply the boot flags that steer the running kernel rather than the boot:
-/// `fbverbose`, `fbtrace`, `strace`, `strace_err`, `strace_pid=`, `strace_nr=`,
+/// `fbverbose`, `fbtrace`, `serial_quiet`, `strace`, `strace_err`, `strace_pid=`, `strace_nr=`,
 /// `nopidfd`.
 ///
 /// One function for both entry points. Until 2026-11-10 the PVH `kmain` parsed
@@ -467,6 +467,7 @@ pub fn apply_runtime_flags(cmdline: &str) {
     use core::sync::atomic::Ordering::Relaxed;
     let has = |w: &str| cmdline.split_ascii_whitespace().any(|t| t == w);
     crate::serial::set_fb_verbose(has("fbverbose"));
+    crate::serial::set_serial_quiet(has("serial_quiet"));
     crate::multiboot2::set_fb_trace(has("fbtrace"));
     if has("strace") {
         crate::usermode::SYSCALL_TRACE.store(true, Relaxed);

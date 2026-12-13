@@ -446,7 +446,9 @@ static COOKED_TRACES: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomic
 /// `epoll_pwait`. Claude Code's `/login` showed exactly that on the ryzen
 /// (2026-10-17) and nothing said which process flipped the mode; this does.
 pub fn note_cooked(proc: &akuma_exec::process::Process, fd: u32, how: &str) {
-    if COOKED_TRACES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 16 {
+    if akuma_config::SYSCALL_DEBUG_INFO_ENABLED
+        && COOKED_TRACES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 16
+    {
         let image = proc.image.lock();
         akuma_primitives::safe_print!(160, "[tty] raw->canonical by pid={} ({}) fd={} via {}\n",
             proc.pid, image.name.as_str(), fd, how);

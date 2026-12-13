@@ -1,0 +1,13 @@
+# Environment for the Akuma serial login shell.
+export HOME=/root CARGO_HOME=/root/.cargo
+export PATH=/usr/local/rust/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LD_LIBRARY_PATH=/usr/local/rust/lib
+
+# Tokyo Night prompt colors: blue host, lavender path, cyan prompt marker.
+case $- in
+    *i*)
+        if [ "${TERM:-}" != dumb ]; then
+            PS1='\[\e[38;2;122;162;247m\]akuma \[\e[38;2;187;154;247m\]\w \[\e[38;2;125;207;255m\]\$\[\e[0m\] '
+        fi
+        ;;
+esac
