@@ -25,12 +25,16 @@ fn optional_ip(w: &mut impl Write, value: Option<[u8; 4]>) -> fmt::Result {
 }
 
 pub fn write_route(w: &mut impl Write, address: [u8; 4], prefix: u8, router: Option<[u8; 4]>) -> fmt::Result {
+    write_route_named(w, "eth0", address, prefix, router)
+}
+
+pub fn write_route_named(w: &mut impl Write, iface: &str, address: [u8; 4], prefix: u8, router: Option<[u8; 4]>) -> fmt::Result {
     w.write_str("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n")?;
-    if let Some(router) = router { writeln!(w, "eth0\t00000000\t{:08X}\t0003\t0\t0\t0\t00000000\t0\t0\t0", u32::from_le_bytes(router))?; }
+    if let Some(router) = router { writeln!(w, "{iface}\t00000000\t{:08X}\t0003\t0\t0\t0\t00000000\t0\t0\t0", u32::from_le_bytes(router))?; }
     if address != [0; 4] && prefix <= 32 {
         let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
         let subnet = u32::from_be_bytes(address) & mask;
-        writeln!(w, "eth0\t{:08X}\t00000000\t0001\t0\t0\t0\t{:08X}\t0\t0\t0", subnet.swap_bytes(), mask.swap_bytes())?;
+        writeln!(w, "{iface}\t{:08X}\t00000000\t0001\t0\t0\t0\t{:08X}\t0\t0\t0", subnet.swap_bytes(), mask.swap_bytes())?;
     }
     Ok(())
 }
@@ -94,5 +98,19 @@ mod tests {
         text.clear();
         write_dhcp(&mut text, &DhcpState { enabled:true, configured:true, address:[192,168,1,183], prefix:24, router:Some([192,168,1,1]), dns:[Some([1;4]),Some([8;4]),None], server:Some([192,168,1,1]), lease_seconds:Some(3600), obtained_us:Some(100), starts:2, leases:1, deconfigurations:1, last_event_us:100, ..DhcpState::default() }).unwrap();
         for part in ["address=192.168.1.183/24", "dns=1.1.1.1,8.8.8.8", "lease_seconds=3600", "obtained_uptime_us=100", "starts=2\nleases=1\ndeconfigurations=1\nlast_event_us=100"] { assert!(text.contains(part)); }
+    }
+}
+
+#[cfg(test)]
+mod named_tests {
+    extern crate std;
+    use super::*;
+    #[test]
+    fn named_wifi_routes_keep_the_same_numeric_columns() {
+        let mut ethernet = std::string::String::new();
+        let mut wifi = std::string::String::new();
+        write_route(&mut ethernet, [192,168,1,183], 24, Some([192,168,1,1])).unwrap();
+        write_route_named(&mut wifi, "wlan0", [192,168,1,183], 24, Some([192,168,1,1])).unwrap();
+        assert_eq!(wifi, ethernet.replace("eth0", "wlan0"));
     }
 }

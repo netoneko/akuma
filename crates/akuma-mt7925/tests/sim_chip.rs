@@ -490,11 +490,23 @@ fn a_silent_firmware_times_out() {
 
 #[test]
 fn scan_wait_keeps_unsolicited_events_and_rejects_a_result_for_another_command() {
-    let (_, mut card) = card(Chip::new());
+    let (chip, mut card) = card(Chip::new());
     card.bring_up(&mut Bytes(patch_file()), &mut Bytes(ram_file())).unwrap();
+    let before = card.evt_packets;
     card.scan(1, &[]).unwrap();
+    assert_eq!(card.evt_packets - before, 5);
+    assert_eq!(card.last_eid, 0x0e);
     assert_eq!(card.take_beacon_loss(), Some(akuma_mt7925::mcu::BeaconLoss { bss_index: 0, reason: 5 }));
     assert_eq!(card.take_beacon_loss(), None);
     assert!(card.take_scan_done());
     assert!(!card.take_scan_done());
+    // The event ring also carries ordinary 802.11 frames: their byte 36
+    // must not masquerade as a firmware event ID.
+    let mut frame = [0u8; 64];
+    frame[..4].copy_from_slice(&((7u32 << 27) | (1 << 16)).to_le_bytes());
+    frame[36] = 0xee;
+    chip.borrow_mut().post(&frame);
+    assert!(card.next_event().is_some());
+    assert_eq!(card.evt_packets - before, 6);
+    assert_eq!(card.last_eid, 0x0e);
 }

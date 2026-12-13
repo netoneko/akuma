@@ -165,6 +165,10 @@ pub struct Card<B, M> {
     scan_done: bool,
     beacon_loss: Option<mcu::BeaconLoss>,
     pub unsolicited: u32,
+    pub rx_packets: u64,
+    pub mcu_intr_seen: u32,
+    pub last_eid: u8,
+    pub evt_packets: u64,
 }
 
 impl<B: Bus, M: Mem> Card<B, M> {
@@ -189,6 +193,10 @@ impl<B: Bus, M: Mem> Card<B, M> {
             scan_done: false,
             beacon_loss: None,
             unsolicited: 0,
+            rx_packets: 0,
+            mcu_intr_seen: 0,
+            last_eid: 0,
+            evt_packets: 0,
         }
     }
 
@@ -358,6 +366,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.hw.wr(regs::WFDMA0_HOST_INT_STA, intr);
         if intr & regs::INT_MCU_CMD != 0 {
             let sw = self.hw.rr(regs::MCU_CMD);
+            self.mcu_intr_seen |= sw;
             self.hw.wr(regs::MCU_CMD, sw);
         }
     }
@@ -394,6 +403,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
                 self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
                 self.evt_len = len;
                 self.evt.release(&mut self.hw.bus, &mut self.mem);
+                self.evt_packets = self.evt_packets.wrapping_add(1);
                 let reply = mcu::parse_event(self.event()).is_some_and(|event| {
                     event.seq == seq && mcu::unsolicited_event(self.event()).is_none()
                         && match cmd {
@@ -682,12 +692,16 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.mem.read(self.evt.spec.buf, rx.buf_off, &mut self.evt_buf[..len]);
         self.evt_len = len;
         self.evt.release(&mut self.hw.bus, &mut self.mem);
+        self.evt_packets = self.evt_packets.wrapping_add(1);
         self.note_unsolicited();
         Some(self.event())
     }
 
     /// What an event that nobody waited for means to the card's own state.
     fn note_unsolicited(&mut self) {
+        if let Some(event) = mcu::unsolicited_event(self.event()) {
+            self.last_eid = event.eid;
+        }
         self.note_tx(true);
         let buf = &self.evt_buf[..self.evt_len];
         self.scan_done |= scan::hw_scan_done(buf);
@@ -726,6 +740,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.mem.read(self.rx.spec.buf, rx.buf_off, &mut self.rx_buf[..len]);
         self.rx_len = len;
         self.rx.release(&mut self.hw.bus, &mut self.mem);
+        self.rx_packets = self.rx_packets.wrapping_add(1);
         self.note_tx(false);
         Some(&self.rx_buf[..self.rx_len])
     }

@@ -255,7 +255,7 @@ fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
     use crate::status::{Bss, Diagnostics};
     let mut s = Status::no_radio(wlan0());
     // Every field, including unsigned values above i64::MAX, is exercised.
-    let keys = "state_since_us last_disconnect_us disconnect_source disconnect_reason deauths disassocs beacon_losses local_leaves rejoins join_attempts pairwise_rekeys group_rekeys eapol_drops daemon_laps daemon_last_lap_us daemon_parked rx_data rx_group rx_refused rx_delivered rx_replayed rx_clear rx_undecrypted tx tx_failed tokens_held tokens_freed rxq_dropped txq_dropped firmware_events dhcp_enabled dhcp_configured dhcp_starts dhcp_leases dhcp_deconfigurations dhcp_last_event_us resolver_ipv4 net_polls";
+    let keys = "state_since_us last_disconnect_us disconnect_source disconnect_reason deauths disassocs beacon_losses local_leaves rejoins join_attempts pairwise_rekeys group_rekeys eapol_drops daemon_laps daemon_last_lap_us daemon_parked rx_data rx_group rx_refused rx_delivered rx_replayed rx_clear rx_undecrypted tx tx_failed tokens_held tokens_freed rxq_dropped txq_dropped firmware_events dhcp_enabled dhcp_configured dhcp_starts dhcp_leases dhcp_deconfigurations dhcp_last_event_us resolver_ipv4 net_polls rx_stalls last_rx_us rx_silence_us rx_beacons rx_amsdu rx_actions rx_bar rx_tid_seen rx_replay_tids rx_last_replay_tid rx_last_replay_pn rx_ring_head rx_ring_tail rx_ring_dma rx_ring_ctrl evt_ring_head evt_ring_tail evt_ring_dma evt_ring_ctrl rx_dma_packets evt_dma_packets daemon_progress_us scan_elapsed_us scan_beacons rx_last_replay_prev_pn rx_last_replay_key rx_last_replay_seq mcu_intr_seen firmware_last_eid stall_rx_ring_indices stall_rx_ring_ctrl stall_evt_ring_indices stall_evt_ring_ctrl stall_rx_silence_us rx_ring_cpu evt_ring_cpu stall_rx_ring_cpu stall_evt_ring_cpu";
     let mut text = std::string::String::from("state=down\n");
     for key in keys.split_whitespace() {
         use std::fmt::Write;
@@ -276,4 +276,14 @@ fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
     assert_eq!(Status::parse(&buf[..len]), Some(s));
     assert!(Status::parse(b"state=down\ndaemon_laps=18446744073709551616\n").is_none());
     assert!(Status::parse(b"state=down\nfuture=42\n").unwrap().diagnostics.is_none());
+}
+
+#[test]
+fn disconnect_log_names_match_wire_sources() {
+    use crate::status::disconnect_source_name;
+    assert_eq!(disconnect_source_name(1), "local leave");
+    assert_eq!(disconnect_source_name(2), "AP deauthentication");
+    assert_eq!(disconnect_source_name(3), "AP disassociation");
+    assert_eq!(disconnect_source_name(4), "firmware beacon loss");
+    assert_eq!(disconnect_source_name(5), "RX liveness timeout");
 }

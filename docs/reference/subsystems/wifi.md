@@ -1,11 +1,8 @@
 # Wifi: `/dev/wifi0`, `/etc/wifi`, and the `wifi` tool
 
-> **Stability: B (verify behaviour).** Built 2026-10-06. The control path
-> (device, protocol, tool, config files) is complete and tested end to end
-> against a **simulated radio**. There is no real radio driver yet: ryzen's
-> RTL8852CE is the wifi plan's W1–W4
-> ([`../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md) § 5).
-> amd64 only.
+> **Stability: B (verify behaviour).** amd64 control protocol and userspace
+> manager, with simulated, RTL8852CE and MT7925 backends. RF and firmware
+> recovery behaviour requires hardware verification.
 
 ## The shape: no supplicant
 
@@ -50,7 +47,7 @@ herd ─ "wifi" service (/bin/wifi auto)
          │ reads /etc/wifi/*  (0600)
          │ write "scan wlan0" → read results → choose → write "connect wlan0 <ssid> <psk>"
          ▼
-/dev/wifi0 ── crates/akuma-kernel-amd64/src/wifi.rs ── backend: simulated radio (`wifisim`) │ rtw89 (`rtw89wifi`) │ mt7925 (`mt7925wifi`)
+/dev/wifi0 ── crates/akuma-drivers-amd64/src/wifi.rs ── backend: simulated radio (`wifisim`) │ rtw89 (`rtw89wifi`) │ mt7925 (`mt7925wifi`)
 ```
 
 ## Where the code is
@@ -59,7 +56,7 @@ herd ─ "wifi" service (/bin/wifi auto)
 |---|---|
 | [`crates/akuma-wifi`](../../../crates/akuma-wifi/src/lib.rs) | the protocol: command grammar (`cmd`), status text writer + parser (`status`), hex (`hex`), the simulated radio (`sim`). `no_std`, no allocation, `forbid(unsafe_code)`, 16 host tests. Shared by kernel and tool, so they cannot drift |
 | [`crates/akuma-drivers-amd64/src/wifi.rs`](../../../crates/akuma-drivers-amd64/src/wifi.rs) | the device: backend selection, per-descriptor read cursors, command dispatch. `crates/akuma-kernel-amd64/src/chardev.rs` dispatches through the wireless driver registration |
-| [`userspace/wifi`](../../../userspace/wifi/README.md) | the tool. Library half (config files, PBKDF2, network choice, the `auto` policy) has 10 host tests |
+| [`userspace/wifi`](../../../userspace/wifi/README.md) | the tool. Library half (config files, PBKDF2, network choice, the `auto` policy) has host tests |
 | `crates/akuma-vfs/src/dev.rs` | the `wifi0` devfs node, present when a backend registered (`akuma_vfs_glue::set_wifi_present`) |
 | `crates/akuma-exec-core` | `FileDescriptor::DevWifi` |
 
@@ -127,12 +124,12 @@ backends and older kernels omit these keys.
 |---|---|
 | `state_since_us` | Uptime in microseconds of the last change to `state` (including scans). |
 | `last_disconnect_us` | Uptime in microseconds of the last recorded local leave or received loss. |
-| `disconnect_source` | 0 none, 1 local leave, 2 received deauth, 3 received disassoc, 4 firmware beacon loss. Retained across rejoin. |
-| `disconnect_reason` | 802.11 reason for sources 1–3; firmware reason byte for source 4. Zero before a loss. |
+| `disconnect_source` | 0 none, 1 local leave, 2 received deauth, 3 received disassoc, 4 firmware beacon loss, 5 RX liveness timeout. Retained across rejoin. |
+| `disconnect_reason` | 802.11 reason for sources 1–3; firmware reason byte for source 4. Zero before a loss and for source 5 (no IEEE reason). |
 | `deauths` | Received deauth frames acted on, including during handshake. |
 | `disassocs` | Received disassoc frames acted on, including during handshake. |
 | `beacon_losses` | Firmware beacon losses acted on while keyed and filtering. |
-| `local_leaves` | Local leaves attempted with a peer; includes connect-over-connected and disconnect. |
+| `local_leaves` | Explicit local leaves with a peer (connect-over-connected and disconnect); recovery leaving frames retain the original loss source. |
 | `rejoins` | Detected joined-link losses scheduling autonomous recovery (not every retry). |
 | `join_attempts` | Actual auth/association/handshake attempts, including direct rejoins and retries. |
 | `pairwise_rekeys` | Fresh pairwise rekeys whose hardware key installation succeeded. |
@@ -163,12 +160,68 @@ backends and older kernels omit these keys.
 | `dhcp_last_event_us` | Uptime in microseconds of last DHCP Configured/Deconfigured event; zero if none. |
 | `resolver_ipv4` | Configured kernel resolver as an unsigned network-order IPv4 integer (`16843009` is 1.1.1.1). |
 | `net_polls` | Stack progress counter (`poll_count`), not total poll entries. |
+| `rx_stalls` | Receive-liveness timeouts scheduling recovery; retained across joins. |
+| `last_rx_us` | Last AP data/A-MSDU activity, or initial connected observation, boot microseconds; zero when monitor is reset. |
+| `rx_silence_us` | Age of last receive activity while connected; zero without a peer. |
+| `rx_beacons` | AP beacon/probe-response frames parsed in the connected idle path, cumulative. |
+| `rx_amsdu` | AP A-MSDU MPDUs parsed before replay checking, cumulative (subframes counted in rx_delivered). |
+| `rx_actions` | Management action frames whose transmitter is the AP, cumulative; category/action are not decoded. |
+| `rx_bar` | BAR control frames whose transmitter is the AP, cumulative; no negotiated BA session. |
+| `rx_tid_seen` | Bitmask of TIDs submitted to CCMP replay checking (0–15), cumulative. |
+| `rx_replay_tids` | Bitmask of TIDs with replay refusals, cumulative. |
+| `rx_last_replay_tid` | TID of last CCMP refusal; meaningful only when rx_replayed > 0. |
+| `rx_last_replay_pn` | 48-bit PN from descriptor of last CCMP refusal. |
+| `rx_last_replay_prev_pn` | Highest accepted PN in that exact key/TID space before the last refusal. |
+| `rx_last_replay_key` | Last refusal: low two bits key ID, bit 2 group key (pairwise otherwise). |
+| `rx_last_replay_seq` | Last refusal: raw IEEE sequence-control field (sequence = value >> 4, fragment = value & 15). |
+| `rx_ring_head` | Data ring host head: next descriptor to arm, modulo 1536. |
+| `rx_ring_tail` | Data ring host tail: oldest outstanding descriptor, modulo 1536. |
+| `rx_ring_dma` | Data ring device DMA index register, raw. |
+| `rx_ring_ctrl` | Data ring oldest descriptor control word, raw; bit 31 DMA_DONE. |
+| `evt_ring_head` | Event ring host head: next descriptor to arm, modulo 512. |
+| `evt_ring_tail` | Event ring host tail: oldest outstanding descriptor, modulo 512. |
+| `evt_ring_dma` | Event ring device DMA index register, raw. |
+| `evt_ring_ctrl` | Event ring oldest descriptor control word, raw; bit 31 DMA_DONE. |
+| `rx_dma_packets` | Data DMA buffers consumed before frame decoding, cumulative wrapping u64. |
+| `evt_dma_packets` | Event DMA buffers consumed, including synchronous command waits, cumulative wrapping u64. |
+| `daemon_progress_us` | Inner progress timestamp before bounded drains, scan laps and deadline naps; unlike the outer heartbeat it advances within scans. |
+| `scan_elapsed_us` | Last completed scan operation duration in boot microseconds, excluding initial filter/command preparation. |
+| `scan_beacons` | Beacon/probe-response frames parsed during the last scan, including repeated BSSIDs. |
+| `mcu_intr_seen` | OR of MCU software-interrupt words acknowledged since bring-up; raw, not an error count. |
+| `firmware_last_eid` | Last unsolicited MCU event ID, excluding ordinary frames on the event ring; not a complete event history. |
+| `stall_rx_ring_indices` | Retained data ring host head in bits 0–15, tail in bits 16–31, and DMA index in bits 32–63 at last liveness timeout. |
+| `stall_rx_ring_ctrl` | Retained data ring oldest descriptor control word at last timeout. |
+| `stall_evt_ring_indices` | Retained event ring host head in bits 0–15, tail in bits 16–31, and DMA index in bits 32–63 at last timeout. |
+| `stall_evt_ring_ctrl` | Retained event ring oldest descriptor control word at last timeout. |
+| `rx_ring_cpu` | Data ring hardware CPU-index (doorbell) register; compare with host rx_ring_head. |
+| `evt_ring_cpu` | Event ring hardware CPU-index (doorbell) register; compare with host evt_ring_head. |
+| `stall_rx_ring_cpu` | Retained data ring CPU doorbell register at last timeout; a mismatch with packed host head suggests a lost doorbell/register state. |
+| `stall_evt_ring_cpu` | Retained event ring CPU doorbell register at last timeout; compare with packed host head. |
+| `stall_rx_silence_us` | Retained receive-silence duration at last timeout. Retained stall fields are zero until rx_stalls > 0. |
 
 Read until EOF: a full 24-BSS table plus diagnostics fits 8 KiB. A fresh open
 starts a new snapshot; partial reads on that descriptor keep its snapshot.
 
 MT7925 receives deauthentication/disassociation from its associated AP when
 addressed to this station or broadcast; either starts the normal recovery path.
+
+The MT7925 receive-liveness monitor runs only with a connected peer. It resets
+on association changes. AP data or A-MSDU frames reset silence (beacons do not),
+before replay checking or delivery to the IP stack. If there is no such receive
+activity for 30 seconds while stack TX attempts continue with gaps no greater
+than five seconds, it counts `rx_stalls`, records disconnect source 5 with reason
+0 and retained ring snapshots, logs the timeout, sends a leaving frame, and
+starts the normal direct-rejoin/scanned-retry path. TX attempts do not prove an
+over-the-air acknowledgement. An idle link never expires; a data-only stall with
+beacons still arriving does. This is a recovery heuristic, not a
+proof that the AP or DMA is broken.
+
+Passive scans request 120 ms minimum and nominal dwell on all 39 world-domain
+channels, including DFS 56 and 60, with a 5680 ms firmware timeout budget and an
+8-second host completion wait. They send no probes. Band preference still allows
+two extra scans before a 2.4 GHz fallback; it does not roam a connected link.
+Inner progress suppresses stale-daemon warnings during a progressing scan.
+See [receive-stall investigation](../../archive/WIFI_RX_STALL.md).
 
 The manager's missing-network switch grace is tracked per observed SSID and
 connect generation; a new connect or submitted profile starts a new grace.
@@ -185,8 +238,9 @@ disconnect, DHCP reset, control lock, or service restart is performed.
 The report includes raw `/dev/wifi0` status, uptime/version/klogd boot count,
 non-secret profile fields, the last-choice name and offline-marker presence,
 herd's `/var/log/herd/wifi.log` tail, start/end non-consuming kernel-ring
-snapshots (`syslog` READ_ALL, as in klogd), filtered wifi/net lines, IPv4 via
-`SIOCGIFADDR` on eth0, `/proc/net/dev`, and route/ARP/DHCP/resolver files when
+snapshots (`syslog` READ_ALL, as in klogd), cleaned, filtered wifi/net lines, IPv4 via
+`SIOCGIFADDR` on the legacy eth0 ioctl name (the report heading uses the active
+NIC name from `/proc/net/route`), `/proc/net/dev`, and route/ARP/DHCP/resolver files when
 available. Missing sources are recorded independently, including a missing
 wifi device. Log tails are bounded to 128 KiB, profile reads to 16 KiB, and
 other files to their stated collector bounds. Profiles are summarized by an
@@ -461,3 +515,18 @@ priority, stronger signal), and the non-UTF-8 SSID displayed as `sim\xe2\x98\x83
 - [`../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md): the wifi plan (§ 5) this serves
 - [`../../../overlays/ryzen/README.md`](../../../overlays/ryzen/README.md): the reboot loop, the `wifitest` entry and the `rtw89` entry
 - [`../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md`](../../archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md) § 5.1–5.2: the W0 trace and the W1 metal runs
+
+Kernel-ring and service-log tails are capped at 128 KiB of source bytes. CSI,
+OSC (BEL or ST terminated), other ESC strings and control bytes are removed
+before filtering and display; newline and tab survive. Filters recognize
+`[mt7925]`, `[SmolNet]`, `[wifi`, `[net`, `[dhcp`, `DHCP`, `IPv4:` and `dns:`.
+On a shared console/kernel line the filtered section starts at the first tag.
+This cleans text, without reconstructing a terminal screen or identifying the
+origin of tag-like text. Bounded history already overwritten by console traffic
+cannot be recovered by the collector.
+
+The route formatter reports `wlan0` when an amd64 stack was initialized on its
+queued Wi-Fi NIC, and `eth0` otherwise. Radio presence alone does not choose the
+name. AArch64 route text and the existing eth0 ioctl/proc-dev ABI retain their
+names. An unavailable/empty route table makes the debug heading's interface
+unavailable, rather than guessing a NIC.
