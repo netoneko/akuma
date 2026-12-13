@@ -90,17 +90,21 @@ prepare() (
 
 boot() {
     local kernel=$out/seed.elf
+    local cmdline='virtio_mmio.device=512@0xfeb00000:5 init=/bin/busybox.static initargs=sh'
     local -a disk_mode=()
     if [[ ${1:-} == rebuilt ]]; then
         kernel=$out/rebuilt.elf
         disk_mode=(-snapshot)
+    fi
+    if [[ ${SELFHOST_VERBOSE:-0} != 1 ]]; then
+        cmdline+=' serial_quiet'
     fi
     [[ -f $image && -s $kernel ]] || { echo 'Run prepare or extract first.' >&2; exit 1; }
     exec qemu-system-x86_64 -M microvm -accel kvm -cpu host \
         -m 6144 -smp 1 -global virtio-mmio.force-legacy=false \
         -kernel "$kernel" -drive "file=$image,if=none,format=raw,id=d0" \
         -device virtio-blk-device,drive=d0,bus=virtio-mmio-bus.0 \
-        -append 'virtio_mmio.device=512@0xfeb00000:5 init=/bin/busybox.static initargs=sh' \
+        -append "$cmdline" \
         -nographic -no-reboot "${disk_mode[@]}"
 }
 

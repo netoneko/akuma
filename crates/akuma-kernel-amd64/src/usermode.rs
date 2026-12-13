@@ -1125,11 +1125,7 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
             writer = Some(ConsoleWriter::acquire());
         }
         for &byte in &chunk[..n] {
-            if to_tv {
-                serial::putb_tty(byte);
-            } else {
-                serial::putb(byte);
-            }
+            serial::putb_console(byte, to_tv);
         }
         akuma_bkl::bkl::dropped_window_close();
         done += n as u64;

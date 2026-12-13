@@ -46,6 +46,10 @@ complete the clean build during rehearsal, keep `rebuilt.elf` available, and
 show the matching checksum and second boot during the talk. The files are
 under `target/selfhost-amd64/`.
 
+Once the shell starts, kernel diagnostics stay in `dmesg` so the console is
+clear for the demo. Set `SELFHOST_VERBOSE=1` when running `boot` to see them
+live. Early boot output and fatal errors still appear on the terminal.
+
 To try a local kernel edit with an existing demo image, quit QEMU and run
 `bash overlays/devbox-amd64/selfhost.sh rebuild-kernel`, then run `boot` again.
 This builds the kernel from your working tree on Linux. The guest still has

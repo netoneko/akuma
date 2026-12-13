@@ -362,25 +362,35 @@ fn fb_open() -> bool {
     !FB_QUIET.load(Ordering::Acquire) || fatal_active()
 }
 
+/// Keep live diagnostics off the serial terminal. They still go to `dmesg`.
+static SERIAL_QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn set_serial_quiet(quiet: bool) {
+    SERIAL_QUIET.store(quiet, Ordering::Relaxed);
+}
+
 /// [`putb`] for **console traffic** — the shell's output and the line
-/// discipline's echo — which reaches the framebuffer even while it is kept quiet
-/// for diagnostics. Same lock, same `dmesg` copy, same silence during a fatal
-/// dump as [`putb`]; the only difference is the mirror.
+/// discipline's echo — which reaches both displays even during quiet mode.
 pub fn putb_tty(byte: u8) {
+    putb_console(byte, true);
+}
+
+/// Write userspace console traffic to the UART, with optional framebuffer forcing.
+pub fn putb_console(byte: u8, force_fb: bool) {
     if fatal_active() {
         return;
     }
     let _g = lock();
-    putb_raw_m(byte, true);
+    putb_raw_m(byte, force_fb || fb_open(), true);
 }
 
 /// [`putb`] without the lock, for callers that hold it across a whole string.
 fn putb_raw(byte: u8) {
-    putb_raw_m(byte, fb_open());
+    putb_raw_m(byte, fb_open(), !SERIAL_QUIET.load(Ordering::Relaxed) || fatal_active());
 }
 
-/// [`putb_raw`] with the mirror decided by the caller.
-fn putb_raw_m(byte: u8, mirror: bool) {
+/// Save the byte in the log and send it to the displays selected by the caller.
+fn putb_raw_m(byte: u8, mirror: bool, uart: bool) {
     // Keep a copy for `dmesg` (see `KLOG`). First, so a byte survives even if
     // the mirror or the port below hangs.
     klog_push(byte);
@@ -399,7 +409,7 @@ fn putb_raw_m(byte: u8, mirror: bool) {
         crate::drivers::mirror_byte(byte);
     }
 
-    if !PRESENT.load(Ordering::Relaxed) {
+    if !uart || !PRESENT.load(Ordering::Relaxed) {
         return;
     }
     while COM1.read(UartReg::LineStatus) & LSR_THR_EMPTY == 0 {

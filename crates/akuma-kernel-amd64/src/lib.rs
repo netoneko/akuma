@@ -183,6 +183,7 @@ static ALLOCATOR: akuma_alloc::KernelAllocator = akuma_alloc::KernelAllocator;
 #[cfg(target_arch = "x86_64")]
 #[alloc_error_handler]
 fn alloc_error_handler(layout: core::alloc::Layout) -> ! {
+    serial::set_serial_quiet(false);
     serial::puts("\n[OOM] allocation of ");
     serial::put_dec(layout.size() as u64);
     serial::puts(" bytes failed\n");
@@ -455,6 +456,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         // before saying anything (`serial::set_fb_quiet`).
         splash::crash();
         serial::set_fb_quiet(false);
+        serial::set_serial_quiet(false);
         serial::puts("\n[PANIC] ");
         if let Some(loc) = info.location() {
             serial::puts(loc.file());
