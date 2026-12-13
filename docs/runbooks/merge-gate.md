@@ -13,6 +13,7 @@ kernels that share its crates, and no build sees a behaviour change.
 |---|---|---|
 | prep | `gateprobe` | the probe (static musl, std only) passes on the host Linux first |
 | static | `check_*.py` ratchets, `host-tests` | the budgets, and the extracted crates' tests (per crate; AArch64-only crates skipped on an x86 host) |
+| static | `check_stack_frames` (after the builds) | no kernel function's stack frame of 2 KiB or more is new or bigger than `docs/reference/stack-budget.json` (`docs/reference/stack-frames.md`) |
 
 **`host-tests` is the slowest job and needs a big timeout.** It took 1063 s on an idle box (2026-12-01) and more than
 1500 s with the builds beside it, so its limit is 5400 s; set `GATE_HOST_TESTS_TIMEOUT=<seconds>` to change it.

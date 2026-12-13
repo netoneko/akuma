@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1788
-- **Docs contributing at least one fix:** 544
+- **Total distinct fixes counted:** 1789
+- **Docs contributing at least one fix:** 545
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -22,19 +22,19 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Syscall / ABI Compatibility Audits | 285 | 15.9% | 57 |
 | Memory & Virtual Memory | 207 | 11.6% | 75 |
 | Scheduler & Process Management | 165 | 9.2% | 58 |
-| SMP & Locking | 144 | 8.1% | 63 |
+| SMP & Locking | 144 | 8.0% | 63 |
 | Networking | 126 | 7.0% | 45 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
 | VFS & Filesystem | 154 | 8.6% | 51 |
-| Boot & Drivers | 163 | 9.1% | 34 |
+| Boot & Drivers | 164 | 9.2% | 35 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.6% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1788** | **100.0%** | **544** |
+| **Total** | **1789** | **100.0%** | **545** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2228,7 +2228,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (163 fixes, 34 docs)
+## Boot & Drivers (164 fixes, 35 docs)
+
+### docs/archive/KERNEL_STACK_FRAMES.md
+- The amd64 KVM VM task's direct-call chain (`vm_task -> machine::run -> serve -> Relay::poll -> shuttle`) needed 33.5 KiB on a 32 KiB kernel stack with no guard page, so a service guest's relay could write over the heap; the VM task, its vCPU workers and both wifi daemons now run on 128 KiB large stacks (`spawn_daemon_on_large`), and `scripts/check_stack_frames.py` holds every frame of 2 KiB or more to a budget
 
 ### docs/archive/OSS_VMIX_CLEANROOM.md
 - Independent `/dev/dsp` opens interleaved samples into one shared physical queue, garbling concurrent playback; eight fixed software channels now convert and sum independently, with per-open OSS accounting, triggers, drain, reset and readiness

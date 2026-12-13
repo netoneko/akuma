@@ -131,6 +131,19 @@ Found 2026-11-23 from the ryzen box's lost codex sessions and the ecosystem-demo
 | K2 | A trivial code-mode cell (`text("x")`, no nested call) takes **25 s** on the main kernel; the whole `codex exec` 104 s | the likely trigger of K1 | `strace_nr` on `futex`/`epoll_pwait`/`clone`/`execve` in the host during one cell |
 | K3 | `sys_getrandom` is fixed for `len == 0`, but other syscalls that validate `buf` before checking `len == 0` (read/write/recv/send families) may return `EFAULT` where Linux returns 0 | Rust passes a dangling pointer (address 1) for every empty slice | grep for `validate_user_ptr`/`validate_user_range` ahead of a length test in `crates/akuma-syscalls-glue`, with a probe per call |
 
+### Kernel stack frames (`docs/archive/KERNEL_STACK_FRAMES.md`)
+
+Found 2026-12-13. The ratchet (`scripts/check_stack_frames.py`) stops frames growing; the KVM and wifi daemons run on 128 KiB stacks. The frames themselves:
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| S1 | `akuma_kvm_amd64::linux::machine::run` is a 22.6 KiB frame | builds `Platform`, `[VcpuCtl; 4]` and `Shared` on the stack, then moves them into an `Arc` | build them in place; the VM task's chain drops from 33.5 KiB |
+| S2 | `akuma_seccomp::check_scratch` is 8 KiB (`[u16; MAX_INSNS]`) | runs on any thread's 32 KiB stack under `seccomp(2)` | a locked static or per-thread scratch |
+| S3 | `for_each_live_group_thread` holds two 512-entry arrays (6.2 KiB) | on every `kill(2)` to a group and group exit (`pend_signal_to_group`, `live_group_threads`) | a static under the table lock, or no buffer |
+| S4 | `Process::fresh` returns a `Process` by value (~5.6 KiB in it, `fork_process_into`, `vfork_process`) | every fork | build the `Process` in its box |
+| S5 | `thread::drain` 6.2 KiB; kvm `tun::open`, `destroy_vm`, `take_gateway` ~7.2 KiB each; rtw89 `bring_up` 10.5 KiB on the restart path | each on a 32 KiB stack | per item, as above |
+| S6 | amd64 kernel stacks have no guard page | an overflow corrupts the heap silently instead of faulting | map stacks with a guard page below each |
+
 ### Gate and hook cost (`docs/archive/GATE_AND_HOOK_TAKE_EVERY_CORE.md`)
 
 Found 2026-11-24. The gate is pinned and the hook skips non-Rust commits; what is left:

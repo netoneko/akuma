@@ -203,7 +203,7 @@ pub fn spawn() {
     // migrate, the yoga7's first all-cores boot lost it after a failed join
     // (no lap for tens of seconds while the rest of the kernel ran): until
     // `check_heartbeat` says why, keep it where it is known to work.
-    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on(daemon, 0) {
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on_large(daemon, 0) {
         Some(slot) => SLOT.store(slot, Ordering::Release),
         None => say("no task slot for the station daemon"),
     }

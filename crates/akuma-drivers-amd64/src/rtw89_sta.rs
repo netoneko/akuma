@@ -202,7 +202,7 @@ pub fn spawn() {
     if CARD.lock().is_none() {
         return;
     }
-    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon(daemon) {
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_large(daemon) {
         Some(slot) => SLOT.store(slot, Ordering::Release),
         None => say("no task slot for the station daemon"),
     }

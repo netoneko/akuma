@@ -224,12 +224,23 @@ def main():
 
     tracked = {arch: {f: s for f, s in frames.items() if s >= THRESHOLD} for arch, frames in measured.items()}
     archs = {arch for _, arch, _, _ in results}
+    # Only the whole set of gate kernels says a frame shrank or went away: a function absent
+    # from a subset may live in a kernel that was not given, and its largest copy may too.
+    whole = not a.images or set(map(os.path.abspath, images)) >= set(
+        map(os.path.abspath, glob.glob(os.path.join(GATE, "kernels", "*"))))
     if a.update:
         old = json.load(open(BUDGET)) if os.path.exists(BUDGET) else {}
         new = {"threshold": THRESHOLD}
         for arch in ("amd64", "aarch64"):
-            # An architecture not among the images keeps its budget.
-            new[arch] = dict(sorted(tracked[arch].items())) if arch in archs else old.get(arch, {})
+            if arch not in archs:
+                new[arch] = old.get(arch, {})  # an architecture not among the images keeps its budget
+            elif whole:
+                new[arch] = dict(sorted(tracked[arch].items()))
+            else:
+                # A subset only moves what it measured: a function it saw takes its new size
+                # (or leaves, below the threshold) and every other entry stays.
+                kept = {f: n for f, n in old.get(arch, {}).items() if f not in measured[arch]}
+                new[arch] = dict(sorted({**kept, **tracked[arch]}.items()))
         with open(BUDGET, "w") as f:
             json.dump(new, f, indent=1)
             f.write("\n")
@@ -246,10 +257,13 @@ def main():
                 bad.append(f"{arch}: NEW {size} B frame: {f}  [{where[(arch, f)]}]")
             elif size > allowed[f]:
                 bad.append(f"{arch}: {allowed[f]} -> {size} B: {f}  [{where[(arch, f)]}]")
-            elif size < allowed[f]:
+            elif size < allowed[f] and whole:
                 shrunk.append(f"{arch}: {allowed[f]} -> {size} B: {f}")
         for f in sorted(set(allowed) - set(tracked[arch])):
-            shrunk.append(f"{arch}: {allowed[f]} -> below {THRESHOLD} B: {f}")
+            if f in measured[arch]:
+                shrunk.append(f"{arch}: {allowed[f]} -> below {THRESHOLD} B: {f}")
+            elif whole:
+                shrunk.append(f"{arch}: {allowed[f]} B -> gone: {f}")
     for line in shrunk:
         print(f"check_stack_frames: smaller (ratchet down with --update): {line}")
     if bad:

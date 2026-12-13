@@ -71,6 +71,12 @@ pub struct Machine<U> {
     /// **recycled** slot reuses the stacks it owns - re-leaking two stacks per recycle would
     /// turn a slot leak into a memory leak. Set once, never replaced.
     pub stacks: OnceCopy<Stacks>,
+    /// The slot's large pair (`Platform::LARGE_STACK_SIZE`), given the first time a large
+    /// task lands on it (`prepare_task_slot_large`). Set once, never replaced; kept beside
+    /// `stacks` rather than instead of it, for the same reason.
+    pub large: OnceCopy<Stacks>,
+    /// Whether the occupant runs on `large`. Written only while the slot is unpublished.
+    pub large_active: AtomicBool,
     /// This thread's FP/SIMD registers while it is not running.
     pub fx: BorrowCell<FxArea>,
     /// Runs for the life of the kernel and never finishes (a netpoll loop, a core's idle
@@ -87,6 +93,14 @@ pub struct Machine<U> {
 }
 
 impl<U> Machine<U> {
+    /// The stacks the occupant runs on: the large pair for a large task, else the
+    /// ordinary one. Every reader of a slot's stacks (canaries, stack tops) goes through
+    /// this; reading `stacks` directly checks the wrong memory for a large task.
+    #[must_use]
+    pub fn active_stacks(&self) -> Option<Stacks> {
+        if self.large_active.load(core::sync::atomic::Ordering::Acquire) { self.large.get() } else { self.stacks.get() }
+    }
+
     /// A free slot's record, with `user` as its initial user context.
     #[must_use]
     pub const fn new(user: U) -> Self {
@@ -95,6 +109,8 @@ impl<U> Machine<U> {
             uctx: BorrowCell::new(user),
             trap_stack_top: AtomicU64::new(0),
             stacks: OnceCopy::new(),
+            large: OnceCopy::new(),
+            large_active: AtomicBool::new(false),
             fx: BorrowCell::new(FxArea::initial()),
             daemon: AtomicBool::new(false),
             idle: AtomicBool::new(false),
