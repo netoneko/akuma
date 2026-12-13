@@ -1146,6 +1146,33 @@ impl DirEntryRaw {
         })
     }
 
+    /// The entry at `offset` of a directory's data, checked before a caller
+    /// edits through it. `rec_len == 0` is returned as is (the chain ends;
+    /// every walker breaks on it). Any other `rec_len` must hold the header
+    /// and, for a live entry, its name; be a multiple of 4; and stay inside
+    /// both `data` and its own `block_size` block (ext2 dirents never cross a
+    /// block). Anything else is `FsError::Corrupt`: `add_dir_entry` used to
+    /// trust an overrunning `rec_len` and index past the directory, which
+    /// panicked the kernel while it held the BKL and stopped every core
+    /// (`docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md`).
+    pub(crate) fn parse_checked(data: &[u8], offset: usize, block_size: usize) -> Result<Self, FsError> {
+        let entry = Self::parse(data.get(offset..).ok_or(FsError::Corrupt)?).ok_or(FsError::Corrupt)?;
+        let rec_len = entry.rec_len as usize;
+        if rec_len == 0 {
+            return Ok(entry);
+        }
+        let needed = if entry.inode == 0 { 0 } else { entry.name_len as usize };
+        let in_block = offset % block_size;
+        if rec_len < DIR_ENTRY_HEADER_SIZE + needed
+            || rec_len % 4 != 0
+            || offset + rec_len > data.len()
+            || in_block + rec_len > block_size
+        {
+            return Err(FsError::Corrupt);
+        }
+        Ok(entry)
+    }
+
     /// Serialize the 8-byte header into `out` at its start. The entry's
     /// `rec_len` padding (a real entry's `rec_len` may exceed
     /// header + name length) lives outside the header and is untouched here.
@@ -1887,7 +1914,8 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
 
     /// Write a block: mark it dirty in the cache (device write deferred to
     /// `flush_meta`/`sync`/eviction — write-back).
-    fn write_block(&self, state: &Ext2State, block_num: u32, data: &[u8]) -> Result<(), FsError> {
+    /// `pub(crate)` for `mod tests`, which corrupts a directory block on purpose.
+    pub(crate) fn write_block(&self, state: &Ext2State, block_num: u32, data: &[u8]) -> Result<(), FsError> {
         if data.len() != state.block_size {
             return Err(FsError::Internal);
         }
@@ -2637,7 +2665,8 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
     // Block Mapping (logical -> physical)
     // ========================================================================
 
-    fn get_block_num(&self, 
+    /// `pub(crate)` for `mod tests`, which corrupts a directory block on purpose.
+    pub(crate) fn get_block_num(&self, 
         state: &Ext2State,
         inode: &Inode,
         logical_block: u32,
@@ -3271,7 +3300,8 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         self.write_inode(state, dir_inode_num, dir_inode)
     }
 
-    fn add_dir_entry(&self,
+    /// `pub(crate)` for `mod tests`.
+    pub(crate) fn add_dir_entry(&self,
         state: &mut Ext2State,
         dir_inode_num: u32,
         name: &str,
@@ -3286,11 +3316,27 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         let needed_len = DIR_ENTRY_HEADER_SIZE + name_bytes.len();
         let aligned_len = (needed_len + 3) & !3; // Align to 4 bytes
 
+        // A directory never holds a name twice. Every caller checks under the same write
+        // hold first; this is the backstop, because a check made before taking the lock
+        // let two creators of one name both add it (`e2fsck`: "Duplicate entry",
+        // docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md).
+        let mut offset = 0;
+        while offset + DIR_ENTRY_HEADER_SIZE <= dir_data.len() {
+            let entry = DirEntryRaw::parse_checked(&dir_data, offset, state.block_size)?;
+            if entry.rec_len == 0 {
+                break;
+            }
+            let start = offset + DIR_ENTRY_HEADER_SIZE;
+            if entry.inode != 0 && dir_data[start..start + entry.name_len as usize] == *name_bytes {
+                return Err(FsError::AlreadyExists);
+            }
+            offset += entry.rec_len as usize;
+        }
+
         // Try to find space in existing entries
         let mut offset = 0;
         while offset + DIR_ENTRY_HEADER_SIZE <= dir_data.len() {
-            let entry: DirEntryRaw = DirEntryRaw::parse(&dir_data[offset..])
-                .expect("loop guard promises DIR_ENTRY_HEADER_SIZE bytes");
+            let entry = DirEntryRaw::parse_checked(&dir_data, offset, state.block_size)?;
 
             if entry.rec_len == 0 {
                 break;
@@ -3377,8 +3423,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         let mut prev_offset: Option<usize> = None;
 
         while offset + DIR_ENTRY_HEADER_SIZE <= dir_data.len() {
-            let entry: DirEntryRaw = DirEntryRaw::parse(&dir_data[offset..])
-                .expect("loop guard promises DIR_ENTRY_HEADER_SIZE bytes");
+            let entry = DirEntryRaw::parse_checked(&dir_data, offset, state.block_size)?;
 
             if entry.rec_len == 0 {
                 break;
@@ -3602,7 +3647,8 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         Ok(None)
     }
 
-    fn lookup_path_internal(&self, state: &Ext2State, path: &str) -> Result<u32, FsError> {
+    /// `pub(crate)` for `mod tests`.
+    pub(crate) fn lookup_path_internal(&self, state: &Ext2State, path: &str) -> Result<u32, FsError> {
         #[cfg(test)]
         self.counters.path_walks.fetch_add(1, Ordering::Relaxed);
         // `path_components` is an iterator, so this walk allocates nothing —
@@ -3649,11 +3695,6 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             return Err(FsError::NotADirectory);
         }
         Ok((parent_inode, name.to_string()))
-    }
-
-    fn lookup_parent(&self, path: &str) -> Result<(u32, String), FsError> {
-        let state = self.read_state();
-        self.lookup_parent_internal(&state, path)
     }
 
     pub fn resolve_inode(&self, path: &str) -> Result<u32, FsError> {
@@ -4186,11 +4227,12 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        // Try to find existing file
-        match self.lookup_path(path) {
+        // Resolve and create under one write hold: a lookup made before taking it let two
+        // creators of one name both add it.
+        let mut state = self.write_state();
+        match self.lookup_path_internal(&state, path) {
             Ok(inode_num) => {
                 // File exists - truncate and write
-                let mut state = self.write_state();
                 let mut inode = self.read_inode(&state, inode_num)?;
 
                 if (inode.type_perms & 0xF000) == S_IFDIR {
@@ -4205,8 +4247,7 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
             }
             Err(FsError::NotFound) => {
                 // Create new file
-                let (parent_inode, name) = self.lookup_parent(path)?;
-                let mut state = self.write_state();
+                let (parent_inode, name) = self.lookup_parent_internal(&state, path)?;
 
                 // Allocate inode
                 let inode_num = self.allocate_inode(&mut state, false)?;
@@ -4302,13 +4343,12 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn create_dir(&self, path: &str) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        // Check if already exists
-        if self.lookup_path(path).is_ok() {
+        // The existence check and the add under one write hold (see `link`).
+        let mut state = self.write_state();
+        if self.lookup_path_internal(&state, path).is_ok() {
             return Err(FsError::AlreadyExists);
         }
-
-        let (parent_inode_num, name) = self.lookup_parent(path)?;
-        let mut state = self.write_state();
+        let (parent_inode_num, name) = self.lookup_parent_internal(&state, path)?;
 
         // Allocate inode
         let inode_num = self.allocate_inode(&mut state, true)?;
@@ -4374,10 +4414,11 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn remove_file(&self, path: &str) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        let inode_num = self.lookup_path(path)?;
-        let (parent_inode, name) = self.lookup_parent(path)?;
-
+        // Resolved under the write hold: resolved before it, a rename onto `path` in between
+        // made this remove the new entry and drop a link of the old, already freed inode.
         let mut state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
+        let (parent_inode, name) = self.lookup_parent_internal(&state, path)?;
         let mut inode = self.read_inode(&state, inode_num)?;
 
         if (inode.type_perms & 0xF000) == S_IFDIR {
@@ -4409,15 +4450,15 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn remove_dir(&self, path: &str) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        let inode_num = self.lookup_path(path)?;
+        // Resolved under the write hold, as in `remove_file`.
+        let mut state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
 
         if inode_num == ROOT_INODE {
             return Err(FsError::PermissionDenied);
         }
 
-        let (parent_inode_num, name) = self.lookup_parent(path)?;
-
-        let mut state = self.write_state();
+        let (parent_inode_num, name) = self.lookup_parent_internal(&state, path)?;
         let mut inode = self.read_inode(&state, inode_num)?;
 
         if (inode.type_perms & 0xF000) != S_IFDIR {
@@ -4444,11 +4485,11 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn create_symlink(&self, link_path: &str, target: &str) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        if self.lookup_path(link_path).is_ok() {
+        let mut state = self.write_state();
+        if self.lookup_path_internal(&state, link_path).is_ok() {
             return Err(FsError::AlreadyExists);
         }
-        let (parent_inode, name) = self.lookup_parent(link_path)?;
-        let mut state = self.write_state();
+        let (parent_inode, name) = self.lookup_parent_internal(&state, link_path)?;
         self.create_symlink_internal(&mut state, parent_inode, &name, target)?;
         self.flush_meta(&mut state)?;
         Ok(())
@@ -4509,11 +4550,12 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        let src_inode_num = self.lookup_path(old_path)?;
-        let (src_parent, src_name) = self.lookup_parent(old_path)?;
-        let (dst_parent, dst_name) = self.lookup_parent(new_path)?;
-
+        // Both names resolved under the write hold: resolved before it, a concurrent rename
+        // of the same source added a second name for an inode the first had already moved.
         let mut state = self.write_state();
+        let src_inode_num = self.lookup_path_internal(&state, old_path)?;
+        let (src_parent, src_name) = self.lookup_parent_internal(&state, old_path)?;
+        let (dst_parent, dst_name) = self.lookup_parent_internal(&state, new_path)?;
         let src_inode = self.read_inode(&state, src_inode_num)?;
         let src_is_dir = (src_inode.type_perms & 0xF000) == S_IFDIR;
         // The entry's type travels with the inode. This was "directory, else
@@ -4643,8 +4685,8 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn chmod(&self, path: &str, mode: u32) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        let inode_num = self.lookup_path(path)?;
         let state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
         let mut inode = self.read_inode(&state, inode_num)?;
         inode.type_perms = (inode.type_perms & 0xF000) | (mode as u16 & 0o7777);
         inode.modification_time = self.current_time();
@@ -4659,8 +4701,8 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<(), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
-        let inode_num = self.lookup_path(path)?;
         let state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
         let mut inode = self.read_inode(&state, inode_num)?;
         if let Some(u) = uid {
             inode.set_owner_uid(u);
@@ -4694,8 +4736,8 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
         if atime_secs.is_none() && mtime_secs.is_none() {
             return Ok(());
         }
-        let inode_num = self.lookup_path(path)?;
         let state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
         let mut inode = self.read_inode(&state, inode_num)?;
         if let Some(a) = atime_secs {
             inode.access_time = u32::try_from(a).unwrap_or(u32::MAX);
@@ -4717,8 +4759,8 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
             return Ok(());
         }
 
-        let inode_num = self.lookup_path(path)?;
         let mut state = self.write_state();
+        let inode_num = self.lookup_path_internal(&state, path)?;
         self.fallocate_inode_locked(&mut state, inode_num, offset, len)
     }
 

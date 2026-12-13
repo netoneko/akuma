@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1789
-- **Docs contributing at least one fix:** 545
+- **Total distinct fixes counted:** 1792
+- **Docs contributing at least one fix:** 546
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -28,13 +28,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 154 | 8.6% | 51 |
+| VFS & Filesystem | 157 | 8.8% | 52 |
 | Boot & Drivers | 164 | 9.2% | 35 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
 | Misc / Cross-cutting | 101 | 5.6% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1789** | **100.0%** | **545** |
+| **Total** | **1792** | **100.0%** | **546** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1968,7 +1968,12 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (154 fixes, 51 docs)
+## VFS & Filesystem (157 fixes, 52 docs)
+
+### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
+- `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`
+- `write_file`, `create_dir` and `create_symlink` checked a name's existence under a read hold and added it under a later write hold, so two creators of one name both added it (`e2fsck`: duplicate entry); the check is now under the write hold and `add_dir_entry` refuses an existing name
+- `rename`, `remove_file`, `remove_dir`, `chmod`, `chown`, `set_times` and `fallocate` resolved their path before taking the write hold, so an unlink racing a rename onto the same name removed the new entry and dropped a link of the freed (possibly reissued) old inode; all resolve under the write hold
 
 ### docs/archive/AKUMA_EXT2_CLEANUP.md
 - §2.3: `read_inode` heap over-read (UB) — a rev-1 superblock's `inode_size` was taken off disk with no minimum check, so an image with `inode_size < 128` blitted a whole `Inode` out of a smaller allocation

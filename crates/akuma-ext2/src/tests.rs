@@ -839,6 +839,83 @@ fn reuse_space_after_removal() {
     assert_eq!(fs.read_file("/reuse/new").unwrap(), b"new");
 }
 
+/// A directory whose last entry's `rec_len` runs past its block (what yoga7's p5 held on
+/// 2026-12-13): adding or removing a name used to index past the directory data and panic
+/// the kernel. Both are now `FsError::Corrupt`, and reading the directory still works.
+#[test]
+fn an_overrunning_dirent_is_corrupt_not_a_panic() {
+    let fs = mount_empty();
+    fs.create_dir("/bad").unwrap();
+    fs.write_file("/bad/a", b"a").unwrap();
+    {
+        let state = fs.state.read();
+        let node = fs.read_inode(&state, fs.lookup_path("/bad").unwrap()).unwrap();
+        let mut data = fs.read_inode_data(&state, &node).unwrap();
+        // A fresh directory is one block, so its data length is the block size.
+        let bs = data.len();
+        // Walk to the last entry and stretch its rec_len 16 bytes past the block.
+        let mut offset = 0;
+        loop {
+            let rec_len = u16::from_le_bytes([data[offset + 4], data[offset + 5]]) as usize;
+            if offset + rec_len >= bs {
+                let stretched = (rec_len + 16) as u16;
+                data[offset + 4..offset + 6].copy_from_slice(&stretched.to_le_bytes());
+                break;
+            }
+            offset += rec_len;
+        }
+        let phys = fs.get_block_num(&state, &node, 0).unwrap().unwrap();
+        fs.write_block(&state, phys, &data).unwrap();
+    }
+    assert_eq!(fs.write_file("/bad/longer-name-than-the-slack", b"x"), Err(FsError::Corrupt));
+    assert_eq!(fs.remove_file("/bad/a"), Err(FsError::Corrupt));
+    assert!(fs.read_dir("/bad").is_ok());
+}
+
+/// `add_dir_entry` refuses a name the directory already holds, whoever calls it.
+#[test]
+fn a_directory_never_gets_a_name_twice() {
+    let fs = mount_empty();
+    fs.create_dir("/dup").unwrap();
+    fs.write_file("/dup/a", b"a").unwrap();
+    let mut state = fs.state.write();
+    let dir = fs.lookup_path_internal(&state, "/dup").unwrap();
+    let a = fs.lookup_path_internal(&state, "/dup/a").unwrap();
+    assert_eq!(fs.add_dir_entry(&mut state, dir, "a", a, 1), Err(FsError::AlreadyExists));
+}
+
+/// Eight threads create the same new file at once. The existence check used to run under
+/// a read hold and the add under a later write hold, so two creators could both add the
+/// name (`e2fsck`: "Duplicate entry" on yoga7's p5, 2026-12-13).
+#[test]
+fn concurrent_creates_of_one_name_leave_one_entry() {
+    extern crate std;
+    let fs = std::sync::Arc::new(mount_empty());
+    fs.create_dir("/race").unwrap();
+    for round in 0..50 {
+        let path = alloc::format!("/race/f{round}");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let fs = fs.clone();
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let _ = fs.write_file(&path, b"x");
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+    let entries = fs.read_dir("/race").unwrap();
+    let mut names: Vec<_> = entries.iter().map(|e| e.name.clone()).collect();
+    let total = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), total, "a name was added twice");
+    assert_eq!(total, 50);
+}
+
 // ── Unlinked-but-still-mapped inodes ────────────────────────────────
 //
 // Root cause #2 of the self-host `rustc` ICE: a `LazySource::File` mapping names

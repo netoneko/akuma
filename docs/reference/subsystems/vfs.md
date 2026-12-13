@@ -264,6 +264,15 @@ umount2".
   `Inode::file_size()` / `set_file_size()`, never `size_lower` (in anything that is not a regular file
   the high field is `i_dir_acl`). The first regular file past 2 GiB sets `RO_COMPAT_LARGE_FILE`
   (`archive/EXT2_TRIPLE_INDIRECT_AND_LARGE_FILES.md`).
+- **A directory entry is checked before anything edits through it.** `add_dir_entry` and `remove_dir_entry` read
+  entries with `DirEntryRaw::parse_checked`: a nonzero `rec_len` holds the header and name, is a multiple of 4, and
+  stays inside its own block and the directory's data, else the call is `FsError::Corrupt`. Never index a directory
+  buffer by an on-disk `rec_len` or `name_len` that was not checked
+  ([`../../archive/EXT2_DIRENT_OVERRUN_PANIC.md`](../../archive/EXT2_DIRENT_OVERRUN_PANIC.md)).
+- **A name is resolved under the write hold that edits through it.** Every create, unlink, rename and inode update
+  by path calls `lookup_path_internal`/`lookup_parent_internal` on the state it holds for writing; a lookup made
+  under an earlier read hold lets a concurrent rename or create change what the name means in between (duplicate
+  entries, a link dropped on a freed inode). `add_dir_entry` refuses an existing name as the backstop.
 - **`getdents64`:** directory cache fix (`archive/GETDENTS64_DIR_CACHE_FIX.md`).
 - **Block cache** (`akuma-ext2`'s `ClockBlockCache`, on in every build): large
   ext2 block cache (clock eviction) — keeps the read-only toolchain resident
