@@ -86,6 +86,7 @@
   .try-option p { margin:0 0 1.4rem; color:#d2cbd1; font-size:.85rem; line-height:1.65; }
   .try-browser { isolation:isolate; overflow:hidden; border-right:1px solid #63505e; background:linear-gradient(90deg,#291520 8%,#291520b8 60%,#29152022),repeating-linear-gradient(0deg,#ffb5cf18 0 1px,transparent 1px 5px),#43172d; }
   .try-browser::before { content:''; position:absolute; z-index:-1; inset:0; background:radial-gradient(ellipse at 100% 50%,#ff3c7833,transparent 65%); }
+  .try-browser code { color:var(--ink); }
   .try-mark { position:absolute; z-index:-1; right:-.06em; bottom:-.28em; color:#ff83aa26; font:bold clamp(9rem,19vw,17rem)/1 Arial,sans-serif; user-select:none; }
   .try-launch { color:var(--ink); border-color:#ff8aaf; background:#3a192d; }
   .try-command-line { display:flex; align-items:baseline; gap:.75rem; padding:.9rem; border:1px solid #3b5b60; border-left:3px solid var(--cyan); background:#111e23; color:var(--cyan); font-size:.8rem; line-height:1.5; }
@@ -186,7 +187,7 @@ fn main(kernel: akuma_tokio_kernel::Kernel) -&gt; ! {
         <div class="try-option try-browser">
           <span class="try-mark" aria-hidden="true">悪</span>
           <h3>Boot in your browser</h3>
-          <p>Explore an Alpine shell running on Akuma in WebAssembly.</p>
+	  <p>An Alpine shell running on Akuma in WebAssembly in Chrome or Firefox. Comes with <code>tcc</code> and <code>micropython</code> for your convenience.</p>
           <a class="button try-launch" href="https://live.akuma.sh/">OPEN LIVE DEMO <span aria-hidden="true">↗</span></a>
         </div>
         <div class="try-option">
