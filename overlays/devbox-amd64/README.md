@@ -1,9 +1,55 @@
 # overlays/devbox-amd64
 
-A place for the **amd64 (x86_64) bring-up target** to grow a real userland,
-parallel to `overlays/devbox/` (the aarch64 Alpine distro). Right now it is a
-one-file wrapper — the image itself is assembled by `amd64/mkdisk.sh`, which
-`amd64/run.sh` calls on every boot.
+## Self-hosting demo from a fresh clone
+
+On **x86-64 Linux with KVM**, prepare an Akuma boot kernel and an ext2 image
+containing the matching source, the pinned musl-hosted nightly, and the locked
+Cargo dependencies. The VM uses the terminal as its console and has no network.
+The build inside it produces a second Akuma kernel.
+
+On Debian or Ubuntu, install the host tools below and have `rustup` on `PATH`.
+The VM uses 6 GiB of RAM. Allow about 8 GiB of free disk space for preparation
+and the build, plus space for the Rust toolchains. Check that your account can
+read and write `/dev/kvm` before preparing the image.
+
+```sh
+sudo apt install build-essential binutils ca-certificates curl e2fsprogs git qemu-system-x86
+git clone https://github.com/netoneko/akuma.git
+cd akuma
+bash overlays/devbox-amd64/selfhost.sh prepare
+bash overlays/devbox-amd64/selfhost.sh boot
+```
+
+`prepare` stages the commit at `HEAD` and initializes the Spleen font submodule.
+Run it before the talk while you have internet access. At the **Akuma shell**,
+run the following command. It prints the running kernel and compiler versions,
+cleans the guest build directory, compiles Akuma offline, and prints the new
+kernel's SHA-256 when it succeeds.
+
+```sh
+sh /root/selfhost-build.sh
+```
+
+Wait for the shell prompt, then press **Ctrl+A**, release it, and press **X**
+to quit QEMU. Back on the **Linux host**, extract the ELF, check it against the
+guest's SHA-256, and boot that exact file. At the new guest shell, run `uname -a`.
+
+```sh
+bash overlays/devbox-amd64/selfhost.sh extract
+bash overlays/devbox-amd64/selfhost.sh boot rebuilt
+```
+
+For a screen share, start at the first guest shell. Keep the terminal visible
+through the clean build, then boot the extracted kernel. The clean build took
+about 2½ minutes in the local KVM rehearsal. If the live slot is short,
+complete the clean build during rehearsal, keep `rebuilt.elf` available, and
+show the matching checksum and second boot during the talk. The files are
+under `target/selfhost-amd64/`.
+
+## Small userspace bring-up image
+
+For userspace bring-up, `run.sh` wraps `amd64/run.sh`, which calls
+`amd64/mkdisk.sh` to assemble a smaller probe image on every boot.
 
 ## What's on the image
 
