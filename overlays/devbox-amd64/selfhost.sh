@@ -74,7 +74,10 @@ prepare() (
     tar --warning=no-unknown-keyword -xzf "$stage/apk-tools-static.apk" -C "$stage" sbin/apk.static
     tar --warning=no-unknown-keyword -xzf "$stage/alpine-keys.apk" -C "$root" etc/apk/keys
     "$stage/sbin/apk.static" --root "$root" --initdb --no-cache --no-scripts --usermode \
-        --repositories-file /dev/null --repository "$alpine" add busybox-static gcc musl-dev
+        --repositories-file /dev/null --repository "$alpine" add busybox-static ca-certificates-bundle gcc musl-dev
+    install -m 0755 "$stage/sbin/apk.static" "$root/bin/apk"
+    printf '%s\n' "$alpine" > "$root/etc/apk/repositories"
+    printf 'nameserver 10.0.2.3\n' > "$root/etc/resolv.conf"
     local applets applet
     applets=$("$root/bin/busybox.static" --list)
     for applet in $applets; do
@@ -90,7 +93,7 @@ prepare() (
 
 boot() {
     local kernel=$out/seed.elf
-    local cmdline='virtio_mmio.device=512@0xfeb00000:5 init=/bin/busybox.static initargs=sh'
+    local cmdline='virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6 init=/bin/busybox.static initargs=sh'
     local -a disk_mode=()
     if [[ ${1:-} == rebuilt ]]; then
         kernel=$out/rebuilt.elf
@@ -104,6 +107,7 @@ boot() {
         -m 6144 -smp 1 -global virtio-mmio.force-legacy=false \
         -kernel "$kernel" -drive "file=$image,if=none,format=raw,id=d0" \
         -device virtio-blk-device,drive=d0,bus=virtio-mmio-bus.0 \
+        -netdev user,id=n0 -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.1 \
         -append "$cmdline" \
         -nographic -no-reboot "${disk_mode[@]}"
 }

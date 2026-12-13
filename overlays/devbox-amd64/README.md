@@ -4,8 +4,9 @@
 
 On **x86-64 Linux with KVM**, prepare an Akuma boot kernel and an ext2 image
 containing the matching source, the pinned musl-hosted nightly, and the locked
-Cargo dependencies. The VM uses the terminal as its console and has no network.
-The build inside it produces a second Akuma kernel.
+Cargo dependencies. The VM uses the terminal as its console and gets outbound
+network access through QEMU's user-mode network. The build inside it uses the
+staged dependencies offline and produces a second Akuma kernel.
 
 On Debian or Ubuntu, install the host tools below and have `rustup` on `PATH`.
 The VM uses 6 GiB of RAM. Allow about 8 GiB of free disk space for preparation
@@ -49,6 +50,19 @@ under `target/selfhost-amd64/`.
 Once the shell starts, kernel diagnostics stay in `dmesg` so the console is
 clear for the demo. Set `SELFHOST_VERBOSE=1` when running `boot` to see them
 live. Early boot output and fatal errors still appear on the terminal.
+
+QEMU provides DHCP and a DNS proxy at `10.0.2.3`. Images created by `prepare`
+use that resolver and include Alpine's package manager, repository keys, and
+CA certificates. At the first Akuma shell, try installing a package:
+
+```sh
+apk add --no-scripts tree
+tree --version
+```
+
+The installation persists with `boot`. `boot rebuilt` runs on a snapshot.
+If you prepared an image before `apk` was added, quit QEMU, move
+`target/selfhost-amd64/` aside, and run `prepare` again.
 
 To try a local kernel edit with an existing demo image, quit QEMU and run
 `bash overlays/devbox-amd64/selfhost.sh rebuild-kernel`, then run `boot` again.
