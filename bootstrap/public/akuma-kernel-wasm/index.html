@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nesting rust runtimes: micropython on custom rust kernel running in firefox on a bare metal rust kernel</title>
+<meta name="description" content="MicroPython inside Akuma’s WebAssembly kernel, Firefox on bare-metal Akuma, and the compatibility work that made both possible.">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #030805;
+    --fg: #d4e6d9;
+    --muted: #9bb3a1;
+    --signal: #8cff4f;
+    --line: #355b40;
+    --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1.05rem/1.65 system-ui, sans-serif; }
+  a { color: var(--signal); text-underline-offset: .2em; }
+  a:hover { color: #e4ffd8; }
+  a:focus-visible, summary:focus-visible { outline: 2px solid var(--signal); outline-offset: 4px; }
+  main, nav, footer { width: min(66rem, 100% - 2.5rem); margin-inline: auto; }
+  nav, footer {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem 1.2rem;
+    padding: .85rem 0; font: .83rem/1.5 var(--mono);
+  }
+  nav { border-bottom: 1px solid var(--signal); }
+  footer { border-top: 1px solid var(--line); }
+  header { padding: clamp(2.5rem, 7vw, 6.5rem) 0 1.6rem; position: relative; isolation: isolate; }
+  header::before {
+    content: ""; position: absolute; inset: 0 0 0 58%; z-index: -1; pointer-events: none;
+    background: repeating-linear-gradient(0deg, #78ff4e14 0 1px, transparent 1px 5px);
+    mask-image: radial-gradient(ellipse at right top, #000 0%, transparent 74%);
+  }
+  section { padding: clamp(1.65rem, 4vw, 3.3rem) 0; border-top: 1px solid var(--line); }
+  h1, h2, code, pre, .date, .diagram, summary { font-family: var(--mono); }
+  h1 { margin: 0 0 1.4rem; line-height: 1.08; overflow-wrap: anywhere; }
+  h1 span { display: block; }
+  .title { font-size: clamp(2rem, 7vw, 5.1rem); color: var(--signal); letter-spacing: -.065em; text-shadow: 0 0 1.6rem #8cff4f3b; }
+  .subtitle { margin-top: .4rem; max-width: 48ch; color: #b6f4b4; font-size: clamp(1.03rem, 2.65vw, 1.9rem); font-weight: 500; }
+  h2 { margin: 0 0 1.1rem; color: #e3ffdf; font-size: clamp(1.5rem, 3.2vw, 2.2rem); line-height: 1.17; letter-spacing: -.04em; }
+  p { max-width: 68ch; margin: .8rem 0; }
+  .lead { font-size: 1.12rem; }
+  .sources, figcaption { color: var(--muted); font-size: .84rem; }
+  .sources a { display: inline-block; color: #a6d6aa; margin-right: .7rem; }
+  .sources a:hover { color: var(--signal); }
+  figure { max-width: 55rem; margin: 1.4rem 0; }
+  figcaption { margin-top: .55rem; }
+  .diagram { font-size: .9rem; line-height: 1.45; }
+  .layer {
+    min-width: 0; border: 1px solid var(--line); border-inline-start: 2px solid #5c9a5d;
+    padding: .65rem clamp(.5rem, 2vw, 1.35rem) .75rem; background: #080f0a;
+  }
+  .layer > .layer, .layer > .components { margin-top: .6rem; }
+  .layer strong { color: #caffb9; overflow-wrap: anywhere; }
+  .layer small { display: block; margin-top: .12rem; color: #aac4ac; font-size: .83em; overflow-wrap: anywhere; }
+  .layer-host { border-color: #467953; }
+  .layer-browser { background: #0a150d; }
+  .layer-wasm { background: #0e1d10; }
+  .layer-guest { border: 1px solid var(--signal); background: #142512; }
+  .layer-guest strong { color: var(--signal); }
+  .components { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: .55rem; }
+  .library { border-inline-start-color: #80d9ae; }
+  .library strong { color: #a4e7c5; }
+  .steps { padding: 0; list-style: none; margin: 1.3rem 0; }
+  .steps li { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: .8rem; padding: .55rem 0; }
+  .date { color: #9bd797; font-size: .89rem; }
+  pre { max-width: 55rem; overflow: auto; padding: .85rem 1rem; border-inline-start: 2px solid var(--signal); background: #0e1910; font-size: .88rem; }
+  code { font-size: .91em; overflow-wrap: anywhere; }
+  details { margin-top: 1.15rem; }
+  summary { color: var(--signal); cursor: pointer; }
+  @media (max-width: 38rem) {
+    .components { grid-template-columns: 1fr; }
+    .steps li { grid-template-columns: 1fr; gap: .1rem; }
+  }
+</style>
+</head>
+<body>
+<nav aria-label="Project">
+  <a href="/">← Akuma</a>
+  <a href="https://live.akuma.sh/">Open the live kernel ↗</a>
+</nav>
+<main>
+<header>
+  <h1><span class="title">nesting rust runtimes:</span> <span class="subtitle">micropython on custom rust kernel running in firefox on a bare metal rust kernel</span></h1>
+  <p class="lead">MicroPython can run inside a Rust kernel compiled to WebAssembly. Firefox can run on Akuma’s bare-metal Rust kernel on a Yoga 7. In the browser tab, Akuma gives MicroPython a Linux-compatible environment, including the process and thread behavior that meow.py needs.</p>
+  <p>Pooya Parsa’s unkernel made this possible. It showed that a kernel compiled to WebAssembly could run ordinary Linux programs by emulating only user instructions. Akuma links unkernel’s <strong>kwemu</strong> AArch64 CPU emulator, the component that makes those programs executable in the tab. The experiments below follow what happened when we supplied a different kernel behind that CPU.</p>
+  <p class="sources"><a href="https://github.com/pithings/unkernel">Pooya Parsa’s unkernel</a> <a href="https://github.com/netoneko/unkernel/tree/1c95bdd/poc/akuma">Akuma prototype in the unkernel fork</a></p>
+</header>
+
+<section aria-labelledby="stack">
+  <h2 id="stack">The runtime stack</h2>
+  <figure>
+    <div class="diagram layer layer-host">
+      <strong>Yoga 7 / bare-metal Akuma</strong>
+      <small>x86-64 · kiosk-rs presents through /dev/fb0</small>
+      <div class="layer layer-browser">
+        <strong>Browser / Wayland client</strong>
+        <small>Chromium in the screenshot runs · Firefox in separate checks</small>
+        <div class="layer layer-wasm">
+          <strong>Akuma / WebAssembly module</strong>
+          <small>The JavaScript host boots Akuma and drives its event loop.</small>
+          <div class="layer layer-guest">
+            <strong>MicroPython / AArch64 user space</strong>
+            <small>kwemu executes instructions. Inner Akuma handles Linux syscalls.</small>
+          </div>
+        </div>
+      </div>
+    </div>
+    <figcaption>The execution layers. The Firefox and bare-metal checks are described below.</figcaption>
+  </figure>
+  <p>The nested demo ran multiple times in Chromium during bring-up, with Claude checking the screenshots. Firefox later ran natively under kiosk-rs on the same laptop, and its bring-up records include tests scrolling the live WASM demo. The Chromium write-up records the native Wayland setup on the Yoga 7, and the kiosk launcher defaults to the live WASM demo. The port also had a separate, scripted headless Chrome suite, which checked guest output and exit status.</p>
+  <p>A separate headless Firefox test on Linux loaded the staged demo’s WASM module and root filesystem. Inside the guest, <code>uname -a</code> reported Akuma 0.0.10 and MicroPython 1.29.0 evaluated <code>sum(range(6))</code> to 15. The screenshots from the full stack on bare metal were from Chromium.</p>
+  <p class="sources"><a href="https://github.com/netoneko/akuma/blob/main/docs/archive/CHROMIUM_ON_AKUMA.md">Chromium bring-up</a> <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/FIREFOX_ON_AKUMA.md">Firefox bring-up</a> <a href="https://github.com/netoneko/akuma/blob/main/overlays/yoga7/rootfs/usr/local/bin/kiosk-chromium">Kiosk launcher</a> <a href="https://github.com/netoneko/akuma/blob/main/docs/reference/subsystems/wasm.md">Test coverage</a></p>
+</section>
+
+<section aria-labelledby="boundary">
+  <h2 id="boundary">What came from where</h2>
+  <p>Unkernel compiled Linux to WASM and linked kwemu beside it. The port plugged Akuma into the same CPU interface. At the prototype branch tip, the diff against its unkernel starting point adds only <code>poc/akuma/</code>, which contains the build, browser harness and guest probes.</p>
+  <figure>
+    <div class="diagram layer layer-host">
+      <strong>JavaScript host · built for the port</strong>
+      <small>Drives akuma_step and provides console, clocks and networking. Its JIT support adapts unkernel code.</small>
+      <div class="layer layer-wasm">
+        <strong>akuma.wasm · built for the port</strong>
+        <small>The machine adapter supplies guest RAM and connects the kernel to kwemu and JavaScript.</small>
+        <div class="components">
+          <div class="layer">
+            <strong>Akuma kernel core · built for the port</strong>
+            <small>Schedules tasks and handles syscalls and traps. Uses a new Sv48 address space and archive-backed writable root.</small>
+            <div class="layer library">
+              <strong>Shared Akuma crates</strong>
+              <small>ELF loading, syscall types, page allocation and walks, guest memory copies, pipes, poll, terminal, signal, socket and futex code.</small>
+            </div>
+          </div>
+          <div class="layer library">
+            <strong>kwemu · linked from unkernel</strong>
+            <small>AArch64 interpreter and JIT. The CPU interface defines registers, shared memory, Sv48 tables and trap events.</small>
+          </div>
+        </div>
+      </div>
+    </div>
+    <figcaption>Akuma also reused eight unkernel CPU probes. The port’s Sv48 address space moved into <code>akuma-mmu</code>, and the archive filesystem became <code>akuma-rootfs</code>.</figcaption>
+  </figure>
+  <p>Akuma owns the guest registers and page tables. It calls <code>kw_run</code> with an instruction budget. Kwemu walks those tables and returns on a syscall, page fault or exhausted budget. Akuma resolves the event and resumes the guest. The guest still sees the Linux AArch64 syscall ABI. WASM64 lets the Rust code keep using <code>usize</code> for guest addresses that can span 48 bits.</p>
+  <p>For the JIT, kwemu turns hot guest instruction blocks into small WASM modules. The adapted <code>jit-host.js</code> instantiates each block against the kernel’s existing memory and function table and installs it where kwemu can call it. The browser and Node runners share that code. In one Node measurement, enabling the JIT brought <code>apk add curl</code> from 118 seconds to 76.</p>
+  <p class="sources"><a href="https://github.com/netoneko/unkernel/compare/96e4bd7...1c95bdd">Unkernel fork diff</a> <a href="https://github.com/netoneko/unkernel/blob/1c95bdd/include/kw_emu.h">kwemu ABI</a> <a href="https://github.com/netoneko/live.akuma.sh/blob/1cf1171/site/jit-host.js">JIT host and credits</a> <a href="https://github.com/netoneko/unkernel/commit/caf214b">JIT result</a></p>
+</section>
+
+<section aria-labelledby="timeline">
+  <h2 id="timeline">From hello to a live shell</h2>
+  <p>The clock starts at the first commit, which already boots a guest in headless Chrome. Curl worked 5 hours 3 minutes later. The split between the kernel and its machine adapter landed after 19 hours 4 minutes. These are elapsed times between commits. The start time and hands-on effort are unknown.</p>
+  <ol class="steps" role="list">
+    <li><span class="date">Nov 25 · 19:59</span><span><a href="https://github.com/netoneko/akuma/commit/b3e4acff">First kernel checkpoint</a>. Musl hello exits 42, two native Akuma programs run, and eight kwemu instruction probes pass. The <a href="https://github.com/netoneko/unkernel/commit/8ce41d9">matching harness commit</a> follows 11 minutes later.</span></li>
+    <li><span class="date">Nov 25 · 20:36–23:49</span><span>Read-only tar root first, then processes and pipes, writable files for a local <code>apk</code> install, network and timers, and finally the musl dynamic loader.</span></li>
+    <li><span class="date">Nov 26 · 01:03</span><span><a href="https://github.com/netoneko/akuma/commit/d48a6562">Curl works in Node</a>. Alpine installs 14 packages through real sockets. Curl uses DNS, verifies TLS 1.3 and gets an HTTP/2 200.</span></li>
+    <li><span class="date">Nov 26 · 02:00–15:03</span><span>Reuse audit, shared I/O and memory code, terminal, signal handlers, <code>/proc</code> and JIT. The <a href="https://github.com/netoneko/akuma/commit/664a1042">kernel and machine adapter split</a> passes 17 Chrome cases. Later that night the core gains host tests.</span></li>
+    <li><span class="date">Nov 28–30</span><span>The port <a href="https://github.com/netoneko/akuma/commit/066b5251">merges</a> 2 days 20 hours 43 minutes after the first checkpoint. The <a href="https://github.com/netoneko/live.akuma.sh/commit/d925754">public demo and Node runner</a> follow on Nov 29. Native Chromium in kiosk-rs is recorded on Nov 30.</span></li>
+    <li><span class="date">Dec 6–13</span><span>Akuma’s TinyCC compiles and runs C in a Node boot. MicroPython and meow.py drive process and thread work. The demo build later adds Alpine’s TinyCC, its headers and a sample C program.</span></li>
+  </ol>
+  <p class="sources">Commit times are local (+0200). <a href="https://github.com/netoneko/akuma/compare/f486e6f1...ec21e27e">Akuma port commits</a> <a href="https://github.com/netoneko/live.akuma.sh/commit/4f2864c">Alpine TinyCC image</a></p>
+  <details>
+    <summary>How the browser image is built</summary>
+    <p>The live demo’s build calls the unkernel fork’s prototype script. Zig builds kwemu and the AArch64 probes. Nightly Cargo builds Akuma for <code>wasm64-unknown-unknown</code> with <code>core</code> and <code>alloc</code>. Alpine’s <code>apk</code> stages AArch64 packages into a separate <code>rootfs.tar</code>. The page loads that archive, <code>akuma.wasm</code> and BusyBox. JavaScript drives <code>akuma_step</code>, while xterm.js provides terminal input and output. Node can open sockets directly. Browser networking requires a configured relay.</p>
+    <p>The kernel core is BSD-2-Clause. The WASM module that links kwemu is GPL-2.0-or-later. The demo lists the components and ships corresponding source.</p>
+    <p class="sources"><a href="https://github.com/netoneko/live.akuma.sh/blob/1cf1171/build.sh">Build script</a> <a href="https://live.akuma.sh/NOTICES.md">Live demo notices</a></p>
+  </details>
+</section>
+
+<section aria-labelledby="method">
+  <h2 id="method">The port tested Akuma’s own interfaces</h2>
+  <p>Work advanced in small, runnable steps. The first Chrome run reused kwemu’s CPU probes and added a musl hello. Later probes exercised the behavior added that evening: a pipe that blocks, a dynamic library loaded through musl, a network timeout, and Ctrl+C reaching a shell. Node tested real network requests. Once the core was separate, host tests could drive it with a fake CPU over real Akuma-managed memory, exercising paths like a blocked read restarting without launching a browser.</p>
+  <p>The reuse audit found real portability limits. Native Akuma parks blocked syscalls on saved kernel stacks. Unkernel’s Linux host has suspending JavaScript imports to switch between stacks. This port instead gives control back to JavaScript and retries a blocked syscall once it can make progress. A pipe write can only block this way before it has moved any bytes. A partial write returns its count. Adopting the native scheduler would have required a new stack-switching and user-memory path, so the port kept its small scheduler.</p>
+  <p>Other boundaries improved across kernels. The new Sv48 walker shared its four-level descent with the AArch64 and amd64 walkers while keeping each format’s own rules. Consolidating three ephemeral port counters showed that native DNS had been drawing from a counter that never received the intended random seed. The WASM port made that mismatch visible because it needed a socket table without the native network stack.</p>
+  <p>The initial commits credit Claude Sonnet 5.5 and the project notes cite a read-only Codex portability audit. Claude Opus 5.5 is credited on the core split and the December thread work. Denver kept a gate and cost ledger. Here the commits, test reports and paired harness history give checkpoint times and concrete results. They leave total effort and token spend unknown.</p>
+  <p class="sources"><a href="https://github.com/netoneko/akuma/blob/main/docs/archive/AKUMA_WASM_RUNTIME_SEAM_AND_PORTS.md">Runtime and port counter audit</a> <a href="https://github.com/netoneko/akuma/commit/70b567fb">Shared page-table walk</a> <a href="https://github.com/netoneko/akuma/commit/ec21e27e">Host tests</a></p>
+</section>
+
+<section aria-labelledby="meow">
+  <h2 id="meow">meow.py went past the test suite</h2>
+  <p>Running meow.py required a static AArch64 MicroPython with TLS. The team cross-built it on Linux with Zig after an attempt to build MicroPython on native Akuma stalled. The first pass on the WASM kernel got through <strong>13 of 16 tests</strong>. The shell-tool tests hit <code>ENOSYS</code> in <code>os.system()</code>. Musl’s <code>posix_spawn</code> uses a particular clone flag combination and a child stack. Akuma already had a shared decoder for that combination. Wiring it to the WASM kernel’s eager-copy fork got the suite to 16 of 16.</p>
+  <p>The full application then failed with <code>EAGAIN</code> when it started a background worker. The tests had never started one. The next patch implemented threads with shared process state and reused Akuma’s futex machinery. A separate probe exercised four MicroPython workers, a lock and garbage collection. The end-to-end run sent a real model request, ran <code>uname -a</code> through the Bash tool and returned the answer in 27 seconds under Node. The spawn and thread commits are 33 minutes apart.</p>
+  <p>The live demo project then added a MicroPython and meow.py image with a <code>/bin/sh</code> fallback. Its Node run reached the model and ran commands in 38 seconds. Three tests that explicitly expected Bash still failed in that image. Those results cover the Node runner. The source records here give no equivalent meow.py run through the browser relay.</p>
+  <p class="sources"><a href="https://github.com/netoneko/akuma/blob/main/docs/archive/MICROPYTHON_TLS_ON_AKUMA.md">Runtime notes and results</a> <a href="https://github.com/netoneko/akuma/commit/528d2de6">Spawn fix</a> <a href="https://github.com/netoneko/akuma/commit/33cdec05">Threads and futexes</a> <a href="https://github.com/netoneko/live.akuma.sh/commit/8f30172">Packaged image verification</a></p>
+</section>
+
+<section aria-labelledby="self-host">
+  <h2 id="self-host">Can the inner kernel build itself?</h2>
+  <p>Bare-metal Akuma has built Akuma with Rust and Cargo. For the WASM kernel, the recorded result is C compilation. On Dec 6, Akuma’s AArch64 TinyCC ran inside the WASM kernel under Node and produced a static AArch64 hello program that ran there too. On Dec 13, the live demo project verified Alpine’s packaged TinyCC under Node, with both the default and static link. The compiler and its output are ordinary AArch64 executables in both cases. A fresh headless Chromium check of the staged demo also compiled and ran the sample.</p>
+  <pre><code># In the compiler-equipped live demo
+tcc hello.c &amp;&amp; ./a.out
+Hello from C, compiled on Akuma!</code></pre>
+  <p>Whether the inner kernel can rebuild itself remains open. The Akuma, unkernel fork and live demo records we checked contain no run of Rust and Cargo inside the WASM guest. Its usual build invokes Cargo on the machine preparing the demo. A self-hosting result would need a guest toolchain to produce a replacement <code>akuma.wasm</code> that can boot.</p>
+  <p class="sources"><a href="/self-hosting-rust-kernel/">Bare-metal self-hosting</a> <a href="https://github.com/netoneko/akuma/blob/main/docs/archive/WASM_KERNEL_TCC_RESEARCH.md">TinyCC experiment</a> <a href="https://github.com/netoneko/live.akuma.sh/commit/4f2864c">Live demo compiler build</a></p>
+</section>
+
+<section aria-labelledby="compatibility">
+  <h2 id="compatibility">How much compatibility buys a working program?</h2>
+  <p>A Linux ABI at both ends let existing software cross both boundaries. Chromium could run on the laptop kernel, and Alpine packages could run on the browser kernel. Once the inner kernel could load ELF files, a shell brought pipes and process creation into scope. Curl brought the dynamic loader and <code>eventfd</code>. MicroPython running meow.py exposed the precise spawn and thread behavior a real application relied on. Each addition carried beyond the program that asked for it.</p>
+  <p>The browser kernel still uses a volatile filesystem, a single emulated CPU and a 16-slot task table shared by processes and threads. Within that surface, a tab can compile a C program using a distribution package. The route to that result went through work on shells, files, ELF loading and memory that was already useful before anyone put a compiler on the page.</p>
+  <p class="sources"><a href="https://live.akuma.sh/">Try the live kernel</a> <a href="https://github.com/netoneko/akuma/blob/main/docs/reference/subsystems/wasm.md">Implementation and limits</a></p>
+</section>
+</main>
+<footer>
+  <a href="/">Akuma</a>
+  <a href="https://github.com/netoneko/akuma">Source</a>
+  <a href="https://unkernel.dev/">Try unkernel ↗</a>
+</footer>
+</body>
+</html>
