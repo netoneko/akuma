@@ -103,6 +103,38 @@ impl Bss {
         Self { ssid: Ssid::EMPTY, bssid: [0; 6], chan: 0, signal: 0, security: Security::Open };
 }
 
+/// Where a newly heard access point goes in a scan table of `cap` entries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Admit {
+    Append,
+    Replace(usize),
+    Drop,
+}
+
+/// Admit `new` (a BSSID not already in `table`) to a scan table of `cap` entries.
+///
+/// Below `cap` it is appended. A full table gives up its weakest
+/// entry that is not of the `wanted` network, to an access point of the wanted
+/// network or to a stronger one; an entry of the wanted network is never evicted.
+///
+/// First-come was the rule before, and channels are swept 2.4 GHz first: a
+/// neighbourhood with 24 2.4 GHz networks filled the table before any 5 GHz
+/// channel was reached, so the station never saw its own network's 5 GHz
+/// access points and retried one unanswering 2.4 GHz one for 25 minutes
+/// (yoga7 boot 80, `docs/archive/WIFI_RX_STALL.md`).
+#[must_use]
+pub fn admit(table: &[Bss], cap: usize, new: &Bss, wanted: Option<&Ssid>) -> Admit {
+    if table.len() < cap {
+        return Admit::Append;
+    }
+    let ours = |b: &Bss| wanted.is_some_and(|w| *w == b.ssid);
+    let weakest = table.iter().enumerate().filter(|(_, b)| !ours(b)).min_by_key(|(_, b)| b.signal);
+    match weakest {
+        Some((i, w)) if ours(new) || new.signal > w.signal => Admit::Replace(i),
+        _ => Admit::Drop,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScanResult {
     Fresh,

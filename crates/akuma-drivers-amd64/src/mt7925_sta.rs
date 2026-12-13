@@ -46,7 +46,7 @@ use akuma_mt7925::station::{RESCANS_FOR_5GHZ, Reconnect, Wanted};
 use akuma_mt7925::tx::Txd;
 use akuma_net::queued::FRAME_MAX;
 use akuma_wifi::cmd::{Command, CommandSlot};
-use akuma_wifi::status::{Bss, Diagnostics, Error as JoinError, Link, ScanResult, Status};
+use akuma_wifi::status::{Admit, Bss, Diagnostics, Error as JoinError, Link, ScanResult, Status, admit};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_wpa::eapol::{self, Action, Supplicant};
 use spinning_top::Spinlock;
@@ -652,6 +652,7 @@ impl Station {
         let mut extra = [NO_EXTRA; MAX_BSS];
         let mut n = 0;
         let mut beacons = 0u32;
+        let wanted = self.reconnect.wanted().map(|w| w.ssid);
         let mut needs_cancel = true;
         let accepted = match card.scan(self.scan_seq, &scan::CHANNELS) {
             Ok(()) => true,
@@ -679,15 +680,20 @@ impl Station {
                         found[i].signal = found[i].signal.max(signal);
                         continue;
                     }
-                    if b.ssid.is_empty() || n >= MAX_BSS {
+                    if b.ssid.is_empty() {
                         continue;
                     }
                     let Some(ssid) = Ssid::new(b.ssid) else { continue };
                     let chan = b.channel.unwrap_or(f.channel);
+                    let new = Bss { ssid, bssid: b.bssid, chan: u16::from(chan), signal, security: security_of(&b) };
+                    let slot = match admit(&found[..n], MAX_BSS, &new, wanted.as_ref()) {
+                        Admit::Append => { n += 1; n - 1 }
+                        Admit::Replace(i) => i,
+                        Admit::Drop => continue,
+                    };
                     let (basic_rates, dtim) = rates_and_dtim(b.ies, Band::of(chan));
-                    found[n] = Bss { ssid, bssid: b.bssid, chan: u16::from(chan), signal, security: security_of(&b) };
-                    extra[n] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
-                    n += 1;
+                    found[slot] = new;
+                    extra[slot] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
                 }
                 saw_done |= card.take_scan_done();
                 if attributable && saw_done {

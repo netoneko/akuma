@@ -205,6 +205,12 @@ starts a new snapshot; partial reads on that descriptor keep its snapshot.
 MT7925 receives deauthentication/disassociation from its associated AP when
 addressed to this station or broadcast; either starts the normal recovery path.
 
+A scan keeps at most `MAX_BSS` (24) access points. When the table is full, a new
+one evicts the weakest entry that is not of the wanted network, if it is of the
+wanted network or stronger; an entry of the wanted network is never evicted
+(`akuma_wifi::status::admit`, both drivers). First-come admission let a crowded
+2.4 GHz band hide every 5 GHz access point ([boot 80](../../archive/WIFI_RX_STALL.md)).
+
 The MT7925 receive-liveness monitor runs only with a connected peer. It resets
 on association changes. AP data or A-MSDU frames reset silence (beacons do not),
 before replay checking or delivery to the IP stack. If there is no such receive

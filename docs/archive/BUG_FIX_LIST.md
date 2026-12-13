@@ -13,7 +13,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1787
+- **Total distinct fixes counted:** 1788
 - **Docs contributing at least one fix:** 544
 - **Subsystem categories:** 15
 
@@ -23,7 +23,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 207 | 11.6% | 75 |
 | Scheduler & Process Management | 165 | 9.2% | 58 |
 | SMP & Locking | 144 | 8.1% | 63 |
-| Networking | 125 | 7.0% | 45 |
+| Networking | 126 | 7.0% | 45 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
@@ -31,10 +31,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | VFS & Filesystem | 154 | 8.6% | 51 |
 | Boot & Drivers | 163 | 9.1% | 34 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
-| Misc / Cross-cutting | 101 | 5.7% | 30 |
+| Misc / Cross-cutting | 101 | 5.6% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1787** | **100.0%** | **544** |
+| **Total** | **1788** | **100.0%** | **544** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1349,7 +1349,7 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (125 fixes, 45 docs)
+## Networking (126 fixes, 45 docs)
 
 ### docs/archive/WIFI_RX_STALL.md
 - Connected MT7925 receive silence with continuing TX had no recovery deadline; a tested 30-second watchdog now records source 5 and retained rings and starts normal rejoin.
@@ -1358,6 +1358,7 @@ aren't recorded anywhere else.)
 - Local MT7925 leave printed AP deauthentication despite source 1; log the shared recorded source and remove the misleading sentence.
 - Wi-Fi debug copied terminal instructions and noisy prefixes into filtered kernel/log sections and omitted DNS; clean CSI/OSC/control bytes before filtering and slice mixed lines at their first tag.
 - Shared route text and Wi-Fi debug hardcoded eth0 for the amd64 Wi-Fi NIC; opt in to a named route formatter from the selected NIC and use that name in the report, preserving AArch64 output.
+- The 24-entry scan table was first-come and swept 2.4 GHz first, so a crowded 2.4 GHz band hid every 5 GHz access point and the station retried one unanswering AP for 25 minutes (boot 80); a full table now evicts its weakest entry not of the wanted network (`akuma_wifi::status::admit`, MT7925 and rtw89).
 
 ### docs/archive/AKUMA_PING_AND_PROC_NET.md
 - Implement IPv4 raw ICMP and datagram ping sockets through the shared socket, fd, readiness and wait paths, including loopback replies and receive TTL.

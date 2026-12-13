@@ -46,7 +46,7 @@ use akuma_ieee80211::{beacon, ccmp};
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_rtw89::{rx, script, tx};
 use akuma_wifi::cmd::{Command, CommandSlot};
-use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
+use akuma_wifi::status::{Admit, Bss, Error as JoinError, Link, Status, admit};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_net::queued::FRAME_MAX;
 use akuma_wpa::eapol::{self, Action, Supplicant};
@@ -558,21 +558,28 @@ impl Station {
                     if b.ssid.is_empty() {
                         return;
                     }
-                    if found[..n].iter().any(|e| e.bssid == b.bssid) || n >= MAX_BSS {
+                    if found[..n].iter().any(|e| e.bssid == b.bssid) {
                         return;
                     }
                     let Some(ssid) = Ssid::new(b.ssid) else { return };
                     // A beacon names its own channel; a neighbouring one can
                     // be heard from the next channel over.
-                    found[n] = Bss {
+                    let new = Bss {
                         ssid,
                         bssid: b.bssid,
                         chan: b.channel.map_or_else(|| u16::from(ch), u16::from),
                         signal: 0,
                         security: security_of(&b),
                     };
+                    // No signal is measured here (all 0), so a full table
+                    // gives way only to the wanted network.
+                    let slot = match admit(&found[..n], MAX_BSS, &new, target.map(|(t, _)| t)) {
+                        Admit::Append => { n += 1; n - 1 }
+                        Admit::Replace(i) => i,
+                        Admit::Drop => return,
+                    };
+                    found[slot] = new;
                     hit |= target.is_some_and(|(t, want)| *t == ssid && want.is_none_or(|w| w == b.bssid));
-                    n += 1;
                 });
                 if hit {
                     break 'sweep;

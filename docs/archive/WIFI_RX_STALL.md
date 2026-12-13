@@ -217,6 +217,48 @@ than pretending those unrelated ABI surfaces were renamed. No change to
 AArch64 output is intended; the default route formatter's existing byte tests
 and full premerge builds check compatibility.
 
+## Boot 80 (2026-12-13): the scan table hid 5 GHz
+
+The round-2 kernel (`6aef005b`) on yoga7, entry 0, 03:10–04:18. Evidence:
+`klog-80.all` and `/var/log/wifi-debug-4101.txt` on p5.
+
+What happened, in order:
+
+1. Every scan, from boot onwards, reported exactly **24 networks** and "only
+   2.4 GHz seen; rescanning for 5 GHz". The 120 ms dwell did take effect:
+   `scan_elapsed_us=5291697` (W2's sweep was about 1 s).
+2. Joined ch 1. About two minutes in, the firmware reported beacon loss
+   (source 4, reason 10). The direct rejoin on ch 1 got no ack at all, so that
+   access point had most likely moved channel.
+3. The scan then chose a ch 11 BSS of the same network. Its auth frames were
+   acked and never answered, for about 25 minutes and roughly 90 attempts.
+   `Reconnect::select_ap` excludes tried candidates, but no other candidate of
+   the network was in the table, so it reset the list and chose ch 11 again.
+4. One scan finally listed ch 60 (51 beacons that time, fewer than usual). The
+   join succeeded at once and the link held for the remaining ~40 minutes:
+   `rx_stalls=0`, `curl ifconfig.me` worked, 4 replays.
+
+**Cause (confirmed by reading the code against the log):** `MAX_BSS` is 24 and
+the scan loop admitted access points first-come. The channel plan sweeps
+2.4 GHz first, and this neighbourhood has at least 24 named 2.4 GHz BSSes, so
+the table was full before any 5 GHz channel. Every 5 GHz access point was
+dropped, not missed. The rescans for 5 GHz could never help, and the dwell
+change, though real, was not what hid channel 60. Round 2's "missed 5 GHz"
+finding above was graded as a suspected RF cause; boot 80 shows the table was
+the bigger cause.
+
+**Fix:** `akuma_wifi::status::admit`, one rule for both drivers. Below the cap
+an access point is appended. A full table gives up its weakest entry that is
+not of the wanted network, to an access point of the wanted network or to a
+stronger stranger. An entry of the wanted network is never evicted. A plain
+`wifi scan` (nothing wanted) keeps the strongest 24. rtw89 measures no signal
+(all 0), so there it only makes room for the wanted network. Test:
+`a_full_scan_table_makes_room_for_the_wanted_network`.
+
+Still open from boot 80: why the ch 11 access point acked auth and never
+answered. With the table fixed, rotation moves on to the 5 GHz candidates
+instead, so this no longer pins the station.
+
 ## Conditional follow-up fixes
 
 These are proposed only if the corresponding metal evidence appears; they are

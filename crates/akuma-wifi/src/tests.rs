@@ -287,3 +287,32 @@ fn disconnect_log_names_match_wire_sources() {
     assert_eq!(disconnect_source_name(4), "firmware beacon loss");
     assert_eq!(disconnect_source_name(5), "RX liveness timeout");
 }
+
+#[test]
+fn a_full_scan_table_makes_room_for_the_wanted_network() {
+    use crate::status::{Admit, Bss, admit};
+    let ssid = |s: &[u8]| Ssid::new(s).unwrap();
+    let bss = |name: &[u8], last: u8, chan: u16, signal: i8| Bss {
+        ssid: ssid(name), bssid: [2, 0, 0, 0, 0, last], chan, signal, security: Security::Wpa2Psk,
+    };
+    let home = ssid(b"home");
+    let mut table = std::vec::Vec::new();
+    for i in 0..crate::MAX_BSS as u8 {
+        assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"n", i, 1, -40), Some(&home)), Admit::Append);
+        table.push(bss(b"n", i, 1 + u16::from(i) % 13, -40 - i8::try_from(i).unwrap()));
+    }
+    // Boot 80: the table is full of 2.4 GHz neighbours when channel 60 is reached.
+    let weakest = crate::MAX_BSS - 1;
+    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"home", 200, 60, -80), Some(&home)), Admit::Replace(weakest));
+    // A stranger gets in only by being stronger than the weakest stranger.
+    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 201, 36, -90), Some(&home)), Admit::Drop);
+    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 202, 36, -41), Some(&home)), Admit::Replace(weakest));
+    // The wanted network's entries are never evicted, even when weakest.
+    table[weakest] = bss(b"home", 200, 60, -90);
+    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"x", 203, 36, -30), Some(&home)), Admit::Replace(weakest - 1));
+    // A table of nothing but the wanted network drops everything new.
+    let all_home: std::vec::Vec<Bss> = (0..4).map(|i| bss(b"home", i, 1, -50)).collect();
+    assert_eq!(admit(&all_home, 4, &bss(b"home", 9, 60, -20), Some(&home)), Admit::Drop);
+    // With nothing wanted (a plain `wifi scan`) the strongest are kept.
+    assert_eq!(admit(&table, crate::MAX_BSS, &bss(b"y", 204, 36, -10), None), Admit::Replace(weakest));
+}
