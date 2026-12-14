@@ -1,6 +1,8 @@
 # Servo on Boa: a Rust-first browser for live.akuma.sh
 
-AI-generated (Claude Opus 5.5, Anthropic), 2026-12-14. Status: M0 and M1 done; M2 blocked on disk space.
+AI-generated (Claude Opus 5.5, Anthropic), 2026-12-14. Status (2026-12-15): **done through M6** - Servo on Boa boots live.akuma.sh on Linux, on Akuma under KVM and on the
+yoga7's panel (`docs/archive/SERVO_ON_BOA_AKUMA.md` on branch `linux-tid`). Open: speed, memory reclamation, the
+Boa-native bindings.
 
 The wasm port's presentation (`bootstrap/public/akuma-kernel-wasm/index.html` on `wasm-port-timeline`, "How much
 Rust is enough?") lists Firefox/Gecko and the JavaScript browser glue as the non-Rust layers between native Akuma and
@@ -8,13 +10,13 @@ akuma.wasm, and suggests Servo. Servo itself runs JavaScript on SpiderMonkey (C+
 Servo with Boa (pure Rust) in SpiderMonkey's place, opening https://live.akuma.sh and booting its kernel, first on
 Linux, then on Akuma under QEMU/KVM, then on the yoga7.
 
-## Repositories (local, not pushed: the netoneko forks of servo and boa do not exist yet)
+## Repositories (forks on GitHub; push branches only, never to servo/servo)
 
 | Repo | Branch | What |
 |---|---|---|
 | `~/github.com/netoneko/boa` | `webassembly` | `JsArrayBuffer::from_external` (engine) and `core/webassembly` (`boa_webassembly`) |
 | `~/github.com/netoneko/live.akuma.sh` | `boa-runner` | `run-boa/`, `STAGE(akuma)`: the kernel boot of `run-node.mjs` on Boa |
-| `~/github.com/netoneko/servo` | (upstream `main`, untouched) | for M2 onward |
+| `~/github.com/netoneko/servo` | `boa-js` | `third_party/mozjs_sys_boa` (bindgen types, no C++) and `third_party/mozjs_boa` (the `mozjs` API on Boa) |
 
 ## Milestones
 
@@ -22,11 +24,11 @@ Linux, then on Akuma under QEMU/KVM, then on the yoga7.
 |---|---|---|
 | M0 | Boa + a `WebAssembly` API on wasmtime boots akuma.wasm through the unmodified `host.js` | **done** |
 | M1 | the same, as a static musl binary on native Akuma (amd64, KVM) | **done** |
-| M2 | a `mozjs`-compatible crate on Boa; Servo's `script` compiles against it (stubs panic) | blocked: disk |
-| M3 | headless Servo runs live.akuma.sh's modules, `fetch`, timers, `WebAssembly`; the kernel boots | |
-| M4 | xterm.js draws and takes keys (layout, canvas 2D, input) on Linux | |
-| M5 | Servo on Akuma under KVM: musl build, drawing into kiosk-rs over `wl_shm` without GL | |
-| M6 | yoga7 bare metal (with the user's OK; `overlays/yoga7` runbook) | |
+| M2 | a `mozjs`-compatible crate on Boa; Servo's `script` compiles and links against it | **done** |
+| M3 | headless Servo runs live.akuma.sh's modules, `fetch`, timers, `WebAssembly`; the kernel boots | **done** (Linux: 33 s to the prompt) |
+| M4 | xterm.js draws and takes keys on Linux | **done** on the yoga7 instead (typed `ls`, clicked examples) |
+| M5 | Servo on Akuma under KVM | **done** differently: the glibc build bundled with its own loader and Mesa's software EGL (`overlays/yoga7/servo-bundle.sh`), not a musl build over `wl_shm`; 104-159 s to the prompt |
+| M6 | yoga7 bare metal | **done**: 32-49 s to the prompt on 12 cores, examples answer within 7-11 s |
 
 ### M0: Boa + WebAssembly (generic, for upstream boa-dev/boa#4379)
 
@@ -87,11 +89,20 @@ imports `script::layout_dom` directly, so the DOM cannot be swapped under layout
 Start with every function present and panicking `unimplemented!("mozjs-boa: <name>")`, so `script` compiles and the
 panics, run against live.akuma.sh, name the next function to write.
 
-### What M2 needs from the machine
+### How M2-M6 went
 
-`cargo check` of Servo's dependency tree is tens of GB of `target/`; the root filesystem had 1.7 GB free on
-2026-12-14 (178 of 188 GB used; `akuma/target` alone is 18 GB, the previous session's scratch build trees ~7 GB).
-M2 does not start until there is room.
+The shim was grown by running `servoshell -z -o` against the page and implementing whatever aborted first
+(`gen_stubs.py` makes every unimplemented export abort with its name; `inert.txt` lists the ones that are no-ops).
+The fixes that mattered, and the measurements, are in `docs/archive/SERVO_ON_BOA_AKUMA.md` (branch `linux-tid`).
+
+## Next
+
+- **Speed**: a `release` build; Boa interprets the page's JavaScript (the kernel is wasmtime-compiled).
+- **The Boa-native path** (user, 2026-12-14): one backend, Boa only, never upstreamed. Research by Sol:
+  `third_party/mozjs_boa/docs/BOA_NATIVE_BINDINGS_RESEARCH.md` in the Servo fork - keep Servo's WebIDL parser and
+  `*Methods` traits, emit Boa-native bindings, one `boa_gc` heap that owns the DOM structs; ~6-12 engineer-months
+  by its estimate, staged so servoshell keeps working.
+- **Memory**: the shim never frees an object yet.
 
 ## Licences
 
