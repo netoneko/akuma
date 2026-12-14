@@ -264,12 +264,21 @@ mkdir -p "$APK_VENDOR"
 APK_STATIC_APK="$APK_VENDOR/apk-tools-static.apk"
 ALPINE_KEYS_APK="$APK_VENDOR/alpine-keys.apk"
 CACERT="$APK_VENDOR/cacert.pem"
-[ -f "$APK_STATIC_APK" ] || curl -sSLf -o "$APK_STATIC_APK" \
-    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/apk-tools-static-3.0.8-r0.apk" \
-    || rm -f "$APK_STATIC_APK"
-[ -f "$ALPINE_KEYS_APK" ] || curl -sSLf -o "$ALPINE_KEYS_APK" \
-    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/alpine-keys-2.6-r0.apk" \
-    || rm -f "$ALPINE_KEYS_APK"
+# Fetch latest-stable's current build of package $1 to $2. The version is read from the repository's APKINDEX
+# rather than pinned: latest-stable drops a version when it moves on, and a pinned name then 404s (seen 2026-12-15
+# for apk-tools-static 3.0.8-r0, musl 1.2.6-r2, busybox 1.37.0-r31). The index is fetched at most once per run.
+ALPINE_MAIN="https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64"
+alpine_fetch() {
+    [ -f "$2" ] && return 0
+    if [ ! -s "$TMP/APKINDEX" ]; then
+        curl -sSLf "$ALPINE_MAIN/APKINDEX.tar.gz" | tar -xzf - -O APKINDEX > "$TMP/APKINDEX" || rm -f "$TMP/APKINDEX"
+    fi
+    v=$(awk -v p="$1" '/^P:/ { n = substr($0, 3) } /^V:/ && n == p { print substr($0, 3); exit }' "$TMP/APKINDEX" 2>/dev/null)
+    [ -n "$v" ] || { echo "mkdisk: $1 is not in latest-stable's APKINDEX" >&2; return 1; }
+    curl -sSLf -o "$2" "$ALPINE_MAIN/$1-$v.apk" || rm -f "$2"
+}
+alpine_fetch apk-tools-static "$APK_STATIC_APK" || true
+alpine_fetch alpine-keys "$ALPINE_KEYS_APK" || true
 # Mozilla's CA bundle — Alpine's CDN has been HTTPS-only since early 2026
 # (plain HTTP returns 403), so `apk update`/`apk add` cannot work without one.
 [ -f "$CACERT" ] || curl -sSLf -o "$CACERT" "https://curl.se/ca/cacert.pem" || rm -f "$CACERT"
@@ -348,12 +357,8 @@ if [ -f "$APK_STATIC_APK" ]; then
     # make a dynamic-linking regression look like the machine failing to boot.
     MUSL_RT_APK="$APK_VENDOR/musl.apk"
     BB_DYN_APK="$APK_VENDOR/busybox-dyn.apk"
-    [ -f "$MUSL_RT_APK" ] || curl -sSLf -o "$MUSL_RT_APK" \
-        "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/musl-1.2.6-r2.apk" \
-        || rm -f "$MUSL_RT_APK"
-    [ -f "$BB_DYN_APK" ] || curl -sSLf -o "$BB_DYN_APK" \
-        "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/busybox-1.37.0-r31.apk" \
-        || rm -f "$BB_DYN_APK"
+    alpine_fetch musl "$MUSL_RT_APK" || true
+    alpine_fetch busybox "$BB_DYN_APK" || true
     if [ -f "$MUSL_RT_APK" ] && [ -f "$BB_DYN_APK" ]; then
         DYN="$TMP/dyn"
         mkdir -p "$DYN"
