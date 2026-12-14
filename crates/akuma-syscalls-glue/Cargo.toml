@@ -57,6 +57,8 @@ log = { version = "0.4", default-features = false }
 
 [features]
 sound = ["dep:akuma-virtio-sound"]
+# User-visible thread ids are pids, as on Linux (`akuma_exec::process::user_tid`).
+linux-tid = ["akuma-exec/linux-tid"]
 ext3-qemu-write-test = ["akuma-vfs-glue/ext3-qemu-write-test"]
 # `default` exists so a bare `cargo build -p akuma-syscalls-glue` (and the
 # pre-commit hook's per-crate clippy) compiles a configuration that a real kernel

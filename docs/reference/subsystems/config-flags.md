@@ -96,6 +96,7 @@ re-add what they need. `Cargo.toml:361-369`.
 | `sound` | virtio-sound output (`/dev/dsp`). The only thing that still compiles `virtio-drivers` (and `zerocopy`, `safe-mmio`, `bitflags` 2, `thiserror`): block and net are driven in-tree (`archive/AKUMA_VIRTIO_IN_TREE.md`). | `Cargo.toml` |
 | (`extreme`) | **Removed 2026-11-11** — it selected the 4 MB-floor constants (stacks, heap seed, socket table, no block cache). The `extreme-size` profile stays, codegen only. [`../../archive/EXTREME_SIZE_BUILD.md`](../../archive/EXTREME_SIZE_BUILD.md). | |
 | (`fs-cache`) | **Folded in 2026-11-11**: the ext2 clock-eviction block cache is on in every build (both kernels, Taoxichuan, host tests). Cap set at mount by `src/fs.rs` as `min(RAM/8, 384 MB)`, 16 MB if the kernel never sets one. Observe it via the `[FSCACHE]` PSTATS line. | `crates/akuma-ext2` |
+| `linux-tid` | User-visible thread ids are pids, as on Linux: a thread's tid is its own `Process::pid`, so the main thread has `gettid() == getpid()`. Off, a tid is the kernel thread slot and never equals the pid. Translated in one place, `akuma_exec::process::user_tid`. **Off by default; the yoga7 image enables it** (winit's main-thread check, SpiderMonkey's stack bounds). [`syscalls/proc.md`](syscalls/proc.md) § "TID vs PID". | `Cargo.toml`, `crates/akuma-exec/src/process/user_tid.rs` |
 | `no-tests` | Drops boot self-test suites. | `Cargo.toml:125` |
 
 ### Crate features the amd64 kernels leave off

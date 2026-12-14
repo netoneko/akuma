@@ -405,6 +405,11 @@ sc-reboot = ["dep:akuma-boot", "akuma-vfs-glue/sc-reboot", "akuma-syscalls-glue/
 # matching akuma-net feature.
 smoltcp = ["dep:smoltcp", "akuma-net/smoltcp", "akuma-syscalls-glue/smoltcp", "akuma-kernel-core/smoltcp", "akuma-kernel-glue/smoltcp", "akuma-kernel-tests-aarch64/smoltcp"]
 
+# Thread ids userspace sees are pids, as on Linux: a main thread's `gettid() == getpid()`
+# (`akuma_exec::process::user_tid`). Off by default; the yoga7 image enables it so winit
+# programs (Servo) start. `docs/reference/subsystems/syscalls/proc.md` § "TID vs PID".
+linux-tid = ["akuma-syscalls-glue/linux-tid", "akuma-kernel-amd64/linux-tid"]
+
 # Audio support and /dev/dsp are opt-in. This enables virtio-sound and HDA.
 sound = ["akuma-kernel-glue/sound", "akuma-kernel-tests-aarch64/sound", "akuma-syscalls-glue/sound", "akuma-kernel-amd64/sound", "akuma-drivers-amd64/hda"]
 
