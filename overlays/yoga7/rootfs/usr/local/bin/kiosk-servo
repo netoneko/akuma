@@ -1,0 +1,32 @@
+#!/bin/sh
+# Servo (the official nightly, a glibc build) on the whole panel under the kiosk compositor (Wayland, Mesa's
+# software GL), for trying things by hand.
+#
+#   kiosk-servo [url|file]             default: /etc/kiosk.url, else live.akuma.sh
+#
+# Needs /root/servo-root, made on the workstation by overlays/yoga7/servo-bundle.sh: servoshell runs through the
+# bundle's own glibc loader and libraries, and LD_LIBRARY_PATH (set only in the child) keeps what Mesa and winit
+# dlopen inside the bundle rather than Akuma's musl /usr/lib.
+# Started from a herdr pane (HERDR_PANE_ID set), kiosk draws in that pane and follows it; KIOSK_HERDR=0 takes the
+# whole screen instead. Quit with Super+q or Alt+F4. Log: /var/log/kiosk-servo.log. KIOSK=path picks another
+# compositor binary; SERVO_FLAGS adds flags; SERVO_ROOT moves the bundle.
+R=${SERVO_ROOT:-/root/servo-root}
+if [ "$1" = --child ]; then
+    shift
+    export LD_LIBRARY_PATH=$R/lib LIBGL_DRIVERS_PATH=$R/lib/dri LIBGL_ALWAYS_SOFTWARE=1 \
+        __EGL_VENDOR_LIBRARY_FILENAMES=$R/share/glvnd/egl_vendor.d/50_mesa.json
+    exec "$R/servo/servoshell" "$@"
+fi
+[ -x "$R/servo/servoshell" ] || { echo "kiosk-servo: no $R/servo/servoshell (overlays/yoga7/servo-bundle.sh)" >&2; exit 1; }
+arg=${1:-$(cat /etc/kiosk.url 2>/dev/null)}
+arg=${arg:-https://live.akuma.sh/}
+case "$arg" in
+    /*) url=file://$arg ;;
+    *://*) url=$arg ;;
+    *) [ -e "$arg" ] && url=file://$(pwd)/$arg || url=$arg ;;
+esac
+mkdir -p /tmp/kiosk-servo
+export HOME=${HOME:-/root} AKUMA_SPIN_MS=${AKUMA_SPIN_MS:-0} SERVO_ROOT=$R
+echo "kiosk-servo: $url (log /var/log/kiosk-servo.log)"
+exec ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- /bin/sh "$0" --child \
+    --no-native-titlebar --config-dir /tmp/kiosk-servo $SERVO_FLAGS "$url" >/var/log/kiosk-servo.log 2>&1
