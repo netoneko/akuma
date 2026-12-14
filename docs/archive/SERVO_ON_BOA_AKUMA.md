@@ -49,7 +49,8 @@ up to `5909edc7a1`):
 
 The yoga's Alpine root hid three gaps that a minimal `mkdisk.sh` image showed: `libEGL.so.1` (glvnd; surfman opens it
 by name), a CA bundle (rustls; `SSL_CERT_FILE`), and fonts with a fontconfig file mapping `sans-serif`, `serif` and
-`monospace` (without the aliases xterm.js drew the terminal proportionally). Commits `4957fc54`, `1c197226`.
+`monospace` (without the aliases xterm.js drew the terminal proportionally), plus Droid Sans Fallback for the page's
+悪魔 title (DejaVu has no CJK). Commits `4957fc54`, `1c197226` and the CJK font after them.
 
 ## Open
 
@@ -58,7 +59,6 @@ by name), a CA bundle (rustls; `SSL_CERT_FILE`), and fonts with a fontconfig fil
   (`third_party/mozjs_boa/docs/BOA_NATIVE_BINDINGS_RESEARCH.md` in the Servo fork).
 - **Memory is never freed**: the shim keeps every object (no GC integration yet). Fine for a page boot, not for long
   sessions.
-- **CJK**: the page's 悪魔 title draws as boxes; no bundled font has CJK glyphs.
 - **GRUB**: no entry runs Servo by itself with all cores and autoreboot; entry 9 runs Chromium's session.
 - `amd64/mkdisk.sh` pins Alpine package versions (`apk-tools-static-3.0.8-r0`, `musl-1.2.6-r2`,
   `busybox-1.37.0-r31`) that `latest-stable` no longer serves (404).

@@ -49,10 +49,12 @@ printf '{ "file_format_version": "1.0.0", "ICD": { "library_path": "%s/lib/libEG
     > "$OUT/share/glvnd/egl_vendor.d/50_mesa.json"
 
 # What a bare Akuma root may not have: a CA bundle (rustls reads SSL_CERT_FILE) and fonts with a fontconfig file of
-# their own (FONTCONFIG_FILE); kiosk-servo points at both. DejaVu is under the Bitstream Vera licence.
+# their own (FONTCONFIG_FILE); kiosk-servo points at both. DejaVu is under the Bitstream Vera licence; Droid Sans
+# Fallback (Apache-2.0) covers CJK, which fontconfig falls back to for glyphs DejaVu lacks.
 cp -L /etc/ssl/certs/ca-certificates.crt "$OUT/share/ca-certificates.crt"
 mkdir -p "$OUT/share/fonts"
-cp -L /usr/share/fonts/truetype/dejavu/DejaVuSans*.ttf /usr/share/fonts/truetype/dejavu/DejaVuSerif*.ttf "$OUT/share/fonts/"
+cp -L /usr/share/fonts/truetype/dejavu/DejaVuSans*.ttf /usr/share/fonts/truetype/dejavu/DejaVuSerif*.ttf \
+    /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf "$OUT/share/fonts/"
 cat > "$OUT/share/fonts.conf" <<EOF
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
