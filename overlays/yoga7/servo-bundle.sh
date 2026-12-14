@@ -53,8 +53,17 @@ printf '{ "file_format_version": "1.0.0", "ICD": { "library_path": "%s/lib/libEG
 cp -L /etc/ssl/certs/ca-certificates.crt "$OUT/share/ca-certificates.crt"
 mkdir -p "$OUT/share/fonts"
 cp -L /usr/share/fonts/truetype/dejavu/DejaVuSans*.ttf /usr/share/fonts/truetype/dejavu/DejaVuSerif*.ttf "$OUT/share/fonts/"
-printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>%s/share/fonts</dir><cachedir>/tmp/fontconfig</cachedir></fontconfig>\n' "$R" \
-    > "$OUT/share/fonts.conf"
+cat > "$OUT/share/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>$R/share/fonts</dir>
+  <cachedir>/tmp/fontconfig</cachedir>
+  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
+</fontconfig>
+EOF
 
 "$PATCHELF" --set-interpreter "$R/lib/ld-linux-x86-64.so.2" --set-rpath "$R/lib" "$OUT/servo/servoshell"
 echo "servo-bundle: $(wc -l < "$work/libs") libraries, $(du -sh "$OUT" | cut -f1) in $OUT"
