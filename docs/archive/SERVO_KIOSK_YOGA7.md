@@ -54,3 +54,6 @@ printed `Akuma akuma 0.0.10 098e8fb6 aarch64 Linux` and the package list.
 - `busybox httpd -p 127.0.0.1:18765 -h DIR` on the yoga7 did not daemonize and used 1:26 of CPU before it was
   killed; not investigated.
 - Servo logs `uncaught exception: undefined` at `:0:1` on every load, on Linux too; harmless so far.
+
+2026-12-15: the same bundle and `kiosk-servo` run our Boa build of Servo (no SpiderMonkey); see
+`docs/archive/SERVO_ON_BOA_AKUMA.md`.
