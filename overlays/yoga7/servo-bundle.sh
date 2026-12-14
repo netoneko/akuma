@@ -31,7 +31,8 @@ mkdir -p "$OUT/lib/dri" "$OUT/share/glvnd/egl_vendor.d"
 tar -C "$OUT" -xzf "$TAR"                     # -> $OUT/servo/{servoshell,resources}
 
 # What is loaded at run time, not linked: Mesa's EGL vendor and its software driver, xkbcommon (winit).
-dlopened="$SYS/libEGL_mesa.so.0 $SYS/libxkbcommon.so.0 $SYS/libwayland-client.so.0 $SYS/libwayland-cursor.so.0 $SYS/libwayland-egl.so.1"
+# libEGL/libGLESv2/libGLdispatch are glvnd's dispatchers, which surfman opens by name.
+dlopened="$SYS/libEGL.so.1 $SYS/libGLESv2.so.2 $SYS/libGLdispatch.so.0 $SYS/libEGL_mesa.so.0 $SYS/libxkbcommon.so.0 $SYS/libwayland-client.so.0 $SYS/libwayland-cursor.so.0 $SYS/libwayland-egl.so.1"
 for d in swrast_dri.so kms_swrast_dri.so; do
     [ -e "$SYS/dri/$d" ] && cp -L "$SYS/dri/$d" "$OUT/lib/dri/" && dlopened="$dlopened $SYS/dri/$d"
 done
@@ -46,6 +47,14 @@ cp -L /lib64/ld-linux-x86-64.so.2 "$OUT/lib/"
 # glvnd: the Mesa vendor by absolute path, so it never searches.
 printf '{ "file_format_version": "1.0.0", "ICD": { "library_path": "%s/lib/libEGL_mesa.so.0" } }\n' "$R" \
     > "$OUT/share/glvnd/egl_vendor.d/50_mesa.json"
+
+# What a bare Akuma root may not have: a CA bundle (rustls reads SSL_CERT_FILE) and fonts with a fontconfig file of
+# their own (FONTCONFIG_FILE); kiosk-servo points at both. DejaVu is under the Bitstream Vera licence.
+cp -L /etc/ssl/certs/ca-certificates.crt "$OUT/share/ca-certificates.crt"
+mkdir -p "$OUT/share/fonts"
+cp -L /usr/share/fonts/truetype/dejavu/DejaVuSans*.ttf /usr/share/fonts/truetype/dejavu/DejaVuSerif*.ttf "$OUT/share/fonts/"
+printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>%s/share/fonts</dir><cachedir>/tmp/fontconfig</cachedir></fontconfig>\n' "$R" \
+    > "$OUT/share/fonts.conf"
 
 "$PATCHELF" --set-interpreter "$R/lib/ld-linux-x86-64.so.2" --set-rpath "$R/lib" "$OUT/servo/servoshell"
 echo "servo-bundle: $(wc -l < "$work/libs") libraries, $(du -sh "$OUT" | cut -f1) in $OUT"
