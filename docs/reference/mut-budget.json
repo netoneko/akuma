@@ -36,7 +36,7 @@
   "crates/akuma-i2c-hid": 21,
   "crates/akuma-ieee80211": 27,
   "crates/akuma-irq-lock": 6,
-  "crates/akuma-isolation": 38,
+  "crates/akuma-isolation": 40,
   "crates/akuma-kacho": 4,
   "crates/akuma-kernel-amd64": 384,
   "crates/akuma-kernel-core": 42,
