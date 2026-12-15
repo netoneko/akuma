@@ -3,7 +3,7 @@
 2026-12-14/15. A Servo built with **Boa in place of SpiderMonkey** (no C++ JavaScript engine in the browser) opens
 https://live.akuma.sh, compiles its 64-bit WebAssembly kernel with Boa's wasmtime-backed `WebAssembly`, boots it to
 `akuma:~#`, and runs commands typed or clicked into the page. It does this on Linux, on Akuma under QEMU/KVM, and on
-Akuma on the yoga7's panel. The plan and milestones: `proposals/SERVO_ON_BOA.md` (branch `servo-boa`).
+Akuma on the yoga7's panel. The write-up: `docs/archive/SERVO_ON_BOA.md`.
 
 ## What runs
 
