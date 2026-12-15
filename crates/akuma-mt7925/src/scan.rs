@@ -189,6 +189,11 @@ const SCAN_SSID_LEN: usize = 8 + 10 * 36; // MT7925_RNR_SCAN_MAX_BSSIDS ssids
 const SCAN_BSSID_LEN: usize = 16;
 const SCAN_CHANNEL_LEN: usize = 8 + 64 * 2;
 const SCAN_MISC_LEN: usize = 12;
+/// Passive dwell exceeds a 100-TU (102.4 ms) beacon interval with RF margin.
+/// Applies to every listed channel: DFS channels must remain passive.
+pub const PASSIVE_DWELL_MS: u16 = 120;
+pub const SCAN_MARGIN_MS: u16 = 1000;
+
 /// A whole passive scan request body.
 pub const SCAN_LEN: usize = 4 + SCAN_REQ_LEN + SCAN_SSID_LEN + SCAN_BSSID_LEN + SCAN_CHANNEL_LEN + SCAN_MISC_LEN;
 
@@ -207,6 +212,9 @@ pub fn scan_req(out: &mut [u8], idx: u8, seq: u8, channels: &[Channel]) -> Optio
     o[at + 4] = 0; // scan_type: passive
     o[at + 5] = 0; // probe_req_num
     o[at + 6] = 1 << 5; // scan_func = SCAN_FUNC_SPLIT_SCAN
+    le16(o, at + 8, PASSIVE_DWELL_MS); // channel_min_dwell_time
+    le16(o, at + 10, PASSIVE_DWELL_MS); // channel_dwell_time
+    le16(o, at + 12, channels.len() as u16 * PASSIVE_DWELL_MS + SCAN_MARGIN_MS); // timeout_value
     at += SCAN_REQ_LEN;
     tlv(&mut o[at..], 10, SCAN_SSID_LEN as u16); // UNI_SCAN_SSID
     o[at + 4] = 1; // ssid_type = BIT(0), wildcard
@@ -454,7 +462,7 @@ mod tests {
     }
 
     /// Linux's request was active (two SSID probes and an IE TLV); this one is
-    /// passive. Everything else is the same bytes.
+    /// passive, with explicit passive dwell and timeout budgets.
     #[test]
     fn scan_request_layout() {
         let mut b = [0u8; SCAN_LEN];
@@ -466,6 +474,22 @@ mod tests {
         assert_eq!(&b[0x1a0 + 2 * 38..0x1a0 + 2 * 39], &[2, 165]);
         assert_eq!(&b[544..548], &hex("0e000c00")[..]);
         assert_eq!(scan_req(&mut b, 0, 1, &[CHANNELS[0]; 65]), None);
+    }
+
+    #[test]
+    fn passive_plan_covers_dfs_for_a_whole_beacon_interval() {
+        let mut b = [0u8; SCAN_LEN];
+        scan_req(&mut b, 0, 1, &CHANNELS).unwrap();
+        assert_eq!(b[8], 0, "passive: no probes on DFS");
+        assert_eq!(u16::from_le_bytes([b[12], b[13]]), PASSIVE_DWELL_MS);
+        assert_eq!(u16::from_le_bytes([b[14], b[15]]), PASSIVE_DWELL_MS);
+        assert!(u32::from(PASSIVE_DWELL_MS) * 1000 > 100 * 1024);
+        let timeout = u16::from_le_bytes([b[16], b[17]]);
+        assert_eq!(usize::from(timeout), CHANNELS.len() * usize::from(PASSIVE_DWELL_MS) + usize::from(SCAN_MARGIN_MS));
+        assert!(timeout < 8000, "station completion wait must cover the plan");
+        for ch in [56, 60] {
+            assert!(b[416..416 + 2 * CHANNELS.len()].chunks_exact(2).any(|c| c == [2, ch]));
+        }
     }
 
     #[test]

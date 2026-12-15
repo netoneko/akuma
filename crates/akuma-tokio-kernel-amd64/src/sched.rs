@@ -48,7 +48,7 @@ pub fn set_slot_fs(slot: usize, fs: u64) {
 
 /// The top of slot `slot`'s kernel stack, once `prepare_task_slot` gave it one.
 pub fn kstack_top(slot: usize) -> Option<u64> {
-    let s = MACHINE.get(slot)?.stacks.get()?;
+    let s = MACHINE.get(slot)?.active_stacks()?;
     Some((s.kernel_base() + akuma_ring3_amd64::SYSCALL_STACK_SIZE) as u64)
 }
 

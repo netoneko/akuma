@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1781
-- **Docs contributing at least one fix:** 543
+- **Total distinct fixes counted:** 1793
+- **Docs contributing at least one fix:** 546
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 285 | 16.0% | 57 |
-| Memory & Virtual Memory | 207 | 11.6% | 75 |
-| Scheduler & Process Management | 165 | 9.3% | 58 |
-| SMP & Locking | 144 | 8.1% | 63 |
-| Networking | 119 | 6.7% | 44 |
+| Syscall / ABI Compatibility Audits | 285 | 15.9% | 57 |
+| Memory & Virtual Memory | 207 | 11.5% | 75 |
+| Scheduler & Process Management | 165 | 9.2% | 58 |
+| SMP & Locking | 144 | 8.0% | 63 |
+| Networking | 126 | 7.0% | 45 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 154 | 8.6% | 51 |
-| Boot & Drivers | 163 | 9.2% | 34 |
-| Signals & Exceptions | 51 | 2.9% | 21 |
-| Misc / Cross-cutting | 101 | 5.7% | 30 |
+| VFS & Filesystem | 157 | 8.8% | 52 |
+| Boot & Drivers | 164 | 9.1% | 35 |
+| Signals & Exceptions | 51 | 2.8% | 21 |
+| Misc / Cross-cutting | 102 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1781** | **100.0%** | **543** |
+| **Total** | **1793** | **100.0%** | **546** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1349,7 +1349,16 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (119 fixes, 44 docs)
+## Networking (126 fixes, 45 docs)
+
+### docs/archive/WIFI_RX_STALL.md
+- Connected MT7925 receive silence with continuing TX had no recovery deadline; a tested 30-second watchdog now records source 5 and retained rings and starts normal rejoin.
+- Passive MT7925 scan requests left dwell and timeout zero; request 120 ms per channel and an explicit whole-plan timeout, covering DFS 56/60 without probes.
+- MT7925 scan work made the outer lap stale and produced false daemon-stalled warnings; track inner progress for the stale check.
+- Local MT7925 leave printed AP deauthentication despite source 1; log the shared recorded source and remove the misleading sentence.
+- Wi-Fi debug copied terminal instructions and noisy prefixes into filtered kernel/log sections and omitted DNS; clean CSI/OSC/control bytes before filtering and slice mixed lines at their first tag.
+- Shared route text and Wi-Fi debug hardcoded eth0 for the amd64 Wi-Fi NIC; opt in to a named route formatter from the selected NIC and use that name in the report, preserving AArch64 output.
+- The 24-entry scan table was first-come and swept 2.4 GHz first, so a crowded 2.4 GHz band hid every 5 GHz access point and the station retried one unanswering AP for 25 minutes (boot 80); a full table now evicts its weakest entry not of the wanted network (`akuma_wifi::status::admit`, MT7925 and rtw89), and the table holds 256 (statics, in-place rendering, 48 KiB snapshots).
 
 ### docs/archive/AKUMA_PING_AND_PROC_NET.md
 - Implement IPv4 raw ICMP and datagram ping sockets through the shared socket, fd, readiness and wait paths, including loopback replies and receive TTL.
@@ -1959,7 +1968,12 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (154 fixes, 51 docs)
+## VFS & Filesystem (157 fixes, 52 docs)
+
+### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
+- `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`
+- `write_file`, `create_dir` and `create_symlink` checked a name's existence under a read hold and added it under a later write hold, so two creators of one name both added it (`e2fsck`: duplicate entry); the check is now under the write hold and `add_dir_entry` refuses an existing name
+- `rename`, `remove_file`, `remove_dir`, `chmod`, `chown`, `set_times` and `fallocate` resolved their path before taking the write hold, so an unlink racing a rename onto the same name removed the new entry and dropped a link of the freed (possibly reissued) old inode; all resolve under the write hold
 
 ### docs/archive/AKUMA_EXT2_CLEANUP.md
 - §2.3: `read_inode` heap over-read (UB) — a rev-1 superblock's `inode_size` was taken off disk with no minimum check, so an image with `inode_size < 128` blitted a whole `Inode` out of a smaller allocation
@@ -2219,7 +2233,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (163 fixes, 34 docs)
+## Boot & Drivers (164 fixes, 35 docs)
+
+### docs/archive/KERNEL_STACK_FRAMES.md
+- The amd64 KVM VM task's direct-call chain (`vm_task -> machine::run -> serve -> Relay::poll -> shuttle`) needed 33.5 KiB on a 32 KiB kernel stack with no guard page, so a service guest's relay could write over the heap; the VM task, its vCPU workers and both wifi daemons now run on 128 KiB large stacks (`spawn_daemon_on_large`), and `scripts/check_stack_frames.py` holds every frame of 2 KiB or more to a budget
 
 ### docs/archive/OSS_VMIX_CLEANROOM.md
 - Independent `/dev/dsp` opens interleaved samples into one shared physical queue, garbling concurrent playback; eight fixed software channels now convert and sum independently, with per-open OSS accounting, triggers, drain, reset and readiness
@@ -2550,7 +2567,7 @@ aren't recorded anywhere else.)
 ### docs/archive/DENVER_SCALA_CLI_CRASHES.md
 - The fault-signal `rt_sigreturn` resumed through `sysretq`, which loads `rcx`/`r11` with `rip`/`rflags` (`0x246`), so HotSpot read `0x246` as an object reference after a null-check or safepoint SIGSEGV in compiled code; the exit now leaves by `iretq` with the interrupted `rcx`/`r11`.
 
-## Misc / Cross-cutting (101 fixes, 30 docs)
+## Misc / Cross-cutting (102 fixes, 30 docs)
 
 ### docs/archive/AKUMA_KVM.md
 (The SVM phases — trivial guest, permission maps + AP hook, the 12-probe consistency ladder, the long-mode metal PASS, the two-level translation phase — are capability, not fixes; the ladder is an instrument, not a defect. These are the two defects the phases surfaced.)
@@ -2593,8 +2610,9 @@ aren't recorded anywhere else.)
 - Stages `60-akuma-image.sh` / `62-ecr-image.sh` were never staged to `/opt/akuma/bin` on the running host, and `build-image.sh` checked only after uploading 45 MB over the slow link — 13 minutes to reach `command not found`; scp'd into place, and the prerequisite belongs before the upload rather than after (the `user_data` change that stages them remains unapplied in terraform state)
 
 ### docs/archive/DEVBOX_ISSUES.md
-(Issue 5 only. Issue 2's fix is counted under `TERM_POLL_INPUT_PREEMPTION_FIX.md` and Issue 3's under `UART_SMP_INTERLEAVE_FIX.md`, the deep-dives it points at; Issues 4 and 6 are open, Issue 1 did not reproduce. Issue 5's `busybox --install -s` link-target half is counted under `BUILTIN_SSH_REMOVAL.md` above — the bullet here is the invocation-coverage half it did not cover.)
+(Issue 5 only. Issue 2's fix is counted under `TERM_POLL_INPUT_PREEMPTION_FIX.md` and Issue 3's under `UART_SMP_INTERLEAVE_FIX.md`, the deep-dives it points at; Issues 4 and 6 are open, Issue 1 did not reproduce. Issue 5's `busybox --install -s` link-target half is counted under `BUILTIN_SSH_REMOVAL.md` above — the bullet here is the invocation-coverage half it did not cover. The 2026-12-02 "Last blocker" section adds the second bullet.)
 - The busybox applet-symlink step ran only for `--full-busybox`, and no image-build path other than a devbox `bootstrap.sh` rebuild invoked it, so freshly built or refreshed images (`disk_selfhost.img`, and `devbox.img` in Issue 1's "while debugging" note) shipped a `/bin` where every applet but the handful written by a bare `ln -sf` loop was missing — `wc`, `head`, `ps` and the rest answering "not found" while `/bin/busybox wc` worked; the step is now default-on whenever `OVERLAY_DIR` is empty, installs the full roster driven by `busybox --list`, and is mirrored by `overlays/devbox/bootstrap.sh` step 4, never clobbering a real binary the image ships (verified 2026-08-12: zero dangling symlinks under `/bin`)
+- `prctl(PR_SET_KEEPCAPS)` was accepted and ignored and capabilities were `uid == 0`, so util-linux `setpriv` (uid dropped before gid, as on Linux with the kept `CAP_SETGID`) got `EPERM` from `setresgid` and exited 127, and the redis:alpine entrypoint never reached `redis-server`; `akuma_isolation::creds` models keepcaps, `execve` clears it, `PR_GET_KEEPCAPS` reports it
 
 ### docs/archive/EXTREME_SIZE_BUILD_FIX.md
 - `mod file_page_cache;` was declared under a `#[cfg(feature = "sc-framebuffer")]`
@@ -3058,3 +3076,5 @@ Also scanned 2026-12-01 (`kiosk-rs-fb`: kiosk-rs on `/dev/fb0` through wgpu, `/d
 Also scanned 2026-12-01 (`yoga7-power-wifi`, merged into main as `94563890`: MT7925 beacon loss, the wifi command slot and reconnect policy, powersaved's device I/O). Counted above: AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW (Userspace Apps & Libraries, 7; its proposals landed, so the "no counted fix" in the paragraph above is superseded) and AKUMA_WIFI_MT7925 (Boot & Drivers, 4). The station's reconnect backoff and alternate-BSSID retries are a new policy, not a fix, and are not counted. The merge's one conflict (`mt7925_sta.rs`, main's deauth-before-rejoin and heartbeat over the branch's command slot) introduced no fix of its own.
 
 Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the yoga7 kiosk, bubblewrap 0.13, MicroPython with TLS, the unsafe-boundary rounds, yoga7 power, wifi and console). Counted above: SENDFILE_MISSING (1), SENDMMSG_MISSING (2), FIREFOX_MEMFD_SEALS (2), FIREFOX_PIPE2_NONBLOCK (2), GLYCIN_FD0_SO_PEERPIDFD (2), FIREFOX_FORKSERVER_CLONE_STACK (2), PDEATHSIG_IGNORED (1), FD_TABLE_SHOOTDOWN_DEADLOCK (1), UNSAFE_BOUNDARIES (1, the `OnceCopy` race), FIREFOX_KIOSK_PIPE_LEAKS (4), MEMFD_FTRUNCATE_SPARSE (3), EXT2_HTREE_INDEX_FLAG (1), AKUMA_YOGA7_MORE_IMPROVEMENTS (1, battery; its backlight and copy/paste sections are a check and a feature), MKDISK_BUSYBOX_LINK_COUNT (1), AKUMA_KERNEL_WASM_CORE_FORBID (2), BWRAP_013_OPENAT2 (2). Already counted before this pass: YOGA7_SLOW_BOOT_AND_CONSOLE_RESET, YOGA7_WIFI_PREFER_5GHZ, PYTHON_PIP_XATTR_ENOSYS, YOGA7_ALPINE_PURGE_AND_HELIX_VIM. MICROPYTHON_TLS_ON_AKUMA (1, the wasm kernel's `posix_spawn` clone; its `sendmmsg` is SENDMMSG_MISSING's). Zero fixes: FIREFOX_ON_AKUMA and CHROMIUM_ON_AKUMA (indexes of fixes counted elsewhere), AKUMA_NET_NIC_FORBID (unsafe removal, no bug), UNSAFE_PAGETABLE_LIFETIME_RESEARCH and WASM_KERNEL_TCC_RESEARCH (research), YOGA7_HX_ALLOC_FAILURES (open; only logging changed). Fix commits with no archive doc, uncounted: `8902cacd` (`SO_PEERPIDFD` without `sc-pidfd` broke the tokio runtime's build; the branch's own regression), `4ebe640e` (amd64 console write past 64 KiB answered `EFAULT`, now a short write), `2516c754` (fbcon: RIS clears every program mode), `2ddd5d20` (a shared address-space view keeps its page-table tree alive), `cdd84c01` (aarch64 self-tests read a terminated thread's slot after reuse), `c8b77cdf` (clippy).
+
+Also scanned 2026-12-15 (`merge-2026-12-15`: `wifi-fixes-2`, `linux-tid`, `servo-boa`, `wasm-port-timeline`, `python-compat`). Counted above: WIFI_RX_STALL (Networking, 7), EXT2_DIRENT_OVERRUN_PANIC (VFS & Filesystem, 3), KERNEL_STACK_FRAMES (Boot & Drivers, 1) and DEVBOX_ISSUES' `PR_SET_KEEPCAPS` section (Misc, 1). No counted fix: SERVO_ON_BOA (the write-up), SERVO_KIOSK_YOGA7 (`linux-tid` is a feature over a deliberate tid design; its two wrong turns never landed), SERVO_ON_BOA_AKUMA and SERVO_BOA_RUSTPYTHON (results; the `mozjs_boa` shim fixes are in the servo fork). Fix commits with no doc, uncounted: `f4ad394f` (`amd64/mkdisk.sh` 404s on stale Alpine pins), `348ae172` (the amd64 `server` image did not build) and `edc109c8` (a fuzz test's size constant).

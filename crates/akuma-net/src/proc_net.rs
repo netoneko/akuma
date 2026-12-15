@@ -21,8 +21,12 @@ pub fn render(path: &str, w: &mut impl Write) -> fmt::Result {
         dhcp.starts = d.starts; dhcp.leases = d.leases;
         dhcp.deconfigurations = d.deconfigurations; dhcp.last_event_us = d.last_event_us;
     }
+    #[cfg(feature = "smoltcp")]
+    let iface = crate::smoltcp_net::interface_name();
+    #[cfg(not(feature = "smoltcp"))]
+    let iface = "eth0";
     match path {
-        "net/route" => proc_net::write_route(w, address, prefix, router),
+        "net/route" => proc_net::write_route_named(w, iface, address, prefix, router),
         // smoltcp 0.14 keeps the cache private and provides no iterator.
         "net/arp" => proc_net::write_arp_header(w),
         "net/dhcp" => proc_net::write_dhcp(w, &dhcp),

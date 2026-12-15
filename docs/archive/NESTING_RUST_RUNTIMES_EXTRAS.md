@@ -37,19 +37,3 @@ The local copy can open the demo in a desktop window from the Akuma checkout.
 The WebDriver results and screenshots are in `target/servo-akuma/` as `verified-default.json`, `verified-experimental.json`, `default.png`, and `experimental.png`.
 
 The official `servoshell` binary tested here is a dynamically linked Linux desktop application. Adding it to an Akuma image is a future packaging test.
-
-## Aris with Boa
-
-Cloned [Aris at `0c371c9`](https://github.com/celestia-island/aris/tree/0c371c9f76e7e68070e8bf64d6e420f94113d212) as the sibling checkout `../aris`. Its renderer uses Servo-derived HTML and CSS crates and the Boa 0.22 JavaScript engine. The headless `web_benchmark` build uses `--no-default-features --features 'net js'` for `x86_64-unknown-linux-musl`. Disabling the desktop defaults lets it use embedded fonts and run without a display server. The tested ELF has no interpreter or shared-library dependencies.
-
-Aris retrieved the public page over HTTPS and painted the HTML and CSS. The screenshot still showed “loading…” and an empty terminal. A separate page-script probe printed `WebAssembly=undefined memory64=false`. Aris also passed the site's module script to Boa as a classic script and reported a syntax error at its top-level `await fetch(...)`. The renderer's HTTP client fetched the HTML and the stylesheet. The JavaScript `fetch` API exposed to pages is currently a stub. [Aris capability surface](https://github.com/celestia-island/aris/blob/0c371c9f76e7e68070e8bf64d6e420f94113d212/docs/en/architecture/capabilities.md)
-
-The static Linux AMD64 renderer is at `target/aris/artifacts/aris-web-benchmark-linux-amd64`. It rendered successfully on the Linux host. The test is ready to run on AMD64 Akuma. The local results include `target/aris/capabilities.log`, `target/aris/live-akuma.log`, and `target/aris/artifacts/live-akuma.png`.
-
-The `net js winit` build also produced a static `aris_browser` ELF. Desktop startup still depends on libraries loaded at runtime. With the static musl build, winit failed to load the Wayland client library. Forcing X11 failed to load an Xlib shared library. The headless renderer is the runnable artifact for the Akuma test.
-
-### Page-level WebAssembly support
-
-Boa 0.22 has no Cargo feature that exposes the browser's `WebAssembly` global. Its `js` feature supplies clock and randomness bindings for builds that run Boa itself on a Wasm target. The `boa_runtime` crate offers a `fetch` feature, but its published features also lack a Wasm API. Boa's upstream proposal discusses implementing the JavaScript bindings over Wasmtime. [Boa engine features](https://docs.rs/crate/boa_engine/0.22.0/features) · [Boa runtime features](https://docs.rs/crate/boa_runtime/0.22.0/features) · [Boa discussion #1534](https://github.com/boa-dev/boa/discussions/1534)
-
-Aris already uses Wasmtime 48 in `aris-host` to instantiate WIT/WASI components. The `aris-wasm` crate runs `wasm32-wasip2` components through `tairitsu-ssr` and hands their HTML output to the renderer. The page JavaScript path uses its own Boa context and has no binding to either component host. Booting the live demo through that path requires a browser-style core Wasm binding that supports `memory64`, module-script execution, and a working page `fetch` for the kernel and rootfs. [Aris host manifest](https://github.com/celestia-island/aris/blob/0c371c9f76e7e68070e8bf64d6e420f94113d212/packages/host/Cargo.toml#L20) · [Aris component renderer](https://github.com/celestia-island/aris/blob/0c371c9f76e7e68070e8bf64d6e420f94113d212/packages/wasm/src/lib.rs)

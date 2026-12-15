@@ -362,8 +362,8 @@ pub fn deny_errno(e: akuma_exec::process::SignalDeny) -> u64 {
 
 /// [`check_signal`](akuma_exec::process::check_signal) for a thread id. A tid
 /// with no owning process (a kernel thread) is reachable only from the host.
-pub fn check_signal_tid(tid: u32) -> Result<(), akuma_exec::process::SignalDeny> {
-    match akuma_exec::process::find_pid_by_thread(tid as usize) {
+pub fn check_signal_tid(slot: usize) -> Result<(), akuma_exec::process::SignalDeny> {
+    match akuma_exec::process::find_pid_by_thread(slot) {
         Some(pid) => akuma_exec::process::check_signal_pid(pid),
         None if super::caller_box_and_pid().0 == 0 => Ok(()),
         None => Err(akuma_exec::process::SignalDeny::Invisible),
@@ -388,18 +388,26 @@ pub fn check_signal_tid(tid: u32) -> Result<(), akuma_exec::process::SignalDeny>
 /// per-thread `EINTR` decision is `interrupt_thread`'s, taken only for a signal
 /// that will act.
 pub fn sys_tkill(tid: u32, sig: u32) -> u64 {
+    // A user tid names a slot through `user_tid` (the identity unless `linux-tid`).
+    match akuma_exec::process::user_tid::slot(tid) {
+        Some(slot) => tkill_slot(slot, sig),
+        None => ESRCH,
+    }
+}
+
+/// [`sys_tkill`] on a kernel thread slot.
+fn tkill_slot(slot: usize, sig: u32) -> u64 {
     use akuma_syscalls_signal::{Disposition, TkillAction};
-    if let Err(e) = check_signal_tid(tid) {
+    if let Err(e) = check_signal_tid(slot) {
         return deny_errno(e);
     }
     if sig == 0 { return 0; }
     if sig as usize > akuma_exec::process::MAX_SIGNALS { return EINVAL; }
-    let slot = tid as usize;
     if slot >= akuma_exec::threading::MAX_THREADS { return ESRCH; }
 
     if akuma_config::TRACE_TKILL {
-        akuma_primitives::safe_print!(128, "[signal] tkill(tid={}, sig={}) from slot={}\n",
-            tid, sig, akuma_exec::threading::current_thread_id());
+        akuma_primitives::safe_print!(128, "[signal] tkill(slot={}, sig={}) from slot={}\n",
+            slot, sig, akuma_exec::threading::current_thread_id());
     }
 
     // Handler is process-wide (sigaction); the mask is PER-THREAD — read the
@@ -453,13 +461,14 @@ pub fn sys_tkill(tid: u32, sig: u32) -> u64 {
 /// to `tkill`'s own handling (best-effort, matches the old behavior for kernel
 /// threads with no owning process). See docs/AKUMA_SELF_HOSTING.md §7k.5.
 pub fn sys_tgkill(tgid: u32, tid: u32, sig: u32) -> u64 {
-    if let Some(pid) = akuma_exec::process::find_pid_by_thread(tid as usize)
+    let Some(slot) = akuma_exec::process::user_tid::slot(tid) else { return ESRCH };
+    if let Some(pid) = akuma_exec::process::find_pid_by_thread(slot)
         && let Some(proc) = akuma_exec::process::lookup_process_shared(pid)
         && proc.tgid != tgid
     {
         return ESRCH;
     }
-    sys_tkill(tid, sig)
+    tkill_slot(slot, sig)
 }
 
 /// `kill(2)`, for every kernel.
@@ -574,7 +583,6 @@ pub fn sys_kill(pid: u64, sig: u64) -> u64 {
 
 /// Helper for other syscalls (like pipe write) to send SIGPIPE
 pub fn send_sigpipe() {
-    let tid = akuma_exec::threading::current_thread_id() as u32;
     // SIGPIPE is signal 13
-    sys_tkill(tid, 13);
+    tkill_slot(akuma_exec::threading::current_thread_id(), 13);
 }

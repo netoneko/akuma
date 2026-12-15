@@ -75,13 +75,16 @@ fn random_status(rng: &mut Rng) -> Status {
 }
 
 #[test]
-#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~82 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
-fn every_status_round_trips_through_4k() {
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow (~95 s): FULL_HOOK=1, scripts/gate.py, or --features slow-tests")]
+fn every_status_round_trips_through_status_text_max() {
     let mut rng = Rng(0x0123_4567_89ab_cdef);
-    let mut buf = [0u8; 4096];
-    for _ in 0..20_000 {
+    // The kernel's snapshot buffer is `STATUS_TEXT_MAX`; 4 KiB stopped holding a
+    // full scan table when `MAX_BSS` went to 256.
+    let mut buf = vec![0u8; akuma_wifi::STATUS_TEXT_MAX];
+    // 2,500, not 20,000: up to 256 `bss` lines each made 20,000 take 750 s.
+    for _ in 0..2_500 {
         let s = random_status(&mut rng);
-        let n = s.write(&mut buf).expect("4 KiB holds every status");
+        let n = s.write(&mut buf).expect("STATUS_TEXT_MAX holds every status");
         let back = Status::parse(&buf[..n]).expect("what the kernel writes, the tool reads");
         assert_eq!(back, s);
         // A truncated read (the tool reads in 1 KiB pieces and may be cut

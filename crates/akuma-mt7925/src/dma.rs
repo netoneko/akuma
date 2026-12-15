@@ -290,6 +290,12 @@ impl RxRing {
         Self { spec, tail: start, head: start }
     }
 
+    /// Host head/tail, device DMA index, oldest descriptor control, CPU doorbell.
+    pub fn snapshot(&self, bus: &mut impl Bus, mem: &impl Mem) -> [u32; 5] {
+        [u32::from(self.head), u32::from(self.tail), bus.rr(self.spec.regs + Q_DMA_IDX),
+            mem.read32(self.spec.desc, self.tail as usize * DESC + 4), bus.rr(self.spec.regs + Q_CPU_IDX)]
+    }
+
     fn arm(&self, mem: &mut impl Mem, idx: u16) {
         let slot = (idx % self.spec.slots) as usize * self.spec.slot_bytes as usize;
         let d = idx as usize * DESC;
@@ -425,11 +431,15 @@ mod tests {
         r.fill(&mut b, &mut m);
         assert_eq!(b.0[&(layout::EVT.regs + Q_CPU_IDX)], 32);
         assert!(r.peek(&m).is_none(), "nothing done yet");
-        for round in 0..100u32 {
+        for round in 0..2048u32 {
             let e = (round % 512) as usize;
             // The chip completes the oldest entry.
             let ctrl = m.read32(Region::EvtDesc, e * DESC + 4);
             m.write32(Region::EvtDesc, e * DESC + 4, (ctrl & !CTL_SD_LEN0) | (44 << 16) | CTL_DMA_DONE);
+            let snapshot = r.snapshot(&mut b, &m);
+            assert_eq!(snapshot[1], e as u32);
+            assert_eq!(snapshot[4], snapshot[0], "CPU doorbell matches the armed head");
+            assert_ne!(snapshot[3] & CTL_DMA_DONE, 0);
             let got = r.peek(&m).unwrap();
             assert_eq!(got, Rx { entry: e as u16, buf_off: (e % 32) * 2048, len: 44 });
             r.release(&mut b, &mut m);

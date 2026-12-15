@@ -348,7 +348,7 @@ fn ensure_task() -> bool {
         super::p("[KVM] kvm0: could not start the VM task's core\n");
         return false;
     }
-    let Some(slot) = akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on(vm_task, core as usize) else {
+    let Some(slot) = akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on_large(vm_task, core as usize) else {
         super::p("[KVM] kvm0: no task slot for the VM task\n");
         return false;
     };

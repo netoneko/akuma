@@ -9,6 +9,13 @@
 //! - **Only uid 0 with capabilities may change anything**, and it may change each id exactly once
 //!   in effect: after `setuid(1000)` nothing is uid 0 any more, so nothing can
 //!   change again.
+//! - **`PR_SET_KEEPCAPS` carries capabilities across the drop, until `execve`.**
+//!   util-linux `setpriv` sets keepcaps and then changes the uid *before* the
+//!   gid and the groups; on Linux the kept `CAP_SETGID` is what lets the later
+//!   calls through. Without it `setpriv --reuid X --regid Y` fails with EPERM at
+//!   `setresgid` (the `redis:alpine` entrypoint, `docs/archive/DEVBOX_ISSUES.md`
+//!   Issue 15). `execve` clears both the flag and the kept capabilities of a
+//!   non-root process, as Linux recomputes them from an empty file-cap set.
 //! - **Re-setting the current value always succeeds.** musl implements
 //!   `setuid()` as a `__synccall` broadcast that makes every thread repeat the
 //!   syscall; credentials here are shared by the whole thread group, so the
@@ -48,6 +55,12 @@ pub struct Creds {
     /// `capset` emptied the effective and permitted sets (`bwrap --cap-drop ALL`). One-way, like an id drop.
     /// `capget` then reports no capabilities and DAC no longer grants capability overrides.
     caps_dropped: bool,
+    /// `PR_SET_KEEPCAPS`: a root -> non-root uid change keeps capabilities.
+    /// Cleared by `execve`.
+    keep_caps: bool,
+    /// A non-root process still holding capabilities because `keep_caps` was
+    /// set when it left uid 0. Cleared by `execve`.
+    kept_caps: bool,
 }
 
 impl Creds {
@@ -60,6 +73,8 @@ impl Creds {
         ngroups: 0,
         umask: DEFAULT_UMASK,
         caps_dropped: false,
+        keep_caps: false,
+        kept_caps: false,
     };
 
     #[must_use]
@@ -77,10 +92,29 @@ impl Creds {
         self.uid == 0
     }
 
-    /// Whether `capget` reports capabilities: root, and not dropped by `capset`.
+    /// Whether `capget` reports capabilities: root (or a former root that kept
+    /// them with `PR_SET_KEEPCAPS`), and not dropped by `capset`.
     #[must_use]
     pub const fn has_capabilities(&self) -> bool {
-        self.uid == 0 && !self.caps_dropped
+        (self.uid == 0 || self.kept_caps) && !self.caps_dropped
+    }
+
+    /// `PR_GET_KEEPCAPS`.
+    #[must_use]
+    pub const fn keep_caps(&self) -> bool {
+        self.keep_caps
+    }
+
+    /// `PR_SET_KEEPCAPS`.
+    pub const fn set_keep_caps(&mut self, on: bool) {
+        self.keep_caps = on;
+    }
+
+    /// What `execve` does to credentials: the keepcaps flag is cleared, and a
+    /// non-root process loses any capabilities it kept across its uid drop.
+    pub const fn on_exec(&mut self) {
+        self.keep_caps = false;
+        self.kept_caps = false;
     }
 
     /// Whether the process explicitly discarded its capabilities.
@@ -144,6 +178,9 @@ impl Creds {
         if !self.has_capabilities() {
             return Err(CredError::Perm);
         }
+        // Leaving uid 0 keeps capabilities only under PR_SET_KEEPCAPS;
+        // returning to 0 needs no flag.
+        self.kept_caps = uid != 0 && (self.kept_caps || (self.uid == 0 && self.keep_caps));
         self.uid = uid;
         Ok(())
     }
@@ -289,6 +326,38 @@ mod tests {
         assert_eq!(c.set_groups(&[10]), Err(CredError::Perm));
         assert_eq!(c.set_groups(&[10, 20]), Ok(()), "same list is a no-op");
         assert!(c.in_group(100) && c.in_group(20) && !c.in_group(30));
+    }
+
+    #[test]
+    fn setpriv_order_with_keepcaps_drops_uid_then_gid_then_groups() {
+        // util-linux setpriv: PR_SET_KEEPCAPS, setresuid, setresgid, setgroups.
+        let mut c = Creds::ROOT;
+        c.set_keep_caps(true);
+        assert_eq!(c.set_resuid(Some(999), Some(999), Some(999)), Ok(()));
+        assert!(c.has_capabilities(), "keepcaps keeps them across the uid drop");
+        assert_eq!(c.set_resgid(Some(1000), Some(1000), Some(1000)), Ok(()));
+        assert_eq!(c.set_groups(&[]), Ok(()));
+        assert_eq!((c.uid(), c.gid()), (999, 1000));
+        c.on_exec();
+        assert!(!c.has_capabilities() && !c.keep_caps(), "execve sheds them");
+        assert_eq!(c.set_gid(0), Err(CredError::Perm));
+        assert_eq!(c.set_uid(0), Err(CredError::Perm));
+    }
+
+    #[test]
+    fn without_keepcaps_the_uid_drop_still_sheds_capabilities() {
+        let mut c = Creds::ROOT;
+        assert_eq!(c.set_uid(999), Ok(()));
+        assert!(!c.has_capabilities());
+        assert_eq!(c.set_gid(999), Err(CredError::Perm));
+    }
+
+    #[test]
+    fn root_keeps_capabilities_across_exec() {
+        let mut c = Creds::ROOT;
+        c.set_keep_caps(true);
+        c.on_exec();
+        assert!(c.has_capabilities() && !c.keep_caps());
     }
 
     #[test]

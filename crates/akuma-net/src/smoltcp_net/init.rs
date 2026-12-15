@@ -73,6 +73,8 @@ fn build(
     external: ExternalDevice,
     static_v4: Option<StaticIpv4>,
 ) -> Result<(), &'static str> {
+    // AArch64 keeps its existing eth0 output. Only amd64 uses a queued Wi-Fi NIC.
+    super::iface::set_wireless_interface(&external);
     DHCP_ENABLED.store(enable_dhcp, Ordering::Relaxed);
 
     // Publish it before anything reads it: `poll()`'s DHCP-deconfigure fallback

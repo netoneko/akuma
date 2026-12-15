@@ -93,7 +93,11 @@ hello-from-macos
 unmodified upstream Redis binary, from the official image, reporting the kernel
 it found itself on.
 
-### Why `--entrypoint`
+### Why `--entrypoint` (no longer needed since 2026-12-02)
+
+Plain `box run -d redis:alpine` now works: the entrypoint drops to uid 999 with
+`setpriv` and starts `redis-server`. The rest of this section is history. The
+last fix was `PR_SET_KEEPCAPS` (`DEVBOX_ISSUES.md` Issue 15).
 
 The image's own Entrypoint is `/usr/local/bin/docker-entrypoint.sh`, which drops
 privileges with `setpriv --reuid=redis`. Akuma has no per-process credentials —

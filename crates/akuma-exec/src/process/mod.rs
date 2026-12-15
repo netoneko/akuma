@@ -39,6 +39,7 @@ pub mod exec;
 pub mod lifecycle;
 pub mod bkl_guard;
 pub mod reclaim;
+pub mod user_tid;
 
 pub use lifecycle::LifecycleGuard;
 // `execve`'s load/install seam — see `image::ImageInstall`. Re-exported beside
@@ -3814,7 +3815,8 @@ pub fn clone_thread(stack: u64, tls: u64, parent_tid_ptr: UserAddr, child_tid_pt
             // already guarantees this is a legitimate CLONE_THREAD|CLONE_VM
             // request with writable pages; the check only downgrades a would-be
             // EL1 fault to a skipped write.
-            let child_tid = tid as u32;
+            // With `linux-tid` the published id is the child's pid instead (`user_tid`).
+            let child_tid = user_tid::of(tid, child_pid);
             let mut set_tid = |ptr: u64, which: &str| {
                 if ptr != 0 && !(runtime().write_user_tid)(ptr as usize, child_tid) {
                     crate::safe_print!(128,
@@ -3837,7 +3839,7 @@ pub fn clone_thread(stack: u64, tls: u64, parent_tid_ptr: UserAddr, child_tid_pt
 
     // Linux returns the child's TID from clone(2), and it must agree with what
     // `gettid()` and CLONE_PARENT_SETTID report — see the TID note above.
-    Ok(tid as u32)
+    Ok(user_tid::of(tid, child_pid))
 }
 
 /// Allocate a new unique PID (uses the same global counter as Process::from_elf)

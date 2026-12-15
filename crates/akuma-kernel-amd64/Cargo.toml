@@ -12,6 +12,8 @@ workspace = true
 
 [features]
 sound = ["dep:akuma-virtio-sound", "akuma-syscalls-glue/sound"]
+# User-visible thread ids are pids, as on Linux (`akuma_exec::process::user_tid`).
+linux-tid = ["akuma-syscalls-glue/linux-tid"]
 ext3 = ["akuma-ext2/ext3", "akuma-vfs-glue/ext3"]
 ext4 = ["ext3", "akuma-ext2/ext4", "akuma-vfs-glue/ext4"]
 ext3-qemu-write-test = ["ext3", "akuma-vfs-glue/ext3-qemu-write-test", "akuma-syscalls-glue/ext3-qemu-write-test"]

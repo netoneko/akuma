@@ -8,6 +8,7 @@
     "fbshot",
     "linux-compat",
     "linux-extra-syscalls",
+    "linux-tid",
     "no-tests",
     "pmm-forensics",
     "ring0-preempt",
@@ -61,6 +62,12 @@
       "only_aarch64": [
         "akuma-syscalls-glue/sc-sysv-ipc",
         "akuma-vfs-glue/sc-sysv-ipc"
+      ],
+      "only_amd64": []
+    },
+    "linux-tid": {
+      "only_aarch64": [
+        "akuma-syscalls-glue/linux-tid"
       ],
       "only_amd64": []
     },

@@ -46,7 +46,7 @@ use akuma_ieee80211::{beacon, ccmp};
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
 use akuma_rtw89::{rx, script, tx};
 use akuma_wifi::cmd::{Command, CommandSlot};
-use akuma_wifi::status::{Bss, Error as JoinError, Link, Status};
+use akuma_wifi::status::{Admit, Bss, Error as JoinError, Link, Status, admit};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_net::queued::FRAME_MAX;
 use akuma_wpa::eapol::{self, Action, Supplicant};
@@ -116,6 +116,10 @@ static ADOPTED: AtomicBool = AtomicBool::new(false);
 /// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
 const TX_PER_LAP: usize = akuma_net::queued::SLOTS;
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
+/// The sweep being collected. A static because at `MAX_BSS` it is 11 KiB, too
+/// much for the daemon's 32 KiB stack; the sweep takes it per frame, never
+/// across a nap.
+static FOUND: Spinlock<[Bss; MAX_BSS]> = Spinlock::new([Bss::EMPTY; MAX_BSS]);
 static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Signature of the access points the last scan printed (see `scan`).
@@ -198,7 +202,7 @@ pub fn spawn() {
     if CARD.lock().is_none() {
         return;
     }
-    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon(daemon) {
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_large(daemon) {
         Some(slot) => SLOT.store(slot, Ordering::Release),
         None => say("no task slot for the station daemon"),
     }
@@ -206,12 +210,12 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    let status = {
-        let request = REQUEST.lock();
-        let mut status = (*STATUS.lock())?;
-        status.command_pending = Some(request.is_busy());
-        status
-    };
+    let busy = REQUEST.lock().is_busy();
+    // Rendered in place: the status carries `MAX_BSS` results (about 11 KiB),
+    // and a copy of it would sit on this 32 KiB syscall stack.
+    let mut guard = STATUS.lock();
+    let status = guard.as_mut()?;
+    status.command_pending = Some(busy);
     status.write(out)
 }
 
@@ -529,7 +533,6 @@ impl Station {
         } else {
             script::scan_order(self.wanted.map_or(0, |w| w.chan), &mut order)
         };
-        let mut found = [Bss::EMPTY; MAX_BSS];
         let mut n = 0;
         let mut beacons = 0u32;
         let mut hit = false;
@@ -558,21 +561,29 @@ impl Station {
                     if b.ssid.is_empty() {
                         return;
                     }
-                    if found[..n].iter().any(|e| e.bssid == b.bssid) || n >= MAX_BSS {
+                    let mut found = FOUND.lock();
+                    if found[..n].iter().any(|e| e.bssid == b.bssid) {
                         return;
                     }
                     let Some(ssid) = Ssid::new(b.ssid) else { return };
                     // A beacon names its own channel; a neighbouring one can
                     // be heard from the next channel over.
-                    found[n] = Bss {
+                    let new = Bss {
                         ssid,
                         bssid: b.bssid,
                         chan: b.channel.map_or_else(|| u16::from(ch), u16::from),
                         signal: 0,
                         security: security_of(&b),
                     };
+                    // No signal is measured here (all 0), so a full table
+                    // gives way only to the wanted network.
+                    let slot = match admit(&found[..n], MAX_BSS, &new, target.map(|(t, _)| t)) {
+                        Admit::Append => { n += 1; n - 1 }
+                        Admit::Replace(i) => i,
+                        Admit::Drop => return,
+                    };
+                    found[slot] = new;
                     hit |= target.is_some_and(|(t, want)| *t == ssid && want.is_none_or(|w| w == b.bssid));
-                    n += 1;
                 });
                 if hit {
                     break 'sweep;
@@ -584,6 +595,7 @@ impl Station {
         // A rejoining station scans every second: the report is printed only
         // when the set of access points changed, or it fills the log ring and
         // pushes out whatever made the link drop.
+        let found = FOUND.lock();
         let mut sig = n as u32;
         for b in &found[..n] {
             sig = (sig ^ fnv1a(&b.bssid)).wrapping_mul(0x0100_0193);
@@ -608,7 +620,7 @@ impl Station {
             serial::puts("\n");
         }
         with_status(|s| {
-            s.bss = found;
+            s.bss.copy_from_slice(&*found);
             s.nbss = n;
             if target.is_none() {
                 s.scans = s.scans.wrapping_add(1);

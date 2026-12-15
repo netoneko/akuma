@@ -103,6 +103,38 @@ impl Bss {
         Self { ssid: Ssid::EMPTY, bssid: [0; 6], chan: 0, signal: 0, security: Security::Open };
 }
 
+/// Where a newly heard access point goes in a scan table of `cap` entries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Admit {
+    Append,
+    Replace(usize),
+    Drop,
+}
+
+/// Admit `new` (a BSSID not already in `table`) to a scan table of `cap` entries.
+///
+/// Below `cap` it is appended. A full table gives up its weakest
+/// entry that is not of the `wanted` network, to an access point of the wanted
+/// network or to a stronger one; an entry of the wanted network is never evicted.
+///
+/// First-come was the rule before, and channels are swept 2.4 GHz first: a
+/// neighbourhood with 24 2.4 GHz networks filled the table before any 5 GHz
+/// channel was reached, so the station never saw its own network's 5 GHz
+/// access points and retried one unanswering 2.4 GHz one for 25 minutes
+/// (yoga7 boot 80, `docs/archive/WIFI_RX_STALL.md`).
+#[must_use]
+pub fn admit(table: &[Bss], cap: usize, new: &Bss, wanted: Option<&Ssid>) -> Admit {
+    if table.len() < cap {
+        return Admit::Append;
+    }
+    let ours = |b: &Bss| wanted.is_some_and(|w| *w == b.ssid);
+    let weakest = table.iter().enumerate().filter(|(_, b)| !ours(b)).min_by_key(|(_, b)| b.signal);
+    match weakest {
+        Some((i, w)) if ours(new) || new.signal > w.signal => Admit::Replace(i),
+        _ => Admit::Drop,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScanResult {
     Fresh,
@@ -135,7 +167,20 @@ macro_rules! diagnostics {
         }
     }
 }
-diagnostics!(state_since_us, last_disconnect_us, disconnect_source, disconnect_reason, deauths, disassocs, beacon_losses, local_leaves, rejoins, join_attempts, pairwise_rekeys, group_rekeys, eapol_drops, daemon_laps, daemon_last_lap_us, daemon_parked, rx_data, rx_group, rx_refused, rx_delivered, rx_replayed, rx_clear, rx_undecrypted, tx, tx_failed, tokens_held, tokens_freed, rxq_dropped, txq_dropped, firmware_events, dhcp_enabled, dhcp_configured, dhcp_starts, dhcp_leases, dhcp_deconfigurations, dhcp_last_event_us, resolver_ipv4, net_polls);
+diagnostics!(state_since_us, last_disconnect_us, disconnect_source, disconnect_reason, deauths, disassocs, beacon_losses, local_leaves, rejoins, join_attempts, pairwise_rekeys, group_rekeys, eapol_drops, daemon_laps, daemon_last_lap_us, daemon_parked, rx_data, rx_group, rx_refused, rx_delivered, rx_replayed, rx_clear, rx_undecrypted, tx, tx_failed, tokens_held, tokens_freed, rxq_dropped, txq_dropped, firmware_events, dhcp_enabled, dhcp_configured, dhcp_starts, dhcp_leases, dhcp_deconfigurations, dhcp_last_event_us, resolver_ipv4, net_polls, rx_stalls, last_rx_us, rx_silence_us, rx_beacons, rx_amsdu, rx_actions, rx_bar, rx_tid_seen, rx_replay_tids, rx_last_replay_tid, rx_last_replay_pn, rx_ring_head, rx_ring_tail, rx_ring_dma, rx_ring_ctrl, evt_ring_head, evt_ring_tail, evt_ring_dma, evt_ring_ctrl, rx_dma_packets, evt_dma_packets, daemon_progress_us, scan_elapsed_us, scan_beacons, rx_last_replay_prev_pn, rx_last_replay_key, rx_last_replay_seq, mcu_intr_seen, firmware_last_eid, stall_rx_ring_indices, stall_rx_ring_ctrl, stall_evt_ring_indices, stall_evt_ring_ctrl, stall_rx_silence_us, rx_ring_cpu, evt_ring_cpu, stall_rx_ring_cpu, stall_evt_ring_cpu);
+
+/// Names used by disconnect logs; source 5 has no IEEE reason code.
+#[must_use]
+pub const fn disconnect_source_name(source: u64) -> &'static str {
+    match source {
+        1 => "local leave",
+        2 => "AP deauthentication",
+        3 => "AP disassociation",
+        4 => "firmware beacon loss",
+        5 => "RX liveness timeout",
+        _ => "none/unknown",
+    }
+}
 
 /// Everything one read of `/dev/wifi0` reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

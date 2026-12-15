@@ -28,7 +28,7 @@
 //! the cursor reaches the end, that read returns 0 and the next one takes a
 //! fresh snapshot — a poller just reads to EOF each time. Cursors live in a
 //! fixed table keyed by (thread group, fd), **no allocation**: `SLOTS` of 8 KiB,
-//! which holds the largest status (`MAX_BSS` results of 32-byte SSIDs). A table
+//! which holds the largest status (`MAX_BSS` results of 32-byte SSIDs; `STATUS_TEXT_MAX`, 48 KiB). A table
 //! that is full evicts the oldest cursor (its reader merely restarts at a fresh
 //! snapshot). A `fork`ed child's copy of the fd is a different key — its own
 //! cursor, which is the sane answer for a state device.
@@ -52,7 +52,7 @@ use akuma_kernel_amd64::drivers::services::serial;
 /// The one interface name this kernel answers to.
 const IFACE: &[u8] = b"wlan0";
 /// Bytes one snapshot may take; the largest status fits (`akuma-wifi` tests it).
-const SNAP: usize = 8192;
+const SNAP: usize = akuma_wifi::STATUS_TEXT_MAX;
 /// Concurrent readers with a cursor.
 const SLOTS: usize = 8;
 /// Longest command a single `write` is parsed from.
@@ -104,7 +104,7 @@ static BACKEND: Spinlock<Option<Backend>> = Spinlock::new(None);
 pub static LINK: akuma_net::queued::FrameQueues = akuma_net::queued::FrameQueues::new();
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
-#[derive(Clone, Copy)]
+// Not `Copy`: a slot is 48 KiB, and a copy is a stack temporary on a 32 KiB stack.
 struct Slot {
     tgid: u32,
     fd: u32,
@@ -203,7 +203,10 @@ pub fn read(tgid: u32, fd: u32, buf: u64, len: usize) -> u64 {
             .iter()
             .position(|s| !s.used)
             .unwrap_or_else(|| slots.iter().enumerate().min_by_key(|(_, s)| s.stamp).map_or(0, |(i, _)| i));
-        slots[i] = Slot { tgid, fd, used: true, ..EMPTY_SLOT };
+        // Field by field: `Slot { .., ..EMPTY_SLOT }` builds the whole buffer
+        // as a temporary first. The stale bytes are never read: `len` is 0.
+        let s = &mut slots[i];
+        (s.tgid, s.fd, s.used, s.len, s.pos, s.stamp) = (tgid, fd, true, 0, 0, 0);
         i
     };
     let slot = &mut slots[idx];
@@ -281,7 +284,8 @@ fn refusal(e: CmdError) -> u64 {
 pub fn release(tgid: u32, fd: u32) {
     let mut g = CURSORS.lock();
     for s in g.0.iter_mut().filter(|s| s.used && s.tgid == tgid && s.fd == fd) {
-        *s = EMPTY_SLOT;
+        // Not `*s = EMPTY_SLOT`, which may stage 48 KiB on the stack.
+        (s.tgid, s.fd, s.used, s.len, s.pos, s.stamp) = (0, 0, false, 0, 0, 0);
     }
 }
 

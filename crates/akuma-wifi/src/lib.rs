@@ -32,8 +32,21 @@ mod tests;
 pub const SSID_MAX: usize = 32;
 /// A WPA2-Personal pre-shared key: PBKDF2-SHA1(passphrase, ssid, 4096, 32).
 pub const PSK_LEN: usize = 32;
-/// Scan results one status read carries.
-pub const MAX_BSS: usize = 24;
+/// Scan results one status read carries, and each driver's scan table size.
+///
+/// 24 until 2026-12-13, when a crowded 2.4 GHz band filled it before any
+/// 5 GHz channel was swept (yoga7 boot 80). At 256 a table of [`status::Bss`] is
+/// about 11 KiB: keep it in a `static` and never copy it onto a 32 KiB kernel
+/// stack (`docs/reference/subsystems/wifi.md` § Scan table).
+pub const MAX_BSS: usize = 256;
+/// Longest `bss ...` line [`status::Status::write`] produces: a 32-byte SSID in
+/// hex, `chan=65535`, `signal=-128` and the longest security name come to 147.
+pub const BSS_LINE_MAX: usize = 160;
+/// Everything of a status but its `bss` lines, every diagnostic counter at
+/// `u64::MAX` included.
+pub const STATUS_HEADER_MAX: usize = 8192;
+/// The longest status text: what a reader's snapshot buffer must hold.
+pub const STATUS_TEXT_MAX: usize = STATUS_HEADER_MAX + MAX_BSS * BSS_LINE_MAX;
 /// Longest interface name (`IFNAMSIZ` - 1).
 pub const IFNAME_MAX: usize = 15;
 

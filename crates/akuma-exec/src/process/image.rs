@@ -341,6 +341,9 @@ impl Process {
         // `dynamic_page_tables` is always empty in this tree (nothing pushes to
         // it), so there is nothing to clear — and `&self` could not anyway.
         self.clear_child_tid.store(0, Ordering::Relaxed);
+        // `execve` clears PR_SET_KEEPCAPS and the capabilities a non-root
+        // process kept across its uid drop (`akuma_isolation::creds`).
+        self.creds.update(super::Creds::on_exec);
 
         // Written through the owned field rather than the pid-keyed
         // `push_lazy_region`: that would resolve `self.pid` back to this very

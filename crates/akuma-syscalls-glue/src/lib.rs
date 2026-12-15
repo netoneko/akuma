@@ -914,7 +914,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::GETPPID => proc::sys_getppid(),
         nr::GETUID | nr::GETEUID => cred::sys_getuid(),
         nr::GETGID | nr::GETEGID => cred::sys_getgid(),
-        nr::GETTID => akuma_exec::threading::current_thread_id() as u64,
+        nr::GETTID => u64::from(akuma_exec::process::user_tid::current()),
         nr::GETRESUID => cred::sys_getres(args[0], args[1], args[2], false),
         nr::GETRESGID => cred::sys_getres(args[0], args[1], args[2], true),
         nr::GETGROUPS => cred::sys_getgroups(args[0] as i32, UserAddr::new(args[1])),

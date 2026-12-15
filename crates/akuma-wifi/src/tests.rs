@@ -137,7 +137,8 @@ fn status_round_trips_and_fits_4k() {
     let mut buf = [0u8; 4096];
     let n = s.write(&mut buf).unwrap();
     assert_eq!(Status::parse(&buf[..n]), Some(s));
-    // A full table of 32-byte SSIDs still fits a 4 KiB read.
+    // A full table of 32-byte SSIDs fits the snapshot size.
+    let mut buf = std::vec![0u8; crate::STATUS_TEXT_MAX];
     let mut full = s;
     full.nbss = crate::MAX_BSS;
     for b in &mut full.bss {
@@ -255,7 +256,7 @@ fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
     use crate::status::{Bss, Diagnostics};
     let mut s = Status::no_radio(wlan0());
     // Every field, including unsigned values above i64::MAX, is exercised.
-    let keys = "state_since_us last_disconnect_us disconnect_source disconnect_reason deauths disassocs beacon_losses local_leaves rejoins join_attempts pairwise_rekeys group_rekeys eapol_drops daemon_laps daemon_last_lap_us daemon_parked rx_data rx_group rx_refused rx_delivered rx_replayed rx_clear rx_undecrypted tx tx_failed tokens_held tokens_freed rxq_dropped txq_dropped firmware_events dhcp_enabled dhcp_configured dhcp_starts dhcp_leases dhcp_deconfigurations dhcp_last_event_us resolver_ipv4 net_polls";
+    let keys = "state_since_us last_disconnect_us disconnect_source disconnect_reason deauths disassocs beacon_losses local_leaves rejoins join_attempts pairwise_rekeys group_rekeys eapol_drops daemon_laps daemon_last_lap_us daemon_parked rx_data rx_group rx_refused rx_delivered rx_replayed rx_clear rx_undecrypted tx tx_failed tokens_held tokens_freed rxq_dropped txq_dropped firmware_events dhcp_enabled dhcp_configured dhcp_starts dhcp_leases dhcp_deconfigurations dhcp_last_event_us resolver_ipv4 net_polls rx_stalls last_rx_us rx_silence_us rx_beacons rx_amsdu rx_actions rx_bar rx_tid_seen rx_replay_tids rx_last_replay_tid rx_last_replay_pn rx_ring_head rx_ring_tail rx_ring_dma rx_ring_ctrl evt_ring_head evt_ring_tail evt_ring_dma evt_ring_ctrl rx_dma_packets evt_dma_packets daemon_progress_us scan_elapsed_us scan_beacons rx_last_replay_prev_pn rx_last_replay_key rx_last_replay_seq mcu_intr_seen firmware_last_eid stall_rx_ring_indices stall_rx_ring_ctrl stall_evt_ring_indices stall_evt_ring_ctrl stall_rx_silence_us rx_ring_cpu evt_ring_cpu stall_rx_ring_cpu stall_evt_ring_cpu";
     let mut text = std::string::String::from("state=down\n");
     for key in keys.split_whitespace() {
         use std::fmt::Write;
@@ -267,13 +268,64 @@ fn diagnostics_round_trip_with_maximum_counters_and_full_scan() {
     for b in &mut s.bss {
         *b = Bss { ssid: Ssid::new(&[255; 32]).unwrap(), bssid: [255; 6], chan: u16::MAX, signal: i8::MIN, security: crate::Security::Wpa2Psk };
     }
-    let mut buf = [0u8; 8192];
+    let mut buf = std::vec![0u8; crate::STATUS_TEXT_MAX];
     let len = s.write(&mut buf).unwrap();
     let written = core::str::from_utf8(&buf[..len]).unwrap();
+    // The worst case is inside the budgets the snapshot size is built from.
+    let header = written.find("\nbss ").unwrap() + 1;
+    assert!(header <= crate::STATUS_HEADER_MAX, "header {header}");
+    for line in written[header..].lines() {
+        assert!(line.len() < crate::BSS_LINE_MAX, "{} bytes: {line}", line.len());
+    }
+    assert_eq!(written[header..].lines().count(), crate::MAX_BSS);
     for key in keys.split_whitespace() {
         assert!(written.contains(&std::format!("{key}={}\n", u64::MAX)), "{key}");
     }
     assert_eq!(Status::parse(&buf[..len]), Some(s));
     assert!(Status::parse(b"state=down\ndaemon_laps=18446744073709551616\n").is_none());
     assert!(Status::parse(b"state=down\nfuture=42\n").unwrap().diagnostics.is_none());
+}
+
+#[test]
+fn disconnect_log_names_match_wire_sources() {
+    use crate::status::disconnect_source_name;
+    assert_eq!(disconnect_source_name(1), "local leave");
+    assert_eq!(disconnect_source_name(2), "AP deauthentication");
+    assert_eq!(disconnect_source_name(3), "AP disassociation");
+    assert_eq!(disconnect_source_name(4), "firmware beacon loss");
+    assert_eq!(disconnect_source_name(5), "RX liveness timeout");
+}
+
+#[test]
+fn a_full_scan_table_makes_room_for_the_wanted_network() {
+    use crate::status::{Admit, Bss, admit};
+    const CAP: usize = crate::MAX_BSS;
+    let ssid = |s: &[u8]| Ssid::new(s).unwrap();
+    let bss = |name: &[u8], id: u16, chan: u16, signal: i8| {
+        let [hi, lo] = id.to_be_bytes();
+        Bss { ssid: ssid(name), bssid: [2, 0, 0, 0, hi, lo], chan, signal, security: Security::Wpa2Psk }
+    };
+    let home = ssid(b"home");
+    // Boot 80: the table is full of 2.4 GHz strangers when channel 60 comes.
+    // Everything at -40 but the last two: -80, then -90, the weakest.
+    let (second, weakest) = (CAP - 2, CAP - 1);
+    let mut table = std::vec::Vec::new();
+    for i in 0..CAP {
+        let id = u16::try_from(i).unwrap();
+        assert_eq!(admit(&table, CAP, &bss(b"n", id, 1, -40), Some(&home)), Admit::Append);
+        let signal = if i == weakest { -90 } else if i == second { -80 } else { -40 };
+        table.push(bss(b"n", id, 1 + id % 13, signal));
+    }
+    assert_eq!(admit(&table, CAP, &bss(b"home", 1000, 60, -95), Some(&home)), Admit::Replace(weakest));
+    // A stranger gets in only by being stronger than the weakest stranger.
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1001, 36, -95), Some(&home)), Admit::Drop);
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1002, 36, -85), Some(&home)), Admit::Replace(weakest));
+    // The wanted network's entries are never evicted, even when weakest.
+    table[weakest] = bss(b"home", 1000, 60, -90);
+    assert_eq!(admit(&table, CAP, &bss(b"x", 1003, 36, -30), Some(&home)), Admit::Replace(second));
+    // A table of nothing but the wanted network drops everything new.
+    let all_home: std::vec::Vec<Bss> = (0..4).map(|i| bss(b"home", i, 1, -50)).collect();
+    assert_eq!(admit(&all_home, 4, &bss(b"home", 9, 60, -20), Some(&home)), Admit::Drop);
+    // With nothing wanted (a plain `wifi scan`) the strongest are kept.
+    assert_eq!(admit(&table, CAP, &bss(b"y", 1004, 36, -10), None), Admit::Replace(weakest));
 }

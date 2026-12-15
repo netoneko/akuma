@@ -112,3 +112,22 @@ control characters, backslashes and non-UTF-8 bytes as `\xNN`.
 - Status is polled (100 ms steps); `/dev/wifi0` has no `poll(2)` readiness yet.
 - The real radios are Yoga 7’s MT7925 (`mt7925wifi`) and Ryzen’s RTL8852CE
   (`rtw89wifi`). QEMU can use `wifisim` or `wifisim=lossy`.
+
+MT7925 connected-link recovery watches AP data, A-MSDUs and observed AP beacons.
+Thirty seconds of receive silence with ongoing TX attempts (at most five
+seconds between attempts) records `rx_stalls` and disconnect source 5, logs it,
+and rejoins autonomously. Idle links do not expire. `wifi debug --seconds 10`
+shows live ring cursors, raw DMA progress, beacon/A-MSDU and TID replay summaries;
+`stall_*` fields retain the last timeout's ring snapshot after rejoin. The
+protocol table in [wifi reference](../../docs/reference/subsystems/wifi.md)
+defines each key. See [receive-stall investigation](../../docs/archive/WIFI_RX_STALL.md)
+for interpretation and metal checks.
+
+Passive scans request 120 ms per channel, including DFS channels, and preserve
+the 5 GHz rescan preference. Kernel-ring and log sections strip CSI/OSC terminal
+sequences and control bytes before display and filtering, within the 128 KiB
+source-tail bound. Filters include MT7925, SmolNet, Wi-Fi, DHCP and DNS messages;
+filtered mixed console/kernel lines start at the first matching tag. The IPv4
+heading uses the active NIC's route name (`wlan0` for the amd64 Wi-Fi stack).
+The IPv4 ioctl retains its legacy eth0 name. Missing routes are reported as an
+unavailable interface name.

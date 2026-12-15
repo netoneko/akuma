@@ -82,6 +82,13 @@ impl Replay {
         Self { pairwise: [None; TIDS], group: [[None; TIDS]; KEYIDS], replays: 0 }
     }
 
+    /// Highest accepted PN for a received frame's exact key/TID replay space.
+    #[must_use]
+    pub fn last_pn(&self, rx: &Rx) -> Option<u64> {
+        let tid = usize::from(rx.tid) & (TIDS - 1);
+        if rx.group { self.group[usize::from(rx.keyid) & (KEYIDS - 1)][tid] } else { self.pairwise[tid] }
+    }
+
     /// Accept `rx` if its PN is above everything seen on its key and TID, and
     /// remember it; otherwise count a replay and refuse.
     pub fn accept(&mut self, rx: &Rx) -> bool {
@@ -143,6 +150,10 @@ mod tests {
         assert!(r.accept(&rx(true, 0, 2, 1)));
         assert!(r.accept(&rx(true, 0, 1, 1)));
         assert!(!r.accept(&rx(true, 0, 2, 1)));
+        assert_eq!(r.last_pn(&rx(false, 0, 0, 0)), Some(100));
+        assert_eq!(r.last_pn(&rx(false, 1, 0, 0)), Some(1));
+        assert_eq!(r.last_pn(&rx(true, 0, 2, 0)), Some(1));
+        assert_eq!(r.last_pn(&rx(true, 0, 3, 0)), None);
     }
 
     #[test]
