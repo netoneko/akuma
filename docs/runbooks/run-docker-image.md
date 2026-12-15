@@ -179,6 +179,9 @@ look identical from outside:
   to spin ~13 minutes per capability set because `prctl(PR_CAPBSET_READ)`
   answered every capability number. Fixed 2026-08-20; if you still see it, your
   kernel predates the fix.
+- **A `setpriv` zombie with exit code 127** means `setresgid` was refused
+  after the uid drop: a kernel from before 2026-12-02, which ignored
+  `PR_SET_KEEPCAPS`. `-e SKIP_DROP_PRIVS=1` (redis) also gets past it.
 - **A single process and nothing else** means the classic one: the Entrypoint
   drops privileges and re-execs itself (`exec setpriv --reuid=… -- "$0" "$@"`,
   the standard shape for `redis`, `postgres`, …). Akuma has no per-process

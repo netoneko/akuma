@@ -1138,8 +1138,25 @@ construction; `spawn_resolves_a_shebang_script` (boot suite,
 
 ## Issue 15: privilege-dropping entrypoints re-exec forever — no per-process credentials
 
-**Status: still OPEN — but the script quoted below is not the one shipping
-today, and it was not what `box run redis:alpine` actually hung on.**
+**Status: FIXED 2026-12-02.** `box run -d redis-alpine` with the image's own
+entrypoint now starts `redis-server` as uid 999 (verified on amd64, redis
+8.12.0, kernel `python-compat`).
+
+### Last blocker, 2026-12-02: `PR_SET_KEEPCAPS` was ignored
+
+Per-process credentials had landed (`akuma_isolation::creds`), so the re-exec
+loop below no longer happened. Instead `setpriv` exited 127 with
+`setresuid(999)` = 0 followed by `setresgid(999)` = EPERM. util-linux `setpriv`
+sets `PR_SET_KEEPCAPS` and changes the uid **before** the gid and the groups;
+on Linux the kept `CAP_SETGID` lets those later calls through. Akuma's
+`prctl` accepted `PR_SET_KEEPCAPS` and did nothing, and `has_capabilities()`
+was `uid == 0`. Fix: `Creds` models keepcaps (a root -> non-root drop with the
+flag set keeps capabilities), `execve` clears the flag and the kept
+capabilities (`install_image` -> `Creds::on_exec`), `PR_GET_KEEPCAPS` reports
+it. Tests: `setpriv_order_with_keepcaps_drops_uid_then_gid_then_groups` and
+two neighbours in `creds.rs`.
+
+The history below is kept as it was.
 
 ### Correction, 2026-08-20 (redis 8.10.0, `redis:alpine`)
 
