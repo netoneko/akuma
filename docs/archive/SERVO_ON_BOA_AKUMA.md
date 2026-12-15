@@ -60,8 +60,8 @@ by name), a CA bundle (rustls; `SSL_CERT_FILE`), and fonts with a fontconfig fil
 - **Memory is never freed**: the shim keeps every object (no GC integration yet). Fine for a page boot, not for long
   sessions.
 - **GRUB**: no entry runs Servo by itself with all cores and autoreboot; entry 9 runs Chromium's session.
-- `amd64/mkdisk.sh` pins Alpine package versions (`apk-tools-static-3.0.8-r0`, `musl-1.2.6-r2`,
-  `busybox-1.37.0-r31`) that `latest-stable` no longer serves (404).
+- ~~`amd64/mkdisk.sh` pins Alpine package versions that `latest-stable` no longer serves (404).~~ Fixed 2026-12-15
+  (`f4ad394f`): it reads the versions from the APKINDEX.
 - busybox `timeout 600` did not end servoshell under KVM in one run; not investigated.
 
 ## Background
