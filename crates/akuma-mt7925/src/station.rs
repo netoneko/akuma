@@ -1,7 +1,7 @@
 //! AP selection and reconnect policy used by the PCIe station.
 
 use akuma_wifi::status::{Bss, Error};
-use akuma_wifi::{Bssid, MAX_BSS, PSK_LEN, Security, Ssid};
+use akuma_wifi::{Bssid, PSK_LEN, Security, Ssid};
 
 const FIRST_RETRY_MS: u64 = 1_000;
 const MAX_RETRY_MS: u64 = 30_000;
@@ -32,11 +32,15 @@ pub struct Wanted {
 
 type Candidate = (Bssid, u16);
 
+/// Access points a rotation remembers having failed. Not `MAX_BSS`: the
+/// station lives on the daemon's 32 KiB stack, and a network has far fewer.
+pub const TRIED_MAX: usize = 32;
+
 pub struct Reconnect {
     wanted: Option<Wanted>,
     at_us: Option<u64>,
     last_delay_ms: u64,
-    tried: [Candidate; MAX_BSS],
+    tried: [Candidate; TRIED_MAX],
     ntried: usize,
 }
 
@@ -46,7 +50,7 @@ impl Default for Reconnect {
             wanted: None,
             at_us: None,
             last_delay_ms: 0,
-            tried: [([0; 6], 0); MAX_BSS],
+            tried: [([0; 6], 0); TRIED_MAX],
             ntried: 0,
         }
     }
@@ -139,5 +143,90 @@ impl Reconnect {
     #[must_use]
     pub fn due(&self, now_us: u64) -> bool {
         self.at_us.is_some_and(|at| now_us >= at)
+    }
+}
+
+/// An outer command can take seconds while bounded inner work keeps progressing.
+#[must_use]
+pub const fn progress_stale(now: u64, lap: u64, progress: u64, limit: u64) -> bool {
+    lap != 0 && now.saturating_sub(if progress > lap { progress } else { lap }) >= limit
+}
+
+/// Silent receive path with sustained transmit demand. Idle links never expire.
+/// Thirty seconds tolerates transient loss; a five-second TX gap disarms demand.
+#[derive(Default)]
+pub struct RxLiveness {
+    baseline: Option<(u32, u32)>,
+    demand_since: Option<u64>,
+    last_tx_us: u64,
+    pub last_rx_us: u64,
+}
+
+pub const RX_SILENCE_US: u64 = 30_000_000;
+pub const TX_GAP_US: u64 = 5_000_000;
+
+impl RxLiveness {
+    /// Call only on a connected link; reset on every association change.
+    /// `heard` counts AP data (including A-MSDU) before replay checks; beacons do
+    /// not count, so a data-only blackhole with beacons still arriving expires.
+    pub fn observe(&mut self, now: u64, heard: u32, tx: u32) -> bool {
+        let Some((old_rx, old_tx)) = self.baseline.replace((heard, tx)) else {
+            self.last_rx_us = now;
+            return false;
+        };
+        if heard != old_rx {
+            self.last_rx_us = now;
+            self.demand_since = None;
+        }
+        if now.saturating_sub(self.last_tx_us) > TX_GAP_US {
+            self.demand_since = None;
+        }
+        if tx != old_tx {
+            self.last_tx_us = now;
+            self.demand_since.get_or_insert(now);
+        }
+        self.demand_since.is_some_and(|since| now.saturating_sub(since) >= RX_SILENCE_US)
+            && now.saturating_sub(self.last_rx_us) >= RX_SILENCE_US
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+
+    #[test]
+    fn boot79_dns_retries_recover_but_idle_and_rx_activity_do_not() {
+        let mut watch = RxLiveness::default();
+        assert!(!watch.observe(0, 1038, 1000));
+        for sec in 1..=30 {
+            assert!(!watch.observe(sec * 1_000_000, 1038, 1000 + sec as u32));
+        }
+        assert!(watch.observe(31_000_000, 1038, 1031));
+        // An A-MSDU or a replayed frame counts even when no Ethernet frame was delivered.
+        assert!(!watch.observe(32_000_000, 1039, 1032));
+        assert!(!watch.observe(100_000_000, 1039, 1032));
+        assert!(!watch.observe(101_000_000, 1039, 1033));
+        // No inherited deadline on a new association, even with unchanged totals.
+        watch = RxLiveness::default();
+        assert!(!watch.observe(200_000_000, 1039, 1033));
+    }
+
+    #[test]
+    fn scan_progress_prevents_false_daemon_stall() {
+        assert!(!progress_stale(6_113_000, 1_000_000, 6_100_000, 5_000_000));
+        assert!(progress_stale(6_113_000, 1_000_000, 1_000_000, 5_000_000));
+        assert!(!progress_stale(6_113_000, 0, 0, 5_000_000));
+    }
+
+    #[test]
+    fn sporadic_transmits_and_counter_wrap_are_safe() {
+        let mut watch = RxLiveness::default();
+        for sec in 0..100u64 {
+            assert!(!watch.observe(sec * 6_000_000, 0, sec as u32));
+        }
+        let mut watch = RxLiveness::default();
+        assert!(!watch.observe(1, u32::MAX, u32::MAX));
+        assert!(!watch.observe(2, 0, 0));
+        assert_eq!(watch.last_rx_us, 2);
     }
 }

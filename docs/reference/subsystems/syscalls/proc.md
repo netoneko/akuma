@@ -66,6 +66,18 @@ publish one, and all three must agree:
   clone's return value (`clone_thread`)
 - `set_tid_address()` → its return value (`sys_set_tid_address`)
 
+They publish it through `akuma_exec::process::user_tid` (`current`, `of`), and
+`tkill`/`tgkill` resolve one through `user_tid::slot`; the PI-futex owner word
+holds the same value. That module is the only place the user tid is decided.
+**With the `linux-tid` feature** (off by default; the yoga7 image has it) the
+user tid is the thread's own `Process::pid` instead of its slot, so the main
+thread has `gettid() == getpid()` as on Linux — winit refuses to start an event
+loop otherwise, and SpiderMonkey picks a thread's stack bounds on the same test.
+Note `current_pid()` is the thread's own pid and `read_current_pid()` its
+**group's**: a user tid built from the latter makes every thread look like the
+main one ([`../../../archive/SERVO_KIOSK_YOGA7.md`](../../../archive/SERVO_KIOSK_YOGA7.md)).
+A new syscall that hands a tid out or takes one in goes through `user_tid` too.
+
 ### The three tid flags are not interchangeable
 
 They differ in *which* pointer, *what value*, and *when* — and the "when" is
@@ -101,11 +113,10 @@ in that slot — `clone_thread` and `set_tid_address` both did, which is why
 [`signal.md`](signal.md) "Default action for pended signals" and
 `archive/SELFHOST_DEVBOX_SMOLTCP.md` "SIGABRT delivery").
 
-**Known residual divergence:** `getpid()` returns `Process::pid`, so each
-thread in a group sees a *different* value; Linux returns the shared `tgid`.
-`sys_tgkill`'s `proc.tgid != tgid` check consequently rejects a caller that
-passes `getpid()` from a non-leader thread. Not yet fixed — `getpid` is load
-bearing for `wait4`/CHILD_CHANNELS keying, so the change needs its own pass.
+`getpid()` is `read_current_pid()`, which resolves to the thread-group id, so
+every thread in a group sees the same value, as on Linux (corrected 2026-12-14:
+this paragraph said each thread saw its own `Process::pid`; measured on the
+yoga7, a second Python thread's `getpid()` returned the main thread's pid).
 
 ## execve
 

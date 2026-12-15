@@ -371,6 +371,9 @@ pub fn set_serial_quiet(quiet: bool) {
 
 /// [`putb`] for **console traffic** — the shell's output and the line
 /// discipline's echo — which reaches both displays even during quiet mode.
+///
+/// Its one caller is the console pump, so it exists only with `console`.
+#[cfg(feature = "console")]
 pub fn putb_tty(byte: u8) {
     putb_console(byte, true);
 }

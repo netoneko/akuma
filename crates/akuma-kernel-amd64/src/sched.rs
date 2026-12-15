@@ -1240,7 +1240,7 @@ pub fn idle_loop() -> ! {
 ///
 /// With a second core the window is not a tick away but zero instructions away.
 pub fn spawn_in_space_unpublished(entry: extern "C" fn() -> !, space_root: u64) -> Option<usize> {
-    spawn_unpublished(entry, space_root, false)
+    spawn_unpublished(entry, space_root, false, false)
 }
 
 /// Make a [`spawn_in_space_unpublished`] slot schedulable.
@@ -1704,7 +1704,7 @@ pub fn stack_canary_failures() -> u64 {
 /// outgoing one names a thread that has just overflowed, the incoming one names
 /// a victim *before* it resumes onto a frame somebody else rewrote.
 fn check_canaries(slot: usize, when: &str) {
-    let Some(stacks) = MACHINE[slot].stacks.get() else {
+    let Some(stacks) = MACHINE[slot].active_stacks() else {
         return; // never given stacks: nothing to check
     };
     for (stack, which) in [(stacks.kernel, "kernel"), (stacks.trap, "trap")] {
@@ -1835,7 +1835,28 @@ pub fn spawn_daemon(entry: extern "C" fn() -> !) -> Option<usize> {
 /// state lives in one core's registers — the SVM hypervisor's run loop (`kvm/linux.rs`),
 /// whose `EFER.SVME` and host save area are per core.
 pub fn spawn_daemon_on(entry: extern "C" fn() -> !, cpu: usize) -> Option<usize> {
-    let slot = spawn_unpublished(entry, 0, true)?;
+    spawn_pinned(entry, cpu, false)
+}
+
+/// [`spawn_daemon_on`] on a large stack (`LARGE_STACK_SIZE`, 128 KiB, kernel and trap each).
+///
+/// For a daemon whose call chains need more than [`STACK_SIZE`] — the KVM VM task
+/// and its vCPU workers (`docs/archive/KERNEL_STACK_FRAMES.md`). A stack has no guard
+/// page, so an overflow corrupts the heap instead of faulting: measure before choosing
+/// (`scripts/check_stack_frames.py --chains`).
+pub fn spawn_daemon_on_large(entry: extern "C" fn() -> !, cpu: usize) -> Option<usize> {
+    spawn_pinned(entry, cpu, true)
+}
+
+/// [`spawn_daemon`] on a large stack; see [`spawn_daemon_on_large`].
+pub fn spawn_daemon_large(entry: extern "C" fn() -> !) -> Option<usize> {
+    let slot = spawn_unpublished(entry, 0, true, true)?;
+    publish_task(slot);
+    Some(slot)
+}
+
+fn spawn_pinned(entry: extern "C" fn() -> !, cpu: usize, large: bool) -> Option<usize> {
+    let slot = spawn_unpublished(entry, 0, true, large)?;
     // Before publication, like every other field the picker reads.
     MACHINE[slot].pinned.store(cpu as u32, Ordering::Relaxed);
     publish_task(slot);
@@ -1847,7 +1868,7 @@ pub fn spawn_daemon_on(entry: extern "C" fn() -> !, cpu: usize) -> Option<usize>
 /// publication — that ordering is the whole point; see
 /// [`spawn_in_space_unpublished`].
 fn spawn_ready(entry: extern "C" fn() -> !, space_root: u64, daemon: bool) -> Option<usize> {
-    let slot = spawn_unpublished(entry, space_root, daemon)?;
+    let slot = spawn_unpublished(entry, space_root, daemon, false)?;
     publish_task(slot);
     Some(slot)
 }
@@ -1874,13 +1895,19 @@ fn spawn_unpublished(
     entry: extern "C" fn() -> !,
     space_root: u64,
     daemon: bool,
+    large: bool,
 ) -> Option<usize> {
     let slot = threading::claim_slot()?;
 
     // The stacks and every default the picker reads — shared with the crate's
     // own `spawn_user_closure_initializing`, so this target's spawn path and
     // the tree's cannot describe a fresh slot two different ways.
-    let Some(stack_top) = prepare_task_slot(slot) else {
+    let prepared = if large {
+        akuma_sched_amd64::prepare_task_slot_large::<Amd64>(slot)
+    } else {
+        prepare_task_slot(slot)
+    };
+    let Some(stack_top) = prepared else {
         threading::abandon_slot(slot);
         return None;
     };

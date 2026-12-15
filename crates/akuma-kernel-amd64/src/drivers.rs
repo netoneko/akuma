@@ -1005,7 +1005,8 @@ pub mod services {
     pub mod sched {
         pub use crate::sched::{
             affinity_of, allow_tick, block_until_deadline, fpu_restore_live, fpu_save_live,
-            halted_tsc, is_blocked, repin_current, reserve_cores, spawn_daemon, spawn_daemon_on, unpin_current,
+            halted_tsc, is_blocked, repin_current, reserve_cores, spawn_daemon, spawn_daemon_large, spawn_daemon_on,
+            spawn_daemon_on_large, unpin_current,
             wake, yield_now, FxArea,
         };
     }

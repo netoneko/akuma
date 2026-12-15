@@ -49,6 +49,11 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   production `unsafe` sites may not exceed `docs/reference/unsafe-budget.json`, and
   a new crate's budget is 0. To add `unsafe`, run it with `--update` so the budget
   diff carries the increase into review.
+  `scripts/check_stack_frames.py` is the ratchet on **kernel stack frames** (2026-12-13): it disassembles the built
+  kernels and fails when a frame of 2 KiB or more is new or grew past `docs/reference/stack-budget.json`. amd64 kernel
+  stacks are 32 KiB with **no guard page**, so keep buffers and tables off the stack (a static, the owning heap
+  object), never build a big struct by value and move it, and put a daemon that needs more on
+  `sched::spawn_daemon{,_on}_large` (128 KiB) — `docs/reference/stack-frames.md`.
   **Typed addresses** (`docs/reference/typed-addresses.md`): `akuma_primitives::addr::{PhysAddr, VirtAddr, Pfn}` are
   operator-minimal newtypes (`addr - addr` is a byte count, `addr + addr` does not compile) and `akuma-phys` already takes
   them; `scripts/check_addr_params.py` is the ratchet on untyped address parameters (`--update` carries an increase into

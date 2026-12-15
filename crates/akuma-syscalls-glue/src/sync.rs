@@ -1014,7 +1014,8 @@ fn pi_lock_or_queue(key: (u32, usize), me: u32, queue: bool) -> Result<bool, u64
 }
 
 fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout: UserAddr, try_only: bool) -> u64 {
-    let me = akuma_exec::threading::current_thread_id() as u32;
+    // The owner word holds the user tid (`user_tid`); the signal checks below need the slot.
+    let me = akuma_exec::process::user_tid::current();
     let key = (futex_key_tgid(fx::is_private(op), uaddr), uaddr);
 
     let deadline = if !timeout.is_null() && !try_only {
@@ -1041,7 +1042,7 @@ fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout: UserAddr, try_only: bool) -
     // Queued: `UNLOCK_PI` makes us the owner (writes our TID into the word)
     // and takes us off the queue before it wakes us, so "no longer queued" is
     // "acquired". A lost wake is caught by the rolling park deadline.
-    let tid = me as usize;
+    let tid = akuma_exec::threading::current_thread_id();
     loop {
         let park = akuma_syscalls_sync::park_deadline_us(deadline, akuma_primitives::clock::uptime_us());
         akuma_exec::threading::schedule_blocking(park);
@@ -1065,7 +1066,7 @@ fn sys_futex_lock_pi(op: i32, uaddr: usize, timeout: UserAddr, try_only: bool) -
 }
 
 fn sys_futex_unlock_pi(op: i32, uaddr: usize) -> u64 {
-    let me = akuma_exec::threading::current_thread_id() as u32;
+    let me = akuma_exec::process::user_tid::current();
     let key = (futex_key_tgid(fx::is_private(op), uaddr), uaddr);
     if let Err(e) = pi_fault_in(uaddr) {
         return e;

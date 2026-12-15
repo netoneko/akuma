@@ -2,6 +2,22 @@
 
 use super::*;
 
+static WIRELESS_INTERFACE: AtomicBool = AtomicBool::new(false);
+
+/// Chosen from the NIC passed to stack initialization, never radio presence.
+pub(super) fn set_wireless_interface(device: &ExternalDevice) {
+    WIRELESS_INTERFACE.store(is_wireless_interface(device), Ordering::Release);
+}
+
+fn is_wireless_interface(device: &ExternalDevice) -> bool {
+    cfg!(target_arch = "x86_64") && matches!(device, ExternalDevice::Queued(_))
+}
+
+#[must_use]
+pub fn interface_name() -> &'static str {
+    if WIRELESS_INTERFACE.load(Ordering::Acquire) { "wlan0" } else { "eth0" }
+}
+
 pub(crate) const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 
 #[must_use]
@@ -55,4 +71,16 @@ pub fn interface_snapshot() -> IfaceInfo {
         let cfg = static_ipv4();
         IfaceInfo { ip: cfg.addr, prefix_len: cfg.prefix_len, mac: [0; 6], mtu: 1500 }
     })
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    #[test]
+    fn name_follows_the_selected_nic_and_preserves_aarch64() {
+        static LINK: akuma_net_nic::queued::FrameQueues = akuma_net_nic::queued::FrameQueues::new();
+        let wifi = ExternalDevice::Queued(akuma_net_nic::queued::QueuedDevice::new(&LINK));
+        assert_eq!(is_wireless_interface(&wifi), cfg!(target_arch = "x86_64"));
+        assert!(!is_wireless_interface(&ExternalDevice::Absent));
+    }
 }

@@ -322,7 +322,7 @@ fn ensure_worker(core: usize) -> bool {
     if WORKERS[core].load(Ordering::Acquire) {
         return true;
     }
-    let Some(slot) = akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on(worker_task, core) else {
+    let Some(slot) = akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on_large(worker_task, core) else {
         return false;
     };
     WORKERS[core].store(true, Ordering::Release);

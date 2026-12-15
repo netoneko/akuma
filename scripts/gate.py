@@ -339,6 +339,13 @@ def make_jobs(no_build, with_jvm=False):
     def need(step):
         return [] if no_build else [f"build:{step}"]
 
+    # Stack frames of every kernel just built, against docs/reference/stack-budget.json.
+    def stack_frames():
+        run([sys.executable, "scripts/check_stack_frames.py"] + [built[n] for n in sorted(built)],
+            logpath("static:check_stack_frames"))
+    add("static:check_stack_frames", "repo", "stack_frames", "light", stack_frames,
+        needs=[] if no_build else [f"build:{n}" for n in sorted(built)], timeout=900)
+
     # boots (amd64)
     j = add("boot:akuma-amd64-selftests-smp1", "akuma/amd64", "selftests", "boot", None,
             needs=need("akuma-amd64-headless") + ["prep:akuma-root"], timeout=300)

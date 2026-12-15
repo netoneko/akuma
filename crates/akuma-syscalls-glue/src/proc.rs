@@ -350,7 +350,7 @@ pub(super) fn sys_set_tid_address(tidptr: u64) -> u64 {
     akuma_exec::process::with_current_process(|p| {
         p.clear_child_tid.store(tidptr, core::sync::atomic::Ordering::Relaxed);
     });
-    akuma_exec::threading::current_thread_id() as u64
+    u64::from(akuma_exec::process::user_tid::current())
 }
 
 pub(super) fn sys_set_robust_list(head: u64, len: usize) -> u64 {

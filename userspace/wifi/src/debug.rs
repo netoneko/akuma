@@ -66,17 +66,71 @@ fn section(out: &mut String, title: &str, data: Result<Vec<u8>, String>) {
     }
 }
 
+/// Remove terminal instructions before matching or rendering bounded log tails.
+/// Truncated CSI/OSC strings are discarded through EOF. This is a text cleaner,
+/// not a terminal emulator: cursor movements cannot reconstruct screen contents.
+pub fn clean_log(bytes: &[u8]) -> String {
+    let mut clean = Vec::with_capacity(bytes.len().min(LIMIT));
+    let mut i = 0;
+    let bytes = &bytes[bytes.len().saturating_sub(LIMIT)..];
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        if b == 0x1b {
+            match bytes.get(i) {
+                Some(b'[') => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let final_byte = (0x40..=0x7e).contains(&bytes[i]);
+                        i += 1;
+                        if final_byte { break; }
+                    }
+                }
+                Some(b']' | b'P' | b'_' | b'^') => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 7 { i += 1; break; }
+                        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                // Other ESC sequences may contain intermediate bytes.
+                Some(_) => {
+                    while i < bytes.len() && (0x20..=0x2f).contains(&bytes[i]) { i += 1; }
+                    i = (i + 1).min(bytes.len());
+                }
+                None => {}
+            }
+        } else if b >= 0x20 && b != 0x7f || b == b'\n' || b == b'\t' {
+            clean.push(b);
+        }
+    }
+    String::from_utf8_lossy(&clean).chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 pub fn log_sections(out: &mut String, title: &str, data: Result<Vec<u8>, String>) {
-    if let Ok(bytes) = &data {
+    let cleaned = data.map(|bytes| clean_log(&bytes).into_bytes());
+    if let Ok(bytes) = &cleaned {
         let _ = writeln!(out, "\n=== {title}: wifi/net lines (within bounded tail) ===");
         for line in String::from_utf8_lossy(bytes).lines() {
-            if ["[mt7925]", "[wifi", "[net", "[dhcp", "DHCP", "[SmolNet]", "IPv4:"]
-                .iter().any(|tag| line.contains(tag)) {
-                let _ = writeln!(out, "{line}");
+            // Console writes and kernel messages can share a physical line.
+            // Start at the earliest tag, omitting the preceding terminal text.
+            if let Some(at) = ["[mt7925]", "[wifi", "[net", "[dhcp", "DHCP", "[SmolNet]", "IPv4:", "dns:"]
+                .iter().filter_map(|tag| line.find(tag)).min() {
+                let _ = writeln!(out, "{}", &line[at..]);
             }
         }
     }
-    section(out, &format!("{title}: unfiltered tail (at most {LIMIT} bytes)"), data);
+    section(out, &format!("{title}: cleaned tail (at most {LIMIT} source bytes)"), cleaned);
+}
+
+pub fn route_interface(routes: &str) -> Option<&str> {
+    routes.lines().skip(1).filter_map(|line| line.split_whitespace().next())
+        .find(|name| matches!(*name, "wlan0" | "eth0"))
 }
 
 /// Each unavailable source is recorded independently. No radio commands exist
@@ -110,8 +164,12 @@ pub fn collect(sources: &mut impl Sources, seconds: u64) -> String {
         if sample != 0 { sources.sleep_second(); }
         let _ = writeln!(out, "\n=== sample {sample}, uptime_us={} ===", sources.uptime_us());
         section(&mut out, "/dev/wifi0 raw snapshot", sources.read("/dev/wifi0", LIMIT));
-        let _ = writeln!(out, "\n=== IPv4 (eth0 is the Wi-Fi IP interface) ===\n{}", sources.ipv4());
-        for path in ["/proc/net/dev", "/proc/net/route", "/proc/net/arp", "/proc/net/dhcp", "/etc/resolv.conf"] {
+        let routes = sources.read("/proc/net/route", 16384);
+        let name = routes.as_ref().ok().and_then(|r| core::str::from_utf8(r).ok())
+            .and_then(route_interface).unwrap_or("unavailable");
+        let _ = writeln!(out, "\n=== IPv4 (interface {name}) ===\n{}", sources.ipv4());
+        section(&mut out, "/proc/net/route", routes);
+        for path in ["/proc/net/dev", "/proc/net/arp", "/proc/net/dhcp", "/etc/resolv.conf"] {
             section(&mut out, path, sources.read(path, 16384));
         }
     }
@@ -130,6 +188,26 @@ mod tests {
             assert!(options(args).is_err());
         }
     }
+    #[test]
+    fn boot79_terminal_noise_is_cleaned_before_filtering() {
+        let sample = include_bytes!("../tests/fixtures/boot79-ring.txt");
+        let mut report = String::new();
+        log_sections(&mut report, "ring", Ok(sample.to_vec()));
+        assert!(!report.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')));
+        let filtered = report.split("=== ring: cleaned tail").next().unwrap();
+        assert!(filtered.contains("\n[mt7925] link: rx data 1030 group 27"));
+        assert!(!filtered.contains("curl"));
+        assert_eq!(clean_log(b"a\x1b]0;title\x07b\x1b[31mc\x1b[0m\x00\x08\x7f\r\nd"), "abc\nd");
+        assert_eq!(route_interface("Iface Destination\nwlan0 00000000\n"), Some("wlan0"));
+        assert_eq!(route_interface("Iface Destination\neth0 00000000\n"), Some("eth0"));
+        assert_eq!(clean_log(b"a\x1b]truncated"), "a");
+        assert_eq!(clean_log(b"a\x1b[31"), "a");
+        let mut report = String::new();
+        log_sections(&mut report, "log", Ok(b"\x1b[31mdns: timeout\x1b[0m\n[SmolNet] DHCP\n".to_vec()));
+        assert!(report.contains("\ndns: timeout\n[SmolNet] DHCP"));
+        assert!(clean_log(&alloc::vec![b'x'; LIMIT + 10]).len() <= LIMIT);
+    }
+
     struct Fake { sleeps: u64 }
     impl Sources for Fake {
         fn uptime_us(&self) -> u64 { self.sleeps * 1_000_000 }

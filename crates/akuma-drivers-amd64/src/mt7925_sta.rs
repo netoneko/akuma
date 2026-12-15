@@ -46,7 +46,7 @@ use akuma_mt7925::station::{RESCANS_FOR_5GHZ, Reconnect, Wanted};
 use akuma_mt7925::tx::Txd;
 use akuma_net::queued::FRAME_MAX;
 use akuma_wifi::cmd::{Command, CommandSlot};
-use akuma_wifi::status::{Bss, Diagnostics, Error as JoinError, Link, ScanResult, Status};
+use akuma_wifi::status::{Admit, Bss, Diagnostics, Error as JoinError, Link, ScanResult, Status, admit};
 use akuma_wifi::{Bssid, IfName, MAX_BSS, PSK_LEN, Security, Ssid};
 use akuma_wpa::eapol::{self, Action, Supplicant};
 use spinning_top::Spinlock;
@@ -58,6 +58,7 @@ pub type Card = akuma_mt7925::bringup::Card<crate::mt7925::Regs, crate::mt7925::
 
 /// How long a scan may take before this gives up on `SCAN_DONE`.
 const SCAN_MS: u64 = 8000;
+static PROGRESS_US: AtomicU64 = AtomicU64::new(0);
 /// How long the firmware may take to grant the channel (Linux's took 350 ms).
 const ROC_GRANT_MS: u64 = 1500;
 /// The channel time asked for, per join step (Linux's `maxinterval`).
@@ -85,6 +86,19 @@ static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
 static MAC: Spinlock<[u8; 6]> = Spinlock::new([0; 6]);
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
+
+/// The scan being collected, and what the latest good scan's beacons said of
+/// each access point. Statics because at `MAX_BSS` they are 11 KiB and 3 KiB,
+/// too much for the daemon's 32 KiB stack. Only the daemon takes them; the scan
+/// takes `SCAN` per beacon, never across a nap.
+static SCAN: Spinlock<ScanTable> =
+    Spinlock::new(ScanTable { found: [Bss::EMPTY; MAX_BSS], extra: [NO_EXTRA; MAX_BSS] });
+static EXTRA: Spinlock<[Extra; MAX_BSS]> = Spinlock::new([NO_EXTRA; MAX_BSS]);
+
+struct ScanTable {
+    found: [Bss; MAX_BSS],
+    extra: [Extra; MAX_BSS],
+}
 static REQUEST: Spinlock<CommandSlot> = Spinlock::new(CommandSlot::Idle);
 static STOP: AtomicBool = AtomicBool::new(false);
 static SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -189,7 +203,7 @@ pub fn spawn() {
     // migrate, the yoga7's first all-cores boot lost it after a failed join
     // (no lap for tens of seconds while the rest of the kernel ran): until
     // `check_heartbeat` says why, keep it where it is known to work.
-    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on(daemon, 0) {
+    match akuma_kernel_amd64::drivers::services::sched::spawn_daemon_on_large(daemon, 0) {
         Some(slot) => SLOT.store(slot, Ordering::Release),
         None => say("no task slot for the station daemon"),
     }
@@ -197,27 +211,34 @@ pub fn spawn() {
 
 /// Render the status for a `/dev/wifi0` read.
 pub fn write_status(out: &mut [u8]) -> Option<usize> {
-    let status = {
-        let request = REQUEST.lock();
-        let mut status = (*STATUS.lock())?;
-        status.command_pending = Some(request.is_busy());
-        status
-    };
-    let mut status = status;
+    // Live values first, outside the status lock: the network calls take the
+    // stack's own lock.
+    let slot = SLOT.load(Ordering::Acquire);
+    let parked = slot != usize::MAX && akuma_kernel_amd64::drivers::services::sched::is_blocked(slot);
+    let dhcp_enabled = akuma_net::smoltcp_net::is_dhcp_enabled();
+    let dhcp_configured = akuma_net::smoltcp_net::is_dhcp_configured();
+    let dhcp = akuma_net::smoltcp_net::dhcp_diagnostics();
+    let dns = akuma_net::smoltcp_net::static_ipv4().dns;
+    let polls = akuma_net::smoltcp_net::poll_count() as u64;
+    let busy = REQUEST.lock().is_busy();
+    // Patched and rendered in place: the status carries `MAX_BSS` results
+    // (about 11 KiB), and a copy of it would sit on this 32 KiB syscall stack.
+    let mut guard = STATUS.lock();
+    let status = guard.as_mut()?;
+    status.command_pending = Some(busy);
     if let Some(d) = status.diagnostics.as_mut() {
+        d.daemon_progress_us = PROGRESS_US.load(Ordering::Acquire);
         d.daemon_laps = LAPS.load(Ordering::Relaxed);
         d.daemon_last_lap_us = LAST_LAP_US.load(Ordering::Acquire);
-        let slot = SLOT.load(Ordering::Acquire);
-        d.daemon_parked = u64::from(slot != usize::MAX && akuma_kernel_amd64::drivers::services::sched::is_blocked(slot));
-        d.dhcp_enabled = u64::from(akuma_net::smoltcp_net::is_dhcp_enabled());
-        d.dhcp_configured = u64::from(akuma_net::smoltcp_net::is_dhcp_configured());
-        let dhcp = akuma_net::smoltcp_net::dhcp_diagnostics();
+        d.daemon_parked = u64::from(parked);
+        d.dhcp_enabled = u64::from(dhcp_enabled);
+        d.dhcp_configured = u64::from(dhcp_configured);
         d.dhcp_starts = dhcp.starts;
         d.dhcp_leases = dhcp.leases;
         d.dhcp_deconfigurations = dhcp.deconfigurations;
         d.dhcp_last_event_us = dhcp.last_event_us;
-        d.resolver_ipv4 = u64::from(u32::from_be_bytes(akuma_net::smoltcp_net::static_ipv4().dns));
-        d.net_polls = akuma_net::smoltcp_net::poll_count() as u64;
+        d.resolver_ipv4 = u64::from(u32::from_be_bytes(dns));
+        d.net_polls = polls;
     }
     status.write(out)
 }
@@ -239,14 +260,14 @@ fn check_heartbeat() {
     let slot = SLOT.load(Ordering::Acquire);
     let last = LAST_LAP_US.load(Ordering::Acquire);
     let now = now_us();
-    if slot == usize::MAX || last == 0 || now < last + STALE_US {
+    let progress = PROGRESS_US.load(Ordering::Acquire).max(last);
+    if slot == usize::MAX || !akuma_mt7925::station::progress_stale(now, last, progress, STALE_US) {
         return;
     }
-    serial::puts("[mt7925] daemon stalled: last lap ");
-    serial::put_dec((now - last) / 1000);
-    serial::puts(" ms ago, laps ");
-    serial::put_dec(LAPS.load(Ordering::Relaxed));
-    serial::puts(if akuma_kernel_amd64::drivers::services::sched::is_blocked(slot) { ", parked\n" } else { ", not parked\n" });
+    akuma_primitives::safe_print!(192,
+        "[mt7925] daemon progress stale: progress {} ms ago, last lap {} ms ago, laps {}, parked={}\n",
+        (now - progress) / 1000, (now - last) / 1000, LAPS.load(Ordering::Relaxed),
+        akuma_kernel_amd64::drivers::services::sched::is_blocked(slot));
 }
 
 fn wake_daemon() {
@@ -273,6 +294,8 @@ fn with_status(f: impl FnOnce(&mut Status)) {
 
 // Records survive recovery and explicit commands; no credentials or frames.
 fn note_disconnect(source: u64, reason: u16) {
+    akuma_primitives::safe_print!(128, "[mt7925] disconnect: {}, reason {}\n",
+        akuma_wifi::status::disconnect_source_name(source), reason);
     with_status(|s| {
         if let Some(d) = s.diagnostics.as_mut() {
             d.last_disconnect_us = now_us();
@@ -294,6 +317,7 @@ fn now_us() -> u64 {
 }
 
 fn nap(ms: u64) {
+    PROGRESS_US.store(now_us(), Ordering::Release);
     akuma_kernel_amd64::drivers::services::sched::block_until_deadline(now_us() + ms * 1000);
 }
 
@@ -375,11 +399,22 @@ struct LinkStats {
     delivered: u32,
     tx: u32,
     tx_failed: u32,
+    heard: u32,
+    beacons: u32,
+    amsdu: u32,
+    actions: u32,
+    bar: u32,
+    tid_seen: u16,
+    replay_tids: u16,
+    last_replay_tid: u8,
+    last_replay_pn: u64,
+    last_replay_prev_pn: u64,
+    last_replay_key: u8,
+    last_replay_seq: u16,
 }
 
 struct Station {
     mac: [u8; 6],
-    extra: [Extra; MAX_BSS],
     peer: Option<Peer>,
     reconnect: Reconnect,
     roc_token: u8,
@@ -388,6 +423,7 @@ struct Station {
     beacon_filter: Option<bool>,
     stats: LinkStats,
     next_report: u64,
+    liveness: akuma_mt7925::station::RxLiveness,
     /// The access point of the last successful join, with what its beacon said.
     last: Option<(Bss, Extra)>,
     /// Set when a joined link is lost: the next join tries that access point
@@ -400,6 +436,7 @@ type Joined = Result<(), JoinError>;
 /// Every 802.11 frame waiting on either ring, located; the rings' TX-free
 /// notifications and TX statuses are consumed by the card on the way.
 fn drain(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>)) {
+    PROGRESS_US.store(now_us(), Ordering::Release);
     for _ in 0..DRAIN {
         let Some(b) = card.next_rx() else { break };
         match scan::frame(b) {
@@ -434,9 +471,17 @@ fn plain<'a>(fr: &scan::Frame<'_>, buf: &'a mut [u8; 2048]) -> &'a [u8] {
 fn fresh(replay: &mut ccmp::Replay, f: &[u8], d: &scan::Decrypted, stats: &mut LinkStats) -> bool {
     let qos = f.len() > 25 && f[0] & 0x8c == 0x88;
     let rx = ccmp::Rx { group: f[4] & 1 != 0, tid: if qos { f[24] & 0x0f } else { 0 }, keyid: d.keyid, pn: d.pn };
+    stats.tid_seen |= 1 << rx.tid;
+    let previous = replay.last_pn(&rx).unwrap_or(0);
     let ok = replay.accept(&rx);
     if !ok {
         stats.rx_replay += 1;
+        stats.replay_tids |= 1 << rx.tid;
+        stats.last_replay_tid = rx.tid;
+        stats.last_replay_pn = rx.pn;
+        stats.last_replay_prev_pn = previous;
+        stats.last_replay_key = rx.keyid | if rx.group { 4 } else { 0 };
+        stats.last_replay_seq = u16::from_le_bytes([f[22], f[23]]);
     }
     ok
 }
@@ -471,7 +516,6 @@ extern "C" fn daemon() -> ! {
     };
     let mut st = Station {
         mac: *MAC.lock(),
-        extra: [NO_EXTRA; MAX_BSS],
         peer: None,
         reconnect: Reconnect::default(),
         roc_token: 0,
@@ -480,6 +524,7 @@ extern "C" fn daemon() -> ! {
         beacon_filter: Some(false),
         stats: LinkStats::default(),
         next_report: 0,
+        liveness: akuma_mt7925::station::RxLiveness::default(),
         last: None,
         rejoin: None,
     };
@@ -524,9 +569,38 @@ extern "C" fn daemon() -> ! {
 }
 
 impl Station {
-    fn publish_stats(&self, card: &Card) {
+    fn publish_stats(&self, card: &mut Card) {
+        let rx = card.rx.snapshot(&mut card.hw.bus, &card.mem);
+        let evt = card.evt.snapshot(&mut card.hw.bus, &card.mem);
         with_status(|s| {
             if let Some(d) = s.diagnostics.as_mut() {
+                d.last_rx_us = self.liveness.last_rx_us;
+                d.rx_silence_us = if self.peer.is_some() { now_us().saturating_sub(d.last_rx_us) } else { 0 };
+                d.rx_beacons = u64::from(self.stats.beacons);
+                d.rx_amsdu = u64::from(self.stats.amsdu);
+                d.rx_actions = u64::from(self.stats.actions);
+                d.rx_bar = u64::from(self.stats.bar);
+                d.rx_tid_seen = u64::from(self.stats.tid_seen);
+                d.rx_replay_tids = u64::from(self.stats.replay_tids);
+                d.rx_last_replay_tid = u64::from(self.stats.last_replay_tid);
+                d.rx_last_replay_pn = self.stats.last_replay_pn;
+                d.rx_last_replay_prev_pn = self.stats.last_replay_prev_pn;
+                d.rx_last_replay_key = u64::from(self.stats.last_replay_key);
+                d.rx_last_replay_seq = u64::from(self.stats.last_replay_seq);
+                d.mcu_intr_seen = u64::from(card.mcu_intr_seen);
+                d.firmware_last_eid = u64::from(card.last_eid);
+                d.rx_ring_head = u64::from(rx[0]);
+                d.rx_ring_tail = u64::from(rx[1]);
+                d.rx_ring_dma = u64::from(rx[2]);
+                d.rx_ring_ctrl = u64::from(rx[3]);
+                d.rx_ring_cpu = u64::from(rx[4]);
+                d.evt_ring_head = u64::from(evt[0]);
+                d.evt_ring_tail = u64::from(evt[1]);
+                d.evt_ring_dma = u64::from(evt[2]);
+                d.evt_ring_ctrl = u64::from(evt[3]);
+                d.evt_ring_cpu = u64::from(evt[4]);
+                d.rx_dma_packets = card.rx_packets;
+                d.evt_dma_packets = card.evt_packets;
                 d.rx_data = u64::from(self.stats.rx_data);
                 d.rx_group = u64::from(self.stats.rx_group);
                 d.rx_refused = u64::from(RX_REFUSED.load(Ordering::Relaxed));
@@ -584,16 +658,16 @@ impl Station {
         drain(card, |_| {});
         let attributable = self.scan_fence.begin(card.take_scan_done());
 
+        let scan_start = now_us();
         let mut previous = Link::Down;
         with_status(|s| {
             previous = s.link;
             s.link = Link::Scanning;
         });
         self.scan_seq = self.scan_seq.wrapping_add(1) & 0x7f;
-        let mut found = [Bss::EMPTY; MAX_BSS];
-        let mut extra = [NO_EXTRA; MAX_BSS];
         let mut n = 0;
         let mut beacons = 0u32;
+        let wanted = self.reconnect.wanted().map(|w| w.ssid);
         let mut needs_cancel = true;
         let accepted = match card.scan(self.scan_seq, &scan::CHANNELS) {
             Ok(()) => true,
@@ -608,6 +682,7 @@ impl Station {
         if accepted {
             let deadline = now_us() + SCAN_MS * 1000;
             while now_us() < deadline && !stopped() {
+                PROGRESS_US.store(now_us(), Ordering::Release);
                 let mut any = false;
                 for _ in 0..DRAIN {
                     let Some(ev) = card.next_event() else { break };
@@ -616,19 +691,26 @@ impl Station {
                     let Some(b) = beacon::parse(f.body, false) else { continue };
                     beacons += 1;
                     let signal = ((i16::from(f.rcpi) - 220) / 2) as i8;
+                    let mut table = SCAN.lock();
+                    let ScanTable { found, extra } = &mut *table;
                     if let Some(i) = found[..n].iter().position(|e| e.bssid == b.bssid) {
                         found[i].signal = found[i].signal.max(signal);
                         continue;
                     }
-                    if b.ssid.is_empty() || n >= MAX_BSS {
+                    if b.ssid.is_empty() {
                         continue;
                     }
                     let Some(ssid) = Ssid::new(b.ssid) else { continue };
                     let chan = b.channel.unwrap_or(f.channel);
+                    let new = Bss { ssid, bssid: b.bssid, chan: u16::from(chan), signal, security: security_of(&b) };
+                    let slot = match admit(&found[..n], MAX_BSS, &new, wanted.as_ref()) {
+                        Admit::Append => { n += 1; n - 1 }
+                        Admit::Replace(i) => i,
+                        Admit::Drop => continue,
+                    };
                     let (basic_rates, dtim) = rates_and_dtim(b.ies, Band::of(chan));
-                    found[n] = Bss { ssid, bssid: b.bssid, chan: u16::from(chan), signal, security: security_of(&b) };
-                    extra[n] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
-                    n += 1;
+                    found[slot] = new;
+                    extra[slot] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
                 }
                 saw_done |= card.take_scan_done();
                 if attributable && saw_done {
@@ -666,16 +748,20 @@ impl Station {
             _ => " networks (scan failed)\n",
         });
         if outcome != ScanResult::Failed {
-            self.extra = extra;
+            EXTRA.lock().copy_from_slice(&SCAN.lock().extra);
         }
         with_status(|s| {
             if outcome != ScanResult::Failed {
-                s.bss = found;
+                s.bss.copy_from_slice(&SCAN.lock().found);
                 s.nbss = n;
             }
             if requested {
                 s.scan_result = Some(outcome);
                 s.scans = s.scans.wrapping_add(1);
+            }
+            if let Some(d) = s.diagnostics.as_mut() {
+                d.scan_elapsed_us = now_us().saturating_sub(scan_start);
+                d.scan_beacons = u64::from(beacons);
             }
             s.link = previous;
         });
@@ -770,7 +856,7 @@ impl Station {
 
     /// What the latest scan's beacon said of `bss`, else what the last join's did.
     fn extra_for(&self, bss: &Bss) -> Extra {
-        self.extra
+        EXTRA.lock()
             .iter()
             .find(|e| e.bssid == bss.bssid)
             .copied()
@@ -1073,6 +1159,7 @@ impl Station {
     }
 
     fn clear_peer(&mut self) -> bool {
+        self.liveness = akuma_mt7925::station::RxLiveness::default();
         LINK.flush_transmit();
         let had_peer = self.peer.take().is_some();
         if had_peer {
@@ -1102,9 +1189,15 @@ impl Station {
     /// [`sta::REASON_LEAVING`]) and forget the association. Nothing when not
     /// joined. The association itself is dropped by [`Station::clear_peer`].
     fn leave(&mut self, card: &mut Card) {
+        if self.peer.is_none() { return; }
+        note_disconnect(1, sta::REASON_LEAVING);
+        self.send_leave(card);
+    }
+
+    /// Enqueue a leaving frame without replacing the already-recorded cause.
+    fn send_leave(&mut self, card: &mut Card) {
         let Some(peer) = self.peer.as_ref() else { return };
         let (bssid, rate) = (peer.ap.bssid, peer.ap.band().basic_rates_idx());
-        note_disconnect(1, sta::REASON_LEAVING);
         let mut f = [0u8; akuma_ieee80211::frame::HDR_LEN + 2];
         if let Some(n) = sta::deauth(&mut f, &bssid, &self.mac, sta::REASON_LEAVING) {
             let d = Txd { wcid: join::AP_WCID, fixed_rate: Some(rate), protect: false, pid: None };
@@ -1115,7 +1208,6 @@ impl Station {
                     drain(card, |_| {});
                     nap(POLL_MS);
                 }
-                say("deauthenticated from the access point");
             }
         }
     }
@@ -1155,8 +1247,17 @@ impl Station {
                 gone = Some(g);
                 return;
             }
+            if beacon::parse(f, false).is_some_and(|b| b.bssid == bssid) {
+                // Not `heard`: the boot-79 stall kept beacons and froze data.
+                stats.beacons = stats.beacons.wrapping_add(1);
+            }
+            if f.len() >= 16 && f[10..16] == bssid {
+                if f[0] == 0xd0 { stats.actions = stats.actions.wrapping_add(1); }
+                if f[0] == 0x84 { stats.bar = stats.bar.wrapping_add(1); }
+            }
             let protected = fr.body.len() > 1 && fr.body[1] & 0x40 != 0;
             if let Some(d) = Data::parse(f, false).filter(|d| d.bssid == bssid) {
+                stats.heard = stats.heard.wrapping_add(1);
                 stats.rx_data += 1;
                 if d.da[0] & 1 != 0 {
                     stats.rx_group += 1;
@@ -1177,6 +1278,8 @@ impl Station {
                     }
                 }
             } else if let Some(a) = Amsdu::parse(f, false).filter(|a| a.bssid == bssid) {
+                stats.heard = stats.heard.wrapping_add(1);
+                stats.amsdu = stats.amsdu.wrapping_add(1);
                 let Some(dec) = fr.decrypted else {
                     stats.rx_undecrypted += 1;
                     return;
@@ -1266,6 +1369,23 @@ impl Station {
                 }
             }
             _ => {}
+        }
+        if self.liveness.observe(now_us(), self.stats.heard, self.stats.tx) {
+            note_disconnect(5, 0);
+            with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.rx_stalls += 1; } });
+            self.publish_stats(card);
+            with_status(|s| { if let Some(d) = s.diagnostics.as_mut() {
+                d.stall_rx_ring_indices = d.rx_ring_head | d.rx_ring_tail << 16 | d.rx_ring_dma << 32;
+                d.stall_rx_ring_ctrl = d.rx_ring_ctrl;
+                d.stall_rx_ring_cpu = d.rx_ring_cpu;
+                d.stall_evt_ring_indices = d.evt_ring_head | d.evt_ring_tail << 16 | d.evt_ring_dma << 32;
+                d.stall_evt_ring_ctrl = d.evt_ring_ctrl;
+                d.stall_evt_ring_cpu = d.evt_ring_cpu;
+                d.stall_rx_silence_us = d.rx_silence_us;
+            } });
+            akuma_primitives::safe_print!(128, "[mt7925] RX silence for 30 s with sustained TX; rejoining\n");
+            self.send_leave(card);
+            self.link_lost();
         }
     }
 }

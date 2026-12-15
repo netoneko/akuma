@@ -324,7 +324,8 @@ fn echo_restore(saved: Option<[u8; 36]>) {
 // ---------------------------------------------------------------- commands
 
 fn ipv4_text() -> String {
-    // Akuma presents the smoltcp interface as eth0 even when it uses Wi-Fi.
+    // The ioctl ABI still calls the single stack interface eth0. The debug
+    // heading uses the active NIC name reported by /proc/net/route.
     const SIOCGIFADDR: u64 = 0x8915;
     let fd = socket(2, 2, 0); // AF_INET, SOCK_DGRAM
     if fd < 0 {

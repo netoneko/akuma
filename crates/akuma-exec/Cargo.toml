@@ -10,6 +10,9 @@ workspace = true
 # The per-pid address-space diagnostics (`/proc/<pid>/auxv` retention; PHASE-2-PROCFS D28).
 # Off by default (R6): without it `Process.auxv` does not exist and the file stays absent.
 procfs-diag = []
+# User-visible thread ids are pids, as on Linux (`process::user_tid`): a main thread's `gettid() == getpid()`.
+# Off by default; the yoga7 image enables it for winit programs (Servo). `docs/reference/subsystems/syscalls/proc.md`.
+linux-tid = []
 leak-instr = ["akuma-mmu/leak-instr"]# Mirrors the bin's `no-tests`: absence of it means `kernel_tests` is ON. The
 # `pmm` module's boot-suite forwarders are gated on that cfg, and without this
 # they compile out of a crate the bin then cannot find them in.

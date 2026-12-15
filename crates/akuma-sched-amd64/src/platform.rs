@@ -34,6 +34,10 @@ pub trait Platform: 'static {
     type User: 'static;
     /// Bytes in each kernel / trap stack.
     const STACK_SIZE: usize;
+    /// Bytes in each stack of a large task (`prepare_task_slot_large`): one whose call
+    /// chains are known to need more than `STACK_SIZE` (the KVM VM task, docs/archive/
+    /// KERNEL_STACK_FRAMES.md). Only the slots that ever run one pay for it.
+    const LARGE_STACK_SIZE: usize = 128 * 1024;
     /// Reload `CR3` even when the incoming root equals the active one. A kernel that can prove a root
     /// frame was not freed and reissued (the metal kernel's freed-L0 ring) skips the write; one that
     /// cannot must keep it, because it doubles as the flush a recycled root frame needs.
@@ -250,16 +254,29 @@ pub fn can_run<P: Platform>(slot: usize) -> bool {
 /// core or user context; `affinity` is inherited from the *creating* thread, as on Linux.
 #[must_use]
 pub fn prepare_task_slot<P: Platform>(slot: usize) -> Option<usize> {
+    prepare_slot::<P>(slot, false)
+}
+
+/// [`prepare_task_slot`] for a large task: the slot runs on its large pair
+/// (`Platform::LARGE_STACK_SIZE`), allocated the first time and reused after.
+#[must_use]
+pub fn prepare_task_slot_large<P: Platform>(slot: usize) -> Option<usize> {
+    prepare_slot::<P>(slot, true)
+}
+
+fn prepare_slot<P: Platform>(slot: usize, large: bool) -> Option<usize> {
     let table = P::machines();
     let m = table.get(slot)?;
-    let stacks = if let Some(stacks) = m.stacks.get() {
+    let (cell, size) = if large { (&m.large, P::LARGE_STACK_SIZE) } else { (&m.stacks, P::STACK_SIZE) };
+    let stacks = if let Some(stacks) = cell.get() {
         stacks
     } else {
-        m.stacks.set(Stacks::leak_new(P::STACK_SIZE));
-        m.stacks.get()?
+        cell.set(Stacks::leak_new(size));
+        cell.get()?
     };
-    let stack_top = stacks.kernel_base() + P::STACK_SIZE;
-    let trap_top = (stacks.trap_base() + P::STACK_SIZE) & !0xf;
+    m.large_active.store(large, Ordering::Release);
+    let stack_top = stacks.kernel_base() + stacks.size();
+    let trap_top = (stacks.trap_base() + stacks.size()) & !0xf;
     P::slot_prepared(slot, &stacks);
 
     m.trap_stack_top.store(trap_top as u64, Ordering::Relaxed);

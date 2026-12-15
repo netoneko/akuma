@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1781
-- **Docs contributing at least one fix:** 543
+- **Total distinct fixes counted:** 1792
+- **Docs contributing at least one fix:** 546
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 285 | 16.0% | 57 |
+| Syscall / ABI Compatibility Audits | 285 | 15.9% | 57 |
 | Memory & Virtual Memory | 207 | 11.6% | 75 |
-| Scheduler & Process Management | 165 | 9.3% | 58 |
-| SMP & Locking | 144 | 8.1% | 63 |
-| Networking | 119 | 6.7% | 44 |
+| Scheduler & Process Management | 165 | 9.2% | 58 |
+| SMP & Locking | 144 | 8.0% | 63 |
+| Networking | 126 | 7.0% | 45 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
 | Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 154 | 8.6% | 51 |
-| Boot & Drivers | 163 | 9.2% | 34 |
+| VFS & Filesystem | 157 | 8.8% | 52 |
+| Boot & Drivers | 164 | 9.2% | 35 |
 | Signals & Exceptions | 51 | 2.9% | 21 |
-| Misc / Cross-cutting | 101 | 5.7% | 30 |
+| Misc / Cross-cutting | 101 | 5.6% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1781** | **100.0%** | **543** |
+| **Total** | **1792** | **100.0%** | **546** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1349,7 +1349,16 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (119 fixes, 44 docs)
+## Networking (126 fixes, 45 docs)
+
+### docs/archive/WIFI_RX_STALL.md
+- Connected MT7925 receive silence with continuing TX had no recovery deadline; a tested 30-second watchdog now records source 5 and retained rings and starts normal rejoin.
+- Passive MT7925 scan requests left dwell and timeout zero; request 120 ms per channel and an explicit whole-plan timeout, covering DFS 56/60 without probes.
+- MT7925 scan work made the outer lap stale and produced false daemon-stalled warnings; track inner progress for the stale check.
+- Local MT7925 leave printed AP deauthentication despite source 1; log the shared recorded source and remove the misleading sentence.
+- Wi-Fi debug copied terminal instructions and noisy prefixes into filtered kernel/log sections and omitted DNS; clean CSI/OSC/control bytes before filtering and slice mixed lines at their first tag.
+- Shared route text and Wi-Fi debug hardcoded eth0 for the amd64 Wi-Fi NIC; opt in to a named route formatter from the selected NIC and use that name in the report, preserving AArch64 output.
+- The 24-entry scan table was first-come and swept 2.4 GHz first, so a crowded 2.4 GHz band hid every 5 GHz access point and the station retried one unanswering AP for 25 minutes (boot 80); a full table now evicts its weakest entry not of the wanted network (`akuma_wifi::status::admit`, MT7925 and rtw89), and the table holds 256 (statics, in-place rendering, 48 KiB snapshots).
 
 ### docs/archive/AKUMA_PING_AND_PROC_NET.md
 - Implement IPv4 raw ICMP and datagram ping sockets through the shared socket, fd, readiness and wait paths, including loopback replies and receive TTL.
@@ -1959,7 +1968,12 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (154 fixes, 51 docs)
+## VFS & Filesystem (157 fixes, 52 docs)
+
+### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
+- `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`
+- `write_file`, `create_dir` and `create_symlink` checked a name's existence under a read hold and added it under a later write hold, so two creators of one name both added it (`e2fsck`: duplicate entry); the check is now under the write hold and `add_dir_entry` refuses an existing name
+- `rename`, `remove_file`, `remove_dir`, `chmod`, `chown`, `set_times` and `fallocate` resolved their path before taking the write hold, so an unlink racing a rename onto the same name removed the new entry and dropped a link of the freed (possibly reissued) old inode; all resolve under the write hold
 
 ### docs/archive/AKUMA_EXT2_CLEANUP.md
 - §2.3: `read_inode` heap over-read (UB) — a rev-1 superblock's `inode_size` was taken off disk with no minimum check, so an image with `inode_size < 128` blitted a whole `Inode` out of a smaller allocation
@@ -2219,7 +2233,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (163 fixes, 34 docs)
+## Boot & Drivers (164 fixes, 35 docs)
+
+### docs/archive/KERNEL_STACK_FRAMES.md
+- The amd64 KVM VM task's direct-call chain (`vm_task -> machine::run -> serve -> Relay::poll -> shuttle`) needed 33.5 KiB on a 32 KiB kernel stack with no guard page, so a service guest's relay could write over the heap; the VM task, its vCPU workers and both wifi daemons now run on 128 KiB large stacks (`spawn_daemon_on_large`), and `scripts/check_stack_frames.py` holds every frame of 2 KiB or more to a budget
 
 ### docs/archive/OSS_VMIX_CLEANROOM.md
 - Independent `/dev/dsp` opens interleaved samples into one shared physical queue, garbling concurrent playback; eight fixed software channels now convert and sum independently, with per-open OSS accounting, triggers, drain, reset and readiness
