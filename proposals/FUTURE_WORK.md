@@ -147,16 +147,6 @@ Found 2026-12-13. The ratchet (`scripts/check_stack_frames.py`) stops frames gro
 | S5 | `thread::drain` 6.2 KiB; kvm `tun::open`, `destroy_vm`, `take_gateway` ~7.2 KiB each; rtw89 `bring_up` 10.5 KiB on the restart path | each on a 32 KiB stack | per item, as above |
 | S6 | amd64 kernel stacks have no guard page | an overflow corrupts the heap silently instead of faulting | map stacks with a guard page below each |
 
-### `linux-tid` (`docs/archive/SERVO_KIOSK_YOGA7.md`)
-
-Servo on Boa itself is concluded (`docs/archive/SERVO_ON_BOA.md` § Where it stops); these are the kernel items it left.
-
-| # | Item | Why it matters | What closes it |
-|---|---|---|---|
-| B1 | `linux-tid` (tid of a thread = a pid, so `gettid() == getpid()` on the main thread) is only in the yoga7 image | winit and other glibc programs check it; every other image still reports slot tids | `scripts/gate.py` and the `c_stress` `tidflags`/`abortsig`/`spawnalias` probes with it on, then default it |
-| B2 | Under `linux-tid` a tid of a kernel thread (no process) no longer resolves | the host root could signal one before | decide whether it should, and test it |
-| B3 | busybox `timeout 600` did not end servoshell under Akuma on KVM (once); `busybox httpd -p` on the yoga7 did not daemonize and spun | both look like signal or session handling | reproduce with a small program |
-
 ### Gate and hook cost (`docs/archive/GATE_AND_HOOK_TAKE_EVERY_CORE.md`)
 
 Found 2026-11-24. The gate is pinned and the hook skips non-Rust commits; what is left:
