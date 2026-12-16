@@ -55,6 +55,8 @@ use alloc::collections::BTreeMap;
 
 pub use akuma_pipe::{DEFAULT_CAPACITY, ReadOutcome};
 
+pub mod named;
+
 /// A pipe's identity. Monotonic; never reused while the pipe is live.
 pub type PipeId = u32;
 

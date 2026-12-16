@@ -243,6 +243,18 @@ pub trait Filesystem: Send + Sync {
         Err(FsError::NotSupported)
     }
 
+    /// Create a FIFO node (`mkfifo(3)`, `mknod(S_IFIFO)`): an inode with only the
+    /// type bits. The pipe it names lives in the kernel, not on disk.
+    fn create_fifo_node(&self, _path: &str) -> Result<(), FsError> {
+        Err(FsError::NotSupported)
+    }
+
+    /// Resolve and pin the FIFO node at `path`: `NotAFile` when `path` is
+    /// something else. Its pin keys the kernel's pipe while it is open.
+    fn lookup_fifo_node(&self, _path: &str) -> Result<akuma_primitives::InodePin, FsError> {
+        Err(FsError::NotSupported)
+    }
+
     fn read_symlink(&self, _path: &str) -> Result<String, FsError> {
         Err(FsError::NotFound)
     }

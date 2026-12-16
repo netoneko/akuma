@@ -2853,6 +2853,12 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
         super::perm::check_create(&path)?;
     } else {
         super::perm::check_open(&path, flags)?;
+        // A FIFO node: its descriptor is a pipe end, not a `File`, and
+        // `O_TRUNC` must not reach it. One more lookup per open of an existing
+        // path; a filesystem without FIFOs answers it without touching disk.
+        if let Ok((mount, pin)) = akuma_vfs_glue::lookup_fifo_node(&path) {
+            return super::fifo::open(mount, &pin, flags);
+        }
     }
 
     if let Some(proc) = akuma_exec::process::current_process_shared() {

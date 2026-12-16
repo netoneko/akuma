@@ -147,6 +147,7 @@ pub use poll::run_pselect6_eintr_test;
 #[cfg(kernel_tests)]
 pub use fs::run_writev_short_write_tests;
 pub mod pipe;
+mod fifo;
 pub mod chardev;
 pub mod bt;
 pub mod pty;
@@ -841,6 +842,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::PSELECT6 => flat(poll::sys_pselect6(args[0] as usize, UserAddr::new(args[1]), UserAddr::new(args[2]), UserAddr::new(args[3]), UserAddr::new(args[4]), UserAddr::new(args[5]))),
         nr::PPOLL => flat(poll::sys_ppoll(UserAddr::new(args[0]), args[1] as usize, UserAddr::new(args[2]), args[3])),
         nr::MKDIRAT => flat(fs::sys_mkdirat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
+        nr::MKNODAT => flat(fifo::sys_mknodat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32, args[3])),
         nr::UNLINKAT => flat(fs::sys_unlinkat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
         nr::SYMLINKAT => flat(fs::sys_symlinkat(UserAddr::new(args[0]), args[1] as i32, UserAddr::new(args[2]))),
         nr::LINKAT => flat(fs::sys_linkat(args[0] as i32, UserAddr::new(args[1]), args[2] as i32, UserAddr::new(args[3]), args[4] as u32)),

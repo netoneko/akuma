@@ -190,6 +190,19 @@ impl Filesystem for SubdirFs {
         self.inner.lookup_socket_node(p)
     }
 
+    fn create_fifo_node(&self, path: &str) -> Result<(), FsError> {
+        if self.read_only {
+            return Err(FsError::ReadOnly);
+        }
+        full_path!(p, &self.prefix, path);
+        self.inner.create_fifo_node(p)
+    }
+
+    fn lookup_fifo_node(&self, path: &str) -> Result<akuma_primitives::InodePin, FsError> {
+        full_path!(p, &self.prefix, path);
+        self.inner.lookup_fifo_node(p)
+    }
+
     fn create_dir(&self, path: &str) -> Result<(), FsError> {
         if self.read_only {
             return Err(FsError::ReadOnly);

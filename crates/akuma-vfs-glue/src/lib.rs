@@ -1480,6 +1480,22 @@ pub fn lookup_socket_node(path: &str) -> Result<(u32, akuma_primitives::InodePin
     Ok((mount.id, inode))
 }
 
+/// Create a FIFO node at `path` in the caller's mount namespace.
+pub fn create_fifo_node(path: &str) -> Result<(), FsError> {
+    let mount = resolve_mount(path).ok_or(FsError::NotFound)?;
+    if mount.flags & MS_RDONLY != 0 {
+        return Err(FsError::ReadOnly);
+    }
+    mount.fs.create_fifo_node(&mount.rel)
+}
+
+/// The FIFO node at `path`, pinned, with its mount id: the key of its pipe.
+pub fn lookup_fifo_node(path: &str) -> Result<(u32, akuma_primitives::InodePin), FsError> {
+    let mount = resolve_mount(path).ok_or(FsError::NotFound)?;
+    let inode = mount.fs.lookup_fifo_node(&mount.rel)?;
+    Ok((mount.id, inode))
+}
+
 pub fn read_symlink(path: &str) -> Option<String> {
     // Try on-disk first
     if let Ok(target) = with_fs(path, |fs, rel| fs.read_symlink(rel)) {

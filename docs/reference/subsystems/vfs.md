@@ -425,6 +425,12 @@ namespace.
   [`ssh.md`](ssh.md) "Terminal handling"). `TIOCSWINSZ` reaches the child via
   `ChildStdout(pid)`.
 - **TTY processing:** `archive/PIPE_TTY_FIX.md`.
+- **Named pipes** (`mknodat(S_IFIFO)`, glue `fifo.rs`): the node is a data-less `S_IFIFO` inode
+  (`Filesystem::create_fifo_node`, ext2 only today); opening it attaches to an ordinary pipe keyed by
+  `(mount, inode)`, and the descriptors are plain `PipeRead`/`PipeWrite`. The open rendezvous (block until the other
+  end, `O_NONBLOCK` reader returns, `O_NONBLOCK` writer with no reader is `ENXIO`) is `akuma_pipes::named`'s; decide
+  it there, not in glue. A new filesystem type that should hold FIFOs implements `create_fifo_node` and
+  `lookup_fifo_node`. [`archive/AKUMA_NAMED_PIPES.md`](../../archive/AKUMA_NAMED_PIPES.md).
 - **`stat`/`unlinkat`/`dup3`** + kernel pipes fix: `archive/STAT_AND_UNLINKAT_FIX.md`.
 
 ## Future work

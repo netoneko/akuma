@@ -48,6 +48,7 @@ pub const MMAP: u64 = 222;
 pub const GETDENTS64: u64 = 61;
 pub const PSELECT6: u64 = 72;
 pub const PPOLL: u64 = 73;
+pub const MKNODAT: u64 = 33;
 pub const MKDIRAT: u64 = 34;
 pub const UNLINKAT: u64 = 35;
 pub const SYMLINKAT: u64 = 36;

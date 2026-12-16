@@ -550,6 +550,9 @@ const EXT2_INDEX_FL: u32 = 0x1000;
 /// `nettest-unix path` diffing against its Linux control arm
 /// (`docs/archive/UNIX_SOCKET_IMPROVEMENTS.md` G7).
 const S_IFSOCK: u16 = 0xC000; // Unix-domain socket
+/// Named pipe (`mkfifo`). Like a socket node it carries no data blocks: the
+/// pipe is the kernel's, keyed by this inode while anything has it open.
+const S_IFIFO: u16 = 0x1000;
 
 /// Default permissions for new files/directories
 const DEFAULT_FILE_PERMS: u16 = S_IFREG | 0o644;
@@ -559,6 +562,9 @@ const DEFAULT_SYMLINK_PERMS: u16 = S_IFLNK | 0o777;
 /// `connect`, and Linux applies the process umask to `0o777` here. There is no
 /// per-process umask in this kernel, so 0o755 is used directly.
 const DEFAULT_SOCKET_PERMS: u16 = S_IFSOCK | 0o755;
+/// `prw-r--r--`: `mkfifo`'s 0o666 under the usual 022 umask (no per-process
+/// umask in this kernel, as for sockets).
+const DEFAULT_FIFO_PERMS: u16 = S_IFIFO | 0o644;
 
 /// Maximum target length for fast (inline) symlinks.
 /// Stored in direct_blocks[12] + indirect + double_indirect + triple_indirect = 60 bytes.
@@ -570,6 +576,8 @@ const FT_DIR: u8 = 2;
 /// `EXT2_FT_SOCK`. Recorded in the directory entry alongside the inode's type
 /// bits so `getdents64` reports `DT_SOCK` without having to read the inode.
 const FT_SOCK: u8 = 6;
+/// `EXT2_FT_FIFO`.
+const FT_FIFO: u8 = 5;
 const FT_SYMLINK: u8 = 7;
 
 /// `EXT2_FEATURE_INCOMPAT_FILETYPE`: directory entries carry a file type in byte 7.
@@ -597,6 +605,7 @@ const fn dirent_type(type_perms: u16) -> u8 {
         S_IFDIR => FT_DIR,
         S_IFLNK => FT_SYMLINK,
         S_IFSOCK => FT_SOCK,
+        S_IFIFO => FT_FIFO,
         _ => 0,
     }
 }
@@ -3528,10 +3537,22 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         parent_inode: u32,
         name: &str,
     ) -> Result<u32, FsError> {
+        self.create_special_node_internal(state, parent_inode, name, DEFAULT_SOCKET_PERMS)
+    }
+
+    /// Allocate and link a data-less inode of the type in `type_perms` (a socket
+    /// node or a FIFO).
+    fn create_special_node_internal(
+        &self,
+        state: &mut Ext2State,
+        parent_inode: u32,
+        name: &str,
+        type_perms: u16,
+    ) -> Result<u32, FsError> {
         let inode_num = self.allocate_inode(state, false)?;
         let now = self.current_time();
         let inode = Inode {
-            type_perms: DEFAULT_SOCKET_PERMS,
+            type_perms,
             uid: 0,
             size_lower: 0,
             access_time: now,
@@ -3542,7 +3563,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             ..Default::default()
         };
         self.write_inode(state, inode_num, &inode)?;
-        self.add_dir_entry(state, parent_inode, name, inode_num, FT_SOCK)?;
+        self.add_dir_entry(state, parent_inode, name, inode_num, dirent_type(type_perms))?;
         Ok(inode_num)
     }
 
@@ -4515,6 +4536,30 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
         let state = self.read_state();
         let inode = self.lookup_path_internal(&state, path)?;
         if self.read_inode(&state, inode)?.type_perms & 0xF000 != S_IFSOCK {
+            return Err(FsError::NotAFile);
+        }
+        Ok(akuma_primitives::InodePin::new(inode))
+    }
+
+    fn create_fifo_node(&self, path: &str) -> Result<(), FsError> {
+        self.ensure_device_healthy()?;
+        self.require_writable()?;
+        let mut state = self.write_state();
+        match self.lookup_path_internal(&state, path) {
+            Ok(_) => return Err(FsError::AlreadyExists),
+            Err(FsError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        let (parent_inode, name) = self.lookup_parent_internal(&state, path)?;
+        self.create_special_node_internal(&mut state, parent_inode, &name, DEFAULT_FIFO_PERMS)?;
+        self.flush_meta(&mut state)
+    }
+
+    fn lookup_fifo_node(&self, path: &str) -> Result<akuma_primitives::InodePin, FsError> {
+        self.ensure_device_healthy()?;
+        let state = self.read_state();
+        let inode = self.lookup_path_internal(&state, path)?;
+        if self.read_inode(&state, inode)?.type_perms & 0xF000 != S_IFIFO {
             return Err(FsError::NotAFile);
         }
         Ok(akuma_primitives::InodePin::new(inode))
