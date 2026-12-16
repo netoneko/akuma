@@ -164,7 +164,20 @@ bottom out in.
   the senders never block, and Linux never fails any of them with `EINTR`. A
   `kill` answered `EINTR` here was silently not sent
   (`archive/SIGNAL_FATAL_DEFAULT_LINUX.md`,
-  `archive/AKUMA_MULTIARCH_ATTEMPT_0.md` "Slice 3: signals").
+  `archive/AKUMA_MULTIARCH_ATTEMPT_0.md` "Slice 3: signals"). The same list
+  (`never_interrupted` in `crates/akuma-syscalls-glue/src/lib.rs`) holds the
+  non-blocking calls Linux never fails with `EINTR`: `clock_gettime`,
+  `clock_getres`, the pid/uid/gid getters, `uname`, `sysinfo`, `getrandom`,
+  `getrlimit`/`prlimit64`, `getrusage`, `times`, `sched_yield`,
+  `sched_getaffinity`, `set_tid_address`, and the memory calls `mmap`,
+  `munmap`, `mprotect`, `mremap`, `madvise`, `brk`. `is_current_interrupted`
+  consumes the bit, so any call off the list that lands between a signal's
+  post and its delivery gets the `EINTR` meant for a wait: Rust's
+  `Instant::now()` panics on it, and musl's `malloc` returns NULL
+  (`archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`,
+  `archive/HX_MMAP_EINTR_ALLOC_ABORT.md`). **A new non-blocking syscall goes on
+  the list**; the list itself is the wrong way round (an allowlist of the calls
+  that wait is the fix, `proposals/FUTURE_WORK.md`).
 - **`sys_tgkill`** adds one check over `tkill`: if the target tid resolves to
   a live process whose `tgid` doesn't match the caller's argument, `ESRCH`
   (prevents mis-delivery to a tid recycled into a different process); falls

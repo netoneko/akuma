@@ -13,19 +13,19 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1793
-- **Docs contributing at least one fix:** 546
+- **Total distinct fixes counted:** 1794
+- **Docs contributing at least one fix:** 547
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 285 | 15.9% | 57 |
+| Syscall / ABI Compatibility Audits | 286 | 15.9% | 58 |
 | Memory & Virtual Memory | 207 | 11.5% | 75 |
 | Scheduler & Process Management | 165 | 9.2% | 58 |
 | SMP & Locking | 144 | 8.0% | 63 |
 | Networking | 126 | 7.0% | 45 |
 | Userspace Apps & Libraries | 66 | 3.7% | 26 |
-| Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
+| Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
 | VFS & Filesystem | 157 | 8.8% | 52 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 102 | 5.7% | 30 |
 | Console & Terminal | 66 | 3.7% | 24 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1793** | **100.0%** | **546** |
+| **Total** | **1794** | **100.0%** | **547** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (285 fixes, 57 docs)
+## Syscall / ABI Compatibility Audits (286 fixes, 58 docs)
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -377,6 +377,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - AArch64 `comm` was the full path instead of the basename
 - AArch64 ran a script with `$0` as the symlink-resolved path instead of the cwd-resolved one
 - AArch64's close-on-exec sweep skipped releasing `flock`s and `/dev/dsp`
+
+### docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md
+- glue's prologue answered `EINTR` to `mmap`/`munmap`/`mprotect`/`mremap`/`madvise`/`brk` while a process-directed signal was between post and delivery; musl's `mmap` does not retry, so hx aborted in `malloc` ("memory allocation of N bytes failed") with 14 GiB free; the six are on `never_interrupted` now (`memintr` probe)
 
 ### docs/archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md
 - The syscall prologue answered `EINTR` to every syscall while the thread's interrupt flag was set and the first syscall consumed it, so a `clock_gettime` (which Linux never fails with `EINTR`) landed in the window between a signal's post and its handler frame and panicked codex's TUI on a resize; `never_interrupted` now lists the calls that cannot block (`clock_gettime`, the id getters, `uname`, `sysinfo`, `getrandom`, `getrlimit`, ...) so they no longer consume the flag
