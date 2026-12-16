@@ -26,7 +26,22 @@ which this program drives sans-IO.
 | `bt auto` | the herd service. It owns the controller, reconnects to the last-used headphones, accepts headphones that page us, and sends silence when nothing plays so the headphones stay connected |
 
 Every command except `list` and `auto` talks to `bt auto` over the abstract Unix socket
-`akuma.bt`. Without the service they say so.
+`akuma.bt`. Without the service they say so. `play` and `tone` wait up to 15 s for the stream
+when headphones are connected but A2DP is still coming up.
+
+## Any program as a source: `/run/bt.pcm`
+
+`bt auto` makes the FIFO `/run/bt.pcm` and reads it whenever no `bt play` is running: raw
+s16le, 44.1 kHz, stereo. When its writer closes, the next one can open it. mpv:
+
+```sh
+mpv --ao=pcm --ao-pcm-file=/run/bt.pcm --ao-pcm-waveheader=no \
+    --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16 video.mp4
+MPV_AO=bt kiosk-mpv video.mp4          # on yoga7, the same through the kiosk
+```
+
+The writer is paced by the stream: `bt` reads only as fast as the SBC encoder takes PCM.
+`bt status` says `playing from /run/bt.pcm` while it does.
 
 ## Files
 

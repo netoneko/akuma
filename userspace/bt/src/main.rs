@@ -37,6 +37,7 @@ use bt::pcm::{Convert, parse_wav};
 use bt::text::{self, AddrText, Kind, Name};
 use bt_core::Instant;
 use libakuma::{
+    sleep_ms,
     PollFd, arg, argc, chmod, close, exit, mkdir_p, open, open_flags, poll, print, read, read_dir, rename, socket,
     syscall, unlink, uptime, write,
 };
@@ -196,31 +197,59 @@ fn request(line: &str) -> i32 {
 
 /// Print the service's reply lines; return whether it ended with `ok`.
 fn relay(fd: i32) -> bool {
+    match try_relay(fd) {
+        Ok(()) => true,
+        Err(e) => {
+            out("bt:");
+            out(&e);
+            out("\n");
+            false
+        }
+    }
+}
+
+/// Print the service's lines until its final one; `Err` carries an error's text.
+fn try_relay(fd: i32) -> Result<(), String> {
     let mut pending: Vec<u8> = Vec::new();
     let mut buf = [0u8; 512];
     loop {
         let n = read(fd, &mut buf);
         if n <= 0 {
-            out("bt: the bt service hung up\n");
-            return false;
+            return Err(String::from(" the bt service hung up"));
         }
         pending.extend_from_slice(&buf[..n as usize]);
         while let Some(i) = pending.iter().position(|&c| c == b'\n') {
             let line: Vec<u8> = pending.drain(..=i).collect();
             let line = core::str::from_utf8(&line[..i]).unwrap_or("");
             if line == "ok" {
-                return true;
+                return Ok(());
             }
             if let Some(e) = line.strip_prefix("error") {
-                out("bt:");
-                out(e);
-                out("\n");
-                return false;
+                return Err(String::from(e));
             }
             out(line);
             out("\n");
         }
     }
+}
+
+/// Headphones are connected (the stream may still be coming up).
+fn connected() -> bool {
+    let fd = request("status");
+    let mut text = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let n = read(fd, &mut buf);
+        if n <= 0 {
+            break;
+        }
+        text.extend_from_slice(&buf[..n as usize]);
+        if text.ends_with(b"ok\n") || text.windows(6).any(|w| w == b"error ") {
+            break;
+        }
+    }
+    close(fd);
+    text.starts_with(b"connected") || text.windows(10).any(|w| w == b"\nconnected")
 }
 
 fn simple(line: &str) -> ! {
@@ -293,10 +322,26 @@ fn cmd_forget() -> ! {
 
 /// Stream PCM from `fd` after the header (`skip` bytes already consumed).
 fn stream(rate: u32, channels: u8, mut next: impl FnMut(&mut [u8]) -> usize) -> ! {
-    let s = request(&format!("play {rate} {channels}"));
-    if !relay(s) {
-        exit(1);
-    }
+    // Headphones that just connected need a few seconds of A2DP setup before
+    // the stream exists: wait for it rather than fail (`bt pair x && bt tone`).
+    let mut tries = 0;
+    let s = loop {
+        let s = request(&format!("play {rate} {channels}"));
+        match try_relay(s) {
+            Ok(()) => break s,
+            Err(e) if e.contains("no headphones streaming") && tries < 15 && connected() => {
+                close(s);
+                tries += 1;
+                sleep_ms(1_000);
+            }
+            Err(e) => {
+                out("bt:");
+                out(&e);
+                out("\n");
+                exit(1);
+            }
+        }
+    };
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let n = next(&mut buf);
@@ -427,6 +472,10 @@ struct Service {
     /// The scan in progress, one entry per address: a device answers an
     /// inquiry more than once, often without its name the first time.
     found: Vec<(text::Addr, u32, Option<i8>, Option<String>)>,
+    /// [`ctl::PCM_FIFO`], open for reading, when it could be made.
+    fifo: Option<Player>,
+    /// The FIFO's writer is sending audio (set by data, cleared at its EOF).
+    fifo_live: bool,
 }
 
 fn reply(fd: i32, line: &str) {
@@ -477,7 +526,7 @@ impl Service {
             (None, None) => reply(fd, "not connected"),
         }
         match (self.hs.streaming(), self.hs.format()) {
-            (true, Some((r, c))) => reply(fd, &format!("stream: SBC {r} Hz, {c} channel(s){}", if self.player.is_some() { ", playing" } else { ", silent" })),
+            (true, Some((r, c))) => reply(fd, &format!("stream: SBC {r} Hz, {c} channel(s){}", if self.player.is_some() { ", playing" } else if self.fifo_live { ", playing from /run/bt.pcm" } else { ", silent" })),
             _ => reply(fd, "stream: none"),
         }
         reply(fd, "ok");
@@ -637,6 +686,10 @@ impl Service {
                 if let Some(p) = self.player.take() {
                     close(p.fd);
                 }
+                if let Some(f) = self.fifo.as_mut() {
+                    f.conv = Convert::new(ctl::PCM_FIFO_RATE, ctl::PCM_FIFO_CHANNELS, *rate, *channels);
+                    f.held.clear();
+                }
             }
             Notice::Suspended => log("stream suspended"),
             Notice::Disconnected { addr, reason } => {
@@ -694,7 +747,8 @@ impl Service {
         if self.scratch.len() < want {
             self.scratch.resize(want, 0);
         }
-        let Some(p) = self.player.as_mut() else {
+        let from_fifo = self.player.is_none();
+        let Some(p) = self.player.as_mut().or(self.fifo.as_mut()) else {
             self.scratch[..want].fill(0);
             self.hs.write_pcm(&self.scratch[..want]);
             return;
@@ -737,9 +791,22 @@ impl Service {
         if whole > 0 {
             self.hs.write_pcm(&self.scratch[..whole]);
         }
+        if from_fifo && filled > 0 {
+            self.fifo_live = true;
+        }
         if p.eof && p.held.len() < 4 {
             close(p.fd);
-            self.player = None;
+            if from_fifo {
+                self.fifo_live = false;
+                // Its writer closed: open again for the next one.
+                self.fifo = open_fifo();
+            } else {
+                self.player = None;
+            }
+        } else if filled == 0 && from_fifo {
+            // Nothing written to the FIFO: keep the stream alive with silence.
+            self.scratch[..want].fill(0);
+            self.hs.write_pcm(&self.scratch[..want]);
         }
     }
 
@@ -787,8 +854,9 @@ impl Service {
             let mut fds: Vec<PollFd> = Vec::with_capacity(3 + self.clients.len());
             fds.push(PollFd { fd: self.hci, events: POLLIN, revents: 0 });
             fds.push(PollFd { fd: listener, events: POLLIN, revents: 0 });
-            let player_wants = self.player.is_some() && self.hs.pcm_wanted().0 > 0;
-            fds.push(PollFd { fd: if player_wants { self.player.as_ref().map_or(-1, |p| p.fd) } else { -1 }, events: POLLIN, revents: 0 });
+            let source = self.player.as_ref().or(self.fifo.as_ref()).map_or(-1, |p| p.fd);
+            let wants = self.hs.pcm_wanted().0 > 0;
+            fds.push(PollFd { fd: if wants { source } else { -1 }, events: POLLIN, revents: 0 });
             for c in &self.clients {
                 fds.push(PollFd { fd: c.fd, events: POLLIN, revents: 0 });
             }
@@ -849,6 +917,28 @@ impl Service {
     }
 }
 
+/// Make and open [`ctl::PCM_FIFO`] without blocking: a nonblocking reader
+/// returns at once and reads `EAGAIN` until a writer comes.
+fn open_fifo() -> Option<Player> {
+    let _ = mkdir_p("/run");
+    let r = libakuma::mkfifo(ctl::PCM_FIFO, 0o666);
+    if r < 0 && r != -17 {
+        log(&format!("no {} ({r}): only `bt play` can play", ctl::PCM_FIFO));
+        return None;
+    }
+    let fd = open(ctl::PCM_FIFO, open_flags::O_RDONLY | open_flags::O_NONBLOCK | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        log(&format!("{}: cannot open ({fd})", ctl::PCM_FIFO));
+        return None;
+    }
+    Some(Player {
+        fd,
+        conv: Convert::new(ctl::PCM_FIFO_RATE, ctl::PCM_FIFO_CHANNELS, ctl::PCM_FIFO_RATE, 2),
+        held: Vec::new(),
+        eof: false,
+    })
+}
+
 fn cmd_auto() -> ! {
     let listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     let (a, len) = unix_addr(ctl::SOCKET);
@@ -859,7 +949,7 @@ fn cmd_auto() -> ! {
     let hci = open_controller().unwrap_or_else(|e| fail(&e));
     let pcm: &'static mut [i16] = Box::leak(vec![0i16; PCM_SAMPLES].into_boxed_slice());
     let hs = Headset::new(LOCAL_NAME, pcm, now()).unwrap_or_else(|e| fail(e));
-    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new(), found: Vec::new() };
+    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new(), found: Vec::new(), fifo: open_fifo(), fifo_live: false };
     s.load_bonds();
     // Go back to the last headphones (or the only ones), if they auto-connect.
     let all = bonds();

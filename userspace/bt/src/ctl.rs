@@ -12,6 +12,15 @@ use crate::text::{Addr, parse_addr};
 /// The abstract socket name (no leading NUL here; the caller adds it).
 pub const SOCKET: &[u8] = b"akuma.bt";
 
+/// A FIFO `bt auto` reads audio from when no `bt play` is running: raw s16le,
+/// 44.1 kHz, stereo. Anything that can write a file can play on the
+/// headphones: `mpv --ao=pcm --ao-pcm-file=/run/bt.pcm --ao-pcm-waveheader=no
+/// --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16`.
+pub const PCM_FIFO: &str = "/run/bt.pcm";
+/// The format of [`PCM_FIFO`].
+pub const PCM_FIFO_RATE: u32 = 44_100;
+pub const PCM_FIFO_CHANNELS: u8 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     /// The controller, the link, the stream.

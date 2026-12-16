@@ -5,6 +5,11 @@ Started 2026-12-16 on `post-hanukkah-cleanup`. Current design:
 [`../runbooks/bluetooth.md`](../runbooks/bluetooth.md). Provenance:
 [`../../crates/akuma-bt-mtk/PROVENANCE.md`](../../crates/akuma-bt-mtk/PROVENANCE.md).
 
+**It took about 4 hours** from the start of the work to Bluetooth working on the metal: the kernel transport
+(MediaTek firmware download, HCI over xHCI, the user-channel socket), the `bt` headphones manager on
+bt-classic-rs, and the same day a Sony WH-CH720N paired, a tone heard and the Khorne video's sound played on
+it (§ Evidence).
+
 ## Goal
 
 Discover, pair with and play A2DP audio to a headset from Akuma on the Yoga 7, with the kernel kept
@@ -17,8 +22,8 @@ to a transport. The host stack is the MIT/Apache bt-classic-rs, run unmodified o
 |---|---|---|
 | M1 | Controller init: firmware, `HCI_Reset`, version, BD_ADDR, from a cold boot | **Done on yoga7** 2026-12-16 (below) |
 | M2 | Socket ABI: nonblocking, poll/epoll, exclusivity, cleanup on close | **Done on yoga7**: `hciprobe` 22 checks, 0 failures, plus a live inquiry |
-| M3 | Discovery, pairing, SDP, reconnect | `userspace/bt` on bt-classic-rs. Discovery done on yoga7 (`bt scan`). Pairing/reconnect: host-tested against a bt-classic A2DP sink in an emulated air; waiting for headphones in pairing mode |
-| M4 | Tone, WAV, then Akuma audio | `bt tone`, `bt play file.wav`, `bt play -` written; host test decodes the tone at the sink. Hardware: pending |
+| M3 | Discovery, pairing, SDP, reconnect | **Done on yoga7** 2026-12-16 with a Sony WH-CH720N: pairing on the first page, an encrypted link, reconnect from the saved bond in 3 s |
+| M4 | Tone, WAV, then Akuma audio | **Done on yoga7**: `bt tone` heard; then mpv's audio from the Khorne video through `bt play -`, heard with the picture |
 | M5 | Stability | Not started |
 | M6 | Provenance audit | `PROVENANCE.md` written. Every new file carries an SPDX line |
 
@@ -72,9 +77,39 @@ devices. Then `bt auto` took the controller and `bt status`, `bt scan 12` (six d
 `bt list` answered over `akuma.bt`. `bt scan` printed a device once per inquiry result; it now merges them by
 address and prints at the end.
 
+**2026-12-16, yoga7, Sony WH-CH720N** (`88:92:CC:29:08:EB`, class `0x240404`). Entry 13 again, `bt auto`
+started by hand:
+
+- Discovery never showed the headphones in pairing mode (40 scans of 10 s): they were bonded to Pop on the same
+  adapter and did not answer inquiry. Their address came from Pop's BlueZ store, and `bt pair` pages by address,
+  which needs no discovery: `paired and connected; saved as wh-ch720n` on the first try, the link authenticated
+  and encrypted, A2DP up a few seconds later at SBC 44.1 kHz stereo, bitpool 35. `/etc/bt/wh-ch720n` is `0600`.
+- `bt tone 5`: heard. The `bt tone` straight after `bt pair` had failed with "no headphones streaming" because
+  the stream comes up a few seconds after the link; `play`/`tone` now wait up to 15 s while headphones are
+  connected.
+- `bt auto` killed and started again: reconnected from the bond and streaming after 3 s, no pairing mode.
+- Akuma audio: mpv (the kiosk bundle) with `--ao=pcm --ao-pcm-file=/proc/self/fd/3 --ao-pcm-waveheader=no
+  --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16`, fd 3 piped into `bt play -`, playing
+  `/root/khorne-berserker.mp4` on the panel: heard on the headphones with the picture, 0 dropped frames,
+  A/V sync +0.04 to +0.07 s. The pipe paces mpv: `bt` reads only as fast as the SBC encoder consumes.
+  `mkfifo` on p5 is `ENOSYS` (ext2 has no FIFO nodes here), hence the fd.
+
+**2026-12-17**: with named pipes ([`AKUMA_NAMED_PIPES.md`](AKUMA_NAMED_PIPES.md)) `bt auto` keeps the FIFO
+`/run/bt.pcm` open, and `MPV_AO=bt kiosk-mpv /root/khorne-berserker.mp4` played through it with no wrapper
+("clear as day"). After a reboot `bt auto` reconnected the headphones from the bond in 3 s.
+
+The 11-minute run of 2026-12-16 ended with 0 dropped frames and the link up throughout, but `bt` logged 15 PCM
+underruns of 7 SBC frames (~20 ms each) and 3 "controller packet rejected" (host stack refusing an incoming packet);
+both are M5 items.
+
+The laptop has no `sound` feature in this kernel: the HDA driver is not involved. The PCM is encoded to SBC
+in `bt` and leaves as ACL packets over the HCI socket and USB.
+
 ## Open
 
-- Hardware evidence for M3 to M5: needs headphones in pairing mode beside yoga7.
+- M5: an hour of playback, a reboot with `herd enable bt` reconnecting unattended, headphones walked out of
+  range and back.
+- `mkfifo` returns `ENOSYS` on yoga7's p5 (ext2).
 - **Replace bt-classic-rs with our own stack, layer by layer** (decided 2026-12-16): bt-classic is ~36k code
   lines across four crates; a headphones-only A2DP source needs ~5k. The replacements keep bt-classic's
   interface, so `userspace/bt/src/headset.rs` and its tests stay unchanged, and bt-classic stays as a

@@ -11,7 +11,9 @@
 # mpv is the bundle in /root/mpv-root (Alpine edge's mpv and its libraries, run
 # through that bundle's own musl loader; MPV_ROOT=path for another). Picture:
 # wl_shm (needs a kiosk with wp_viewporter). Sound: ALSA -> /etc/asound.conf ->
-# /dev/dsp. KIOSK=path picks another compositor binary; MPV_AO=null mutes;
+# /dev/dsp. MPV_AO=bt plays on the Bluetooth headphones instead: raw PCM into
+# /run/bt.pcm, the FIFO `bt auto` reads (userspace/bt). KIOSK=path picks
+# another compositor binary; MPV_AO=null mutes;
 # KIOSK_NOPI=1 preloads the PI-mutex shim on a kernel without PI futexes.
 [ -n "$1" ] || { sed -n '2,14p' "$0"; exit 2; }
 R=${MPV_ROOT:-/root/mpv-root}
@@ -20,9 +22,14 @@ f=$1; shift
 pre=
 [ -f $R/nopi.so ] && [ -n "$KIOSK_NOPI" ] && pre="--preload $R/nopi.so"
 L=/var/log/kiosk-mpv.log
+ao="--ao=${MPV_AO:-alsa}"
+if [ "$MPV_AO" = bt ]; then
+    [ -p /run/bt.pcm ] || { echo "kiosk-mpv: no /run/bt.pcm (is bt auto running?)" >&2; exit 1; }
+    ao="--ao=pcm --ao-pcm-file=/run/bt.pcm --ao-pcm-waveheader=no --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16"
+fi
 ${KIOSK:-/bin/kiosk} --exit-key Super+q --exit-key Alt+F4 -- \
     $R/lib/ld-musl-x86_64.so.1 $pre --library-path $R/usr/lib:$R/lib $R/usr/bin/mpv \
-    --no-config --vo=wlshm --ao=${MPV_AO:-alsa} --hwdec=no --fs --osd-level=1 \
+    --no-config --vo=wlshm $ao --hwdec=no --fs --osd-level=1 \
     --term-status-msg='STAT t=${playback-time} drop=${frame-drop-count} avsync=${avsync} vfps=${estimated-vf-fps}' \
     "$@" "$f" >$L 2>&1
 rc=$?
