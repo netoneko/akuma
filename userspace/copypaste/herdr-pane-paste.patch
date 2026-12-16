@@ -1,0 +1,70 @@
+herdr (https://github.com/herdrdev/herdr, Apache-2.0) v0.9.5 + a pane.paste API
+method: the same as pane.send_text, but through Pane::try_send_paste, which
+brackets the text when the pane turned bracketed paste on. Used by herdr-paste
+(src/bin/herdr-paste.rs). Not compile-checked yet: libghostty-vt's build needs Zig 0.16.
+Apply with: git -C herdr checkout v0.9.5 && git -C herdr apply herdr-pane-paste.patch
+
+diff --git a/src/api/schema.rs b/src/api/schema.rs
+index 439ed331..2173096e 100644
+--- a/src/api/schema.rs
++++ b/src/api/schema.rs
+@@ -195,6 +195,10 @@ pub enum Method {
+     PaneRename(PaneRenameParams),
+     #[serde(rename = "pane.send_text")]
+     PaneSendText(PaneSendTextParams),
++    /// Paste `text` as a terminal pastes: bracketed (`ESC [200~ .. ESC [201~`)
++    /// when the pane's program turned bracketed paste on, raw otherwise.
++    #[serde(rename = "pane.paste")]
++    PanePaste(PaneSendTextParams),
+     #[serde(rename = "pane.send_keys")]
+     PaneSendKeys(PaneSendKeysParams),
+     #[serde(rename = "pane.send_input")]
+diff --git a/src/api/server.rs b/src/api/server.rs
+index 0a4cfa66..bbe17ce2 100644
+--- a/src/api/server.rs
++++ b/src/api/server.rs
+@@ -678,6 +678,7 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
+         Method::PaneLinkResolve(_) => "pane.link.resolve",
+         Method::PaneRename(_) => "pane.rename",
+         Method::PaneSendText(_) => "pane.send_text",
++        Method::PanePaste(_) => "pane.paste",
+         Method::PaneSendKeys(_) => "pane.send_keys",
+         Method::PaneSendInput(_) => "pane.send_input",
+         Method::PaneRead(_) => "pane.read",
+diff --git a/src/app/api.rs b/src/app/api.rs
+index dd87c508..546337f5 100644
+--- a/src/app/api.rs
++++ b/src/app/api.rs
+@@ -1202,6 +1202,7 @@ impl App {
+                 return self.handle_pane_release_agent(request.id, params);
+             }
+             Method::PaneSendText(params) => return self.handle_pane_send_text(request.id, params),
++            Method::PanePaste(params) => return self.handle_pane_paste(request.id, params),
+             Method::PaneSendInput(params) => {
+                 return self.handle_pane_send_input(request.id, params);
+             }
+diff --git a/src/app/api/panes.rs b/src/app/api/panes.rs
+index b5f3baf6..6b1436eb 100644
+--- a/src/app/api/panes.rs
++++ b/src/app/api/panes.rs
+@@ -1927,6 +1927,20 @@ impl App {
+         encode_success(id, ResponseResult::Ok {})
+     }
+ 
++    pub(super) fn handle_pane_paste(&mut self, id: String, params: PaneSendTextParams) -> String {
++        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
++            return pane_not_found(id, &params.pane_id);
++        };
++        let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
++            return pane_not_found(id, &params.pane_id);
++        };
++        if let Err(err) = runtime.try_send_paste(params.text) {
++            return encode_error(id, "pane_send_failed", err.to_string());
++        }
++
++        encode_success(id, ResponseResult::Ok {})
++    }
++
+     pub(super) fn handle_pane_send_input(
+         &mut self,
+         id: String,

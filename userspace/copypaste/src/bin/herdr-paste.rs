@@ -1,18 +1,23 @@
-//! Type the clipboard into herdr's focused pane: a `pane.send_text` request on
-//! herdr's API socket (`$HERDR_SOCKET_PATH`, else `~/.config/herdr/herdr.sock`)
-//! for `$HERDR_ACTIVE_PANE_ID`. herdr has no paste action, so its config binds
+//! Paste the clipboard into herdr's focused pane: a request on herdr's API
+//! socket (`$HERDR_SOCKET_PATH`, else `~/.config/herdr/herdr.sock`) for
+//! `$HERDR_ACTIVE_PANE_ID`. herdr has no paste action, so its config binds
 //! `super+v` to this as a `type = "shell"` command, which gets
 //! `HERDR_ACTIVE_PANE_ID`. Typed by hand in a pane it pastes into that pane
 //! (`HERDR_PANE_ID`).
+//!
+//! `pane.paste` first (Akuma's herdr patch, `herdr-pane-paste.patch`): herdr
+//! brackets the paste when the pane turned bracketed paste on, so hx inserts it
+//! in any mode. A stock herdr does not know the method, and then the text goes
+//! as `pane.send_text`, typed keys: a multi-line paste into a shell runs line by
+//! line, and hx in normal mode runs the text as commands.
 //!
 //! The socket, not `herdr pane send-text <text>`: an argument is readable by
 //! every process on the box through `ps` and `/proc/<pid>/cmdline` while the
 //! CLI runs, and the clipboard is often a password. It also saves exec'ing
 //! herdr's 30 MB binary.
 //!
-//! Not bracketed: `send_text` writes raw bytes and cannot see the pane's mode
-//! 2004, so a multi-line paste into a shell runs line by line, as in a terminal
-//! with bracketed paste off.
+//! `herdr-paste --stdout` (`-o`) types nothing and prints the clipboard exactly
+//! as it was copied (`wl-paste -n`).
 #![no_std]
 #![no_main]
 
@@ -22,7 +27,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use copypaste::{Selection, herdr_socket, paste_pane, send_text_reply, send_text_request, sys, typed};
+use copypaste::{
+    ArgError, Method, Reply, Selection, herdr_socket, parse_herdr_paste, paste_pane, paste_reply, paste_request, sys,
+    typed,
+};
 use libakuma::syscall;
 
 const TOOL: &str = "herdr-paste";
@@ -31,7 +39,19 @@ const SOCK_STREAM_CLOEXEC: u64 = 1 | 0o2_000_000;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
+    let to_stdout = match parse_herdr_paste(&sys::args()) {
+        Ok(o) => o,
+        Err(ArgError::Unsupported(a) | ArgError::MissingValue(a) | ArgError::NotText(a)) => {
+            sys::fail(TOOL, &format!("unsupported option {a} (usage: herdr-paste [--stdout])"), 2)
+        }
+    };
     let text = sys::load(Selection::Clipboard).unwrap_or_else(|e| sys::fail(TOOL, &e, 1));
+    if to_stdout {
+        if let Err(e) = sys::write_all(1, &text) {
+            sys::fail(TOOL, &e, 1);
+        }
+        libakuma::exit(0);
+    }
     if text.is_empty() {
         libakuma::exit(0);
     }
@@ -46,10 +66,22 @@ pub extern "C" fn main() {
         Some(p) => p.into(),
         None => format!("{}/.config/herdr/herdr.sock", libakuma::env("HOME").unwrap_or("/root")),
     };
-    let fd = connect(&path).unwrap_or_else(|e| sys::fail(TOOL, &format!("cannot connect to {path}: errno {e}"), 1));
+    for method in [Method::Paste, Method::SendText] {
+        let reply = ask(&path, method, pane, &typed);
+        match paste_reply(&String::from_utf8_lossy(&reply)) {
+            Reply::Ok => libakuma::exit(0),
+            Reply::UnknownMethod => {}
+            Reply::Err(msg) => sys::fail(TOOL, &format!("herdr: {msg}"), 1),
+        }
+    }
+    sys::fail(TOOL, "herdr knows neither pane.paste nor pane.send_text", 1);
+}
 
-    let mut req = Vec::with_capacity(typed.len() + 128);
-    send_text_request(pane, &typed, &mut |b| req.extend_from_slice(b));
+/// One request on a fresh connection, and herdr's one-line reply.
+fn ask(path: &str, method: Method, pane: &str, text: &[u8]) -> Vec<u8> {
+    let fd = connect(path).unwrap_or_else(|e| sys::fail(TOOL, &format!("cannot connect to {path}: errno {e}"), 1));
+    let mut req = Vec::with_capacity(text.len() + 128);
+    paste_request(method, pane, text, &mut |b| req.extend_from_slice(b));
     let mut sent = 0;
     while sent < req.len() {
         let n = libakuma::write(fd, &req[sent..]);
@@ -58,7 +90,6 @@ pub extern "C" fn main() {
         }
         sent += n.cast_unsigned();
     }
-    // One line back.
     let mut reply = Vec::new();
     let mut buf = [0u8; 512];
     while !reply.contains(&b'\n') && reply.len() < 64 * 1024 {
@@ -69,10 +100,7 @@ pub extern "C" fn main() {
         reply.extend_from_slice(&buf[..n.cast_unsigned()]);
     }
     libakuma::close(fd);
-    match send_text_reply(&String::from_utf8_lossy(&reply)) {
-        Ok(()) => libakuma::exit(0),
-        Err(msg) => sys::fail(TOOL, &format!("herdr: {msg}"), 1),
-    }
+    reply
 }
 
 /// An `AF_UNIX` stream connected to `path`, or the errno.

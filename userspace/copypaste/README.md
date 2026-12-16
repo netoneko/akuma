@@ -13,11 +13,14 @@ herdr. The kernel's only part is reporting the keys: Super+V reaches programs as
 | to | do |
 |---|---|
 | copy | select text with the mouse (or touchpad); herdr copies on release (`copy_on_select`). Copy mode (`keys.copy_mode`) copies too |
-| paste | **Super+V**: the text is typed into the focused pane |
+| paste | **Super+V**: the text goes to the focused pane. A mouse selection focuses the pane it was made in, so click the target pane first |
 | paste into herdr's own fields (rename, search) | Ctrl+V |
 
 **In hx**: yank to the system clipboard with `space y` (or `"+y`), paste with
-`space p` (`"+p`). hx finds `wl-copy`/`wl-paste` the same way herdr does.
+`space p` (`"+p`). hx finds `wl-copy`/`wl-paste` the same way herdr does. With a
+stock herdr, Super+V into hx works only in insert mode (`i` first): in normal
+mode the text arrives as keys and runs as commands (`hello` moves the cursor and
+`o` opens a line). `space p` has no such trap.
 
 **In a shell or a script:**
 
@@ -26,6 +29,7 @@ echo hello | wl-copy          # copy stdin
 wl-copy some words            # copy the arguments, joined by spaces
 wl-paste                      # print it (a newline is added if it has none)
 wl-paste -n                   # print it exactly
+herdr-paste --stdout          # the same: print it, type nothing
 wl-copy -p text; wl-paste -p  # the primary selection, a second clipboard
 wl-copy --clear               # empty it
 git diff | wl-copy            # then Super+V in another pane
@@ -58,10 +62,14 @@ shipped by `overlays/yoga7/cycle.py`:
    ```
 
    herdr has no paste action of its own (a desktop terminal pastes for it), so
-   Super+V runs `herdr-paste`. It sends herdr a `pane.send_text` request for
+   Super+V runs `herdr-paste`. It sends herdr a `pane.paste` request for
    `$HERDR_ACTIVE_PANE_ID` on herdr's API socket (`$HERDR_SOCKET_PATH`, else
    `~/.config/herdr/herdr.sock`), with line breaks typed as CR, as Enter sends
-   them. herdr sets the variables for a `shell` keybinding. Typed by hand in a
+   them. `pane.paste` exists only in a herdr built with
+   [`herdr-pane-paste.patch`](herdr-pane-paste.patch) (against v0.9.5); it calls
+   herdr's own `Pane::try_send_paste`, which brackets the text when the pane's
+   program turned bracketed paste on. A stock herdr answers `unknown variant`,
+   and `herdr-paste` sends the text again as `pane.send_text`, typed keys. herdr sets the variables for a `shell` keybinding. Typed by hand in a
    pane, `herdr-paste` pastes into that pane (`HERDR_PANE_ID`). It does not run
    `herdr pane send-text <text>`: the text would be an argument, readable by
    every process through `ps` while the CLI runs.
@@ -74,10 +82,12 @@ reads back. A bigger copy is refused, never cut short.
 
 ## Limits
 
-- **The paste is not bracketed.** `send-text` cannot see whether the pane asked
-  for bracketed paste (mode 2004), so a multi-line paste into a shell runs line
-  by line, and hx receives it as typed keys. A `paste` action in a herdr fork,
-  using herdr's own `Pane::try_send_paste`, would fix it.
+- **With a stock herdr the paste is not bracketed.** `send_text` cannot see
+  whether the pane asked for bracketed paste (mode 2004), and herdr's API does
+  not report it, so a multi-line paste into a shell runs line by line, and hx
+  receives it as typed keys (in normal mode, as commands). The patched herdr's
+  `pane.paste` fixes it; it is not built for Akuma yet (it needs Zig 0.16 for
+  `libghostty-vt`, as upstream's release workflow does).
 - Text only: `wl-paste -t image/png` (herdr's and Claude Code's image paste)
   finds nothing, as on a desktop with only text copied.
 - Super+C and Super+X are not bound: selecting already copies.
@@ -91,6 +101,8 @@ reads back. A bigger copy is refused, never cut short.
 | Super+V does nothing in herdr | `cat -v` outside herdr, then Super+V: it must print `^[[118;9u`. Nothing printed means the kernel is too old (before `adf004ba`). If it prints, check the `super+v` block in herdr's config, and `herdr server reload-config` or restart herdr |
 | a selection is not copied | `echo $WAYLAND_DISPLAY` in a pane: it must say `akuma-console`. herdr reads it at start, so restart herdr after changing the service. `ls -l /tmp/akuma-clipboard` must change after a selection |
 | `wl-paste` says `Nothing is copied` | the clipboard is empty: nothing was copied since it was cleared, or the copy was refused (too big) |
+| Super+V into hx mangles the file | hx was in normal mode and herdr is stock (see Limits): undo with `u`, press `i`, paste again |
+| the paste lands in the other pane | the mouse selection focused the pane it was made in: click the target pane first |
 | `herdr-paste: not in a herdr pane` | it was run outside herdr. In a pane it pastes into that pane (`HERDR_PANE_ID`); outside one, `wl-paste` prints the clipboard |
 
 ## Building and testing
@@ -104,5 +116,11 @@ cargo test -p copypaste --lib --no-default-features --target $(rustc -vV | sed -
 The pure half (`src/lib.rs`: option parsing, newline rules, the store path, how
 a paste is typed) is host-tested. `src/sys.rs` and `src/bin/` are the effects.
 
-**Verify** on a box: `echo hi | wl-copy && wl-paste` prints `hi`. In herdr,
-select text with the mouse, then Super+V in another pane types it there.
+**Verify** on a box: `echo hi | wl-copy && wl-paste` prints `hi`, and so does
+`herdr-paste --stdout` (without the newline). In herdr, select text with the
+mouse, click another pane, then Super+V types it there.
+
+Driven remotely (no hands at the keyboard): run `herdr` in a pty over ssh with
+`WAYLAND_DISPLAY=akuma-console` and `SSH_CONNECTION` unset, so it attaches to the
+console's server; type `ESC [118;9u` for Super+V and `ESC [<0;col;rowM` ...
+`ESC [<0;col;rowm` for a mouse drag, and read the panes with `herdr pane read`.
