@@ -69,6 +69,14 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | Y11 | **A kernel panic inside the BKL wedges every core**: the other cores spin on the lock (or a TLB shootdown) with interrupts off, `autoreboot` cannot fire, and the panic text never reaches p5 because klogd writes through the filesystem that panicked; the stuck reports scroll it off the panel ([record](../docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md)) | one bad block takes the laptop off the network until someone presses the power button, with the cause lost | the panic path stops the other cores (NMI/IPI) and resets after a delay; the stuck reporters print the panic line again |
 | Y12 | Before the 2026-12-13 ext2 panic the kiosk behaved as if a modifier were held: the touchpad scroll zoomed Chromium and Cmd+Q, Cmd+V did nothing; after the reset scrolling worked ([record](../docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md)) | the kiosk becomes unusable without a reboot | log modifier press/release pairs in the input path when it recurs; find the lost release |
 
+### Bluetooth (`docs/archive/AKUMA_BLUETOOTH.md` § Open)
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| B1 | Pairing, reconnect and audio (M3-M5) have run only against bt-classic's own A2DP sink in an emulated air; on yoga7 only discovery has (2026-12-16) | real headphones differ in AVDTP and SDP details | headphones in pairing mode beside yoga7: `bt pair`, `bt tone`, a reboot and `bt auto` reconnecting, an hour of `bt play` |
+| B2 | **bt-classic-rs is ~36k code lines in four external crates** for a headphones-only A2DP source that needs ~5k; the budget is 5-6k (decided 2026-12-16) | external code we must audit and update, on top of smoltcp and the lock crates | own crates that keep bt-classic's interface, replacing one layer at a time with `cargo test -p bt` unchanged: HCI + security, L2CAP + SDP, AVDTP, SBC last; bt-classic stays as a dev-dependency, the peer in `userspace/bt/src/air.rs`. From the Bluetooth SIG specifications only |
+| B3 | The address ratchet grew by one in `akuma-xhci` and `akuma-drivers-amd64` for `data_stage_measured`/`bt_wait`, which copy sibling functions that take a bare `u64` physical address | untyped addresses in the xHCI path | a crate-wide `PhysAddr` sweep of `akuma-xhci`'s TRB builders and the driver's waits |
+
 ### From the type-system work (`docs/reference/safety-types.md`, `docs/archive/TYPE_SYSTEM_SAFETY_REPORT.md`)
 
 | # | Item | Why it matters | What closes it |

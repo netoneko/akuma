@@ -96,9 +96,45 @@ def copypaste_tar():
     return buf.getvalue()
 
 
-def push_rootfs(delay, kiosk=False, url=None, attended=False):
+BT_FW = "mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
+
+
+def bt_tar():
+    """userspace/bt and the hciprobe probe at /bin (docs/runbooks/bluetooth.md).
+    hciprobe is C: built with x86_64-linux-musl-gcc when the compiler is there."""
+    import io, tarfile
+    subprocess.run(["cargo", "build", "-q", "-p", "bt", "--target", "x86_64-unknown-none", "--release"],
+                   cwd=os.path.join(ROOT, "userspace"), check=True)
+    bins = {"bt": os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release/bt")}
+    probe = os.path.join(ROOT, "target", "hciprobe")
+    src = os.path.join(ROOT, "userspace/probes/hciprobe/hciprobe.c")
+    if subprocess.run(["x86_64-linux-musl-gcc", "-static", "-O2", "-o", probe, src]).returncode == 0:
+        bins["hciprobe"] = probe
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name, path in bins.items():
+            info = t.gettarinfo(path, "./bin/" + name)
+            info.mode = 0o755
+            info.uid = info.gid = 0
+            with open(path, "rb") as f:
+                t.addfile(info, f)
+    return buf.getvalue()
+
+
+def push_bt():
+    """The binaries, and the controller's firmware copied on yoga7 from Pop's
+    linux-firmware onto p5: it never leaves the machine (LICENCE.mediatek)."""
+    push_tar(bt_tar())
+    sh("grep -q '^/dev/nvme0n1p5 ' /proc/mounts && exit 1; mount /dev/nvme0n1p5 /mnt/akuma-p5 "
+       f"&& mkdir -p /mnt/akuma-p5/lib/firmware/mediatek/mt7925 && cp /lib/firmware/{BT_FW} /mnt/akuma-p5/lib/firmware/{BT_FW} "
+       "&& mkdir -p -m 0700 /mnt/akuma-p5/etc/bt; r=$?; sync; umount /mnt/akuma-p5; exit $r")
+
+
+def push_rootfs(delay, kiosk=False, url=None, attended=False, bt=False):
     tar = subprocess.run(["tar", "-C", os.path.join(OVERLAY, "rootfs"), "-cf", "-", "."], capture_output=True, check=True).stdout
     push_tar(copypaste_tar())
+    if bt:
+        push_bt()
     if kiosk:
         push_tar(kiosk_tar(url, inject=not attended))
     if attended:
@@ -153,6 +189,7 @@ def main():
     ap.add_argument("--url", help="with --kiosk: write /etc/kiosk.url (file:///root/kiosk.html is the click test)")
     ap.add_argument("--attended", action="store_true", help="with --kiosk: no /etc/kiosk.inject pointer test (someone is at the laptop); implies --no-wait")
     ap.add_argument("--stage", action="store_true", help="ship and install everything, but do not arm or reboot (someone is using Pop); `sh arm.sh <entry>` later")
+    ap.add_argument("--bt", action="store_true", help="also ship /bin/bt, /bin/hciprobe and the Bluetooth firmware (entry 13)")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
@@ -169,7 +206,7 @@ def main():
     if ship(os.path.join(OVERLAY, "grub.cfg"), f"{ESP}/grub.cfg.embedded"):
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
-    push_rootfs(a.delay, a.kiosk, a.url, a.attended)
+    push_rootfs(a.delay, a.kiosk, a.url, a.attended, a.bt)
     if a.stage:
         print(f"staged; boot it with: sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
         return

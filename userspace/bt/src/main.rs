@@ -424,6 +424,9 @@ struct Service {
     /// Names promised by `pair` requests, by address.
     pair_names: Vec<(text::Addr, String)>,
     scratch: Vec<i16>,
+    /// The scan in progress, one entry per address: a device answers an
+    /// inquiry more than once, often without its name the first time.
+    found: Vec<(text::Addr, u32, Option<i8>, Option<String>)>,
 }
 
 fn reply(fd: i32, line: &str) {
@@ -498,6 +501,7 @@ impl Service {
                 Wait::Done
             }
             Request::Scan { secs } => {
+                self.found.clear();
                 self.hs.scan(secs);
                 self.clients[i].deadline = uptime() + u64::from(secs) * 1_000_000 + 10_000_000;
                 Wait::Scan
@@ -563,20 +567,34 @@ impl Service {
         match &n {
             Notice::Ready { addr } => log(&format!("controller ready, {}", AddrText(*addr))),
             Notice::InitFailed { status } => log(&format!("controller init failed (0x{status:02x})")),
-            Notice::Found { addr, cod, rssi, name } => {
-                let kind = match text::kind(*cod) {
-                    Kind::Headphones => "headphones",
-                    Kind::Speaker => "speaker",
-                    Kind::Other if *cod == 0 => "",
-                    Kind::Other => "other",
-                };
-                let rssi = rssi.map(|r| format!("{r} dBm")).unwrap_or_default();
-                let line = format!("{}  {kind:<10} {rssi:>8}  {}", AddrText(*addr), name.as_deref().unwrap_or(""));
-                for c in self.clients.iter().filter(|c| c.state == Wait::Scan) {
-                    reply(c.fd, &line);
+            Notice::Found { addr, cod, rssi, name } => match self.found.iter_mut().find(|f| f.0 == *addr) {
+                Some(f) => {
+                    if f.1 == 0 {
+                        f.1 = *cod;
+                    }
+                    if rssi.is_some() && (f.2.is_none() || *rssi > f.2) {
+                        f.2 = *rssi;
+                    }
+                    if f.3.is_none() {
+                        f.3.clone_from(name);
+                    }
                 }
-            }
+                None => self.found.push((*addr, *cod, *rssi, name.clone())),
+            },
             Notice::ScanDone => {
+                for (addr, cod, rssi, name) in &self.found {
+                    let kind = match text::kind(*cod) {
+                        Kind::Headphones => "headphones",
+                        Kind::Speaker => "speaker",
+                        Kind::Other if *cod == 0 => "",
+                        Kind::Other => "other",
+                    };
+                    let rssi = rssi.map(|r| format!("{r} dBm")).unwrap_or_default();
+                    let line = format!("{}  {kind:<10} {rssi:>8}  {}", AddrText(*addr), name.as_deref().unwrap_or(""));
+                    for c in self.clients.iter().filter(|c| c.state == Wait::Scan) {
+                        reply(c.fd, &line);
+                    }
+                }
                 for c in self.clients.iter_mut().filter(|c| c.state == Wait::Scan) {
                     reply(c.fd, "ok");
                     c.state = Wait::Done;
@@ -841,7 +859,7 @@ fn cmd_auto() -> ! {
     let hci = open_controller().unwrap_or_else(|e| fail(&e));
     let pcm: &'static mut [i16] = Box::leak(vec![0i16; PCM_SAMPLES].into_boxed_slice());
     let hs = Headset::new(LOCAL_NAME, pcm, now()).unwrap_or_else(|e| fail(e));
-    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new() };
+    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new(), found: Vec::new() };
     s.load_bonds();
     // Go back to the last headphones (or the only ones), if they auto-connect.
     let all = bonds();
