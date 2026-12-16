@@ -1,0 +1,27 @@
+[package]
+name = "bt"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "Akuma's Bluetooth headphones manager: pairs and keeps headphones connected, streams PCM to them over A2DP. Owns the controller through the HCI user channel; the host stack is bt-classic-rs."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "bt"
+path = "src/main.rs"
+required-features = ["akuma"]
+
+[features]
+default = ["akuma"]
+# The binary needs libakuma (its #[panic_handler]/#[global_allocator] make it
+# unlinkable against std). The library half is host-tested without it:
+#   cargo test -p bt --lib --no-default-features --target <host>
+akuma = ["dep:libakuma"]
+
+[dependencies]
+libakuma = { path = "../libakuma", optional = true }
+bt-core = "=0.0.6"
+bt-classic-core = "=0.0.6"
+bt-classic-a2dp = "=0.0.6"

@@ -84,6 +84,7 @@ WALL=""
 BOX=""
 KLOGD=""
 POWERSAVED=""
+BT=""
 # `box` — the OCI/container CLI (`register_box`/`spawn_ext` from userspace),
 # added once `sc-containers` and the `spawn_ext`/box syscall arms existed on
 # this target (`docs/archive/AKUMA_AMD64_BOX_SPAWN_EXT.md`). It builds for
@@ -91,7 +92,7 @@ POWERSAVED=""
 # dependencies (`libakuma`, `libakuma-tls`, `akuma-tar`, `picojson`) was
 # already ported by the five programs above it, `hget` in particular already
 # proving the in-process TLS `box pull` needs.
-for prog in paws httpd herd hget wall box wifi klogd powersaved; do
+for prog in paws httpd herd hget wall box wifi bt klogd powersaved; do
     if (cd userspace && cargo build -q -p "$prog" --target x86_64-unknown-none --release 2>/dev/null); then
         found=$(find userspace/target/x86_64-unknown-none/release -maxdepth 1 -name "$prog" -type f | head -1)
         [ "$prog" = paws ] && PAWS="$found"
@@ -101,6 +102,7 @@ for prog in paws httpd herd hget wall box wifi klogd powersaved; do
         [ "$prog" = wall ] && WALL="$found"
         [ "$prog" = box ] && BOX="$found"
         [ "$prog" = wifi ] && WIFI="$found"
+        [ "$prog" = bt ] && BT="$found"
         [ "$prog" = klogd ] && KLOGD="$found"
         [ "$prog" = powersaved ] && POWERSAVED="$found"
     fi
@@ -231,6 +233,9 @@ done
 # (proposals/AKUMA_WIFI_CONTROL.md). Its herd service is staged `available`,
 # not enabled: a box with no wifi backend has no /dev/wifi0 to manage.
 [ -n "$WIFI" ] && "$DEBUGFS" -w -R "write $WIFI bin/wifi" "$IMG" >/dev/null 2>&1
+# bt — the Bluetooth headphones manager (userspace/bt). Its herd service, like
+# wifi's, is staged `available`: it needs a kernel booted with `bt` and a controller.
+[ -n "$BT" ] && "$DEBUGFS" -w -R "write $BT bin/bt" "$IMG" >/dev/null 2>&1
 # `klogd` + `powersaved`: the resident daemons as binaries, not shell loops
 # (the layout doc's "Binaries, not scripts"). Neither is enabled here: they
 # belong to the ryzen image's service set, which overlays/ryzen stages.
@@ -624,6 +629,14 @@ if [ -n "$HERD" ]; then
         printf 'command = /bin/wifi\nargs = auto\nrestart = true\nrestart_delay = 5000\n' > "$TMP/herd-wifi.conf"
         "$DEBUGFS" -w -R "write $TMP/herd-wifi.conf etc/herd/available/wifi.conf" "$IMG" >/dev/null 2>&1
     fi
+
+    # bt: available, not enabled — `herd enable bt`. It owns the Bluetooth
+    # controller; without `bt` on the kernel command line it exits ("no
+    # Bluetooth controller") and herd retries it every 30 s.
+    if [ -n "$BT" ]; then
+        printf 'command = /bin/bt\nargs = auto\nrestart = true\nrestart_delay = 30000\n' > "$TMP/herd-bt.conf"
+        "$DEBUGFS" -w -R "write $TMP/herd-bt.conf etc/herd/available/bt.conf" "$IMG" >/dev/null 2>&1
+    fi
 fi
 # DNS. QEMU's usermode `-netdev user` and Firecracker's `net-setup.sh` tap both
 # answer DNS themselves at `10.0.2.3` (usermode net's fixed proxy address; see
@@ -688,4 +701,4 @@ for d in dev sys run; do
     "$DEBUGFS" -w -R "mkdir /$d" "$IMG" >/dev/null 2>&1
 done
 
-echo "$IMG: ${SIZE_MIB} MiB ext2, /bin/hello, /probe.txt$([ -n "$PAWS" ] && echo ", /bin/paws ($(wc -c < "$PAWS" | tr -d ' ') bytes)")$([ -n "$SSHD" ] && echo ", /bin/sshd")$([ -n "$SSH_CLI" ] && echo ", /bin/ssh")$([ -n "$HERD" ] && echo ", /bin/herd (sshd enabled)")$([ -n "$HGET" ] && echo ", /bin/hget")$([ -n "$WALL" ] && echo ", /bin/wall")$([ -n "$BOX" ] && echo ", /bin/box")$([ -n "$WIFI" ] && echo ", /bin/wifi")$([ -n "$KLOGD" ] && echo ", /bin/klogd")$([ -n "$POWERSAVED" ] && echo ", /bin/powersaved")$([ -f "$AKUMA_CLI" ] && echo ", /bin/akuma")"
+echo "$IMG: ${SIZE_MIB} MiB ext2, /bin/hello, /probe.txt$([ -n "$PAWS" ] && echo ", /bin/paws ($(wc -c < "$PAWS" | tr -d ' ') bytes)")$([ -n "$SSHD" ] && echo ", /bin/sshd")$([ -n "$SSH_CLI" ] && echo ", /bin/ssh")$([ -n "$HERD" ] && echo ", /bin/herd (sshd enabled)")$([ -n "$HGET" ] && echo ", /bin/hget")$([ -n "$WALL" ] && echo ", /bin/wall")$([ -n "$BOX" ] && echo ", /bin/box")$([ -n "$WIFI" ] && echo ", /bin/wifi")$([ -n "$BT" ] && echo ", /bin/bt")$([ -n "$KLOGD" ] && echo ", /bin/klogd")$([ -n "$POWERSAVED" ] && echo ", /bin/powersaved")$([ -f "$AKUMA_CLI" ] && echo ", /bin/akuma")"

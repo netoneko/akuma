@@ -21,6 +21,7 @@ members = [
     "paws",
     "herd",
     "wifi",
+    "bt",
     "httpd",
     "probes/stackstress",
     "probes/termtest",

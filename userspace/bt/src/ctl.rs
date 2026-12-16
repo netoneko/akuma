@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! The control protocol between the `bt` commands and `bt auto`.
+//!
+//! One request line per connection on the abstract Unix socket
+//! [`SOCKET`]; the daemon answers with lines and ends with `ok` or
+//! `error <why>`. `play` is the exception: after `ok` the client streams
+//! signed 16-bit little-endian interleaved PCM in the format it named, until
+//! it closes.
+
+use crate::text::{Addr, parse_addr};
+
+/// The abstract socket name (no leading NUL here; the caller adds it).
+pub const SOCKET: &[u8] = b"akuma.bt";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request<'a> {
+    /// The controller, the link, the stream.
+    Status,
+    /// Look for headphones for `secs` seconds (10..=60: the host never runs an
+    /// inquiry shorter than T_GAP(100), 10.24 s), one line per device.
+    Scan { secs: u8 },
+    /// Connect to `addr` and pair, then save the bond under `name`.
+    Pair { addr: Addr, name: &'a str },
+    /// Connect to a bonded device (by address; the client resolves names).
+    Connect { addr: Addr },
+    /// Drop the link and stop reconnecting until `connect` or a restart.
+    Disconnect,
+    /// The bond files changed: read them again.
+    Reload,
+    /// Stream PCM: `rate` Hz, `channels` 1 or 2.
+    Play { rate: u32, channels: u8 },
+}
+
+/// Parse one request line (without its newline).
+pub fn parse(line: &str) -> Option<Request<'_>> {
+    let mut w = line.split_ascii_whitespace();
+    let r = match w.next()? {
+        "status" => Request::Status,
+        "scan" => {
+            let secs = match w.next() {
+                Some(s) => s.parse::<u8>().ok().filter(|s| (10..=60).contains(s))?,
+                None => 10,
+            };
+            Request::Scan { secs }
+        }
+        "pair" => Request::Pair { addr: parse_addr(w.next()?)?, name: w.next()? },
+        "connect" => Request::Connect { addr: parse_addr(w.next()?)? },
+        "disconnect" => Request::Disconnect,
+        "reload" => Request::Reload,
+        "play" => {
+            let rate = w.next()?.parse::<u32>().ok().filter(|r| (8_000..=96_000).contains(r))?;
+            let channels = w.next()?.parse::<u8>().ok().filter(|c| matches!(c, 1 | 2))?;
+            Request::Play { rate, channels }
+        }
+        _ => return None,
+    };
+    if w.next().is_some() {
+        return None;
+    }
+    Some(r)
+}
+
+/// Is this reply line the last one?
+pub fn is_final(line: &str) -> bool {
+    line == "ok" || line.starts_with("error")
+}
