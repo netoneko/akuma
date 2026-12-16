@@ -27,6 +27,7 @@ that currently work:
   mapfixed              MAP_FIXED over a live mapping: zero-filled, gone after
                         munmap, and no frames held per replace; prints ok/FAIL
   brkgrow               brk grow/shrink/refusal; prints PASS/FAIL
+  memintr               memory calls under a handled-signal storm; prints PASS/FAIL
 
 So the verdict is layered rather than one regex:
 
@@ -122,6 +123,9 @@ PROBES = {
     # brk: grow, shrink-then-regrow zeroed, refused over a mapping and when huge
     # (`docs/archive/AKUMA_ONE_BRK.md`).
     "brkgrow":              ("", 120),
+    # No memory call answers EINTR while a handled signal lands: musl's mmap
+    # does not retry, and hx aborted in malloc (`docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md`).
+    "memintr":              ("4", 60),
 }
 
 SSH_BASE = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
