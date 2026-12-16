@@ -4,7 +4,7 @@
     "crates/akuma-boot-aarch64": 1,
     "crates/akuma-boot-amd64": 15,
     "crates/akuma-cpu": 11,
-    "crates/akuma-drivers-amd64": 8,
+    "crates/akuma-drivers-amd64": 9,
     "crates/akuma-elf": 12,
     "crates/akuma-elf-exec": 3,
     "crates/akuma-entry": 4,
@@ -61,6 +61,6 @@
     "crates/akuma-usermode-amd64": 1,
     "crates/akuma-virtio": 1,
     "crates/akuma-virtio-sound": 2,
-    "crates/akuma-xhci": 11
+    "crates/akuma-xhci": 12
   }
 }

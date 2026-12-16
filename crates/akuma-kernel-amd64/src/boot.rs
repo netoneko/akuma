@@ -193,6 +193,11 @@ pub fn install_shared_sinks() {
     });
     // This kernel's character devices, behind glue's fd arms (`crate::chardev`).
     crate::chardev::register();
+    // HCI sockets, only when a Bluetooth driver is compiled in: without one,
+    // `socket(AF_BLUETOOTH)` stays `EAFNOSUPPORT` as on the other kernels.
+    if crate::drivers::bluetooth_registered() {
+        akuma_syscalls_glue::bt::register(&BT_OPS);
+    }
     // Resizing the console's terminal resizes the framebuffer view
     // (`console::resize_view`); every other terminal takes glue's answer.
     akuma_syscalls_glue::term::set_winsize_hook(crate::console::resize_view);
@@ -569,3 +574,13 @@ pub fn suite_emit(s: &str) {
     crate::smp::bkl_drop_window();
 }
 
+
+/// `akuma-syscalls-glue`'s HCI sockets, over the Bluetooth class's forwarders.
+static BT_OPS: akuma_syscalls_glue::bt::BtOps = akuma_syscalls_glue::bt::BtOps {
+    present: crate::drivers::bluetooth_present,
+    send: crate::drivers::bluetooth_send,
+    recv: crate::drivers::bluetooth_recv,
+    has_packet: crate::drivers::bluetooth_has_packet,
+    release: crate::drivers::bluetooth_release,
+    max_acl: crate::drivers::bluetooth_max_acl,
+};

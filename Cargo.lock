@@ -138,6 +138,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-bt-hci"
+version = "0.1.0"
+dependencies = [
+ "akuma-usb",
+]
+
+[[package]]
+name = "akuma-bt-mtk"
+version = "0.1.0"
+dependencies = [
+ "akuma-bt-hci",
+]
+
+[[package]]
 name = "akuma-build-identity"
 version = "0.1.0"
 
@@ -192,6 +206,8 @@ name = "akuma-drivers-amd64"
 version = "0.1.0"
 dependencies = [
  "akuma-boot-amd64",
+ "akuma-bt-hci",
+ "akuma-bt-mtk",
  "akuma-cpu",
  "akuma-dcn-aux",
  "akuma-dma",
@@ -1216,6 +1232,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-bkl",
  "akuma-boot",
+ "akuma-bt-hci",
  "akuma-build-identity",
  "akuma-config",
  "akuma-cow",

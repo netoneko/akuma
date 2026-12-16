@@ -106,6 +106,32 @@ static KBD_DEV_CTX: DmaArray<u32, 512, A64> = DmaArray::new();
 static KBD_EP0_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
 static KBD_INT_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
 static KBD_REPORT: DmaArray<u8, 64, A64> = DmaArray::new();
+// The Bluetooth controller's slot (`xhci_bt.rs`): device context, the four
+// rings, the EP0 data buffer, the posted IN buffers and the one bulk-OUT
+// buffer. Separate from the disk's and the keyboard's for the same reason the
+// keyboard's are separate from the disk's.
+#[cfg(feature = "bluetooth")]
+static BT_DEV_CTX: DmaArray<u32, 512, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_EP0_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_INT_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_BULK_IN_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_BULK_OUT_RING: DmaArray<[u32; 4], XFER_TRBS, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_CTRL: DmaArray<u8, 512, A4K> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_INT_BUF: DmaArray<u8, { bt::IN_TDS * bt::INT_SLOT }, A64> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_BULK_IN_BUF: DmaArray<u8, { bt::IN_TDS * bt::BULK_SLOT }, A4K> = DmaArray::new();
+#[cfg(feature = "bluetooth")]
+static BT_BULK_OUT_BUF: DmaArray<u8, { bt::OUT_LEN }, A64> = DmaArray::new();
+
+#[cfg(feature = "bluetooth")]
+#[path = "xhci_bt.rs"]
+pub mod bt;
 static CTRL_BUF: DmaArray<u8, 512, A4K> = DmaArray::new();
 static CBW_BUF: DmaArray<u8, 64, A64> = DmaArray::new();
 static CSW_BUF: DmaArray<u8, 64, A64> = DmaArray::new();
@@ -132,6 +158,14 @@ enum Ring {
     BulkOut,
     KbdEp0,
     KbdInt,
+    #[cfg(feature = "bluetooth")]
+    BtEp0,
+    #[cfg(feature = "bluetooth")]
+    BtInt,
+    #[cfg(feature = "bluetooth")]
+    BtBulkIn,
+    #[cfg(feature = "bluetooth")]
+    BtBulkOut,
 }
 
 /// Run `$body` with `$a` bound to the static behind a [`Ring`]. The rings differ
@@ -147,6 +181,14 @@ macro_rules! with_ring {
             Ring::BulkOut => { let $a = &BULK_OUT_RING; $body }
             Ring::KbdEp0 => { let $a = &KBD_EP0_RING; $body }
             Ring::KbdInt => { let $a = &KBD_INT_RING; $body }
+            #[cfg(feature = "bluetooth")]
+            Ring::BtEp0 => { let $a = &BT_EP0_RING; $body }
+            #[cfg(feature = "bluetooth")]
+            Ring::BtInt => { let $a = &BT_INT_RING; $body }
+            #[cfg(feature = "bluetooth")]
+            Ring::BtBulkIn => { let $a = &BT_BULK_IN_RING; $body }
+            #[cfg(feature = "bluetooth")]
+            Ring::BtBulkOut => { let $a = &BT_BULK_OUT_RING; $body }
         }
     };
 }
@@ -279,6 +321,10 @@ struct Xhci {
     /// The USB keyboard's slot, once [`init_keyboard`] has found one. `None`
     /// means the event router below passes every event through untouched.
     kbd: Option<Kbd>,
+    /// The Bluetooth controller's slot, once `bt::init` found one; the event
+    /// router hands its IN completions to it, as it does the keyboard's.
+    #[cfg(feature = "bluetooth")]
+    bt: Option<bt::Bt>,
 
     ep0: ProducerRing,
     bulk_in: ProducerRing,
@@ -383,6 +429,13 @@ impl Xhci {
                 && self.kbd.as_ref().is_some_and(|k| k.slot == slot && k.int_dci == endpoint_dci)
             {
                 self.kbd_event(completion_code, residual, trb_pointer);
+                continue;
+            }
+            #[cfg(feature = "bluetooth")]
+            if let Event::Transfer { completion_code, slot, endpoint_dci, residual, trb_pointer, .. } = ev
+                && self.bt.as_ref().is_some_and(|b| b.owns_in(slot, endpoint_dci))
+            {
+                self.bt_in_event(endpoint_dci, completion_code, residual, trb_pointer);
                 continue;
             }
             return Some(ev);
@@ -578,6 +631,44 @@ pub fn init() -> Result<(), &'static str> {
     let dev = pci::find_class(0x0c, 0x03)
         .filter(|d| d.header.prog_if == 0x30)
         .ok_or("no xHCI controller")?;
+    let mut x = start(&dev)?;
+
+    // The disk: the one SuperSpeed device. A failure here must halt the
+    // controller [`start`] left running, for the reason given there.
+    let attached = (|| -> Result<(), &'static str> {
+        step("find + reset port");
+        x.port = find_and_reset_port(x.op, x.max_ports, &x.protocols)?;
+        let slot_type = x.protocols.slot_type(x.port);
+        step("enumerate device");
+        enumerate(&mut x, slot_type)?;
+        step("READ CAPACITY");
+        read_capacity(&mut x)
+    })();
+    if let Err(e) = attached {
+        halt_controller(x.op);
+        serial::puts("  [xhci] bring-up failed — controller halted + reset\n");
+        return Err(e);
+    }
+
+    serial::puts("  [xhci] disk: ");
+    serial::put_dec(x.block_count);
+    serial::puts(" x ");
+    serial::put_dec(u64::from(x.block_len));
+    serial::puts("B = ");
+    serial::put_dec(x.block_count * u64::from(x.block_len) / (1024 * 1024));
+    serial::puts(" MiB\n");
+
+    *lock_xhci() = Some(x);
+    Ok(())
+}
+
+/// Take controller `dev` from the firmware, reset it, lay out its DMA memory,
+/// run it and prove its command ring with a no-op. No device is touched.
+///
+/// From `USBCMD.RS` on, the controller's DMA engine is live: every error past
+/// that point halts it here, and every caller that fails *after* this returns
+/// must halt it too (`halt_controller(x.op)`).
+fn start(dev: &pci::Device) -> Result<Xhci, &'static str> {
     let bar = dev.bars[0].ok_or("xHCI BAR0 missing")?;
 
     // Sizing a BAR writes all-ones into it. `probe_bar_size` disables the
@@ -774,6 +865,8 @@ pub fn init() -> Result<(), &'static str> {
             max_ports,
             protocols,
             kbd: None,
+            #[cfg(feature = "bluetooth")]
+            bt: None,
             ep0: ProducerRing::new(XFER_TRBS),
             bulk_in: ProducerRing::new(XFER_TRBS),
             bulk_in_dci: 0,
@@ -793,36 +886,13 @@ pub fn init() -> Result<(), &'static str> {
             return Err("xHCI command ring dead");
         }
         serial::puts("  [xhci] command ring ok\n");
-
-        step("find + reset port");
-        x.port = find_and_reset_port(op, max_ports, &protocols)?;
-        let slot_type = protocols.slot_type(x.port);
-        step("enumerate device");
-        enumerate(&mut x, slot_type)?;
-        step("READ CAPACITY");
-        read_capacity(&mut x)?;
         Ok(x)
     })();
 
-    let x = match built {
-        Ok(x) => x,
-        Err(e) => {
-            halt_controller(op);
-            serial::puts("  [xhci] bring-up failed — controller halted + reset\n");
-            return Err(e);
-        }
-    };
-
-    serial::puts("  [xhci] disk: ");
-    serial::put_dec(x.block_count);
-    serial::puts(" x ");
-    serial::put_dec(u64::from(x.block_len));
-    serial::puts("B = ");
-    serial::put_dec(x.block_count * u64::from(x.block_len) / (1024 * 1024));
-    serial::puts(" MiB\n");
-
-    *lock_xhci() = Some(x);
-    Ok(())
+    built.inspect_err(|_| {
+        halt_controller(op);
+        serial::puts("  [xhci] bring-up failed — controller halted + reset\n");
+    })
 }
 
 /// Halt the controller this kernel brought up, on the way out of the kernel.
@@ -1965,6 +2035,9 @@ pub fn flush() -> Result<(), &'static str> {
 /// The USB keyboard's per-device state, held in [`Xhci::kbd`].
 struct Kbd {
     slot: u8,
+    /// The root-hub port it is on, so another device's search skips it.
+    #[cfg_attr(not(feature = "bluetooth"), allow(dead_code))]
+    port: u8,
     ep0: ProducerRing,
     int: ProducerRing,
     /// The interrupt-IN endpoint's DCI, **0 until it is configured** — which is
@@ -2257,6 +2330,7 @@ fn kbd_try_port(x: &mut Xhci, port: u8) -> Result<(), &'static str> {
     DCBAA.set(usize::from(slot), phys_of(KBD_DEV_CTX.addr()));
     x.kbd = Some(Kbd {
         slot,
+        port,
         ep0: ProducerRing::new(XFER_TRBS),
         int: ProducerRing::new(XFER_TRBS),
         int_dci: 0,

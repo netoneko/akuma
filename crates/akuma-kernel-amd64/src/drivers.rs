@@ -723,6 +723,79 @@ pub fn usb_smoke_test(t: &mut akuma_selftest::Suite, present: bool) {
     }
 }
 
+/// Bluetooth: HCI controllers behind `socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI)`.
+///
+/// `akuma-syscalls-glue`'s `bt` is registered by [`crate::boot`] with these forwarders. Brought
+/// up after the root mount, because a controller may need firmware from it.
+#[derive(Clone, Copy)]
+pub struct Bluetooth {
+    /// Find controllers (`bt` on the command line) and bring them up to standard HCI.
+    pub init: fn(cmdline: &str),
+    /// Is controller `dev` up?
+    pub present: fn(dev: u16) -> bool,
+    /// One H4 packet to controller `dev`; `Err` is a negated errno.
+    pub send: fn(dev: u16, packet: &[u8]) -> Result<(), u64>,
+    /// The next H4 packet from `dev`, polling it first.
+    pub recv: fn(dev: u16, out: &mut [u8]) -> Option<usize>,
+    /// Is a packet from `dev` waiting? Polls it.
+    pub has_packet: fn(dev: u16) -> bool,
+    /// Its user let go: reset `dev` and drop its queue.
+    pub release: fn(dev: u16),
+    /// The largest ACL packet one write may carry.
+    pub max_acl: usize,
+}
+
+static BLUETOOTH: Registered<Bluetooth> = Registered::new("no Bluetooth driver registered");
+
+/// Install the Bluetooth driver. Idempotent by `Registered`'s contract.
+pub fn register_bluetooth(driver: Bluetooth) {
+    BLUETOOTH.register(driver);
+}
+
+/// A Bluetooth driver is compiled in.
+#[must_use]
+pub fn bluetooth_registered() -> bool {
+    BLUETOOTH.get().is_some()
+}
+
+pub fn bluetooth_init(cmdline: &str) {
+    if let Some(d) = BLUETOOTH.get() {
+        (d.init)(cmdline);
+    }
+}
+
+#[must_use]
+pub fn bluetooth_present(dev: u16) -> bool {
+    BLUETOOTH.get().is_some_and(|d| (d.present)(dev))
+}
+
+/// # Errors
+/// The driver's negated errno, or `ENODEV` without one.
+pub fn bluetooth_send(dev: u16, packet: &[u8]) -> Result<(), u64> {
+    BLUETOOTH.get().map_or(Err(crate::fd::errno::ENODEV), |d| (d.send)(dev, packet))
+}
+
+#[must_use]
+pub fn bluetooth_recv(dev: u16, out: &mut [u8]) -> Option<usize> {
+    BLUETOOTH.get().and_then(|d| (d.recv)(dev, out))
+}
+
+#[must_use]
+pub fn bluetooth_has_packet(dev: u16) -> bool {
+    BLUETOOTH.get().is_some_and(|d| (d.has_packet)(dev))
+}
+
+pub fn bluetooth_release(dev: u16) {
+    if let Some(d) = BLUETOOTH.get() {
+        (d.release)(dev);
+    }
+}
+
+#[must_use]
+pub fn bluetooth_max_acl() -> usize {
+    BLUETOOTH.get().map_or(0, |d| d.max_acl)
+}
+
 /// NVMe: the bare-metal root disk (`root=/dev/nvme0n1pN`) and, through the hypervisor, a guest
 /// disk on a second partition. Every access is confined to the partition opened for it.
 #[derive(Clone, Copy)]

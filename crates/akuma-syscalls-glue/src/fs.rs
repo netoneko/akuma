@@ -435,6 +435,9 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     if let Some(r) = super::chardev::read(fd_num as u32, &fd, buf_ptr, count) {
         return r;
     }
+    if let akuma_exec::process::FileDescriptor::BtHci { handle, .. } = fd {
+        return super::bt::read(handle, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
+    }
     match fd {
         akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::read(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),
         akuma_exec::process::FileDescriptor::PtySlave(n) => return super::pty::read(fd_num as u32, n, false, UserAddr::new(buf_ptr), count),
@@ -1410,6 +1413,9 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
         WriteSrc::User(buf_ptr) => {
             if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
                 return r;
+            }
+            if let akuma_exec::process::FileDescriptor::BtHci { handle, .. } = fd {
+                return super::bt::write(handle, UserAddr::new(buf_ptr), count);
             }
         }
         WriteSrc::Kernel(_) if super::chardev::is_chardev(&fd) => return EINVAL,
@@ -2962,6 +2968,7 @@ pub fn sys_close(fd: u32) -> u64 {
             proc.clear_nonblock(fd);
             super::chardev::close(fd, &entry);
             match entry {
+                akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
                     akuma_exec::process::remove_child_channel(child_pid);
@@ -3034,6 +3041,7 @@ pub fn sys_close_range(first: u32, last: u32, flags: u32) -> u64 {
             proc.clear_nonblock(fd);
             super::chardev::close(fd, &entry);
             match entry {
+                akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
                     akuma_exec::process::remove_child_channel(child_pid);
@@ -3262,7 +3270,8 @@ akuma_exec::process::FileDescriptor::PipeWrite(_)) => {
         // (`docs/archive/AKUMA_AMD64_4B_FOLD_BATCH3B.md` §4).
         Some(akuma_exec::process::FileDescriptor::Socket(_) |
 akuma_exec::process::FileDescriptor::UnixSocket { .. } |
-akuma_exec::process::FileDescriptor::RumpSocket { .. }) => {
+akuma_exec::process::FileDescriptor::RumpSocket { .. } |
+akuma_exec::process::FileDescriptor::BtHci { .. }) => {
             stat = Stat { st_dev: 0, st_ino: 0, st_size: 0, st_mode: 0o140777, st_nlink: 1, st_blksize: 4096, ..Default::default() };
             0
         }

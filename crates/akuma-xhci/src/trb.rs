@@ -281,6 +281,21 @@ pub fn data_stage(buffer_phys: u64, len: u32, dir: ControlDir, interrupt_on_comp
     ]
 }
 
+/// Data Stage TRB that reports how much moved.
+///
+/// `ISP` and `IOC` are set, so the controller posts a Transfer Event for this
+/// TRB — `Short Packet` with the residual when the device sent less than
+/// `len`, `Success` otherwise. A
+/// control-IN whose answer length matters (a vendor poll that is usually
+/// empty) needs it; [`data_stage`] alone only reports through the Status
+/// Stage, whose residual is always 0.
+#[must_use]
+pub fn data_stage_measured(buffer_phys: u64, len: u32, dir: ControlDir) -> [u32; 4] {
+    let mut t = data_stage(buffer_phys, len, dir, true);
+    t[3] |= 1 << 2; // ISP
+    t
+}
+
 /// Status Stage TRB. The status direction is opposite the data direction; for a
 /// no-data control transfer it is IN.
 #[must_use]

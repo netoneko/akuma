@@ -1037,6 +1037,7 @@ impl ProcFilesystem {
             FileDescriptor::EventFd(_) => String::from("anon_inode:[eventfd]"),
             FileDescriptor::SignalFd { .. } => String::from("anon_inode:[signalfd]"),
             FileDescriptor::NetlinkRoute(_) => String::from("socket:[netlink]"),
+            FileDescriptor::BtHci { .. } => String::from("socket:[bluetooth]"),
             FileDescriptor::DevNull => String::from("/dev/null"),
             FileDescriptor::DevUrandom => String::from("/dev/urandom"),
             FileDescriptor::DevZero => String::from("/dev/zero"),

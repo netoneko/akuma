@@ -2113,6 +2113,9 @@ pub(super) fn dispatch_socket(domain: i32, sock_type: i32, proto: i32) -> u64 {
     if super::netlink::is_netlink(domain) {
         return super::netlink::socket(sock_type, proto);
     }
+    if super::bt::is_bluetooth(domain) {
+        return super::bt::socket(sock_type, proto);
+    }
     if domain == AF_UNIX {
         let cloexec = sock_type & 0x8_0000 != 0;
         let nonblock = sock_type & 0x800 != 0;
@@ -2135,6 +2138,9 @@ pub(super) fn dispatch_bind(fd: u32, addr_ptr: UserAddr, len: usize) -> u64 {
     #[cfg(feature = "sc-private-ns")]
     if let Some(r) = super::netlink::bind(fd) {
         return r;
+    }
+    if let Some(h) = super::bt::handle_of(fd) {
+        return super::bt::bind(h, UserAddr::new(addr_ptr), len);
     }
     if fd_is_unix_socket(fd) {
         return flat(super::unixsock::sys_bind(fd, UserAddr::new(addr_ptr), len));
@@ -2202,8 +2208,28 @@ pub(super) fn dispatch_connect(fd: u32, addr_ptr: UserAddr, len: usize) -> u64 {
     }
 }
 
+/// `getsockname` on an HCI socket: the address, truncated to `*len_ptr`.
+fn bt_getsockname(handle: u32, addr_ptr: UserAddr, len_ptr: UserAddr) -> u64 {
+    let (addr_ptr, len_ptr) = (addr_ptr.get(), len_ptr.get());
+    let mut len = [0u8; 4];
+    if copy_from_user(&mut len, len_ptr).is_err() {
+        return EFAULT;
+    }
+    let addr = super::bt::sockname(handle);
+    let n = (u32::from_ne_bytes(len) as usize).min(addr.len());
+    if copy_to_user(addr_ptr, &addr[..n]).is_err()
+        || copy_to_user(len_ptr, &(addr.len() as u32).to_ne_bytes()).is_err()
+    {
+        return EFAULT;
+    }
+    0
+}
+
 /// `getsockname(2)`.
 pub(super) fn dispatch_getsockname(fd: u32, addr_ptr: UserAddr, len_ptr: UserAddr) -> u64 {
+    if let Some(h) = super::bt::handle_of(fd) {
+        return bt_getsockname(h, addr_ptr, len_ptr);
+    }
     let addr_ptr = addr_ptr.get();
     let len_ptr = len_ptr.get();
     if fd_is_unix_socket(fd) {

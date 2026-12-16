@@ -11,6 +11,8 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 |---|---|---|---|
 | `crates/akuma-seccomp/src/bpf.rs` | NetBSD `sys/net/bpf.h` | BSD-3-Clause | Below |
 | `crates/akuma-rtw89` | Linux `drivers/net/wireless/realtek/rtw89/` (v6.17) | GPL-2.0 OR BSD-3-Clause, used as BSD-3-Clause | In `crates/akuma-rtw89/src/lib.rs` |
+| `crates/akuma-bt-mtk` | Linux `drivers/bluetooth/btmtk.{c,h}` (v6.18) — only those two files, which carry an ISC SPDX line | ISC | `crates/akuma-bt-mtk/PROVENANCE.md` |
+| `userspace/bt/src/headset.rs` (pairing/streaming policy: grace period, PnP record, page and supervision timeouts, SBC frame packing) | bt-classic-rs's ESP32 A2DP-source example | MIT OR Apache-2.0 | Crate docs |
 | `userspace/rumpkernel/rumpuser/src/fiber.rs` | NetBSD `lib/librumpuser/rumpfiber.c`, itself partly from Xen MiniOS `sched.c` | BSD-2-Clause, and MIT (Xen MiniOS) | Below |
 | `userspace/rumpkernel/rumpuser/virtif_user_instr.c` | NetBSD `sys/rump/net/lib/libvirtif/virtif_user.c` (instrumentation added) | BSD-2-Clause | Below |
 | `userspace/rumpkernel/rumpuser/sp_serve_fd.c` | NetBSD `lib/librumpuser/rumpuser_sp.c` (`#include`d unmodified; the serve loop is reduced from `spserver`) | BSD-2-Clause | Below |
@@ -242,7 +244,12 @@ should be reproduced if binaries are redistributed.
 - MIT: `talc`, `virtio-drivers`, `libm`, `generic-array`
 - Apache-2.0: `embedded-tls` (fork, pinned in `userspace/Cargo.toml`; modified
   from upstream), `picojson`, `ab_glyph`, `ab_glyph_rasterizer`, `owned_ttf_parser`
+- MIT OR Apache-2.0: `bt-core`, `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc` (bt-classic-rs,
+  in `userspace/bt` only; to be replaced, `docs/archive/AKUMA_BLUETOOTH.md` § Open)
 - All other dependencies are MIT, Apache-2.0, or dual-licensed with them.
+
+Firmware is never in this repository or its images: the MT7925 Bluetooth firmware is copied on the machine
+from its own linux-firmware package, whose `LICENCE.mediatek` permits use with MediaTek devices.
 
 Regenerate the list with `cargo metadata` in the repository root and in
 `userspace/`.

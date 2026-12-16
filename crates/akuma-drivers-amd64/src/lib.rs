@@ -105,6 +105,16 @@ pub fn register() {
         #[cfg(feature = "no-tests")]
         smoke_test: None,
     });
+    #[cfg(feature = "bluetooth")]
+    akuma_kernel_amd64::drivers::register_bluetooth(akuma_kernel_amd64::drivers::Bluetooth {
+        init: xhci::bt::init,
+        present: xhci::bt::present,
+        send: xhci::bt::send,
+        recv: xhci::bt::recv,
+        has_packet: xhci::bt::has_packet,
+        release: xhci::bt::release,
+        max_acl: xhci::bt::MAX_ACL,
+    });
     #[cfg(feature = "nvme")]
     akuma_kernel_amd64::drivers::register_nvme(akuma_kernel_amd64::drivers::Nvme {
         init: nvme::init,

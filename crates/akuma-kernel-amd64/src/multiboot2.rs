@@ -381,6 +381,11 @@ pub fn kmain_mb2(info: akuma_primitives::addr::PhysAddr, before_main: fn()) -> !
     if have_fs {
         crate::drivers::wireless_card_init(info.cmdline());
     }
+    // `bt`: the USB Bluetooth controller, up to standard HCI. After the root
+    // mount for the same reason: a MediaTek controller's firmware is a file.
+    if have_fs {
+        crate::drivers::bluetooth_init(info.cmdline());
+    }
 
     // Networking: the Realtek NIC if this box has one, loopback only otherwise.
     // Either way `socket(AF_INET)` works for `busybox ifconfig` and `127.0.0.1`.

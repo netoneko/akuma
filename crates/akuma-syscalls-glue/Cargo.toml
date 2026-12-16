@@ -9,6 +9,7 @@ akuma-oss = { path = "../akuma-oss" }
 akuma-virtio-sound = { path = "../akuma-virtio-sound", optional = true }
 akuma-pod = { path = "../akuma-pod" }
 akuma-bkl = { path = "../akuma-bkl" }
+akuma-bt-hci = { path = "../akuma-bt-hci" }
 akuma-config = { path = "../akuma-config" }
 akuma-cow = { path = "../akuma-cow" }
 akuma-cpu = { path = "../akuma-cpu" }

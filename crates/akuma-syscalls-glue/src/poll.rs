@@ -763,6 +763,11 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
         akuma_exec::process::FileDescriptor::DevTun => FdState::DevTun {
             can_read: requested & ep::EPOLLIN != 0 && crate::hooks::dev_tun_has_frame(),
         },
+        // An HCI socket has the tap node's shape: readable when a packet is
+        // queued, always writable (a write waits for its own transfer).
+        akuma_exec::process::FileDescriptor::BtHci { handle, .. } => FdState::DevTun {
+            can_read: requested & ep::EPOLLIN != 0 && crate::bt::readable(handle),
+        },
         #[cfg(feature = "sound")]
         akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
             FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write(channel) }

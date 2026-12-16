@@ -81,6 +81,7 @@ pub fn clone_fd_refs(entry: &FileDescriptor) {
             (runtime().unix_sock_clone_ref)(*sock);
         }
         FileDescriptor::DevVmix { channel, retain, .. } => retain(*channel),
+        FileDescriptor::BtHci { handle, retain, .. } => retain(u64::from(*handle)),
         FileDescriptor::EventFd(id) => (runtime().eventfd_clone_ref)(*id),
         FileDescriptor::PtyMaster(n) => (runtime().pty_clone_ref)(*n, true),
         FileDescriptor::PtySlave(n) => (runtime().pty_clone_ref)(*n, false),
@@ -271,6 +272,7 @@ pub fn release_fd_entry(fd_num: u32, fd: FileDescriptor, holder: usize) {
             (runtime().pidfd_close)(pidfd_id);
         }
         FileDescriptor::DevVmix { channel, release, .. } => release(channel),
+        FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
         FileDescriptor::DevDsp => {
             (runtime().dsp_close)();
         }
