@@ -1,41 +1,80 @@
-herdr (https://github.com/herdrdev/herdr, Apache-2.0) v0.9.5 + a pane.paste API
-method: the same as pane.send_text, but through Pane::try_send_paste, which
-brackets the text when the pane turned bracketed paste on. Used by herdr-paste
-(src/bin/herdr-paste.rs). Not compile-checked yet: libghostty-vt's build needs Zig 0.16.
-Apply with: git -C herdr checkout v0.9.5 && git -C herdr apply herdr-pane-paste.patch
+herdr (https://github.com/herdrdev/herdr, Apache-2.0) + a pane.paste API method:
+the same as pane.send_text, but through Pane::try_send_paste, which brackets the
+text when the pane turned bracketed paste on. Used by herdr-paste
+(src/bin/herdr-paste.rs).
 
+Kept in the fork https://github.com/netoneko/herdr, branch akuma-pane-paste-master,
+on upstream master fc0f99a5; tag akuma-pane-paste-1 is the build installed on
+yoga7's p5 as /bin/herdr (2026-12-16). Rebuild:
+  git -C herdr checkout fc0f99a5 && git -C herdr apply herdr-pane-paste.patch
+  CC_x86_64_unknown_linux_musl=x86_64-linux-musl-gcc \
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-linux-musl-gcc \
+  cargo build --release --locked --target x86_64-unknown-linux-musl   # needs Zig 0.16.0 on PATH
+
+From debabe3b68a8a4623f0c37a469ab897df244d767 Mon Sep 17 00:00:00 2001
+From: Kirill Maksimov <netoneko@gmail.com>
+Date: Wed, 16 Dec 2026 14:13:33 +0200
+Subject: [PATCH] api: pane.paste, send_text through the pane's paste path
+
+pane.send_text writes the text as raw keystrokes, so a program in a
+mode that treats keys as commands (hx normal mode) runs the pasted text.
+pane.paste takes the same parameters and goes through
+Pane::try_send_paste, which brackets the text when the pane enabled
+bracketed paste (mode 2004), exactly as a terminal paste does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Gg7m2mEp4qzywUbPQ61iFQ
+---
+ docs/next/api/herdr-api.schema.json | 16 ++++++++++++++++
+ src/api/schema.rs                   |  1 +
+ src/app/api.rs                      |  1 +
+ src/app/api/panes.rs                | 14 ++++++++++++++
+ 4 files changed, 32 insertions(+)
+
+diff --git a/docs/next/api/herdr-api.schema.json b/docs/next/api/herdr-api.schema.json
+index e2553f75..15c16ac3 100644
+--- a/docs/next/api/herdr-api.schema.json
++++ b/docs/next/api/herdr-api.schema.json
+@@ -5881,6 +5881,22 @@
+           ],
+           "type": "object"
+         },
++        {
++          "properties": {
++            "method": {
++              "const": "pane.paste",
++              "type": "string"
++            },
++            "params": {
++              "$ref": "#/schemas/request/$defs/PaneSendTextParams"
++            }
++          },
++          "required": [
++            "method",
++            "params"
++          ],
++          "type": "object"
++        },
+         {
+           "properties": {
+             "method": {
 diff --git a/src/api/schema.rs b/src/api/schema.rs
-index 439ed331..2173096e 100644
+index 8077377e..65197b10 100644
 --- a/src/api/schema.rs
 +++ b/src/api/schema.rs
-@@ -195,6 +195,10 @@ pub enum Method {
-     PaneRename(PaneRenameParams),
-     #[serde(rename = "pane.send_text")]
-     PaneSendText(PaneSendTextParams),
-+    /// Paste `text` as a terminal pastes: bracketed (`ESC [200~ .. ESC [201~`)
-+    /// when the pane's program turned bracketed paste on, raw otherwise.
-+    #[serde(rename = "pane.paste")]
-+    PanePaste(PaneSendTextParams),
-     #[serde(rename = "pane.send_keys")]
-     PaneSendKeys(PaneSendKeysParams),
-     #[serde(rename = "pane.send_input")]
-diff --git a/src/api/server.rs b/src/api/server.rs
-index 0a4cfa66..bbe17ce2 100644
---- a/src/api/server.rs
-+++ b/src/api/server.rs
-@@ -678,6 +678,7 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
-         Method::PaneLinkResolve(_) => "pane.link.resolve",
-         Method::PaneRename(_) => "pane.rename",
-         Method::PaneSendText(_) => "pane.send_text",
-+        Method::PanePaste(_) => "pane.paste",
-         Method::PaneSendKeys(_) => "pane.send_keys",
-         Method::PaneSendInput(_) => "pane.send_input",
-         Method::PaneRead(_) => "pane.read",
+@@ -118,6 +118,7 @@ operations::define_operations! {
+     PaneLinkResolve(PaneLinkActivateParams) => "pane.link.resolve", false, true;
+     PaneRename(PaneRenameParams) => "pane.rename", true, true;
+     PaneSendText(PaneSendTextParams) => "pane.send_text", false, false;
++    PanePaste(PaneSendTextParams) => "pane.paste", false, false;
+     PaneSendKeys(PaneSendKeysParams) => "pane.send_keys", false, false;
+     PaneSendInput(PaneSendInputParams) => "pane.send_input", false, false;
+     PaneRead(PaneReadParams) => "pane.read", false, false;
 diff --git a/src/app/api.rs b/src/app/api.rs
-index dd87c508..546337f5 100644
+index 603308ab..18889dde 100644
 --- a/src/app/api.rs
 +++ b/src/app/api.rs
-@@ -1202,6 +1202,7 @@ impl App {
+@@ -1224,6 +1224,7 @@ impl App {
                  return self.handle_pane_release_agent(request.id, params);
              }
              Method::PaneSendText(params) => return self.handle_pane_send_text(request.id, params),
@@ -44,7 +83,7 @@ index dd87c508..546337f5 100644
                  return self.handle_pane_send_input(request.id, params);
              }
 diff --git a/src/app/api/panes.rs b/src/app/api/panes.rs
-index b5f3baf6..6b1436eb 100644
+index 24b39124..add9f7dc 100644
 --- a/src/app/api/panes.rs
 +++ b/src/app/api/panes.rs
 @@ -1927,6 +1927,20 @@ impl App {
@@ -68,3 +107,6 @@ index b5f3baf6..6b1436eb 100644
      pub(super) fn handle_pane_send_input(
          &mut self,
          id: String,
+-- 
+2.43.0
+

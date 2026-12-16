@@ -65,11 +65,14 @@ shipped by `overlays/yoga7/cycle.py`:
    Super+V runs `herdr-paste`. It sends herdr a `pane.paste` request for
    `$HERDR_ACTIVE_PANE_ID` on herdr's API socket (`$HERDR_SOCKET_PATH`, else
    `~/.config/herdr/herdr.sock`), with line breaks typed as CR, as Enter sends
-   them. `pane.paste` exists only in a herdr built with
-   [`herdr-pane-paste.patch`](herdr-pane-paste.patch) (against v0.9.5); it calls
-   herdr's own `Pane::try_send_paste`, which brackets the text when the pane's
-   program turned bracketed paste on. A stock herdr answers `unknown variant`,
-   and `herdr-paste` sends the text again as `pane.send_text`, typed keys. herdr sets the variables for a `shell` keybinding. Typed by hand in a
+   them. `pane.paste` exists only in our herdr: the fork
+   [netoneko/herdr](https://github.com/netoneko/herdr), branch
+   `akuma-pane-paste-master` (tag `akuma-pane-paste-1` is the build on yoga7's
+   p5), also kept here as [`herdr-pane-paste.patch`](herdr-pane-paste.patch)
+   with its build line. It calls herdr's own `Pane::try_send_paste`, which
+   brackets the text when the pane's program turned bracketed paste on. A stock
+   herdr answers `unknown variant`, and `herdr-paste` sends the text again as
+   `pane.send_text`, typed keys. herdr sets the variables for a `shell` keybinding. Typed by hand in a
    pane, `herdr-paste` pastes into that pane (`HERDR_PANE_ID`). It does not run
    `herdr pane send-text <text>`: the text would be an argument, readable by
    every process through `ps` while the CLI runs.
@@ -86,8 +89,8 @@ reads back. A bigger copy is refused, never cut short.
   whether the pane asked for bracketed paste (mode 2004), and herdr's API does
   not report it, so a multi-line paste into a shell runs line by line, and hx
   receives it as typed keys (in normal mode, as commands). The patched herdr's
-  `pane.paste` fixes it; it is not built for Akuma yet (it needs Zig 0.16 for
-  `libghostty-vt`, as upstream's release workflow does).
+  `pane.paste` fixes it. Building it needs Zig 0.16.0 on `PATH` (for
+  `libghostty-vt`) and a musl cross compiler; the build line is in the patch.
 - Text only: `wl-paste -t image/png` (herdr's and Claude Code's image paste)
   finds nothing, as on a desktop with only text copied.
 - Super+C and Super+X are not bound: selecting already copies.
