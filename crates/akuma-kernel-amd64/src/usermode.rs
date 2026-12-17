@@ -1125,7 +1125,9 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> u64 {
             writer = Some(ConsoleWriter::acquire());
         }
         for &byte in &chunk[..n] {
-            serial::putb_console(byte, to_tv);
+            // Only init's writes are kept for `dmesg`: they are its boot
+            // diagnostics. Any other program's output is screen traffic.
+            serial::putb_console(byte, to_tv, !to_tv);
         }
         akuma_bkl::bkl::dropped_window_close();
         done += n as u64;
