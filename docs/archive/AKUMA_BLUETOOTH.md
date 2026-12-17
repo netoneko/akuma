@@ -112,6 +112,15 @@ the headphones' own buffer. Fix: the kernel gained `fcntl(F_SETPIPE_SZ/F_GETPIPE
 part we own from ~0.65 s to ~0.23 s. The headphones' buffer is not ours. A smaller encoder queue has less slack
 against underruns; watch `bt`'s underrun count on the next long run.
 
+**Correction (2026-12-17, later the same day): those queues were not the cause.** mpv's own verbose log
+(`--log-file`, `-v`) shows its `pcm` output has a fixed device buffer of 65,536 samples (1.486 s at 44.1 kHz:
+`[ao/pcm] device buffer: 65536 samples`), and after every seek it logs `starting AO` ~1.37 s after `playback
+restart complete`, then the desync warning. `--audio-buffer=0.1` leaves it unchanged (tested headless on yoga7,
+`--vo=null --volume=0` with a Lua script seeking every 3 s). The same clip through `--ao=alsa` (ALSA's OSS
+plugin, `/dev/dsp`, HDA) has a 4,096-sample device buffer and `starting AO` at the restart itself, with no
+desync. So the fix is not in the pipe or `bt` but in giving mpv a real-time output for Bluetooth: an OSS device
+that `bt` drains (so ALSA's OSS plugin works as it does for the speakers), not `ao=pcm` into a FIFO.
+
 The laptop has no `sound` feature in this kernel: the HDA driver is not involved. The PCM is encoded to SBC
 in `bt` and leaves as ACL packets over the HCI socket and USB.
 
