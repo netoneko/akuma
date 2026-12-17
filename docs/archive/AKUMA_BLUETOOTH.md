@@ -109,19 +109,17 @@ in `bt` and leaves as ACL packets over the HCI socket and USB.
 
 - M5: an hour of playback, a reboot with `herd enable bt` reconnecting unattended, headphones walked out of
   range and back.
-- **Replace bt-classic-rs with our own stack, layer by layer** (decided 2026-12-16): bt-classic is ~36k code
-  lines across four crates; a headphones-only A2DP source needs ~5k. The replacements keep bt-classic's
-  interface, so `userspace/bt/src/headset.rs` and its tests stay unchanged, and bt-classic stays as a
-  dev-dependency only, as the peer in the emulated air (`userspace/bt/src/air.rs`). Written from the
-  Bluetooth SIG specifications only.
-  - **SBC: done 2026-12-17**, first rather than last because it stands alone and has a SIG oracle.
-    `userspace/akuma-sbc` (1,082 production lines against bt-classic-sbc's ~2,410) from A2DP 1.4
-    Appendix B, swapped in by `[patch.crates-io]` through a shim named `bt-classic-sbc`. Its encoder
-    makes byte-identical frames to the SIG reference encoder's on 19,840 of 19,860 conformance frames
-    (all 1033 at `bt`'s own setting), and its decoder takes all 28 reference bitstreams
-    (`userspace/akuma-sbc/README.md`). The air peer's sink now decodes with it too. Not yet heard on
-    yoga7.
-  - Next: HCI + security, then L2CAP + SDP, then AVDTP.
+- **bt-classic-rs stays** (decided 2026-12-17, reversing the 2026-12-16 plan to replace it layer by layer).
+  It runs only in the `bt` daemon, never in the kernel, so a fault in it costs a disconnect, not the
+  machine; coverage of `bt`'s tests shows about 4-7k of its ~22k executable lines ever run. Two things were
+  done before the reversal and are kept for reference, not in the tree:
+  - `akuma-sbc`, an SBC codec from A2DP 1.4 Appendix B (1,082 lines), swapped in through a
+    `[patch.crates-io]` shim named `bt-classic-sbc`. Its frames were byte-identical to the SIG reference
+    encoder's on 19,840 of 19,860 conformance frames and it decoded all 28 reference bitstreams. Commit
+    `02a7b4c4`; removed in the next. A `package =` key in a `[patch]` entry is silently not applied; a
+    patch needs a package of the same name.
+  - Two thin-stack designs: `proposals/BT_THIN_STACK.md` and `proposals/BT_THIN_STACK_ASTRA.md`
+    (about 2.5k lines for a headphones-only source).
 - SCO/eSCO (HFP) is out of scope: interface 1 stays at alternate setting 0.
 - An ACL write waits synchronously for its bulk completion, with a 2 s budget. Under heavy A2DP
   that serializes writers behind the xHCI lock. Measure before changing it.

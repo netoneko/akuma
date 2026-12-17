@@ -22,8 +22,6 @@ members = [
     "herd",
     "wifi",
     "bt",
-    "akuma-sbc",
-    "bt/shims/bt-classic-sbc",
     "httpd",
     "probes/stackstress",
     "probes/termtest",
@@ -103,11 +101,6 @@ codegen-units = 1      # better cross-unit optimization under LTO, smaller outpu
 strip = true           # drop symbol tables from the shipped ELF
 overflow-checks = false # no checked-arith branches; reduces code size and frame depth
 
-# The SBC encoder is the one DSP loop in userspace and runs for every frame `bt` streams; "z"
-# made it 1.7x slower than 3 on the host. A few KB of code for the hot path.
-[profile.release.package.akuma-sbc]
-opt-level = 3
-
 # `embedded-tls` comes from our fork, pinned by revision.
 #
 # The fork is upstream `main` (0.19.0) plus exactly two deviations:
@@ -146,7 +139,4 @@ opt-level = 3
 # is why this pins a commit rather than a tag.
 # `docs/archive/AMD64_TRASHCAN_ISSUES.md` §5.2.
 [patch.crates-io]
-# Our SBC codec (akuma-sbc) in place of bt-classic-sbc, through a shim of that name; a patch must
-# match the name, which `package =` does not get around (bt/shims/bt-classic-sbc/Cargo.toml).
-bt-classic-sbc = { path = "bt/shims/bt-classic-sbc" }
 embedded-tls = { git = "https://github.com/netoneko/embedded-tls", rev = "6721038ba5874587b432fd82011168e85fa166b5" }
