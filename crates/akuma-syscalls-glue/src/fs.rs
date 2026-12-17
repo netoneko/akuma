@@ -4006,7 +4006,7 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
     // process actually spawn.
     use akuma_syscalls_linux::flags::fcntl::{
         F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_GET_SEALS, F_SETFD,
-        F_SETFL, F_SETLK, F_SETLKW, F_SETOWN,
+        F_GETPIPE_SZ, F_SETFL, F_SETLK, F_SETLKW, F_SETOWN, F_SETPIPE_SZ,
     };
     // `arg` and this function's return are the raw 64-bit syscall registers, so
     // the two bits tested against them are widened once, here.
@@ -4089,6 +4089,23 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
         // Real POSIX record locks now — `recordlock` (table: `akuma-reclock`).
         F_GETLK | F_SETLK | F_SETLKW => super::recordlock::sys_fcntl_lock(fd, cmd, arg),
         F_SETOWN | F_GETOWN => 0,
+        // Pipe capacity, either end; a named pipe's descriptors are pipe ends too. Anything
+        // else is `EBADF`, as on Linux. `F_SETPIPE_SZ` returns the size granted (whole pages).
+        F_GETPIPE_SZ | F_SETPIPE_SZ => {
+            let id = match proc.get_fd(fd) {
+                Some(akuma_exec::process::FileDescriptor::PipeRead(id) | akuma_exec::process::FileDescriptor::PipeWrite(id)) => id,
+                _ => return EBADF,
+            };
+            if cmd == F_GETPIPE_SZ {
+                return super::pipe::pipe_capacity(id).map_or(EBADF, |n| n as u64);
+            }
+            let Some(size) = akuma_syscalls_linux::flags::fcntl::pipe_size(arg) else { return EPERM };
+            match super::pipe::pipe_set_capacity(id, size) {
+                Ok(()) => size as u64,
+                Err(akuma_pipes::SetCapacityError::Busy) => EBUSY,
+                Err(akuma_pipes::SetCapacityError::NoSuchPipe) => EBADF,
+            }
+        }
         // memfd seals: the set is the file's, shared by every copy of the descriptor
         // (`KernelFile::seals`); any other file has none and answers `EINVAL`.
         F_GET_SEALS => match proc.get_fd(fd) {

@@ -145,6 +145,14 @@ impl<W> Entry<W> {
     }
 }
 
+/// Why [`PipeTable::set_capacity`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetCapacityError {
+    NoSuchPipe,
+    /// More bytes are buffered than the new cap holds (`EBUSY`).
+    Busy,
+}
+
 /// Every live pipe in the system.
 pub struct PipeTable<W> {
     pipes: BTreeMap<PipeId, Entry<W>>,
@@ -362,6 +370,26 @@ impl<W> PipeTable<W> {
             self.pipes.remove(&id);
         }
         (CloseResult { destroyed }, wakes)
+    }
+
+    /// `id`'s byte cap, for `F_GETPIPE_SZ`; `None` for a missing pipe.
+    #[must_use]
+    pub fn capacity(&self, id: PipeId) -> Option<usize> {
+        self.pipes.get(&id).map(|p| p.buffer.capacity())
+    }
+
+    /// Change `id`'s byte cap, for `F_SETPIPE_SZ`. The caller has already
+    /// rounded and bounded `capacity` (that is the syscall's policy, not the
+    /// table's). Waiters are woken when the change succeeds: a writer parked on a
+    /// full pipe may now have room, and one that has less re-tests and parks again.
+    pub fn set_capacity(&mut self, id: PipeId, capacity: usize) -> (Result<(), SetCapacityError>, Wakes<W>) {
+        let Some(p) = self.pipes.get_mut(&id) else {
+            return (Err(SetCapacityError::NoSuchPipe), Wakes::none());
+        };
+        match p.buffer.set_capacity(capacity) {
+            Ok(()) => (Ok(()), p.take_pollers()),
+            Err(akuma_pipe::Busy) => (Err(SetCapacityError::Busy), Wakes::none()),
+        }
     }
 
     /// Wake every waiter on `id` without changing the pipe: an event that lives outside the pipe's own state and

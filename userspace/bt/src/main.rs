@@ -931,6 +931,12 @@ fn open_fifo() -> Option<Player> {
         log(&format!("{}: cannot open ({fd})", ctl::PCM_FIFO));
         return None;
     }
+    // `F_SETPIPE_SZ` (1031 on both architectures): keep the queue short. A kernel without it
+    // leaves the 64 KiB default, which still plays, only with more lag after a seek.
+    let granted = syscall(syscall::FCNTL, fd as u64, 1031, ctl::PCM_FIFO_BYTES, 0, 0, 0) as i64;
+    if granted < 0 {
+        log(&format!("{}: F_SETPIPE_SZ refused ({granted}), keeping the default", ctl::PCM_FIFO));
+    }
     Some(Player {
         fd,
         conv: Convert::new(ctl::PCM_FIFO_RATE, ctl::PCM_FIFO_CHANNELS, ctl::PCM_FIFO_RATE, 2),

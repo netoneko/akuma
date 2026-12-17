@@ -318,3 +318,20 @@ fn wake_all_wakes_a_parked_reader_and_leaves_the_pipe_alone() {
     assert!(fired(t.wake_all(id)).is_empty(), "a wake is consumed; the reader registers again to wait again");
     assert!(fired(t.wake_all(id + 1)).is_empty(), "no such pipe: nothing to wake");
 }
+
+#[test]
+fn set_capacity_bounds_writes_and_wakes_a_parked_writer() {
+    let mut t = T::with_capacity(8);
+    let id = t.create();
+    assert_eq!(t.capacity(id), Some(8));
+    assert_eq!(t.write(id, b"abcdefgh").0, WriteOutcome::Wrote(8));
+    assert!(!t.check_set_writer(id, 7, 70), "full: the writer parks");
+    assert_eq!(t.set_capacity(id, 4).0, Err(SetCapacityError::Busy), "8 buffered bytes do not fit in 4");
+    let (r, w) = t.set_capacity(id, 16);
+    assert_eq!(r, Ok(()));
+    assert_eq!(fired(w), vec![7], "room appeared: the parked writer is woken to re-test");
+    assert!(t.writable(id));
+    assert_eq!(t.capacity(id), Some(16));
+    assert_eq!(t.set_capacity(99, 16).0, Err(SetCapacityError::NoSuchPipe));
+    assert_eq!(t.capacity(99), None);
+}

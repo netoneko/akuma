@@ -20,6 +20,10 @@ pub const PCM_FIFO: &str = "/run/bt.pcm";
 /// The format of [`PCM_FIFO`].
 pub const PCM_FIFO_RATE: u32 = 44_100;
 pub const PCM_FIFO_CHANNELS: u8 = 2;
+/// The FIFO's capacity, set with `F_SETPIPE_SZ` when the service opens it: about 93 ms of
+/// [`PCM_FIFO_RATE`] stereo s16. A pipe's default 64 KiB is 0.37 s, and a player counts audio
+/// as played once it is in the pipe, so after a seek that much old audio was still ahead.
+pub const PCM_FIFO_BYTES: u64 = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request<'a> {

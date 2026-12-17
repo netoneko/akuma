@@ -102,6 +102,16 @@ The 11-minute run of 2026-12-16 ended with 0 dropped frames and the link up thro
 underruns of 7 SBC frames (~20 ms each) and 3 "controller packet rejected" (host stack refusing an incoming packet);
 both are M5 items.
 
+**2026-12-17, seek lag.** With Bluetooth in yoga7's default boot (entry 0 `bt`, herd's `bt auto`), every mpv
+seek (`MPV_AO=bt`) froze the video and played old audio for about 1.5 s: mpv's log showed `avsync` jumping from
++0.04 s to +1.42-1.50 s and draining to normal, 0 frames dropped, with no underrun or link event in `bt`'s log.
+mpv's raw-PCM output counts audio as played once it is written, and at a seek the pre-seek audio still queued
+downstream plays out first: the FIFO's 64 KiB (0.37 s), `bt`'s 96-frame queue before the encoder (0.28 s), and
+the headphones' own buffer. Fix: the kernel gained `fcntl(F_SETPIPE_SZ/F_GETPIPE_SZ)`, `bt` shrinks
+`/run/bt.pcm` to 16 KiB (93 ms) when it opens it, and `TARGET_FRAMES` went from 96 to 48 (140 ms), cutting the
+part we own from ~0.65 s to ~0.23 s. The headphones' buffer is not ours. A smaller encoder queue has less slack
+against underruns; watch `bt`'s underrun count on the next long run.
+
 The laptop has no `sound` feature in this kernel: the HDA driver is not involved. The PCM is encoded to SBC
 in `bt` and leaves as ACL packets over the HCI socket and USB.
 

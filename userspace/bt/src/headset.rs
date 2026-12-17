@@ -59,8 +59,10 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 const PAGE_BACKOFF: Duration = Duration::from_secs(10);
 const MAX_PAGE_BACKOFF: Duration = Duration::from_secs(60);
 const FRAMES_PER_PACKET: u8 = 8;
-/// SBC frames of PCM kept queued ahead of the encoder (about 256 ms stereo).
-pub const TARGET_FRAMES: usize = 96;
+/// SBC frames of PCM kept queued ahead of the encoder: 48 frames of 128 samples per channel,
+/// about 140 ms at 44.1 kHz (six 8-frame packets). Everything queued here is audio a player has
+/// already counted as played, so it is lag after a seek; 96 was 279 ms.
+pub const TARGET_FRAMES: usize = 48;
 /// The PCM ring the caller provides must hold this many samples.
 pub const PCM_SAMPLES: usize = TARGET_FRAMES * MAX_PCM_SAMPLES;
 
