@@ -103,6 +103,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-sbc"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-ssh-crypto"
 version = "0.1.0"
 dependencies = [
@@ -212,10 +216,8 @@ dependencies = [
 [[package]]
 name = "bt-classic-sbc"
 version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3004ae9553fe2edcd787be9a12702405174dd62ebf22be8365de691b77d8a880"
 dependencies = [
- "derive_more",
+ "akuma-sbc",
 ]
 
 [[package]]

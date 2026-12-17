@@ -8,8 +8,9 @@ evidence is recorded in the archive doc.
 
 The kernel is a **transport**. It carries HCI packets between one USB Bluetooth controller and one
 userspace owner, and does nothing else. It has no L2CAP, no pairing, no profiles and no BlueZ
-emulation. The host stack is a userspace program on the Linux user-channel ABI. The target is
-bt-classic-rs (`audio_source` for A2DP), which runs unmodified.
+emulation. The host stack is a userspace program on the Linux user-channel ABI: `userspace/bt`, on
+bt-classic-rs, which is being replaced layer by layer behind its own interface. SBC already is
+(`userspace/akuma-sbc`, through a `[patch.crates-io]` shim named `bt-classic-sbc`).
 
 ```
  userspace host stack (bt-classic-rs, hciprobe)

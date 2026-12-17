@@ -1,0 +1,9 @@
+[package]
+name = "akuma-sbc"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "The A2DP SBC codec, from the Bluetooth SIG specification; stands in for bt-classic-sbc"
+
+[lints]
+workspace = true

@@ -7,7 +7,9 @@ no phones, no HFP, no keyboards.
 The kernel is only a transport. It offers `socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI)` on the
 HCI user channel ([`docs/reference/subsystems/bluetooth.md`](../../docs/reference/subsystems/bluetooth.md)).
 The host stack is [bt-classic-rs](https://github.com/MatMaul/bt-classic-rs) (MIT OR Apache-2.0),
-which this program drives sans-IO.
+which this program drives sans-IO. It is being replaced by our own crates, one layer at a time,
+behind its interface. The SBC codec already is: `../akuma-sbc`, swapped in through
+`shims/bt-classic-sbc` and the workspace's `[patch.crates-io]`.
 
 ## Commands
 
