@@ -347,6 +347,18 @@ struct Xhci {
 
 static XHCI: Spinlock<Option<Xhci>> = Spinlock::new(None);
 
+impl Xhci {
+    /// `Err` unless a USB disk was brought up on this controller. The
+    /// controller can be here for the keyboard or the Bluetooth adapter alone,
+    /// and `block_len` starts at 512 before any disk answers READ CAPACITY, so
+    /// it says nothing: a `flush` on a Bluetooth-only controller used to send
+    /// SYNCHRONIZE CACHE to slot 0 and sit out the transfer timeouts, and
+    /// `reboot` took ~55 s to reach its reset on the yoga7.
+    fn disk(&self) -> Result<(), &'static str> {
+        if self.slot == 0 || self.block_count == 0 { Err("no USB disk") } else { Ok(()) }
+    }
+}
+
 /// Take [`XHCI`], servicing TLB shootdowns while it is contended.
 ///
 /// A plain `XHCI.lock()` spins IRQ-masked inside `spinning_top` with no hook,
@@ -1921,6 +1933,7 @@ pub fn capacity_sectors() -> Option<u64> {
 pub fn read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> {
     let mut g = lock_xhci();
     let x = g.as_mut().ok_or("xHCI not initialised")?;
+    x.disk()?;
     let bl = x.block_len as usize;
     if bl == 0 {
         return Err("no block length");
@@ -1950,6 +1963,7 @@ pub fn read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> {
 pub fn write_bytes(offset: u64, data: &[u8]) -> Result<(), &'static str> {
     let mut g = lock_xhci();
     let x = g.as_mut().ok_or("xHCI not initialised")?;
+    x.disk()?;
     let bl = x.block_len as usize;
     if bl == 0 {
         return Err("no block length");
@@ -1995,9 +2009,7 @@ pub fn flush() -> Result<(), &'static str> {
         core::sync::atomic::AtomicBool::new(false);
     let mut g = lock_xhci();
     let x = g.as_mut().ok_or("xHCI not initialised")?;
-    if x.block_len == 0 {
-        return Err("no block length");
-    }
+    x.disk()?;
     match scsi_io(x, cdb::synchronize_cache_10(0, 0), 0) {
         Ok(()) => Ok(()),
         Err(e) => {

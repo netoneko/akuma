@@ -11,11 +11,12 @@ workspace = true
 # not install it, so the machine half's probe for that class does nothing. `all` is what the
 # bin's default (bare-metal) image enables; the root `Cargo.toml` names the smaller sets.
 [features]
-all = ["backlight", "bluetooth", "ec", "fbcon", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
+# `bluetooth` is opt-in, as `hda` is: not in `all` or `storage-and-input`.
+all = ["backlight", "ec", "fbcon", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
 # The bin's `no-tests`: drivers register no boot-suite checks.
 no-tests = []
 # The storage and keyboard drivers a test box keeps (the bin's `headless`).
-storage-and-input = ["storage", "i8042", "bluetooth"]
+storage-and-input = ["storage", "i8042"]
 # The storage drivers alone (the bin's `server`, which has no interactive console).
 storage = ["nvme", "xhci"]
 # The framebuffer text console on GRUB's linear framebuffer, with the boot splash and

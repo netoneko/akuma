@@ -259,6 +259,8 @@ left out takes its probe with it and the class reads as absent.
 | **vfat** | `--features vfat` (combines with any of the above; **on for ryzen**) | `mount -t vfat` (`/dev/nvme0n1pN` through the NVMe driver's auxiliary window, `/dev/vdX` whole disk) so the EFI System Partition can be edited from Akuma. Links `akuma-vfat`; without it `mount -t vfat` is `ENODEV`. amd64 only (the AArch64 kernel does not have it). [`vfat.md`](subsystems/vfat.md) |
 
 `sound` is opt-in (`--features sound`); without it `/dev/dsp` and `/dev/audio` are not exposed.
+`bluetooth` is opt-in too (`--features bluetooth`, in no default set; the yoga7 build turns it on):
+the USB Bluetooth controller behind `/dev/bt*`, brought up only when the command line says `bt`.
 
 `headless` keeps what a test box needs: the storage and keyboard drivers by feature
 (`storage-and-input`: NVMe, xHCI, which is both the USB keyboard and USB storage, and the i8042),

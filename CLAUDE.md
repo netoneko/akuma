@@ -18,7 +18,7 @@ no editor and no cryptography (all removed 2026-08-10 — `docs/archive/BUILTIN_
   `akuma-kernel-tests-aarch64`: it reaches the kernel only through `akuma_kernel_amd64::testing`
   (one re-export per item) and installs itself with `boot::register_self_tests` from the bin's
   `before_main`; a `no-tests` image does not link it. `akuma-drivers-amd64` is the amd64 driver
-  wiring, **one feature per driver** (`backlight`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` except opt-in `hda` is the bin's default,
+  wiring, **one feature per driver** (`backlight`, `bluetooth`, `ec`, `fbcon`, `hda`, `i8042`, `kvm`, `mt7925`, `nvme`, `rtw89`, `touchpad`, `wifi`, `xhci`; `all` except opt-in `hda` and `bluetooth` is the bin's default,
   `headless` the lean test-box set — `docs/reference/build-profiles.md` § amd64 images): each
   driver registers a per-class table (`crates/akuma-kernel-amd64/src/drivers.rs`: backlight, platform events, display, sound, pointer, wireless,
   hypervisor, usb, nvme, keyboard) whose

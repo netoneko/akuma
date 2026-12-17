@@ -453,6 +453,9 @@ sc-epoll        = ["akuma-syscalls-glue/sc-epoll", "akuma-kernel-glue/sc-epoll",
 # set needs `--no-default-features`, because cargo features only add.
 all-drivers = ["akuma-drivers-amd64/all"]
 backlight = ["akuma-drivers-amd64/backlight"]
+# The USB Bluetooth controller (`/dev/bt*`, `bt` on the command line). Opt-in, like `hda`:
+# in no default set; the yoga7 build turns it on.
+bluetooth = ["akuma-drivers-amd64/bluetooth"]
 ec = ["akuma-drivers-amd64/ec"]
 fbcon = ["akuma-drivers-amd64/fbcon"]
 hda = ["sound"]
