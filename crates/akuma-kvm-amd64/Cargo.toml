@@ -24,7 +24,7 @@ akuma-pmm = { path = "../akuma-pmm" }
 akuma-primitives = { path = "../akuma-primitives" }
 akuma-svm-amd64 = { path = "../akuma-svm-amd64" }
 akuma-svm-switch-amd64 = { path = "../akuma-svm-switch-amd64" }
-akuma-syscalls-glue = { path = "../akuma-syscalls-glue", default-features = false, features = ["smoltcp", "exec", "akuma-native", "bkl-smp"] }
+akuma-syscalls-glue = { path = "../akuma-syscalls-glue", default-features = false, features = ["smoltcp", "exec", "akuma-native", "bkl-smp", "sc-eventfd"] }
 akuma-threading = { path = "../akuma-threading" }
 akuma-vfs-glue = { path = "../akuma-vfs-glue", features = ["bkl-smp"] }
 akuma-virtio = { path = "../akuma-virtio" }
