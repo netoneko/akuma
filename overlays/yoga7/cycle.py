@@ -189,7 +189,9 @@ def main():
     ap.add_argument("--url", help="with --kiosk: write /etc/kiosk.url (file:///root/kiosk.html is the click test)")
     ap.add_argument("--attended", action="store_true", help="with --kiosk: no /etc/kiosk.inject pointer test (someone is at the laptop); implies --no-wait")
     ap.add_argument("--stage", action="store_true", help="ship and install everything, but do not arm or reboot (someone is using Pop); `sh arm.sh <entry>` later")
-    ap.add_argument("--bt", action="store_true", help="also ship /bin/bt, /bin/hciprobe and the Bluetooth firmware (entry 13)")
+    # Bluetooth is part of the default boot (entry 0 passes `bt`, herd's enabled set runs `bt auto`),
+    # so every deploy ships it; `--bt` is kept so older command lines still work.
+    ap.add_argument("--bt", action="store_true", help="accepted for compatibility: /bin/bt, /bin/hciprobe and the firmware always ship")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
@@ -206,7 +208,7 @@ def main():
     if ship(os.path.join(OVERLAY, "grub.cfg"), f"{ESP}/grub.cfg.embedded"):
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
-    push_rootfs(a.delay, a.kiosk, a.url, a.attended, a.bt)
+    push_rootfs(a.delay, a.kiosk, a.url, a.attended, bt=True)
     if a.stage:
         print(f"staged; boot it with: sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
         return

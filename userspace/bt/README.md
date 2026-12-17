@@ -59,7 +59,8 @@ autoconnect = true
 ## As a service
 
 `amd64/mkdisk.sh` stages `/etc/herd/available/bt.conf` (`/bin/bt auto`, restart after 30 s).
-It is available but not enabled. Enable it with `herd enable bt` on a kernel booted with `bt`
+It is available but not enabled there. On yoga7 it is enabled (`overlays/yoga7/rootfs/etc/herd/enabled/bt.conf`)
+and GRUB's default entry passes `bt`. Elsewhere, enable it with `herd enable bt` on a kernel booted with `bt`
 on its command line.
 
 ## Building and testing
