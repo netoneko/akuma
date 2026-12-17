@@ -100,12 +100,14 @@ BT_FW = "mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
 
 
 def bt_tar():
-    """userspace/bt and the hciprobe probe at /bin (docs/runbooks/bluetooth.md).
-    hciprobe is C: built with x86_64-linux-musl-gcc when the compiler is there."""
+    """userspace/bt and the hciprobe probe at /bin (docs/runbooks/bluetooth.md), and
+    userspace/vol (the mixer). hciprobe is C: built with x86_64-linux-musl-gcc when
+    the compiler is there."""
     import io, tarfile
-    subprocess.run(["cargo", "build", "-q", "-p", "bt", "--target", "x86_64-unknown-none", "--release"],
+    subprocess.run(["cargo", "build", "-q", "-p", "bt", "-p", "vol", "--target", "x86_64-unknown-none", "--release"],
                    cwd=os.path.join(ROOT, "userspace"), check=True)
-    bins = {"bt": os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release/bt")}
+    rel = os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release")
+    bins = {"bt": os.path.join(rel, "bt"), "vol": os.path.join(rel, "vol")}
     probe = os.path.join(ROOT, "target", "hciprobe")
     src = os.path.join(ROOT, "userspace/probes/hciprobe/hciprobe.c")
     if subprocess.run(["x86_64-linux-musl-gcc", "-static", "-O2", "-o", probe, src]).returncode == 0:
@@ -127,7 +129,9 @@ def push_bt():
     push_tar(bt_tar())
     sh("grep -q '^/dev/nvme0n1p5 ' /proc/mounts && exit 1; mount /dev/nvme0n1p5 /mnt/akuma-p5 "
        f"&& mkdir -p /mnt/akuma-p5/lib/firmware/mediatek/mt7925 && cp /lib/firmware/{BT_FW} /mnt/akuma-p5/lib/firmware/{BT_FW} "
-       "&& mkdir -p -m 0700 /mnt/akuma-p5/etc/bt; r=$?; sync; umount /mnt/akuma-p5; exit $r")
+       "&& mkdir -p -m 0700 /mnt/akuma-p5/etc/bt "
+       # The Python vol this tree shipped until 2026-12-17; /usr/local/bin would shadow /bin/vol.
+       "&& rm -f /mnt/akuma-p5/usr/local/bin/vol; r=$?; sync; umount /mnt/akuma-p5; exit $r")
 
 
 def push_rootfs(delay, kiosk=False, url=None, attended=False, bt=False):

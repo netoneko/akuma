@@ -1,0 +1,25 @@
+[package]
+name = "vol"
+version = "0.1.0"
+edition = "2024"
+
+# `vol` — the speaker volume through the kernel mixer's /dev/mixer (classic OSS
+# ioctls). Replaces the Python script that was overlays/yoga7's
+# /usr/local/bin/vol (proposals/FUTURE_WORK.md F20).
+#
+# `--no-default-features` drops libakuma so `cargo test --lib` links against a
+# std host (same arrangement as copypaste).
+[lints]
+workspace = true
+
+[features]
+default = ["akuma"]
+akuma = ["dep:libakuma"]
+
+[[bin]]
+name = "vol"
+path = "src/main.rs"
+required-features = ["akuma"]
+
+[dependencies]
+libakuma = { path = "../libakuma", optional = true }

@@ -1106,6 +1106,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vol"
+version = "0.1.0"
+dependencies = [
+ "libakuma",
+]
+
+[[package]]
 name = "wall"
 version = "0.1.0"
 dependencies = [
