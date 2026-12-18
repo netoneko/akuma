@@ -211,6 +211,32 @@ scheduler problem.
   zombies with parent 0: nothing reaps an orphan on amd64. Harmless here; a kernel gap worth fixing.
 
 
+### The block cache and Codex (2026-12-18 evening)
+
+Sol's disk captures showed the ext2 block cache full and 84-88 % hits during its run, with
+6,000-12,000 SSD reads per 2 minutes. The cache was 256 MB: amd64 caps it at a quarter of the
+kernel heap, which is a fixed 1 GiB on the yoga. Two files the workload keeps loading do not fit:
+`/usr/local/bin/codex` is 314 MB, and every `rustc` maps `libLLVM` (191 MB) plus
+`librustc_driver` (72 MB). Akuma's `execve` reads a binary whole through the cache, and Codex
+starts helpers from its own binary all session long.
+
+`/root/cache-exp.sh` on the yoga: four clean rebuilds of six crates' host tests (`cargo test
+--no-run`, about 16 s each), then twice `codex --version` followed by a rebuild. Per step,
+SSD reads / cache misses:
+
+| Step | 256 MB (default) | 1 GiB (`fscache_mb=1024`) |
+|---|---|---|
+| Clean build, warm | 0-6 / 0-14 | 0-2 / 0-8 |
+| `codex --version`, second launch | 5,092 / 77,125 | **0 / 0** |
+| Rebuild after a Codex launch | 2,122 / 10,878 | **0 / 0** |
+| Cache in use at the end | 256 MB, full | 703 MB of 1,024 |
+
+The builds fit either way; each Codex launch at 256 MB re-read ~300 MB from the SSD and pushed
+the build's files out. With `fscache_mb=1024` (heap 1,792 MiB: the 768 MiB the rest of the kernel
+gets by default, plus the cache) both stay. Entry 14 now boots with `fscache_mb=1024`. What a
+cache that holds the workload does to the SSD's idle time and to the battery is the next
+measurement.
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
