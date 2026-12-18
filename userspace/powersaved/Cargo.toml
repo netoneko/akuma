@@ -21,3 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 libakuma = { path = "../libakuma", optional = true }
+
+[[bin]]
+name = "powerstat"
+path = "src/powerstat.rs"

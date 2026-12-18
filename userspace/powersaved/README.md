@@ -1,51 +1,58 @@
-# powersaved
+# powersaved experiment tools
 
-The power-saving daemon. A **dedicated binary** (see
-[`docs/reference/userspace-layout.md`](../../reference/userspace-layout.md),
-"Binaries, not scripts" — this is the design the `klogd`-replaces-`klog.sh`
-precedent established), supervised by herd like every resident service.
+Build natively from `userspace`:
 
-## What it does
+```
+cargo build -p powersaved --release --target x86_64-unknown-none
+cargo test -p powersaved --lib --no-default-features --target x86_64-unknown-linux-musl
+```
 
-Once a second it reads `/dev/power`, takes the kernel's `idle_ms=` fact
-(console-input inactivity — a keystroke on the keyboard, serial or USB HID
-resets it inside `crates/akuma-kernel-amd64/src/input.rs`), and applies the idle staircase:
+Read a complete recorded window (microseconds since boot):
 
-| idle | brightness (with the default `base_pct=100`) |
-|---|---|
-| < 60 s | 100 % |
-| 60 s | 60 % |
-| 180 s | 30 % |
-| 600 s | 10 % |
+```
+target/x86_64-unknown-none/release/powerstat /var/log/powerlog/run-3.log start_us=1672179635 end_us=2277741773
+```
 
-Each step is one `dim=<percent>` write to `/dev/power` (a line logged to
-stdout, which herd drains to `/var/log/herd/powersave.log`); a keystroke
-makes the next observation `100 %`, so the screen is back one poll later.
-Nothing is written on quiet seconds.
+Fit a single-knob A/B and validate a disjoint window from the same file:
 
-## The split
+```
+powerstat RUN model A_START A_END B_START B_END HELD_START HELD_END
+```
 
-- **Policy** — `src/lib.rs`, pure, host-tested:
-  `cargo test -p powersaved --lib --no-default-features`
-- **Effects** — `src/main.rs`: read a file, maybe write one line, sleep.
-- **Lever** — the kernel scales the panel backlight when the driver is
-  available and the framebuffer console colours otherwise.
+Only complete samples are used. Energy is not assigned to processes from CPU
+shares. Switch-ins include preemption; interrupts and drive wake opportunities
+are proxies, not measured sleep wakes or hardware SSD state transitions.
 
-Sample `/proc/power` separately when measuring the battery energy ledger.
+The simulator fits nonnegative package floor, busy core time and not-all-core-idle
+residency terms on intervals within the training windows. It models platform rest
+and interrupts separately. Counterfactuals transfer the empirical simultaneous
+idle/busy differences between exactly two calibrated settings; unseen settings
+are refused. Held-out overlap and busy core time are inputs; held-out energy and
+interrupt counts are comparison values, never prediction inputs. Generalization
+to other workloads or boots is unvalidated. See EXPERIMENT_LOG.md for actual errors.
 
-## argv
+`KnobSetting` arrays in diagnostic output are ordered: deadline_bsp, idlesleep,
+netpark_ms, pumppark_ms, idleio, idlemwait, dim, backlight, online_cpus, nvme_apst_ms.
 
-`base_pct=<n>` is the brightness while someone is active (default 100): what a
-keystroke restores to, and what the staircase steps down from. A stage above it
-is held at it — idling never brightens the screen. ryzen sets `base_pct=80`
-(`overlays/ryzen/rootfs/etc/herd/available/powersave.conf`).
-`after_ms=<n>` moves the first step; `stage=<ms>:<pct>` (repeatable) replaces
-the whole staircase (sorted by time, with distinct times and non-increasing brightness). Use either `after_ms=` or custom stages; `period_ms=<n>` is the poll period. A
-malformed argv prints and exits 2 — a typo in a boot config must not silently
-dim on defaults.
+`powersaved policy=trial` enables the experimental policy. Both states keep pump=10,
+netpark=10, idlesleep=0 and dim=100. Recent input or aggregate CPU busy above 50% uses
+unrestricted deadline_bsp=0; waiting uses deadline_bsp=1. Waiting begins after 10 s of
+input inactivity, or 2 s at battery<=20%. Sampling is capped at 100 ms. Other modes
+retain the original dim staircase. No service files are installed or changed.
+The physical first-key check remains blocked; the current derived bound is 20 ms.
 
-## The herd service
+`results/yoga7-2026-12-18-sol-run.tar.gz` holds the 2026-12-18 yoga7 run's
+`results/` directory (experiment harnesses, read-only summaries, powerlog windows,
+compile times; `tar xzf` it in `results/` to get the paths the log cites). The four
+20 ms disk-trace captures (`disk-*-supplement.log`, 2.8 MB) are not in git; they stay
+on the yoga7 under `/src/github.com/netoneko/akuma/userspace/powersaved/results/`.
+Supplemental captures use powerlog framing but are not the powerlog daemon's
+authoritative record. Their gaps/loss are reported.
+Never write `/var/log/powerlog` or read `/dev/power` to EOF; read `/proc/power`.
 
-`overlays/ryzen/rootfs/etc/herd/available/powersave.conf`, `restart = true` —
-kernel restarts of the daemon re-read `/dev/power`'s `dim=` first, so a
-restart mid-dim continues the staircase instead of double-stepping.
+The selected measurement governor is a manually started instance; its PID is in
+`results/policy-v2-pid`. Stop it before manual knob trials. Existing herd services
+are unchanged. Final results and remaining measurement gaps are in
+`EXPERIMENT_LOG.md` and `results/FINAL_RESULT.json`. The v2 battery window was
+invalidated by AC charging; its RAPL/IRQ comparison is reported separately. The
+70 Wh projection in the log belongs to the earlier valid battery-only v1 window.

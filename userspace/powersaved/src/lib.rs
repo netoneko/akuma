@@ -256,3 +256,7 @@ mod tests {
         assert_eq!(parse_pct(""), None);
     }
 }
+
+pub mod trace;
+pub mod simulator;
+pub mod policy;
