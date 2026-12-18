@@ -258,6 +258,7 @@ left out takes its probe with it and the class reads as absent.
 | **no-tests** | `--features no-tests` (combines with `headless` or `server`) | Drops the boot suite (`akuma-kernel-tests-amd64` is not linked). |
 | **vfat** | `--features vfat` (combines with any of the above; **on for ryzen**) | `mount -t vfat` (`/dev/nvme0n1pN` through the NVMe driver's auxiliary window, `/dev/vdX` whole disk) so the EFI System Partition can be edited from Akuma. Links `akuma-vfat`; without it `mount -t vfat` is `ENODEV`. amd64 only (the AArch64 kernel does not have it). [`vfat.md`](subsystems/vfat.md) |
 | **power-stats** | `--features power-stats` (combines with any of the above; **on for yoga7**) | Power-experiment instrumentation: `/proc/diskstat` (NVMe request counters, gap histogram, the drive's power states and a 256-entry request trace) and `/proc/power`'s `all_idle_ms`/`all_idle_spells`. Off, the file does not exist and neither the disk forwarders nor the idle halt pay for it. `nvme_apst_ms=` works either way. amd64 only. [`POWER_EXPERIMENT_YOGA7.md`](../archive/POWER_EXPERIMENT_YOGA7.md) |
+| **yoga7** | `--features no-tests,yoga7` (over the default drivers) | The Yoga 7's whole image in one name: `sound`, `vfat`, `ext4`, `linux-tid`, `bluetooth`, `power-stats`. `overlays/yoga7/build.sh` builds it; `scripts/premerge_build.sh --only yoga7` checks it. amd64 only. |
 
 `sound` is opt-in (`--features sound`); without it `/dev/dsp` and `/dev/audio` are not exposed.
 `bluetooth` is opt-in too (`--features bluetooth`, in no default set; the yoga7 build turns it on):

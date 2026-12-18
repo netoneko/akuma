@@ -487,6 +487,11 @@ xhci = ["akuma-drivers-amd64/xhci"]
 # `docs/reference/build-profiles.md` § amd64 images.
 headless = ["akuma-kernel-amd64/default", "akuma-drivers-amd64/storage-and-input", "console"]
 
+# The yoga7's image (Lenovo Yoga 7, AMD; `overlays/yoga7/build.sh`), on top of the default
+# drivers: HDA sound, `mount -t vfat` for the ESP, ext4, Linux-style thread ids, Bluetooth
+# (MT7925 over USB) and the power experiment's counters. Add `no-tests` for the shipped image.
+yoga7 = ["sound", "vfat", "ext4", "linux-tid", "bluetooth", "power-stats"]
+
 # Serial and virtio for virtual machines, without physical disk and keyboard drivers.
 vm-guest = ["akuma-kernel-amd64/default", "console", "smoltcp"]
 # `headless` without the interactive console or the keyboard drivers: storage only (NVMe, xHCI

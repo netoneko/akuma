@@ -17,7 +17,7 @@
 #
 # What it builds is the set of *build targets* CLAUDE.md names (profile + feature set), `--release`:
 #   akuma   aarch64: default; devbox (smoltcp: `no-tests`); rump devbox
-#   akuma   amd64:   headless; headless,no-tests; the ryzen set (`no-tests,vfat,ext4` over the default drivers); server
+#   akuma   amd64:   headless; headless,no-tests; the ryzen set (`no-tests,vfat,ext4` over the default drivers); the yoga7 set (`no-tests,yoga7`); server
 #   taoxichuan, shanghai (+ its middleware sets), denver (default + the JVM overlay's feature set): amd64 and aarch64
 # It does not run tests, clippy, the userspace build or any image: `cargo test` on the host crates and
 # `scripts/check_*.py` are separate gates.
@@ -40,6 +40,7 @@ STEPS=(
   "akuma-amd64-vm-guest|0|-p akuma --target $X64 --no-default-features --features vm-guest"
   "akuma-amd64-headless-no-tests|0|-p akuma --target $X64 --no-default-features --features headless,no-tests"
   "akuma-amd64-ryzen|1|-p akuma --target $X64 --features no-tests,vfat,ext4"
+  "akuma-amd64-yoga7|0|-p akuma --target $X64 --features no-tests,yoga7"
   "akuma-amd64-server|0|-p akuma --target $X64 --no-default-features --features server"
   "taoxichuan-amd64|1|-p taoxichuan --target $X64 --features no-tests"
   "taoxichuan-aarch64|1|-p taoxichuan --target $A64 --features no-tests"

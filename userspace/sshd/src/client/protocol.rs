@@ -1027,10 +1027,32 @@ fn pump(
         }
 
         if !did_io {
-            sleep_ms(1);
+            wait_for_io(&conn, local_input_done);
         }
     }
 }
+
+/// Block until stdin or the socket has something, or [`IDLE_POLL_MS`] passes.
+///
+/// The pump used to sleep 1 ms per idle pass: about 870 wakeups a second for a
+/// session nobody was typing into (yoga7, `ssh late.sh` in herdr, 2026-12-18),
+/// a core kept out of its idle state for nothing. Safe to block on the socket:
+/// each pass drains every complete packet from `input_buffer`, so what is left
+/// there is a partial packet that only more socket bytes can finish.
+fn wait_for_io(conn: &Connection, local_input_done: bool) {
+    let mut fds = [
+        libakuma::PollFd { fd: conn.stream.as_raw_fd(), events: libakuma::POLLIN, revents: 0 },
+        libakuma::PollFd { fd: fd::STDIN, events: libakuma::POLLIN, revents: 0 },
+    ];
+    let n = if local_input_done { 1 } else { 2 };
+    if libakuma::poll(&mut fds[..n], IDLE_POLL_MS) < 0 {
+        // A poll that fails cannot be trusted to have waited; don't spin.
+        sleep_ms(10);
+    }
+}
+
+/// Longest an idle pass waits, so the keepalive check (whole seconds) still runs.
+const IDLE_POLL_MS: i32 = 250;
 
 // ============================================================================
 // Small local helpers
