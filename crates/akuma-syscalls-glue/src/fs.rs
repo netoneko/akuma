@@ -1771,6 +1771,15 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                         Ok(0) => {
                             // Pipe buffer full. If we already wrote data in
                             // previous chunks, return that rather than blocking.
+                            //
+                            // Either way the caller is about to wait for room, so re-arm
+                            // the `EPOLLET` `EPOLLOUT` edge first, as the socket send paths
+                            // do (`epoll_on_fd_write_blocked`); the short-write half of the
+                            // same rule is in the `Ok(n)` arm below
+                            // (`docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`).
+                            if total_written > 0 || nonblock {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
                             if total_written > 0 { return total_written as u64; }
                             if nonblock { return EAGAIN; }
                             if akuma_exec::process::should_interrupt_blocking_syscall() {
@@ -1782,7 +1791,19 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                             }
                             // After waking, retry pipe_write
                         }
-                        Ok(n) => break n as u64,
+                        Ok(n) => {
+                            // A **short** write is the pipe filling up. tokio reads it as
+                            // "buffer full", clears its write readiness and waits for the
+                            // next `EPOLLOUT` edge without ever trying again to see
+                            // `EAGAIN` — so the edge must be re-armed here, as the TCP
+                            // arm does. Without it codex's write of a cell request into
+                            // its code-mode host's stdin stopped mid-frame with the pipe
+                            // empty, and codex's keepalive killed the host 40 s later.
+                            if n < buf_slice.len() {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
+                            break n as u64;
+                        }
                         Err(e) => {
                             if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
                                 akuma_primitives::safe_print!(128, "[syscall] write: PipeWrite fd={} pipe_id={} EPIPE ({} bytes)\n", fd_num, pipe_id, buf_slice.len());
@@ -1804,6 +1825,10 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                 loop {
                     match super::pipe::pipe_write(tx, buf_slice) {
                         Ok(0) => {
+                            // Re-arm `EPOLLOUT` before a short write or EAGAIN: the pipe arm above.
+                            if total_written > 0 || nonblock {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
                             if total_written > 0 { return total_written as u64; }
                             if nonblock { return EAGAIN; }
                             if akuma_exec::process::should_interrupt_blocking_syscall() {
@@ -1814,7 +1839,12 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                                 akuma_exec::threading::park_indefinitely();
                             }
                         }
-                        Ok(n) => break n as u64,
+                        Ok(n) => {
+                            if n < buf_slice.len() {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
+                            break n as u64;
+                        }
                         Err(e) => {
                             if total_written > 0 { return total_written as u64; }
                             return (-i64::from(e)) as u64;

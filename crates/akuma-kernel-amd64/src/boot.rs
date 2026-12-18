@@ -461,7 +461,7 @@ pub fn before_init() {
 }
 
 /// Apply the boot flags that steer the running kernel rather than the boot:
-/// `fbverbose`, `fbtrace`, `serial_quiet`, `strace`, `strace_err`, `strace_pid=`, `strace_nr=`,
+/// `fbverbose`, `fbtrace`, `serial_quiet`, `strace`, `strace_err`, `strace_pid=`, `strace_comm=`, `strace_skip=`, `strace_nr=`,
 /// `nopidfd`.
 ///
 /// One function for both entry points. Until 2026-11-10 the PVH `kmain` parsed
@@ -486,6 +486,13 @@ pub fn apply_runtime_flags(cmdline: &str) {
     if let Some(n) = token_value(cmdline, "strace_pid=").and_then(|v| v.parse::<u64>().ok()) {
         crate::usermode::SYSCALL_TRACE_PID.store(n, Relaxed);
         crate::usermode::SYSCALL_TRACE.store(true, Relaxed);
+    }
+    if let Some(text) = token_value(cmdline, "strace_comm=") {
+        crate::usermode::set_trace_comm(text);
+        crate::usermode::SYSCALL_TRACE.store(true, Relaxed);
+    }
+    if let Some(list) = token_value(cmdline, "strace_skip=") {
+        crate::usermode::trace_skip_from(list);
     }
     if let Some(list) = token_value(cmdline, "strace_nr=") {
         crate::usermode::trace_nrs_from(list);

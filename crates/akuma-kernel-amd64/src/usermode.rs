@@ -152,6 +152,38 @@ pub static SYSCALL_TRACE_ERRORS: core::sync::atomic::AtomicBool =
 /// once `[sc!]` has named the process.
 pub static SYSCALL_TRACE_PID: AtomicU64 = AtomicU64::new(0);
 
+/// Restrict [`SYSCALL_TRACE`] to processes whose executable path (`/proc/<pid>/exe`, which thread renames
+/// do not touch) contains this text: `strace_comm=<text>` on the
+/// command line (which also turns the trace on). For a process whose pid is not known at boot, such as a
+/// helper another program spawns (`codex-code-mode-host` under codex). Empty traces everyone; at most
+/// [`TRACE_COMM_MAX`] bytes, written once at boot before any user process runs.
+static TRACE_COMM: [core::sync::atomic::AtomicU8; TRACE_COMM_MAX] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; TRACE_COMM_MAX];
+static TRACE_COMM_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+const TRACE_COMM_MAX: usize = 32;
+
+/// Set the [`TRACE_COMM`] filter (longer text is cut to [`TRACE_COMM_MAX`] bytes).
+pub fn set_trace_comm(text: &str) {
+    let b = &text.as_bytes()[..text.len().min(TRACE_COMM_MAX)];
+    for (cell, &c) in TRACE_COMM.iter().zip(b) {
+        cell.store(c, Ordering::Relaxed);
+    }
+    TRACE_COMM_LEN.store(b.len(), Ordering::Release);
+}
+
+/// Does `name` pass the [`TRACE_COMM`] filter?
+fn trace_comm_matches(name: &str) -> bool {
+    let n = TRACE_COMM_LEN.load(Ordering::Acquire);
+    if n == 0 {
+        return true;
+    }
+    let mut want = [0u8; TRACE_COMM_MAX];
+    for (w, cell) in want.iter_mut().zip(&TRACE_COMM[..n]) {
+        *w = cell.load(Ordering::Relaxed);
+    }
+    name.as_bytes().windows(n).any(|w| w == &want[..n])
+}
+
 /// Syscall numbers whose every call — success included — gets an `[sc!]` line,
 /// one bit per number below 512. Set from `strace_nr=` on the command line
 /// ([`trace_nrs_from`]); implies nothing about [`SYSCALL_TRACE_ERRORS`].
@@ -168,6 +200,22 @@ pub fn trace_nrs_from(list: &str) {
     for n in list.split(',').filter_map(|t| t.parse::<u64>().ok()).filter(|&n| n < 512) {
         SYSCALL_TRACE_NRS[(n / 64) as usize].fetch_or(1 << (n % 64), Ordering::Relaxed);
     }
+}
+
+/// Syscall numbers [`SYSCALL_TRACE`] leaves out: `strace_skip=N,M` on the command line. A full trace of a tokio
+/// program is mostly `clock_gettime` and `epoll_pwait`, and at that volume the `dmesg` ring drops the start of the
+/// story before `klogd` saves it.
+static SYSCALL_TRACE_SKIP: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// Parse `strace_skip=`'s comma-separated list into [`SYSCALL_TRACE_SKIP`].
+pub fn trace_skip_from(list: &str) {
+    for n in list.split(',').filter_map(|t| t.parse::<u64>().ok()).filter(|&n| n < 512) {
+        SYSCALL_TRACE_SKIP[(n / 64) as usize].fetch_or(1 << (n % 64), Ordering::Relaxed);
+    }
+}
+
+fn trace_nr_skipped(nr: u64) -> bool {
+    nr < 512 && SYSCALL_TRACE_SKIP[(nr / 64) as usize].load(Ordering::Relaxed) & (1 << (nr % 64)) != 0
 }
 
 fn trace_nr_selected(nr: u64) -> bool {
@@ -555,9 +603,11 @@ extern "C" fn syscall_handler(
     if let Some(p) = current_process() {
         p.syscall_stats.inc(snr);
     }
-    let trace = SYSCALL_TRACE.load(Ordering::Relaxed) && {
+    let trace = SYSCALL_TRACE.load(Ordering::Relaxed) && !trace_nr_skipped(nr) && {
         let only = SYSCALL_TRACE_PID.load(Ordering::Relaxed);
-        only == 0 || current_process().is_some_and(|p| u64::from(p.tgid) == only)
+        (only == 0 || current_process().is_some_and(|p| u64::from(p.tgid) == only))
+            && (TRACE_COMM_LEN.load(Ordering::Relaxed) == 0
+                || current_process().is_some_and(|p| trace_comm_matches(&p.image.lock().exe)))
     };
     // Entry line: a syscall that blocks forever has no result line, so the
     // entry line is what names it (a bring-up aid — without it a hang inside
@@ -569,6 +619,9 @@ extern "C" fn syscall_handler(
         serial::put_dec(crate::smp::cpu_index() as u64);
         serial::puts(" task=");
         serial::put_dec(crate::sched::current_task() as u64);
+        // The thread group: two helper processes' threads interleave in one trace.
+        serial::puts(" pid=");
+        serial::put_dec(current_process().map_or(0, |p| u64::from(p.tgid)));
         serial::puts(" nr=");
         serial::put_dec(nr);
         serial::puts(" a1=0x");

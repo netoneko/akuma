@@ -1,6 +1,10 @@
 # codex-code-mode-host: sessions lost to HTTP/2 keep-alive on the main kernel (2026-11-23)
 
-Status: **open**. One small fix landed on the way (`getrandom`, below); the cause of the lost sessions is not found.
+Status: **fixed 2026-12-18.** The cause was a pipe write that came up short and never re-armed `EPOLLOUT`, so codex
+stopped mid-frame writing a cell request into the host's stdin: [`PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`](PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md).
+Two small fixes landed on the way (`getrandom` and the `sched_*` getters, below). The hypotheses and the workaround
+further down are kept as the record of 2026-11-23; the workaround stopped working once every model became
+`code_mode_only` (codex 0.169+), so `code_mode_host = false` leaves codex with no shell tool at all.
 
 ## Symptom
 
@@ -54,7 +58,14 @@ Linux returns 0 for an empty request without looking at `buf`. `sys_getrandom` n
 (commit `f5e0071e`). It did **not** cure the stalled cell. Other syscalls that validate before checking `len == 0`
 may have the same flaw; not audited.
 
-## Hypotheses, none confirmed
+## Fixed on the way: `sched_getparam` and friends were `ENOSYS` on amd64 (2026-12-18)
+
+V8 logged `pthread_getschedparam failed: 38` for every thread it made. `sched_getparam`, `sched_getscheduler` and
+`sched_get_priority_max/min` had no x86_64 rows in `akuma-syscalls-abi` and no glue arms. They now answer as Linux does
+for a `SCHED_OTHER` task: policy 0, priority 0, the range 1-99 for `SCHED_FIFO`/`SCHED_RR` and 0 for the others,
+`ESRCH` for a task the caller cannot see. The setters' rows (`sched_setparam`, `sched_setscheduler`) were added too.
+
+## Hypotheses (2026-11-23), the first one was right
 
 - The pong (or codex's read of it) is late because of a missed epoll wakeup on a loopback socket; hyper/mio use
   `EPOLLET`, and `docs/reference/subsystems/syscalls/poll.md` records several edge-bookkeeping fixes.
@@ -67,7 +78,7 @@ may have the same flaw; not audited.
 2. Find what the 25 s of a trivial code-mode cell is spent on (kernel `strace_nr` on `futex`, `epoll_pwait`, clone/exec).
 3. Whether codex's keep-alive interval/timeout can be configured.
 
-**Workaround on ryzen:** `[features] code_mode_host = false` in `~/.codex/config.toml`, drop the `CODE_MODE_HOST`
+**Workaround on ryzen (obsolete, see Status):** `[features] code_mode_host = false` in `~/.codex/config.toml`, drop the `CODE_MODE_HOST`
 export, `herd disable codex-code-mode-host`. Codex then uses its plain command tool (tested with a fake model only).
 
 ## Background

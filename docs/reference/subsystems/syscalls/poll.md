@@ -242,6 +242,12 @@ table keyed by an internal `epoll_id` (not by fd) — an `EpollFd(id)`
    procedure in
    [`../../../runbooks/debug-async-subprocess-hang.md`](../../../runbooks/debug-async-subprocess-hang.md).
 
+   The same holds for the write hook: every arm of `write`/`send` that can come
+   up short calls it on `n < len` too, not only on `EAGAIN` — pipes, AF_UNIX
+   streams and their pre-table pipe pairs as well as TCP. tokio clears its write
+   readiness after a short write and never writes again to see `EAGAIN`
+   ([`../../../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`](../../../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md)).
+
    To see these decisions live, set `SYSCALL_DEBUG_EPOLL_EDGE` (`src/config.rs`):
    one line per ready fd per scan, with `rev`/`last`/`new` and
    `deliver`/`SUPPRESSED`.

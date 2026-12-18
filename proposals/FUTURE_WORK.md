@@ -138,9 +138,8 @@ Found 2026-11-23 from the ryzen box's lost codex sessions and the ecosystem-demo
 
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
-| K1 | **codex's gRPC session to `codex-code-mode-host` dies on the main kernel** (`hyper::Error(Http2, KeepAliveTimedOut)`, then `gRPC code-mode session closed`); 8 times in one demo agent run, never on Denver. With the external host (`CODE_MODE_HOST`) codex cannot respawn it, so the loss is permanent | codex's code mode (`exec`) is unusable on the box; workaround is `code_mode_host = false` | an h2 ping round trip against a busy host on the main kernel (Denver as control), then the cause: a missed epoll wakeup or a slow host |
-| K2 | A trivial code-mode cell (`text("x")`, no nested call) takes **25 s** on the main kernel; the whole `codex exec` 104 s | the likely trigger of K1 | `strace_nr` on `futex`/`epoll_pwait`/`clone`/`execve` in the host during one cell |
 | K3 | `sys_getrandom` is fixed for `len == 0`, but other syscalls that validate `buf` before checking `len == 0` (read/write/recv/send families) may return `EFAULT` where Linux returns 0 | Rust passes a dangling pointer (address 1) for every empty slice | grep for `validate_user_ptr`/`validate_user_range` ahead of a length test in `crates/akuma-syscalls-glue`, with a probe per call |
+| K4 | No regression test for the pipe/AF_UNIX `EPOLLOUT` short-write re-arm; `epoll_edge_rearm_symmetry` covers TCP only | codex's code-mode host stalled mid-request on this for weeks (`docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`) | a boot-suite case: fill a pipe to within one write of full, write once (short), drain some, expect `EPOLLOUT` from an `EPOLLET` instance; the same for a socketpair |
 
 ### Kernel stack frames (`docs/archive/KERNEL_STACK_FRAMES.md`)
 

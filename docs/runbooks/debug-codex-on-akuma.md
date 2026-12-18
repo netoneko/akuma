@@ -125,6 +125,9 @@ That trace is how the cause was found: `pid=150 nr=200 a1=<its own tid> a2=0xf`,
 | host service exits 2, `unexpected argument 'grpc://…'` | `args =` conf instead of the wrapper (herd loses the first flag), or a stale `enabled/` copy |
 | `unsupported custom tool call: exec` | the model name is not in `models_cache.json`; codex gives unknown models no code-mode tool |
 | `code_mode_host is ignored` warning | the URL is not a config key; use `CODE_MODE_HOST` |
+| first tool call: `gRPC code-mode session closed` after ~40 s, then `The exec runtime was replaced` | codex stalled mid-write on the host's stdin pipe (`KeepAliveTimedOut`); a kernel without the pipe `EPOLLOUT` short-write re-arm ([`../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`](../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md)). To see the host's stdio, wrap it in `tee` and decode the HTTP/2 frames |
+| codex says it cannot use the shell tool, with `code_mode_host = false` | every model is `code_mode_only` since codex 0.169; the shell goes through the host, so keep `code_mode_host = true` |
+| `pthread_getschedparam failed: 38` from V8 | a kernel without the amd64 `sched_getparam` row |
 | `dmesg` shows `[signal] pid=N killed by signal 15` but no sender | the default log names the victim only; that is what step 5 adds |
 | the guest boots the **old** disk/kernel after you edited the conf | herd runs its cached config until its ~20 s reload tick; `herd enable` then an immediate `herd start` uses the old one. Wait 30 s, then check the `.vm` runfile (fixed 2026-11-18: `herd reload`, and `herd start` reloads first) |
 | `ssh: publickey authentication failed` to the guest | the image's `authorized_keys` lacks your client key (stale image) |

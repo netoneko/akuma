@@ -71,6 +71,21 @@ grep -a 'nr=89 ' akuma.log | grep '/proc/self/exe'
 
 That pair is how `prctl(PR_SET_NAME)` was found rewriting `/proc/<pid>/exe`.
 
+### Every call of one program
+
+`strace_comm=<text>` traces every call of each process whose executable path contains `<text>` (it turns the trace on
+by itself). A tokio program's trace is mostly `clock_gettime` (228) and `futex` (202), and at that volume the `dmesg`
+ring drops the program's start before `klogd` saves it, so leave them out with `strace_skip=228,202`. Entry lines
+(`[sc>]`) carry `pid=`, the thread group, so a program and the helper it spawns can be told apart:
+
+```sh
+# grub entry or KCMDLINE:
+strace_comm=code-mode strace_skip=228,202
+```
+
+That is how codex's code-mode host was seen reading 90 KB of its stdin and then waiting for the rest
+([`../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`](../archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md)).
+
 ## 4. Check the dispatch itself
 
 A row in `akuma-syscalls-abi` whose `Syscall` variant has no arm in

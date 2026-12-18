@@ -1001,6 +1001,26 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::SCHED_SETAFFINITY | nr::SCHED_SETPARAM | nr::SCHED_SETSCHEDULER => {
             if proc::task_visible(args[0] as u32) { 0 } else { ESRCH }
         }
+        // The one policy there is: SCHED_OTHER (0), static priority 0.
+        nr::SCHED_GETSCHEDULER => {
+            if proc::task_visible(args[0] as u32) { 0 } else { ESRCH }
+        }
+        nr::SCHED_GETPARAM => {
+            if !proc::task_visible(args[0] as u32) {
+                ESRCH
+            } else if write_user_val(args[1], &0i32).is_err() {
+                EFAULT
+            } else {
+                0
+            }
+        }
+        // SCHED_FIFO (1) and SCHED_RR (2) range 1..=99; SCHED_OTHER, _BATCH (3) and _IDLE (5) only 0.
+        nr::SCHED_GET_PRIORITY_MAX | nr::SCHED_GET_PRIORITY_MIN => match args[0] {
+            1 | 2 if syscall_num == nr::SCHED_GET_PRIORITY_MAX => 99,
+            1 | 2 => 1,
+            0 | 3 | 5 => 0,
+            _ => EINVAL,
+        },
         // Only PRIO_PROCESS (0) names a task. Group and user priorities are stubs.
         nr::SETPRIORITY => {
             if args[0] as u32 != 0 || proc::task_visible(args[1] as u32) { 0 } else { ESRCH }
