@@ -411,6 +411,13 @@ impl AcpiModePorts {
     pub fn request_acpi_mode(&self, acpi_enable: u8) {
         raw::outb(Self::SMI_CMD, acpi_enable);
     }
+
+    /// Ask the firmware to reset the machine, when the FADT's `RESET_REG` is
+    /// `SMI_CMD` (yoga7: `0xB0` <- `0xFB`): the firmware's own reset path, which
+    /// restarts without the cold power-on a `0xCF9` full reset goes through.
+    pub fn request_firmware_reset(&self, value: u8) {
+        raw::outb(Self::SMI_CMD, value);
+    }
 }
 
 // ---------------------------------------------------------------------------

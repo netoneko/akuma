@@ -9,11 +9,13 @@
 //! Four ways to reset an x86 PC, tried in order — each is a fallback for the
 //! last failing silently:
 //!
-//! 0. **The FADT's reset register**, when it names `0xCF9` ([`init`] reads it at
-//!    boot): the firmware's own value, a warm reset on AMD (`0x06`). A full reset
-//!    passes through power-on, and Lenovo's firmware (yoga7) then stops at its
-//!    charging screen when the charger is in and the battery low, which looked
-//!    like a dead machine (`docs/archive/POWER_EXPERIMENT_YOGA7.md`).
+//! 0. **The FADT's reset register** ([`init`] reads it at boot), when it is one of
+//!    the two ports `akuma-port` reaches: `0xCF9` with the firmware's value, or
+//!    `SMI_CMD` (`0xB0`), where the value is a firmware command (yoga7: `0xFB`) and
+//!    the firmware resets the machine itself. A `0xCF9` full reset passes through
+//!    power-on, and Lenovo's firmware (yoga7) then stops at its charging screen
+//!    when the charger is in and the battery low, which looked like a dead machine
+//!    (`docs/archive/POWER_EXPERIMENT_YOGA7.md`).
 //! 1. **`0xCF9`, the reset-control register.** `0x0E` = full reset. Every Intel
 //!    PCH and most others honour it; it is what the reference machine needs.
 //! 2. **The i8042 pulse.** `0xFE` to port `0x64` pulses the CPU's RESET line —
@@ -37,23 +39,36 @@ use akuma_ryzen_amd64::acpi::{self, GAS_SYSTEM_IO};
 use crate::fd::errno;
 use crate::serial;
 
-/// The FADT's `RESET_VALUE` with bit 8 set when its `RESET_REG` is the
-/// reset-control port; 0 when there is none to use.
+/// The FADT's `RESET_VALUE`, with [`VIA_CF9`] or [`VIA_SMI`] saying which port
+/// its `RESET_REG` is; 0 when there is none to use.
 static FIRMWARE_RESET: AtomicU16 = AtomicU16::new(0);
+const VIA_CF9: u16 = 0x100;
+const VIA_SMI: u16 = 0x200;
 
 /// Read the FADT's reset register once, at boot. Only a system-I/O register at
-/// `0xCF9` is used: that port is the one `akuma-port` reaches, and it is what
-/// PC firmware names.
+/// `0xCF9` or `SMI_CMD` is used: those are the ports `akuma-port` reaches, and
+/// what PC firmware names.
 pub fn init(machine: &MachineDescription) {
     let reg = machine.rsdp.as_ref().and_then(|r| acpi::reset_reg(&crate::machine::Physmap, r));
-    match reg {
-        Some(r) if r.space == GAS_SYSTEM_IO && r.address == u64::from(akuma_port::ResetControl::PORT) => {
-            FIRMWARE_RESET.store(0x100 | u16::from(r.value), Ordering::Relaxed);
-            serial::puts("  [reboot] FADT reset: 0xCF9 <- ");
+    let port = |via: u16| match via {
+        VIA_CF9 => "0xCF9",
+        _ => "SMI_CMD 0xB0",
+    };
+    let via = reg.filter(|r| r.space == GAS_SYSTEM_IO).and_then(|r| match r.address {
+        a if a == u64::from(akuma_port::ResetControl::PORT) => Some(VIA_CF9),
+        a if a == u64::from(akuma_port::AcpiModePorts::SMI_CMD) => Some(VIA_SMI),
+        _ => None,
+    });
+    match (reg, via) {
+        (Some(r), Some(via)) => {
+            FIRMWARE_RESET.store(via | u16::from(r.value), Ordering::Relaxed);
+            serial::puts("  [reboot] FADT reset: ");
+            serial::puts(port(via));
+            serial::puts(" <- ");
             serial::put_hexn(u64::from(r.value), 2);
             serial::puts("\n");
         }
-        Some(r) => {
+        (Some(r), None) => {
             // Logged whole, so the next step is known (another port, MMIO, PCI config).
             serial::puts("  [reboot] FADT reset register is not 0xCF9 (space ");
             serial::put_dec(u64::from(r.space));
@@ -63,7 +78,7 @@ pub fn init(machine: &MachineDescription) {
             serial::put_hexn(u64::from(r.value), 2);
             serial::puts("); full reset only\n");
         }
-        None => serial::puts("  [reboot] no FADT reset register; full reset only\n"),
+        (None, _) => serial::puts("  [reboot] no FADT reset register; full reset only\n"),
     }
 }
 
@@ -107,9 +122,15 @@ pub fn perform_reset() -> ! {
     // a reset that hangs before this point is still caught by it.
     crate::watchdog::stop();
     let firmware = FIRMWARE_RESET.load(Ordering::Relaxed);
-    if firmware & 0x100 != 0 {
-        akuma_port::RESET_CONTROL.request_firmware_reset(firmware as u8);
-        spin(100_000);
+    if firmware & (VIA_CF9 | VIA_SMI) != 0 {
+        if firmware & VIA_SMI != 0 {
+            akuma_port::ACPI_MODE.request_firmware_reset(firmware as u8);
+        } else {
+            akuma_port::RESET_CONTROL.request_firmware_reset(firmware as u8);
+        }
+        // The firmware's SMI handler resets the machine before the write returns;
+        // give a slower one a moment before falling through.
+        spin(1_000_000);
         serial::puts("[reboot] FADT reset did not take; full reset\n");
     }
     akuma_port::RESET_CONTROL.request_hard_reset();
