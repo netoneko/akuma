@@ -18,6 +18,11 @@ lowest-power configuration that keeps the machine responsive, and prove each gai
   `cargo test -p powersaved --lib --no-default-features`).
 - **You may not change**: the kernel, `userspace/powerlog`, `/var/log/powerlog/*`, the GRUB entry or
   the herd service files. If the kernel needs to change, write down what and why; a human does it.
+- **A missing counter is not a stop.** Log the request under "Instrumentation needed" in
+  `EXPERIMENT_LOG.md`, then carry on with every task that does not need it, stating what the gap costs
+  the result. The first session stopped after one checkpoint and asked for two counters; they now exist
+  (below), and the next blocker gets the same treatment: write it down, work around it, keep going.
+  Stop only when every task in the list is done or each remaining one is blocked, and say which.
 - **Never read GPL or LGPL source** — no Linux kernel (`drivers/cpufreq`, `drivers/idle`,
   `arch/x86/kernel/acpi/cstate.c`, `drivers/powercap/intel_rapl*`, `amd-pstate`, ...), no `powertop`,
   `turbostat`, `cpupower` or `tlp` sources, no glibc. Specs (AMD PPR, ACPI), datasheets, manual pages and
@@ -30,6 +35,26 @@ lowest-power configuration that keeps the machine responsive, and prove each gai
 `energy_full_mwh` (the battery gauge — **measured**), `pkg_energy_uj` (CPU package, RAPL — **measured**),
 `halted_ms`, `cpu_irqs`, `online_cpus` (**counted**), and the current knobs. `/proc/stat`: per-core
 busy/idle (idle is measured halt time) and `intr`. `/proc/<pid>/stat` field 14: per-process CPU time.
+
+New since the first session (kernel after `16000b76`):
+
+- `/proc/power`: `all_idle_ms=`/`all_idle_spells=`, the time every online core was halted at once and
+  how many such spells (**counted**), the overlap the package model needs. `/proc/stat` per-core and
+  total idle now include the halt in progress and never move backwards.
+- `/proc/<pid>/status`: `switch_ins:`, how many times the scheduler switched that thread in. Each pid
+  in `/proc` is one thread, so a thread sleeping in a 10 ms loop shows ~100/s. It counts resumes after
+  preemption too (it is not Linux's `voluntary_ctxt_switches`).
+- `/proc/diskstat`: root-filesystem requests to the NVMe drive: `reads`/`writes`/`flushes`, KiB,
+  `gaps=` (a histogram of the time between consecutive requests, edges in `gap_edges_ms=`),
+  `idle_ms=` since the last one, block-cache `cache_hits`/`cache_misses`/`cache_slots`, the drive's
+  power-state table (`psN=`), `apst_supported`/`apst_ms`, then `trace` and the last 256 requests as
+  `seq t_us pid op offset_kib bytes` (pid is the thread group; 0 is the kernel).
+- `/dev/power`: `nvme_apst_ms=<0..60000>`: the drive drops to its deepest non-operational state
+  after that many ms with no request (NVMe APST); 0 = off (the boot state).
+- `powerlog` adds `[disk]`, `[disktrace]` (each trace line once) and `switch_ins` per pid, and writes
+  its file once a minute (`flush_ms=60000`) so the recorder itself wakes the disk once a minute.
+- `/dev/power` is a snapshot device: every read returns a fresh snapshot and never EOF, so do not `cat`
+  it; read `/proc/power` instead.
 
 `/var/log/powerlog/run-N.log`: one sample of all of the above plus every process's CPU time every 5 s
 (format in `userspace/powerlog/src/lib.rs`). This is the ground truth; read it, never write it.
@@ -66,6 +91,15 @@ how long, and what the idle floor costs while the agent waits on the model. Star
 `deadline_bsp=1 idlesleep=100 netpark_ms=500 pumppark_ms=200` set, not from all-off.
 
 ## Tasks, in order
+
+0. **The disk.** Every ext2 write goes to the drive inside the call (no write-back delay), so each
+   log append is a wake. Measure before proposing a cure: from `[disktrace]`, which pids write, how
+   often, and the distribution of gaps; then the battery cost of `nvme_apst_ms` on vs off (an A/B, 10+
+   minutes a side). Then, in the simulator, replay the recorded trace against two hypothetical
+   changes a human would implement — a write-back delay of N seconds (writes batched, reads unchanged)
+   and klog/powerlog flushing every M seconds — and report how many drive wakes each leaves. The
+   answer decides whether a "park the SSD, work from cache" mode is worth building; give the numbers,
+   not a recommendation without them.
 
 1. **`powerstat`** — attribution from `powerlog` runs (or live): per-process CPU share, the
    machine's average power, package vs *rest of platform* (battery − package), wakeups/s. Every number
