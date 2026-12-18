@@ -85,17 +85,28 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
     rapl_init();
     akuma_vfs_glue::set_power_renderer(render_proc);
     akuma_vfs_glue::set_core_counters(core_counters);
+    akuma_vfs_glue::set_thread_switch_ins(crate::sched::switch_ins);
+    akuma_vfs_glue::set_diskstat_renderer(crate::diskstat::render);
 }
 
 /// `/proc/stat`'s per-core numbers (`akuma_vfs_glue::CoreCounters`): halted
 /// time from the TSC the halt brackets accumulate, and the interrupts the
 /// core took (timer ticks and wake IPIs, the two that end an idle halt).
+/// The largest halted time [`core_counters`] has reported per core.
+static HALTED_US_SEEN: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
 fn core_counters(core: usize) -> Option<(u64, u64)> {
     if core >= crate::smp::online_cpus() {
         return None;
     }
     let hz = crate::lapic::tsc_hz().max(1);
-    let halted_us = (u128::from(crate::sched::halted_tsc(core)) * 1_000_000 / u128::from(hz)) as u64;
+    let halted_us = (u128::from(crate::sched::halted_tsc_now(core)) * 1_000_000 / u128::from(hz)) as u64;
+    // Never report less than before: a reader racing the end of a halt can
+    // miss it for a moment, and `/proc/stat` readers take differences.
+    let halted_us = HALTED_US_SEEN
+        .get(core)
+        .map_or(halted_us, |seen| seen.fetch_max(halted_us, Ordering::Relaxed).max(halted_us));
     Some((halted_us, crate::smp::ticks_on(core) + crate::smp::wake_ipis_on(core)))
 }
 
@@ -189,6 +200,8 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         halted_ms += (u128::from(crate::sched::halted_tsc(c)) * 1000 / u128::from(hz)) as u64;
         irqs += crate::smp::ticks_on(c) + crate::smp::wake_ipis_on(c);
     }
+    let (all_idle_tsc, spells) = crate::sched::all_idle_tsc();
+    let all_idle = Some(((u128::from(all_idle_tsc) * 1000 / u128::from(hz)) as u64, spells));
     let t = render::Tuning {
         idlesleep: crate::sched::idle_sleep_ticks(),
         idlemwait: crate::sched::idle_mwait(),
@@ -202,7 +215,7 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         io_base: base as u16,
         config: CSTATE_CONFIG.load(Ordering::Acquire),
     });
-    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, irqs, online, cstates, t)
+    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, all_idle, irqs, online, cstates, t)
 }
 
 /// `ecram=0x<physical address>` on the command line: a window the AML scan did
@@ -454,9 +467,11 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0)) => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
+            Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
+            Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_)) | Parsed::Invalid => {
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_)) | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
         }
@@ -474,6 +489,12 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
+            Parsed::Ok(Ctl::NvmeApstMs(ms)) => {
+                // Validated above; the controller can still refuse the command.
+                if crate::diskstat::set_apst_ms(ms).is_err() {
+                    return crate::fd::errno::EIO;
+                }
+            }
             Parsed::Invalid => {}
         }
     }

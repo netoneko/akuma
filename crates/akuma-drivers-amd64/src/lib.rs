@@ -131,6 +131,8 @@ pub fn register() {
         close_aux_partition: nvme::close_aux_partition,
         aux_read: nvme::aux_read,
         aux_write: nvme::aux_write,
+        power_states: nvme::power_states,
+        set_apst: nvme::set_apst,
     });
     #[cfg(feature = "i8042")]
     akuma_kernel_amd64::drivers::register_keyboard(akuma_kernel_amd64::drivers::Keyboard {

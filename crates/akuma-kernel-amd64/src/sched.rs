@@ -1259,7 +1259,7 @@ pub fn idle_loop() -> ! {
             // vector is installed and its handler takes the BKL itself.
             // `idlemwait` swaps the same bracket's wait instruction; the CPUID
             // gate ran at `set_idle_policy_from_cmdline`.
-            let halt_tsc = akuma_cpu::tsc::rdtsc();
+            let halt_tsc = begin_halt();
             let io = IDLE_IO.load(Ordering::Relaxed);
             if io != 0
                 && let Some(ports) = crate::power::cstate_io()
@@ -2124,7 +2124,7 @@ fn allow_tick_masked() {
         crate::lapic::arm_deadline();
         // Interrupts on for exactly the `hlt`, then off again — the same
         // bracket `idle_loop` uses.
-        let halt_tsc = akuma_cpu::tsc::rdtsc();
+        let halt_tsc = begin_halt();
         let halt_started_us = akuma_primitives::clock::uptime_us();
         akuma_cpu::park::wfi();
         note_halted(halt_tsc);
@@ -2156,11 +2156,79 @@ pub fn halted_tsc(core: usize) -> u64 {
     HALT_TSC.get(core).map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
+/// Per core: the TSC at which the halt now in progress began, 0 when the core
+/// is awake. Lets a reader count a halt before it ends, so `/proc/stat`'s busy
+/// time does not grow through a long sleep and then drop when it is credited.
+static HALT_SINCE: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+/// Cores inside a halt right now.
+static HALTING: AtomicU32 = AtomicU32::new(0);
+/// TSC when the last core joined an all-cores halt (valid while `HALTING`
+/// equals the online count).
+static ALL_IDLE_SINCE: AtomicU64 = AtomicU64::new(0);
+/// Cycles every online core spent halted at once, and how many such spells.
+/// The package can reach its deepest idle only inside them.
+static ALL_IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+static ALL_IDLE_SPELLS: AtomicU64 = AtomicU64::new(0);
+
+/// Mark this core as entering a halt; returns the start TSC for [`note_halted`].
+#[inline]
+fn begin_halt() -> u64 {
+    let now = akuma_cpu::tsc::rdtsc();
+    HALT_SINCE[smp::cpu_index()].store(now, Ordering::Release);
+    if HALTING.fetch_add(1, Ordering::AcqRel) + 1 >= smp::online_cpus() as u32 {
+        ALL_IDLE_SINCE.store(now, Ordering::Release);
+        ALL_IDLE_SPELLS.fetch_add(1, Ordering::Relaxed);
+    }
+    now
+}
+
 /// Add the cycles since `since` to this core's halted total.
+///
+/// The in-progress mark is cleared **before** the total grows: a reader
+/// ([`halted_tsc_now`]) that sees the mark set and the total unchanged counts
+/// the halt once, and one that sees the total change retries.
 #[inline]
 fn note_halted(since: u64) {
-    let spent = akuma_cpu::tsc::rdtsc().wrapping_sub(since);
-    HALT_TSC[smp::cpu_index()].fetch_add(spent, Ordering::Relaxed);
+    let now = akuma_cpu::tsc::rdtsc();
+    let spent = now.wrapping_sub(since);
+    if HALTING.fetch_sub(1, Ordering::AcqRel) >= smp::online_cpus() as u32 {
+        let start = ALL_IDLE_SINCE.load(Ordering::Acquire);
+        ALL_IDLE_TSC.fetch_add(now.saturating_sub(start), Ordering::Relaxed);
+    }
+    let cpu = smp::cpu_index();
+    HALT_SINCE[cpu].store(0, Ordering::Release);
+    HALT_TSC[cpu].fetch_add(spent, Ordering::Release);
+}
+
+/// [`halted_tsc`] plus the halt `core` is in right now, if any.
+#[must_use]
+pub fn halted_tsc_now(core: usize) -> u64 {
+    let (Some(total), Some(since)) = (HALT_TSC.get(core), HALT_SINCE.get(core)) else { return 0 };
+    loop {
+        let t1 = total.load(Ordering::Acquire);
+        let s = since.load(Ordering::Acquire);
+        let t2 = total.load(Ordering::Acquire);
+        if t1 == t2 {
+            return if s == 0 { t1 } else { t1 + akuma_cpu::tsc::rdtsc().saturating_sub(s) };
+        }
+    }
+}
+
+/// Cycles all online cores spent halted at once (including a spell in
+/// progress), and the number of such spells.
+#[must_use]
+pub fn all_idle_tsc() -> (u64, u64) {
+    let mut t = ALL_IDLE_TSC.load(Ordering::Relaxed);
+    if HALTING.load(Ordering::Acquire) >= smp::online_cpus() as u32 {
+        t += akuma_cpu::tsc::rdtsc().saturating_sub(ALL_IDLE_SINCE.load(Ordering::Acquire));
+    }
+    (t, ALL_IDLE_SPELLS.load(Ordering::Relaxed))
+}
+
+/// Times task slot `tid` was switched in (`/proc/<pid>/status`'s `switch_ins:`).
+#[must_use]
+pub fn switch_ins(tid: usize) -> Option<u64> {
+    SWITCH_INS.get(tid).map(|c| c.load(Ordering::Relaxed))
 }
 
 /// Times [`idle_loop`] put the core to sleep.

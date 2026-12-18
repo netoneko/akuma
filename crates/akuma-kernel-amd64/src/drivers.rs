@@ -817,6 +817,10 @@ pub struct Nvme {
     pub close_aux_partition: fn(),
     pub aux_read: fn(offset: u64, buf: &mut [u8]) -> Result<(), &'static str>,
     pub aux_write: fn(offset: u64, data: &[u8]) -> Result<(), &'static str>,
+    /// The drive's power-state table into the array; `(count, APST supported)`.
+    pub power_states: fn(&mut [akuma_power::disk::PowerState; 32]) -> Option<(u8, bool)>,
+    /// APST on after `idle_ms` (the state it ends in) or off (`0`, `None`).
+    pub set_apst: fn(idle_ms: u32) -> Result<Option<u8>, &'static str>,
 }
 
 static NVME: Registered<Nvme> = Registered::new("no NVMe driver registered");
@@ -841,19 +845,33 @@ pub fn nvme_open_partition(number: u32) -> Result<(), &'static str> {
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+    crate::diskstat::note(akuma_power::disk::Op::Read, offset, buf.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.read_bytes)(offset, buf))
 }
 
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_write_bytes(offset: u64, data: &[u8]) -> Result<(), &'static str> {
+    crate::diskstat::note(akuma_power::disk::Op::Write, offset, data.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.write_bytes)(offset, data))
 }
 
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_flush() -> Result<(), &'static str> {
+    crate::diskstat::note(akuma_power::disk::Op::Flush, 0, 0);
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.flush)())
+}
+
+/// The drive's power-state table; `None` without a driver or a table.
+pub fn nvme_power_states(out: &mut [akuma_power::disk::PowerState; 32]) -> Option<(u8, bool)> {
+    NVME.get().and_then(|d| (d.power_states)(out))
+}
+
+/// # Errors
+/// The driver's, or [`NO_DRIVER`].
+pub fn nvme_set_apst(idle_ms: u32) -> Result<Option<u8>, &'static str> {
+    NVME.get().map_or(Err(NO_DRIVER), |d| (d.set_apst)(idle_ms))
 }
 
 pub fn nvme_shutdown() {

@@ -14,7 +14,7 @@ use std::format;
 use super::*;
 
 fn stat_of(pid: u32, ppid: u32, name: &str, state: ProcState, us: u64) -> ProcStat<'_> {
-    ProcStat { pid, ppid, state, name, cpu_time_us: us, uid: 0, gid: 0, groups: &[], processor: 0 }
+    ProcStat { pid, ppid, state, name, cpu_time_us: us, uid: 0, gid: 0, groups: &[], processor: 0, switch_ins: None }
 }
 
 fn render_stat_str(p: &ProcStat) -> String {
@@ -163,8 +163,20 @@ fn a_zombie_reports_its_exit_code_in_status() {
 }
 
 #[test]
+fn status_reports_switch_ins_only_when_known() {
+    let mut p = stat_of(5, 1, "herd", ProcState::Sleeping, 0);
+    let mut buf = [0u8; STATUS_MAX];
+    let n = render_status(&p, &mut buf);
+    assert!(!core::str::from_utf8(&buf[..n]).unwrap().contains("switch_ins"));
+    p.switch_ins = Some(1234);
+    let n = render_status(&p, &mut buf);
+    assert!(core::str::from_utf8(&buf[..n]).unwrap().contains("\nswitch_ins:\t1234\n"));
+}
+
+#[test]
 fn status_fits_in_its_declared_maximum() {
-    let p = stat_of(u32::MAX, u32::MAX, "aaaaaaaaaaaaaaaaaaaaaaaa", ProcState::Zombie(-1), 0);
+    let mut p = stat_of(u32::MAX, u32::MAX, "aaaaaaaaaaaaaaaaaaaaaaaa", ProcState::Zombie(-1), 0);
+    p.switch_ins = Some(u64::MAX);
     let mut buf = [0u8; STATUS_MAX];
     let n = render_status(&p, &mut buf);
     assert!(n < STATUS_MAX, "STATUS_MAX must not be a truncation point");

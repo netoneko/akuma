@@ -152,6 +152,7 @@ impl KernelModel {
             current_tgid: process::read_current_pid(),
             features: tree::Features {
                 power: crate::power_renderer().is_some(),
+                diskstat: crate::diskstat_renderer().is_some(),
                 sysvipc: crate::cfg_proc_sysvipc_enabled(),
                 syscall_log: crate::cfg_proc_syscall_log_enabled(),
                 // Only the amd64 syscall entry records it (`akuma_threading::note_syscall_entry`).
@@ -462,6 +463,7 @@ fn proc_stat_of<'a>(
         gid: creds.gid(),
         groups: creds.groups(),
         processor: p.thread_id.get_live().map_or(0, |t| match threading::get_thread_last_core(t) { 0xFF => 0, c => u32::from(c) }),
+        switch_ins: crate::thread_switch_ins().and_then(|f| p.thread_id.get_live().and_then(f)),
     }
 }
 
@@ -925,6 +927,13 @@ impl ProcFilesystem {
                     });
                     meta(RO, size as u64, None)
                 }
+                tree::Global::Diskstat => {
+                    let size = crate::diskstat_renderer().map_or(0, |render| {
+                        let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+                        render(&mut scratch[..]).min(crate::DISKSTAT_BUF)
+                    });
+                    meta(RO, size as u64, None)
+                }
                 tree::Global::Cpuinfo => meta(RO, cpuinfo_len() as u64, None),
                 tree::Global::Health => {
                     let mut scratch = [0u8; HEALTH_BUF];
@@ -1255,6 +1264,19 @@ impl Filesystem for ProcFilesystem {
         if path == "power" && let Some(render) = crate::power_renderer() {
             let mut scratch = [0u8; 768];
             let len = render(&mut scratch).min(scratch.len());
+            if offset >= len {
+                return Ok(0);
+            }
+            let n = buf.len().min(len - offset);
+            buf[..n].copy_from_slice(&scratch[offset..offset + n]);
+            return Ok(n);
+        }
+
+        // /proc/diskstat — the static buffer (`DISKSTAT_SCRATCH`), rendered
+        // afresh per read like the files around it.
+        if path == "diskstat" && let Some(render) = crate::diskstat_renderer() {
+            let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::DISKSTAT_BUF);
             if offset >= len {
                 return Ok(0);
             }
@@ -1601,6 +1623,13 @@ impl Filesystem for ProcFilesystem {
         if path == "power" && let Some(render) = crate::power_renderer() {
             let mut scratch = [0u8; 768];
             let len = render(&mut scratch).min(scratch.len());
+            return Ok(scratch[..len].to_vec());
+        }
+
+        // /proc/diskstat — the one allocation is the trait boundary's.
+        if path == "diskstat" && let Some(render) = crate::diskstat_renderer() {
+            let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::DISKSTAT_BUF);
             return Ok(scratch[..len].to_vec());
         }
 

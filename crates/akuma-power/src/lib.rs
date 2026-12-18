@@ -30,6 +30,7 @@
 pub mod aml;
 pub mod backlight;
 pub mod ctl;
+pub mod disk;
 pub mod ec;
 pub mod ecmm;
 pub mod ecq;

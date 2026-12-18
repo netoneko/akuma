@@ -146,6 +146,8 @@ struct Nvme {
     /// A command timed out or the controller reported fatal status; the
     /// controller has been disabled and nothing more is issued.
     dead: bool,
+    /// The controller's power states, from Identify Controller.
+    power: Option<akuma_nvme::power::States>,
 }
 
 static NVME: Spinlock<Option<Nvme>> = Spinlock::new(None);
@@ -372,6 +374,7 @@ pub fn init() -> Result<(), &'static str> {
         guest: None,
         aux: None,
         dead: false,
+        power: None,
     };
 
     n.submit(true, cmd::identify(0, cmd::cns::CONTROLLER, 0, phys(IDENT.addr())), "identify controller")?;
@@ -385,6 +388,30 @@ pub fn init() -> Result<(), &'static str> {
     serial::puts(" KiB, vwc ");
     serial::puts(if ctrl.vwc { "yes" } else { "no" });
     serial::puts("\n");
+    n.power = akuma_nvme::power::States::parse(&IDENT.view()[..]);
+    if let Some(p) = &n.power {
+        serial::puts("  nvme: apst ");
+        serial::puts(if p.apst { "supported" } else { "unsupported" });
+        serial::puts("\n");
+        for (i, s) in p.valid().iter().enumerate() {
+            serial::puts("  nvme: ps");
+            serial::put_dec(i as u64);
+            serial::puts(" max ");
+            serial::put_dec(u64::from(s.max_power_uw / 1000));
+            serial::puts(" mW");
+            if let Some(idle) = s.idle_power_uw {
+                serial::puts(" idle ");
+                serial::put_dec(u64::from(idle / 1000));
+                serial::puts(" mW");
+            }
+            serial::puts(if s.non_operational { " nonop" } else { " op" });
+            serial::puts(" entry ");
+            serial::put_dec(u64::from(s.entry_us));
+            serial::puts(" us exit ");
+            serial::put_dec(u64::from(s.exit_us));
+            serial::puts(" us\n");
+        }
+    }
 
     n.submit(true, cmd::identify(0, cmd::cns::NAMESPACE, NSID, phys(IDENT.addr())), "identify namespace")?;
     let ns = Namespace::parse(&IDENT.view()[..]).ok_or("namespace 1 inactive or unusable format")?;
@@ -635,6 +662,56 @@ pub fn guest_write(offset: u64, data: &[u8]) -> Result<(), &'static str> {
     let n = g.as_mut().ok_or("NVMe not initialised")?;
     let w = n.guest.ok_or("no guest partition open")?;
     write_in(n, w, offset, data)
+}
+
+/// The drive's power states, converted for `/proc/diskstat`, into `out`;
+/// returns `(count, apst supported)`. `None` before init or without a table.
+pub fn power_states(out: &mut [akuma_power::disk::PowerState; akuma_nvme::power::MAX_STATES]) -> Option<(u8, bool)> {
+    let g = NVME.lock();
+    let p = g.as_ref()?.power?;
+    for (o, s) in out.iter_mut().zip(p.valid()) {
+        *o = akuma_power::disk::PowerState {
+            max_mw: s.max_power_uw / 1000,
+            idle_mw: s.idle_power_uw.map(|uw| uw / 1000),
+            non_operational: s.non_operational,
+            entry_us: s.entry_us,
+            exit_us: s.exit_us,
+        };
+    }
+    Some((p.count, p.apst))
+}
+
+/// The longest exit latency APST may sign the drive up for: the first command
+/// after an idle spell waits this long.
+const APST_MAX_EXIT_US: u32 = 100_000;
+
+/// Turn the drive's autonomous power state transitions on (to its deepest
+/// non-operational state within [`APST_MAX_EXIT_US`], after `idle_ms` of no
+/// commands) or off (`idle_ms == 0`). Returns the state APST ends in, `None`
+/// when turned off. Not saved across a power cycle.
+pub fn set_apst(idle_ms: u32) -> Result<Option<u8>, &'static str> {
+    let mut g = NVME.lock();
+    let n = g.as_mut().ok_or("no NVMe controller")?;
+    let p = n.power.ok_or("NVMe power states unknown")?;
+    if !p.apst {
+        return Err("NVMe drive has no APST");
+    }
+    let target = if idle_ms == 0 {
+        None
+    } else {
+        Some(p.deepest_idle(APST_MAX_EXIT_US).ok_or("NVMe drive has no usable non-operational state")?)
+    };
+    let table = target.map_or([0u8; akuma_nvme::power::APST_TABLE_BYTES], |t| akuma_nvme::power::apst_table(t, idle_ms));
+    // IDENT is only read during init; afterwards it is this command's buffer,
+    // under the same lock as every other command.
+    {
+        let mut v = IDENT.view_mut();
+        v[..table.len()].copy_from_slice(&table);
+        v[table.len()..].fill(0);
+    }
+    let dw11 = u32::from(target.is_some());
+    n.submit(true, akuma_nvme::power::set_features(0, akuma_nvme::power::FID_APST, dw11, phys(IDENT.addr())), "set APST")?;
+    Ok(target)
 }
 
 /// Flush the controller's volatile write cache. A no-op success when the

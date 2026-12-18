@@ -336,3 +336,79 @@ fn gpt_real_dump() {
         }
     }
 }
+
+// ---- power states and APST ---------------------------------------------
+
+fn power_page() -> std::vec::Vec<u8> {
+    let mut p = std::vec![0u8; 4096];
+    p[263] = 4; // five states
+    p[265] = 1; // APST
+    // PS0: 8.00 W operational, idle 0.5 W (0.01 W units), 0/0 us.
+    let d = &mut p[2048..2080];
+    d[0..2].copy_from_slice(&800u16.to_le_bytes());
+    d[16..18].copy_from_slice(&50u16.to_le_bytes());
+    d[18] = 2 << 6;
+    // PS3: 0.0500 W non-operational (0.0001 W units), 2000/4000 us.
+    let d = &mut p[2048 + 96..2048 + 128];
+    d[0..2].copy_from_slice(&500u16.to_le_bytes());
+    d[3] = 0b11;
+    d[4..8].copy_from_slice(&2000u32.to_le_bytes());
+    d[8..12].copy_from_slice(&4000u32.to_le_bytes());
+    // PS4: 0.0025 W non-operational, 5000/40000 us.
+    let d = &mut p[2048 + 128..2048 + 160];
+    d[0..2].copy_from_slice(&25u16.to_le_bytes());
+    d[3] = 0b11;
+    d[4..8].copy_from_slice(&5000u32.to_le_bytes());
+    d[8..12].copy_from_slice(&40_000u32.to_le_bytes());
+    p
+}
+
+#[test]
+fn power_states_decode_units_and_flags() {
+    let s = crate::power::States::parse(&power_page()).unwrap();
+    assert_eq!(s.count, 5);
+    assert!(s.apst);
+    assert_eq!(s.states[0].max_power_uw, 8_000_000);
+    assert_eq!(s.states[0].idle_power_uw, Some(500_000));
+    assert!(!s.states[0].non_operational);
+    assert_eq!(s.states[3].max_power_uw, 50_000);
+    assert!(s.states[3].non_operational);
+    assert_eq!((s.states[3].entry_us, s.states[3].exit_us), (2000, 4000));
+    assert_eq!(s.states[4].idle_power_uw, None);
+    assert_eq!(s.valid().len(), 5);
+}
+
+#[test]
+fn deepest_idle_respects_exit_latency() {
+    let s = crate::power::States::parse(&power_page()).unwrap();
+    assert_eq!(s.deepest_idle(u32::MAX), Some(4));
+    assert_eq!(s.deepest_idle(10_000), Some(3));
+    assert_eq!(s.deepest_idle(1000), None);
+}
+
+#[test]
+fn apst_table_moves_shallower_states_only() {
+    let t = crate::power::apst_table(4, 100);
+    let entry = |i: usize| u64::from_le_bytes(t[8 * i..8 * i + 8].try_into().unwrap());
+    for i in 0..4 {
+        assert_eq!(entry(i), (100 << 8) | (4 << 3), "entry {i}");
+    }
+    for i in 4..32 {
+        assert_eq!(entry(i), 0, "entry {i}");
+    }
+    // ITPT is 24 bits.
+    let t = crate::power::apst_table(1, u32::MAX);
+    assert_eq!(u64::from_le_bytes(t[0..8].try_into().unwrap()), (0xFF_FFFF << 8) | (1 << 3));
+}
+
+#[test]
+fn features_commands() {
+    let g = crate::power::get_features(7, crate::power::FID_APST, 0x1000);
+    assert_eq!(g[0] & 0xff, 0x0A);
+    assert_eq!(g[0] >> 16, 7);
+    assert_eq!(g[10], 0x0C);
+    assert_eq!(g[6], 0x1000);
+    let s = crate::power::set_features(1, crate::power::FID_APST, 1, 0x2000);
+    assert_eq!(s[0] & 0xff, 0x09);
+    assert_eq!((s[10], s[11], s[6]), (0x0C, 1, 0x2000));
+}

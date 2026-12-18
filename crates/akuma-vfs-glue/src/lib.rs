@@ -1731,6 +1731,44 @@ pub(crate) fn power_renderer() -> Option<fn(&mut [u8]) -> usize> {
     *POWER_RENDER.lock()
 }
 
+/// The `/proc/diskstat` renderer (block-device request counters and trace).
+/// Same contract as [`set_power_renderer`]; unregistered, the file does not exist.
+static DISKSTAT_RENDER: spinning_top::Spinlock<Option<fn(&mut [u8]) -> usize>> =
+    spinning_top::Spinlock::new(None);
+
+/// Register the `/proc/diskstat` renderer.
+pub fn set_diskstat_renderer(f: fn(&mut [u8]) -> usize) {
+    *DISKSTAT_RENDER.lock() = Some(f);
+}
+
+pub(crate) fn diskstat_renderer() -> Option<fn(&mut [u8]) -> usize> {
+    *DISKSTAT_RENDER.lock()
+}
+
+/// Bytes `/proc/diskstat` renders into: the counters and power table (~2 KiB)
+/// and the whole trace ring.
+pub(crate) const DISKSTAT_BUF: usize = 32 * 1024;
+
+/// The buffer `/proc/diskstat` renders into: static, because 32 KiB is no stack
+/// frame and the file must not allocate. One reader at a time.
+pub(crate) static DISKSTAT_SCRATCH: spinning_top::Spinlock<[u8; DISKSTAT_BUF]> =
+    spinning_top::Spinlock::new([0; DISKSTAT_BUF]);
+
+/// Times thread `tid` has been switched in, where the kernel counts it
+/// (`/proc/<pid>/status`'s `switch_ins:`).
+pub type ThreadSwitchIns = fn(usize) -> Option<u64>;
+
+static THREAD_SWITCH_INS: spinning_top::Spinlock<Option<ThreadSwitchIns>> = spinning_top::Spinlock::new(None);
+
+/// Register [`ThreadSwitchIns`].
+pub fn set_thread_switch_ins(f: ThreadSwitchIns) {
+    *THREAD_SWITCH_INS.lock() = Some(f);
+}
+
+pub(crate) fn thread_switch_ins() -> Option<ThreadSwitchIns> {
+    *THREAD_SWITCH_INS.lock()
+}
+
 /// Per-core counters a kernel measures directly, for `/proc/stat`.
 ///
 /// Core `i`'s halted time in microseconds and the interrupts it has taken. Registered by

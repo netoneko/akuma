@@ -58,7 +58,7 @@ xhci = [
 # MT7925 needs (`docs/archive/AKUMA_BLUETOOTH.md`).
 bluetooth = ["xhci", "dep:akuma-bt-hci", "dep:akuma-bt-mtk"]
 # NVMe: the bare-metal root disk (`root=/dev/nvme0n1pN`) and the hypervisor's guest partition.
-nvme = ["dep:akuma-nvme", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-primitives", "dep:spinning_top"]
+nvme = ["dep:akuma-nvme", "dep:akuma-dma", "dep:akuma-pci", "dep:akuma-power", "dep:akuma-primitives", "dep:spinning_top"]
 # The i8042 keyboard controller (PS/2, or the firmware's USB legacy emulation of one).
 i8042 = ["dep:akuma-port", "dep:spinning_top", "dep:akuma-keys", "dep:akuma-primitives"]
 # yoga7's panel backlight: eDP luminance over the Radeon 840M's AUX channel, driven by the

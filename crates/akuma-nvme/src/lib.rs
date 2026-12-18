@@ -36,6 +36,7 @@ pub mod chunk;
 pub mod cmd;
 pub mod gpt;
 pub mod identify;
+pub mod power;
 pub mod prp;
 pub mod regs;
 pub mod window;

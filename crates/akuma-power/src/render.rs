@@ -164,7 +164,9 @@ pub struct CStates {
 ///
 /// All cumulative since boot, so a reader takes differences: `pkg_energy_uj=` (the CPU package's own
 /// energy counter, RAPL; absent where the CPU has none), `halted_ms=` (time
-/// all cores spent halted, summed), `cpu_irqs=` (timer ticks + wake IPIs taken,
+/// all cores spent halted, summed), `all_idle_ms=`/`all_idle_spells=` (time
+/// every online core was halted at once, and how many such spells — where the
+/// kernel measures it), `cpu_irqs=` (timer ticks + wake IPIs taken,
 /// summed over cores — each one is a wake when the core was halted) and
 /// `online_cpus=`, and where the CPU reports them `cstate_io_base=`/`cstate_config=`. Then the knobs, one line each, so a log of `/proc/power`
 /// records which configuration each sample was taken under.
@@ -172,6 +174,7 @@ pub fn render_cpu_facts(
     out: &mut [u8],
     pkg_energy_uj: Option<u64>,
     halted_ms: u64,
+    all_idle: Option<(u64, u64)>,
     cpu_irqs: u64,
     online_cpus: usize,
     cstates: Option<CStates>,
@@ -182,6 +185,10 @@ pub fn render_cpu_facts(
         let _ = writeln!(w, "pkg_energy_uj={uj}");
     }
     let _ = writeln!(w, "halted_ms={halted_ms}");
+    if let Some((ms, spells)) = all_idle {
+        let _ = writeln!(w, "all_idle_ms={ms}");
+        let _ = writeln!(w, "all_idle_spells={spells}");
+    }
     let _ = writeln!(w, "cpu_irqs={cpu_irqs}");
     let _ = writeln!(w, "online_cpus={online_cpus}");
     if let Some(c) = cstates {
