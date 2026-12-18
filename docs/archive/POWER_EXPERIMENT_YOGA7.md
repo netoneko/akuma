@@ -237,12 +237,6 @@ gets by default, plus the cache) both stay. Entry 14 now boots with `fscache_mb=
 cache that holds the workload does to the SSD's idle time and to the battery is the next
 measurement.
 
-## Background
-
-- `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
-- `docs/archive/AKUMA_ACPI_POWER.md`, `docs/archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md` — the battery decode.
-- `overlays/yoga7/README.md` — boot entries and `cycle.py`.
-
 ## APST with a quiet drive (2026-12-18, evening)
 
 Repeated after `klogd` stopped writing every 2 s (`4ea51eeb`, `flush_ms=60000`): idle box, herdr on the
@@ -261,3 +255,9 @@ Mean off 10,364 mW, mean on 10,145 mW: -219 mW, but two phases of the same setti
 217 mW and the last pair is equal, so APST's effect is inside the noise. That fits the drive's own
 table: its operational states idle at 150 mW and PS4 at 5 mW, so the most APST can save is ~0.15 W.
 The package stayed at 5.8 W throughout: the drive is not where the idle watts are.
+
+## Background
+
+- `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
+- `docs/archive/AKUMA_ACPI_POWER.md`, `docs/archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md` — the battery decode.
+- `overlays/yoga7/README.md` — boot entries and `cycle.py`.
