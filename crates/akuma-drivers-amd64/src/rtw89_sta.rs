@@ -112,9 +112,6 @@ static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
 /// The link to the network stack, shared by every radio (`crate::wifi::LINK`).
 use crate::wifi::LINK;
 static ADOPTED: AtomicBool = AtomicBool::new(false);
-/// Frames from the stack each lap of a joined daemon may send: the whole
-/// queue ([`akuma_net::queued::SLOTS`]) — receive runs again first anyway.
-const TX_PER_LAP: usize = akuma_net::queued::SLOTS;
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
 /// The sweep being collected. A static because at `MAX_BSS` it is 11 KiB, too
 /// much for the daemon's 32 KiB stack; the sweep takes it per frame, never
@@ -1022,7 +1019,8 @@ impl Station {
         }
         // What the stack sent, out as protected data frames.
         let mut eth = [0u8; FRAME_MAX];
-        for _ in 0..TX_PER_LAP {
+        // The whole queue: receive runs again first anyway.
+        for _ in 0..LINK.capacity() {
             let Some(n) = LINK.next_transmit(&mut eth) else { break };
             if n < 14 {
                 continue;

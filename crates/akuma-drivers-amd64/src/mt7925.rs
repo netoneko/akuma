@@ -460,6 +460,10 @@ pub fn init(cmdline: &str) {
     pci::enable_full(dev.addr, true, true);
 
     let mut card = Card::new(Regs(win), Statics);
+    // `wifitx=N`: TX frame tokens the card may hold (`akuma_mt7925::tokens`).
+    if let Some(n) = crate::wifi::boot_number(cmdline, "wifitx") {
+        card.set_tx_tokens(n);
+    }
     let kept_win = win;
     say_hex("arrived: CONN_ON_LPCTL", u64::from(card.hw.rr(akuma_mt7925::regs::CONN_ON_LPCTL)));
     say_hex("arrived: CONN_ON_MISC", u64::from(card.hw.rr(akuma_mt7925::regs::CONN_ON_MISC)));

@@ -36,9 +36,12 @@
 //! network) never keeps a stale lease. No callback: the driver never runs the
 //! stack's code, so no lock order between them exists to get wrong.
 //!
-//! No allocation: fixed slots of [`FRAME_MAX`] bytes, [`SLOTS`] per direction.
+//! No allocation: fixed slots of [`FRAME_MAX`] bytes, [`MAX_SLOTS`] per
+//! direction in the `static`, of which [`FrameQueues::set_capacity`] (the
+//! `wifiq=` boot parameter) uses the first [`DEFAULT_SLOTS`] unless told
+//! otherwise.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 #[cfg(feature = "smoltcp")]
 use smoltcp::phy::DeviceCapabilities;
@@ -46,8 +49,15 @@ use spinning_top::Spinlock;
 
 /// Bytes per frame slot: an Ethernet frame of MTU 1500 (1514), rounded up.
 pub const FRAME_MAX: usize = 1536;
-/// Frames queued per direction.
-pub const SLOTS: usize = 16;
+/// Frames a queue can be set to hold, per direction: what the `static` is
+/// sized for (2 x 256 x 1536 B = 768 KiB per link).
+pub const MAX_SLOTS: usize = 256;
+
+/// Frames queued per direction unless [`FrameQueues::set_capacity`] says otherwise.
+///
+/// One TCP window arrives faster than the stack's poll drains 16, the old
+/// fixed size (`docs/archive/WIFI_QUEUE_SIZES.md`).
+pub const DEFAULT_SLOTS: usize = 128;
 
 /// Attempts at a contended queue lock before giving up.
 ///
@@ -66,27 +76,28 @@ fn brief<T>(l: &Spinlock<T>) -> Option<spinning_top::guard::SpinlockGuard<'_, T>
     None
 }
 
-/// A FIFO of up to [`SLOTS`] frames.
+/// A FIFO of up to `cap` (at most [`MAX_SLOTS`]) frames.
 struct Ring {
-    buf: [[u8; FRAME_MAX]; SLOTS],
-    len: [u16; SLOTS],
+    buf: [[u8; FRAME_MAX]; MAX_SLOTS],
+    len: [u16; MAX_SLOTS],
     head: usize,
     count: usize,
+    cap: usize,
 }
 
 impl Ring {
     // Only ever evaluated to initialise a `static` (`FrameQueues::new` is
     // `const`), never built on a stack at run time.
-    #[allow(clippy::large_stack_arrays)]
+    #[allow(clippy::large_stack_arrays, clippy::large_stack_frames)]
     const fn new() -> Self {
-        Self { buf: [[0; FRAME_MAX]; SLOTS], len: [0; SLOTS], head: 0, count: 0 }
+        Self { buf: [[0; FRAME_MAX]; MAX_SLOTS], len: [0; MAX_SLOTS], head: 0, count: 0, cap: DEFAULT_SLOTS }
     }
 
     fn push(&mut self, f: &[u8]) -> bool {
-        if self.count == SLOTS || f.len() > FRAME_MAX {
+        if self.count >= self.cap || f.len() > FRAME_MAX {
             return false;
         }
-        let at = (self.head + self.count) % SLOTS;
+        let at = (self.head + self.count) % self.cap;
         self.buf[at][..f.len()].copy_from_slice(f);
         self.len[at] = f.len() as u16;
         self.count += 1;
@@ -99,7 +110,7 @@ impl Ring {
         }
         let n = usize::from(self.len[self.head]).min(out.len());
         out[..n].copy_from_slice(&self.buf[self.head][..n]);
-        self.head = (self.head + 1) % SLOTS;
+        self.head = (self.head + 1) % self.cap;
         self.count -= 1;
         Some(n)
     }
@@ -127,16 +138,16 @@ pub struct FrameQueues {
     /// Frames dropped because a queue was full or busy.
     pub rx_dropped: AtomicU32,
     pub tx_dropped: AtomicU32,
-}
-
-impl Default for FrameQueues {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// [`FrameQueues::capacity`], readable without a queue lock (the "no
+    /// spinning" rule: the driver asks it every lap).
+    cap: AtomicUsize,
 }
 
 impl FrameQueues {
+    /// For a `static` only: the queues are 768 KiB, so there is no `Default`
+    /// and a run-time call would put them on a stack.
     #[must_use]
+    #[allow(clippy::new_without_default, clippy::large_stack_frames)]
     pub const fn new() -> Self {
         Self {
             rx: Spinlock::new(Ring::new()),
@@ -147,7 +158,28 @@ impl FrameQueues {
             tx_pending: AtomicBool::new(false),
             rx_dropped: AtomicU32::new(0),
             tx_dropped: AtomicU32::new(0),
+            cap: AtomicUsize::new(DEFAULT_SLOTS),
         }
+    }
+
+    /// Hold `n` frames per direction (clamped to `1..=MAX_SLOTS`). Meant for
+    /// boot, before the link carries traffic: frames already queued are
+    /// dropped, because a FIFO cannot change its modulus under them.
+    pub fn set_capacity(&self, n: usize) {
+        let n = n.clamp(1, MAX_SLOTS);
+        for ring in [&self.rx, &self.tx] {
+            let mut r = ring.lock();
+            r.cap = n;
+            r.head = 0;
+            r.count = 0;
+        }
+        self.cap.store(n, Ordering::Relaxed);
+    }
+
+    /// Frames each direction holds.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.cap.load(Ordering::Relaxed)
     }
 
     /// The link's MAC, before the stack is built on it.
@@ -290,16 +322,18 @@ mod tests {
 
     #[test]
     fn frames_cross_in_order_and_a_full_queue_drops() {
-        let q: &'static FrameQueues = Box::leak(Box::new(FrameQueues::new()));
+        static FULL: FrameQueues = FrameQueues::new();
+        let q: &'static FrameQueues = &FULL;
+        assert_eq!(q.capacity(), DEFAULT_SLOTS);
         let mut dev = QueuedDevice::new(q);
         let mut scratch = [0u8; crate::device::RX_SCRATCH];
         assert!(dev.take_rx_frame(&mut scratch).is_none());
-        for i in 0..SLOTS {
+        for i in 0..DEFAULT_SLOTS {
             assert!(q.deliver(&[i as u8; 60]));
         }
         assert!(!q.deliver(&[0xff; 60]), "a full queue refuses");
         assert_eq!(q.rx_dropped.load(Ordering::Relaxed), 1);
-        for i in 0..SLOTS {
+        for i in 0..DEFAULT_SLOTS {
             let frame = dev.take_rx_frame(&mut scratch).unwrap();
             let f = frame.bytes();
             assert_eq!((f.len(), f[0]), (60, i as u8));
@@ -312,6 +346,33 @@ mod tests {
         assert_eq!(q.next_transmit(&mut out), Some(100));
         assert_eq!(out[99], 7);
         assert_eq!(q.next_transmit(&mut out), None);
+    }
+
+    #[test]
+    fn the_capacity_is_set_at_boot_and_clamped() {
+        static C: FrameQueues = FrameQueues::new();
+        let mut out = [0u8; FRAME_MAX];
+        assert!(C.deliver(&[1; 60]));
+        C.set_capacity(3);
+        assert_eq!(C.capacity(), 3);
+        let dev = QueuedDevice::new(&C);
+        let mut scratch = [0u8; crate::device::RX_SCRATCH];
+        assert!(dev.take_rx_frame(&mut scratch).is_none(), "resizing empties the queue");
+        // Wrap the FIFO a few times at the new modulus.
+        for round in 0..5u8 {
+            for i in 0..3u8 {
+                assert!(C.deliver(&[round * 10 + i; 60]));
+            }
+            assert!(!C.deliver(&[0xff; 60]));
+            for i in 0..3u8 {
+                assert_eq!(dev.take_rx_frame(&mut scratch).unwrap().bytes()[0], round * 10 + i);
+            }
+        }
+        assert_eq!(C.next_transmit(&mut out), None);
+        C.set_capacity(0);
+        assert_eq!(C.capacity(), 1);
+        C.set_capacity(1_000_000);
+        assert_eq!(C.capacity(), MAX_SLOTS);
     }
 
     #[test]
@@ -337,7 +398,8 @@ mod tests {
         fn ring() {
             RUNG.fetch_add(1, Ordering::Relaxed);
         }
-        let q: &'static FrameQueues = Box::leak(Box::new(FrameQueues::new()));
+        static OWN0: FrameQueues = FrameQueues::new();
+        let q: &'static FrameQueues = &OWN0;
         q.on_transmit(ring);
         let mut dev = QueuedDevice::new(q);
         dev.emit_frame(60, |b| b.fill(1), |_| false);
@@ -356,7 +418,8 @@ mod tests {
 
     #[test]
     fn link_changes_move_the_generation_the_device_reports() {
-        let q: &'static FrameQueues = Box::leak(Box::new(FrameQueues::new()));
+        static OWN1: FrameQueues = FrameQueues::new();
+        let q: &'static FrameQueues = &OWN1;
         let dev = QueuedDevice::new(q);
         let g0 = dev.link_generation();
         q.link_changed();
@@ -366,7 +429,8 @@ mod tests {
 
     #[test]
     fn oversized_frames_are_refused() {
-        let q: &'static FrameQueues = Box::leak(Box::new(FrameQueues::new()));
+        static OWN2: FrameQueues = FrameQueues::new();
+        let q: &'static FrameQueues = &OWN2;
         assert!(!q.deliver(&[0; FRAME_MAX + 1]));
         q.deliver(&[3; 20]);
         q.flush_transmit();
@@ -374,6 +438,4 @@ mod tests {
         assert_eq!(q.next_transmit(&mut out), None);
     }
 
-    extern crate std;
-    use std::boxed::Box;
 }
