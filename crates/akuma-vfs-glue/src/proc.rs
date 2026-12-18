@@ -584,17 +584,37 @@ fn render_stat_system(buf: &mut [u8]) -> usize {
 
     let mut pos = 0usize;
     let mut w = FmtBuf { buf, pos: &mut pos };
-    let _ = writeln!(w, "cpu  {user_total} 0 0 {idle_total} 0 0 0 0 0 0");
-    for (i, busy) in busy_per_core[..cores].iter().enumerate() {
-        let idle = uptime_us.saturating_sub(*busy) / JIFFY_US;
-        let user = busy / JIFFY_US;
-        let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+    // A kernel that times its halts says how long each core really slept;
+    // then idle is that, busy the rest of the wall time, and both only grow.
+    let mut irqs_total = 0u64;
+    if let Some(counters) = crate::core_counters() {
+        let mut per = [(0u64, 0u64); MAX_CORES];
+        let (mut busy_sum, mut idle_sum) = (0u64, 0u64);
+        for (i, slot) in per[..cores].iter_mut().enumerate() {
+            let (halted_us, irqs) = counters(i).unwrap_or((0, 0));
+            let halted_us = halted_us.min(uptime_us);
+            *slot = ((uptime_us - halted_us) / JIFFY_US, halted_us / JIFFY_US);
+            busy_sum += slot.0;
+            idle_sum += slot.1;
+            irqs_total += irqs;
+        }
+        let _ = writeln!(w, "cpu  {busy_sum} 0 0 {idle_sum} 0 0 0 0 0 0");
+        for (i, (user, idle)) in per[..cores].iter().enumerate() {
+            let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+        }
+    } else {
+        let _ = writeln!(w, "cpu  {user_total} 0 0 {idle_total} 0 0 0 0 0 0");
+        for (i, busy) in busy_per_core[..cores].iter().enumerate() {
+            let idle = uptime_us.saturating_sub(*busy) / JIFFY_US;
+            let user = busy / JIFFY_US;
+            let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+        }
     }
 
     let (_total, running, blocked) = process::count_process_states();
     let total_forked = process::NEXT_PID.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(1);
 
-    let _ = writeln!(w, "intr 0");
+    let _ = writeln!(w, "intr {irqs_total}");
     let _ = writeln!(w, "ctxt 0");
     let _ = writeln!(w, "btime 0");
     let _ = writeln!(w, "processes {total_forked}");

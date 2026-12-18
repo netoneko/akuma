@@ -434,6 +434,37 @@ static NETPOLL_LAPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU
 /// local work rings `wake_netpoll` and the park ends immediately.
 const NETPOLL_IDLE_PARK_US: u64 = crate::lapic::US_PER_TICK_TARGET as u64; // one tick
 
+/// The longest an idle netpoll lap parks, `/dev/power`'s `netpark_ms=`;
+/// [`NETPOLL_IDLE_PARK_US`] (one tick) until set.
+static NETPOLL_PARK_MAX_US: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(NETPOLL_IDLE_PARK_US);
+
+/// See [`NETPOLL_PARK_MAX_US`].
+pub fn set_park_max_ms(ms: u16) {
+    NETPOLL_PARK_MAX_US.store(u64::from(ms) * 1000, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`NETPOLL_PARK_MAX_US`].
+#[must_use]
+pub fn park_max_ms() -> u16 {
+    (NETPOLL_PARK_MAX_US.load(core::sync::atomic::Ordering::Relaxed) / 1000) as u16
+}
+
+/// How long this idle lap parks: up to `netpark_ms`, but never past the
+/// stack's next timer (`smoltcp_net::poll_delay_us`) and never under one
+/// tick. Longer than a tick is safe only because nothing else needs the lap:
+/// a received frame rings [`wake_netpoll`] (`mt7925_sta`, `rtw89_sta`, the
+/// loopback) and every socket call polls the stack itself, so what a long park
+/// could miss is a timer — and that is what the cap is.
+fn idle_park_us() -> u64 {
+    let max = NETPOLL_PARK_MAX_US.load(core::sync::atomic::Ordering::Relaxed);
+    if max <= NETPOLL_IDLE_PARK_US {
+        return NETPOLL_IDLE_PARK_US;
+    }
+    let timer = akuma_net::smoltcp_net::poll_delay_us().unwrap_or(max);
+    timer.clamp(NETPOLL_IDLE_PARK_US, max)
+}
+
 /// Where inside its loop the daemon has got to — three counters, bumped at
 /// three points, because "laps 0" alone has three completely different causes
 /// and they need opposite fixes.
@@ -603,7 +634,7 @@ extern "C" fn netpoll_daemon() -> ! {
         // and spinning through it is what cost this target an entire host core
         // at idle (see [`NETPOLL_IDLE_PARK_US`]).
         if polls == 0 {
-            crate::sched::block_until_deadline(uptime_us() + NETPOLL_IDLE_PARK_US);
+            crate::sched::block_until_deadline(uptime_us() + idle_park_us());
         } else {
             crate::sched::yield_now();
         }

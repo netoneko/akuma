@@ -34,6 +34,7 @@ pub mod ec;
 pub mod ecmm;
 pub mod ecq;
 pub mod ledger;
+pub mod rapl;
 pub mod render;
 pub mod sim;
 

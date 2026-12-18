@@ -82,7 +82,88 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
         MODE_NONE
     };
     MODE.store(mode, Ordering::Release);
+    rapl_init();
     akuma_vfs_glue::set_power_renderer(render_proc);
+    akuma_vfs_glue::set_core_counters(core_counters);
+}
+
+/// `/proc/stat`'s per-core numbers (`akuma_vfs_glue::CoreCounters`): halted
+/// time from the TSC the halt brackets accumulate, and the interrupts the
+/// core took (timer ticks and wake IPIs, the two that end an idle halt).
+fn core_counters(core: usize) -> Option<(u64, u64)> {
+    if core >= crate::smp::online_cpus() {
+        return None;
+    }
+    let hz = crate::lapic::tsc_hz().max(1);
+    let halted_us = (u128::from(crate::sched::halted_tsc(core)) * 1_000_000 / u128::from(hz)) as u64;
+    Some((halted_us, crate::smp::ticks_on(core) + crate::smp::wake_ipis_on(core)))
+}
+
+/// The CPU package energy total (`akuma_power::rapl`), fed by every
+/// `/proc/power` render and by [`rapl_sample`] from the 30 s stats sweep.
+static PKG_ENERGY: akuma_power::rapl::EnergyTotal = akuma_power::rapl::EnergyTotal::new();
+/// [`akuma_power::rapl::uj_per_count_scaled`] for this CPU; 0 = no RAPL.
+static RAPL_SCALED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Enable the package energy counter when the CPU has one. Only on bare
+/// metal (a hypervisor that passes the CPUID bit through need not implement
+/// the MSR, and an rdmsr of an absent MSR is a `#GP` in ring 0) and only on
+/// AMD family 17h or later, whose PPR defines these MSRs.
+fn rapl_init() {
+    use core::arch::x86_64::__cpuid;
+    let v = __cpuid(0);
+    let amd = v.ebx == u32::from_le_bytes(*b"Auth") && v.edx == u32::from_le_bytes(*b"enti")
+        && v.ecx == u32::from_le_bytes(*b"cAMD");
+    let leaf1 = __cpuid(1);
+    let hypervisor = leaf1.ecx & (1 << 31) != 0;
+    let base_family = (leaf1.eax >> 8) & 0xf;
+    let family = if base_family == 0xf { base_family + ((leaf1.eax >> 20) & 0xff) } else { base_family };
+    let has = amd && !hypervisor && family >= 0x17
+        && __cpuid(0x8000_0000).eax >= 0x8000_0007
+        && __cpuid(0x8000_0007).edx & (1 << 14) != 0;
+    if !has {
+        return;
+    }
+    let unit = akuma_cpu::msr::read(akuma_cpu::msr::Msr::RaplPwrUnit);
+    RAPL_SCALED.store(akuma_power::rapl::uj_per_count_scaled(unit), Ordering::Release);
+    rapl_sample();
+    serial::puts("  [power] RAPL package energy counter on\n");
+}
+
+/// Fold the package counter into [`PKG_ENERGY`]. Called often enough that the
+/// 32-bit counter never wraps twice between samples (see `akuma_power::rapl`).
+pub fn rapl_sample() {
+    if RAPL_SCALED.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    PKG_ENERGY.sample(akuma_cpu::msr::read(akuma_cpu::msr::Msr::PkgEnergyStat));
+}
+
+/// Package energy since boot in microjoules, `None` without RAPL.
+fn pkg_energy_uj() -> Option<u64> {
+    let scaled = RAPL_SCALED.load(Ordering::Acquire);
+    (scaled != 0).then(|| PKG_ENERGY.microjoules(scaled))
+}
+
+/// The machine-wide CPU counters and knobs `/proc/power` appends.
+fn render_cpu_facts(out: &mut [u8]) -> usize {
+    rapl_sample();
+    let online = crate::smp::online_cpus().max(1);
+    let hz = crate::lapic::tsc_hz().max(1);
+    let mut halted_ms = 0u64;
+    let mut irqs = 0u64;
+    for c in 0..online.min(crate::smp::MAX_CPUS) {
+        halted_ms += (u128::from(crate::sched::halted_tsc(c)) * 1000 / u128::from(hz)) as u64;
+        irqs += crate::smp::ticks_on(c) + crate::smp::wake_ipis_on(c);
+    }
+    let t = render::Tuning {
+        idlesleep: crate::sched::idle_sleep_ticks(),
+        idlemwait: crate::sched::idle_mwait(),
+        netpark_ms: crate::net::park_max_ms(),
+        pumppark_ms: crate::console::pump_park_max_ms(),
+        deadline_bsp: crate::lapic::deadline_bsp_only(),
+    };
+    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, irqs, online, t)
 }
 
 /// `ecram=0x<physical address>` on the command line: a window the AML scan did
@@ -310,8 +391,8 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
     n as u64
 }
 
-/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>` and
-/// `backlight=<percent>` lines. All lines are parsed before any is applied
+/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>`,
+/// `backlight=<percent>` and the idle/polling knobs (`akuma_power::ctl`). All lines are parsed before any is applied
 /// (`wifi`'s rule), so a batch with one bad line changes nothing; `backlight=`
 /// without a backlight driver is such a bad line.
 pub fn dev_write(buf: u64, len: usize) -> u64 {
@@ -331,25 +412,32 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(_)) => {}
+            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
+                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false)) => {}
+            Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_)) | Parsed::Invalid => return crate::fd::errno::EINVAL,
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true)) | Parsed::Invalid => return crate::fd::errno::EINVAL,
         }
     }
-    let mut applied = false;
     for line in lines() {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
             Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
+            Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),
+            Parsed::Ok(Ctl::IdleMwait(on)) => {
+                // Checked above; a `false` here only means the CPU lost MWAIT.
+                let _ = crate::sched::set_idle_mwait(on);
+            }
+            Parsed::Ok(Ctl::NetParkMs(ms)) => crate::net::set_park_max_ms(ms),
+            Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
+            Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Invalid => {}
         }
-        applied = true;
     }
-    if applied {
-        len as u64
-    } else {
-        0
-    }
+    // Every byte is consumed, even when the write held only whitespace: busybox
+    // `printf 'a=1\nb=2\n' > /dev/power` sends a trailing newline as a write
+    // of its own, and answering that with 0 made the writer retry it forever.
+    len as u64
 }
 
 /// The `/proc/power` renderer: the battery render (or its `source=none`
@@ -378,5 +466,6 @@ pub fn render_proc(out: &mut [u8]) -> usize {
         _ => render::render(out, Source::None, None, None),
     };
     let n = n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct());
-    n + render::render_backlight(&mut out[n..], user_backlight())
+    let n = n + render::render_backlight(&mut out[n..], user_backlight());
+    n + render_cpu_facts(&mut out[n..])
 }

@@ -25,6 +25,26 @@ pub enum Ctl {
     /// the brightness keys move and what an idle dim is a fraction of. `EINVAL` from
     /// the kernel on a machine with no backlight driver.
     Backlight(u8),
+    /// `idlesleep=<ticks>` — the idle wake budget's ceiling in 10 ms ticks,
+    /// `0..=100`; `0` turns the long idle sleep off (the boot default without
+    /// `idlesleep` on the command line).
+    IdleSleep(u8),
+    /// `idlemwait=0|1` — wait in `mwait` instead of `hlt` in the idle bracket.
+    /// The kernel refuses `1` (`EINVAL`) when CPUID has no MONITOR/MWAIT.
+    IdleMwait(bool),
+    /// `netpark_ms=<ms>`, `10..=1000` — the longest an idle netpoll lap parks.
+    /// The park never runs past the stack's own next timer, so this only bounds
+    /// how often an idle stack is looked at.
+    NetParkMs(u16),
+    /// `pumppark_ms=<ms>`, `10..=1000` — the longest an idle console pump lap
+    /// parks once the console has seen no input for a while; any input brings
+    /// it back to one tick. Bounds the latency of the first key (or touch)
+    /// after a quiet spell, since the keyboard and touchpad are polled.
+    PumpParkMs(u16),
+    /// `deadline_bsp=0|1` — `1`: only the boot core wakes for parked threads'
+    /// deadlines; the other idle cores no longer all wake at the machine-wide
+    /// earliest one.
+    DeadlineBsp(bool),
 }
 
 /// The result of decoding one line: accepted, or refused with the errno the
@@ -53,9 +73,35 @@ pub fn parse(line: &[u8]) -> Parsed {
             Some(pct) if (1..=100).contains(&pct) => Parsed::Ok(Ctl::Backlight(pct)),
             _ => Parsed::Invalid,
         },
+        b"idlesleep" => match parse_u16(value) {
+            Some(t) if t <= 100 => Parsed::Ok(Ctl::IdleSleep(t as u8)),
+            _ => Parsed::Invalid,
+        },
+        b"idlemwait" => match value {
+            b"0" => Parsed::Ok(Ctl::IdleMwait(false)),
+            b"1" => Parsed::Ok(Ctl::IdleMwait(true)),
+            _ => Parsed::Invalid,
+        },
+        b"deadline_bsp" => match value {
+            b"0" => Parsed::Ok(Ctl::DeadlineBsp(false)),
+            b"1" => Parsed::Ok(Ctl::DeadlineBsp(true)),
+            _ => Parsed::Invalid,
+        },
+        b"netpark_ms" => match parse_u16(value) {
+            Some(ms) if (PARK_MIN_MS..=PARK_MAX_MS).contains(&ms) => Parsed::Ok(Ctl::NetParkMs(ms)),
+            _ => Parsed::Invalid,
+        },
+        b"pumppark_ms" => match parse_u16(value) {
+            Some(ms) if (PARK_MIN_MS..=PARK_MAX_MS).contains(&ms) => Parsed::Ok(Ctl::PumpParkMs(ms)),
+            _ => Parsed::Invalid,
+        },
         _ => Parsed::Invalid,
     }
 }
+
+/// The park knobs' range: one 10 ms tick (today's behaviour) up to one second.
+pub const PARK_MIN_MS: u16 = 10;
+pub const PARK_MAX_MS: u16 = 1000;
 
 fn trim(line: &[u8]) -> &[u8] {
     let is_ws = |c: u8| c.is_ascii_whitespace();
@@ -85,9 +131,40 @@ fn parse_u8(value: &[u8]) -> Option<u8> {
     u8::try_from(n).ok()
 }
 
+/// `0..=65535` in decimal, digits only, at most five of them.
+fn parse_u16(value: &[u8]) -> Option<u16> {
+    if value.is_empty() || value.len() > 5 || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut n: u32 = 0;
+    for d in value {
+        n = n * 10 + u32::from(d - b'0');
+    }
+    u16::try_from(n).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse, Ctl, Parsed};
+
+    #[test]
+    fn idle_and_park_knobs() {
+        assert_eq!(parse(b"idlesleep=0"), Parsed::Ok(Ctl::IdleSleep(0)));
+        assert_eq!(parse(b"idlesleep=100"), Parsed::Ok(Ctl::IdleSleep(100)));
+        assert_eq!(parse(b"idlesleep=101"), Parsed::Invalid);
+        assert_eq!(parse(b"idlemwait=1"), Parsed::Ok(Ctl::IdleMwait(true)));
+        assert_eq!(parse(b"idlemwait=0\n"), Parsed::Ok(Ctl::IdleMwait(false)));
+        assert_eq!(parse(b"idlemwait=2"), Parsed::Invalid);
+        assert_eq!(parse(b"deadline_bsp=1"), Parsed::Ok(Ctl::DeadlineBsp(true)));
+        assert_eq!(parse(b"deadline_bsp=yes"), Parsed::Invalid);
+        assert_eq!(parse(b"netpark_ms=10"), Parsed::Ok(Ctl::NetParkMs(10)));
+        assert_eq!(parse(b"netpark_ms=1000"), Parsed::Ok(Ctl::NetParkMs(1000)));
+        assert_eq!(parse(b"netpark_ms=9"), Parsed::Invalid);
+        assert_eq!(parse(b"netpark_ms=1001"), Parsed::Invalid);
+        assert_eq!(parse(b"pumppark_ms=100"), Parsed::Ok(Ctl::PumpParkMs(100)));
+        assert_eq!(parse(b"pumppark_ms=99999999"), Parsed::Invalid);
+        assert_eq!(parse(b"pumppark_ms=-1"), Parsed::Invalid);
+    }
 
     fn dim(line: &str) -> Option<u8> {
         match parse(line.as_bytes()) {

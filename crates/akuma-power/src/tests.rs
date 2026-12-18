@@ -322,3 +322,18 @@ fn regions_real_table() {
     let t = std::fs::read(std::env::var("AKUMA_DSDT").unwrap()).unwrap();
     std::println!("ERAM={:?} EMMT={:?}", find_region(&t[36..], b"ERAM"), find_region(&t[36..], crate::ecmm::REGION));
 }
+
+#[test]
+fn cpu_facts_lines() {
+    use crate::render::{render_cpu_facts, Tuning};
+    let mut out = [0u8; 256];
+    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, deadline_bsp: true };
+    let n = render_cpu_facts(&mut out, Some(123), 4567, 89, 8, t);
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert_eq!(
+        s,
+        "pkg_energy_uj=123\nhalted_ms=4567\ncpu_irqs=89\nonline_cpus=8\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\ndeadline_bsp=1\n"
+    );
+    let n = render_cpu_facts(&mut out, None, 0, 0, 1, t);
+    assert!(!core::str::from_utf8(&out[..n]).unwrap().contains("pkg_energy_uj"));
+}

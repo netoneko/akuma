@@ -406,6 +406,13 @@ pub mod msr {
         /// (APM Vol 2 §15.11). Only safe to read once CPUID advertises SVM —
         /// an rdmsr of an unimplemented MSR `#GP`s.
         VmCr = 0xC001_0114,
+        /// `RAPL_PWR_UNIT` (AMD PPR, `MSRC001_0299`): bits 12:8 are the energy
+        /// status unit. Read-only. Only safe to read once CPUID `8000_0007h`
+        /// EDX bit 14 advertises RAPL — an rdmsr of an absent MSR `#GP`s.
+        RaplPwrUnit = 0xC001_0299,
+        /// `PKG_ENERGY_STAT` (AMD PPR, `MSRC001_029B`): package energy, 32-bit
+        /// wrapping count in `RaplPwrUnit` units. Read-only; same CPUID gate.
+        PkgEnergyStat = 0xC001_029B,
     }
 
     /// A 64-bit address is canonical when bits 63:47 are all equal (48-bit

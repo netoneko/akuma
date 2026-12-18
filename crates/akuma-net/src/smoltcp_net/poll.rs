@@ -392,6 +392,24 @@ fn expire_connects(expired: &ExpiredConnects) {
     }
 }
 
+/// Microseconds until the stack next needs a `poll()` for its own timers.
+///
+/// TCP retransmit, delayed ACK, keep-alive, the DHCP client's renewals —
+/// smoltcp's `poll_delay`. `Some(0)` means now; `None` means no timer is
+/// pending, or the stack is not up. A caller that parks between polls uses it
+/// to sleep longer than one tick without sleeping past a timer: received
+/// frames ring the netpoll doorbell and socket calls poll inline, so the
+/// timers are what a long park could miss.
+#[must_use]
+#[allow(clippy::cast_possible_wrap)]
+pub fn poll_delay_us() -> Option<u64> {
+    with_network(|net| {
+        let timestamp = Instant::from_micros((runtime().uptime_us)() as i64);
+        net.iface.poll_delay(timestamp, &net.sockets).map(|d| d.total_micros())
+    })
+    .flatten()
+}
+
 pub fn with_network<F, R>(f: F) -> Option<R>
 where
     F: FnOnce(&mut NetworkState) -> R,

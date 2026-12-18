@@ -931,6 +931,53 @@ static IDLE_QUIET_LAPS: [AtomicU32; crate::smp::MAX_CPUS] =
 /// exactly what the A/B is for. Off unless the CPUID MONITOR bit is set.
 static IDLE_MWAIT: AtomicU32 = AtomicU32::new(0);
 
+/// Does this CPU have MONITOR/MWAIT (CPUID leaf 1, ECX bit 3)? Without it the
+/// instruction is `#UD`, and an idle loop that faults on its first halt is a
+/// box that never runs anything again.
+fn cpu_has_mwait() -> bool {
+    core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0
+}
+
+/// The idle wake budget's ceiling in ticks, 0 when the long idle sleep is off —
+/// what `/proc/power`'s `idlesleep=` reports.
+#[must_use]
+pub fn idle_sleep_ticks() -> u8 {
+    if IDLE_SLEEP.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    IDLE_MAX_TICKS.load(Ordering::Relaxed).min(u32::from(u8::MAX)) as u8
+}
+
+/// `/dev/power`'s `idlesleep=<ticks>`: the same switch as the `idlesleep=`
+/// command-line knob, at runtime. 0 turns the long sleep off. The next idle
+/// lap reads it; a shot already armed runs out (it is credited either way).
+pub fn set_idle_sleep_ticks(ticks: u8) {
+    let max = u32::from(ticks).min(crate::lapic::MAX_IDLE_SHOT_TICKS);
+    if max == 0 {
+        IDLE_SLEEP.store(0, Ordering::Relaxed);
+    } else {
+        IDLE_MAX_TICKS.store(max, Ordering::Relaxed);
+        IDLE_SLEEP.store(1, Ordering::Relaxed);
+    }
+}
+
+/// Is the idle bracket waiting in `mwait`?
+#[must_use]
+pub fn idle_mwait() -> bool {
+    IDLE_MWAIT.load(Ordering::Relaxed) != 0
+}
+
+/// `/dev/power`'s `idlemwait=0|1`. `false` (refused, nothing changed) when
+/// asked for `mwait` on a CPU without it.
+#[must_use]
+pub fn set_idle_mwait(on: bool) -> bool {
+    if on && !cpu_has_mwait() {
+        return false;
+    }
+    IDLE_MWAIT.store(u32::from(on), Ordering::Relaxed);
+    true
+}
+
 /// Parse the idle-policy knobs off the command line. Both boot paths call
 /// this (`lib.rs` and `multiboot2.rs`), the way `smp::set_cpu_cap_from_
 /// cmdline` is called from both.
@@ -944,8 +991,7 @@ pub fn set_idle_policy_from_cmdline(cmdline: &str) {
                 // MONITOR is CPUID leaf 1, ECX bit 3. Without it the
                 // instruction is #UD, and an idle loop that faults on its
                 // first halt is a boot that never reaches userspace.
-                let ok = core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0;
-                if ok {
+                if cpu_has_mwait() {
                     IDLE_MWAIT.store(1, Ordering::Relaxed);
                 } else {
                     serial::puts("  [idle] idlemwait ignored: CPUID has no MONITOR\n");
@@ -1078,6 +1124,9 @@ pub fn idle_loop() -> ! {
                     .compare_exchange(last, now_us, Ordering::Relaxed, Ordering::Relaxed)
                     .is_ok()
             {
+                // The package energy counter is 32 bits: sample it here too,
+                // so a box nobody reads `/proc/power` on never misses a wrap.
+                crate::power::rapl_sample();
                 akuma_exec::process::dump_running_process_stats();
                 {
                     // Per-fault means, in ns, from the TSC totals `idt` keeps.
@@ -1209,6 +1258,13 @@ pub fn idle_loop() -> ! {
             crate::lapic::settle_idle_shot();
             smp::set_halted(false);
             threading::credit_halted_time(threading::current_thread_id(), halt_started_us);
+            // `deadline_bsp`: this core alone woke for the parked deadlines, so
+            // it readies the sleepers here, and when there is more than one it
+            // can run, a halted core takes the rest rather than waiting out
+            // its idle budget.
+            if cpu == 0 && crate::lapic::deadline_bsp_only() && threading::ready_due_deadlines() > 1 {
+                smp::kick_halted_core();
+            }
         } else {
             smp::bkl_leave();
             IDLE_QUIET_LAPS[smp::cpu_index()].store(0, Ordering::Relaxed);

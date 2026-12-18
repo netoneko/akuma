@@ -1731,6 +1731,25 @@ pub(crate) fn power_renderer() -> Option<fn(&mut [u8]) -> usize> {
     *POWER_RENDER.lock()
 }
 
+/// Per-core counters a kernel measures directly, for `/proc/stat`.
+///
+/// Core `i`'s halted time in microseconds and the interrupts it has taken. Registered by
+/// a kernel that times its halts (amd64); without it `/proc/stat` derives each
+/// core's idle time from the threads last seen on it, which moves backwards
+/// whenever a busy thread migrates.
+pub type CoreCounters = fn(usize) -> Option<(u64, u64)>;
+
+static CORE_COUNTERS: spinning_top::Spinlock<Option<CoreCounters>> = spinning_top::Spinlock::new(None);
+
+/// Register [`CoreCounters`].
+pub fn set_core_counters(f: CoreCounters) {
+    *CORE_COUNTERS.lock() = Some(f);
+}
+
+pub(crate) fn core_counters() -> Option<CoreCounters> {
+    *CORE_COUNTERS.lock()
+}
+
 /// Extra `key value` lines for `/proc/health`, from state `akuma-vfs-glue`
 /// cannot name (the pipe table lives in `akuma-syscalls-glue`, which depends on
 /// this crate). Appended after the lines this crate renders itself.
