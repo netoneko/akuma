@@ -7,9 +7,11 @@ pub struct Knobs {
     pub pumppark_ms: u64,
 }
 /// Recent input and >50% aggregate CPU busy select unrestricted settings.
+///
 /// Low battery enters the waiting candidate after 2 s rather than 10 s.
 /// Both candidates retain pump=10: longer parks caused TUI flicker in the
 /// concurrent human experiment. First-key latency still needs a physical check.
+#[must_use]
 pub fn choose(idle_ms: u64, battery_pct: u64, busy_fraction: f64) -> Knobs {
     let quiet_after = if battery_pct <= 20 { 2000 } else { 10000 };
     if idle_ms < quiet_after || !busy_fraction.is_finite() || busy_fraction > 0.5 {

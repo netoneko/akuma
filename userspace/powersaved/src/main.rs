@@ -70,7 +70,7 @@ fn write_control(line: &str) -> Result<(), String> {
     }
     let n = write_fd(fd, line.as_bytes());
     close(fd);
-    if n != line.len() as isize {
+    if n != line.len().cast_signed() {
         return Err(format!("write {DEV_POWER}: {n} (expected {})", line.len()));
     }
     Ok(())
@@ -115,7 +115,7 @@ pub extern "C" fn main() {
                 let halted = value("halted_ms").ok_or_else(|| String::from("missing halted_ms"))?;
                 let cores = value("online_cpus").filter(|n| *n>0).ok_or_else(|| String::from("missing online_cpus"))?;
                 let busy = previous.and_then(|(t,h)| now.checked_sub(t).filter(|dt| *dt>0).zip(halted.checked_sub(h)))
-                    .map(|(dt,dh)| (1.0-dh as f64*1000.0/(dt as f64*cores as f64)).clamp(0.0,1.0)).unwrap_or(1.0);
+                    .map_or(1.0, |(dt,dh)| (1.0-dh as f64*1000.0/(dt as f64*cores as f64)).clamp(0.0,1.0));
                 previous = Some((now,halted));
                 let knobs = powersaved::policy::choose(idle_ms,value("percent").unwrap_or(100),busy);
                 for (key,target) in [("deadline_bsp",knobs.deadline_bsp),("idlesleep",knobs.idlesleep),("netpark_ms",knobs.netpark_ms),("pumppark_ms",knobs.pumppark_ms)] {

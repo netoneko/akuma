@@ -21,6 +21,7 @@ pub struct Sample {
     pub invalid_disk_rows: u64,
 }
 impl Sample {
+    #[must_use]
     pub fn value(&self, key: &str) -> Option<u64> {
         self.power.get(key)?.parse().ok()
     }
@@ -280,7 +281,7 @@ pub fn report(
     let _ = writeln!(
         out,
         "derived total busy ticks from counted halted time={busy_ticks}; derived unattributed busy ticks={} (signed: sampling skew may be negative)",
-        busy_ticks as i128 - attributed as i128
+        i128::from(busy_ticks) - i128::from(attributed)
     );
     out.push_str("attributed process power: unavailable; unattributed battery power: 100%; unattributed wakeups: 100%\nPID reuse with unchanged name is undetectable; newborn/exited processes without paired counters remain unattributed.\n");
     Ok(out)

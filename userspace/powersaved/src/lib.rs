@@ -29,10 +29,12 @@ pub struct Stage {
     pub pct: u8,
 }
 
-/// The shipped defaults: visible soon, deep eventually, never quite black —
-/// the framebuffer console's dim is colour scaling, and a screen someone has
-/// to walk to must still say *something* from across the room. argv replaces
-/// the whole staircase (`stage=after_ms:pct`, repeatable), so these are a
+/// The shipped defaults: visible soon, deep eventually, never quite black.
+///
+/// The framebuffer console's dim is colour scaling, and a screen someone has
+/// to walk to must still say *something* from across the room.
+///
+/// argv replaces the whole staircase (`stage=after_ms:pct`, repeatable), so these are a
 /// default and not policy.
 pub const DEFAULT_STAGES: [Stage; 3] = [
     Stage { after_ms: 60_000, pct: 60 },
@@ -65,7 +67,9 @@ pub fn target_pct(idle_ms: u64, stages: &[Stage], base: u8) -> u8 {
 
 /// The write-worthy outcome of one observation: `Some(pct)` only when the
 /// factor in force no longer matches what the staircase asks for, `None` on
-/// an ordinary quiet second. The daemon therefore writes to `/dev/power`
+/// an ordinary quiet second.
+///
+/// The daemon therefore writes to `/dev/power`
 /// three times per idle cycle (down the steps) and once on the keystroke —
 /// never once a second.
 #[must_use]
@@ -75,7 +79,9 @@ pub fn step(current_pct: u8, idle_ms: u64, stages: &[Stage], base: u8) -> Option
 }
 
 /// The one fact the daemon reads, out of `/proc/power` or a `/dev/power`
-/// snapshot: the value of `key=` in a `key=value` line file. `None` when the
+/// snapshot: the value of `key=` in a `key=value` line file.
+///
+/// `None` when the
 /// kernel is too old to say — which the daemon treats as "do nothing" rather
 /// than "dim blind".
 #[must_use]
@@ -100,7 +106,9 @@ pub fn parse_stage(arg: &str) -> Option<Stage> {
 }
 
 /// A whole `stage=` list, kept sorted ascending by `after_ms` and capped at
-/// `out.len()` stages — extra entries are refused rather than silently
+/// `out.len()` stages.
+///
+/// Extra entries are refused rather than silently
 /// dropped, because a staircase someone asked for that half-arrived is a
 /// policy nobody can reason about. Returns `None` (keep the defaults) for an
 /// empty list; the caller decides what a `None` from a *malformed* list means

@@ -32,9 +32,12 @@ impl Request {
         })
     }
 }
-/// Fixed, boot-aligned batch boundaries; reads never delayed. A flush barrier
-/// drains pending writes immediately. Logger PIDs must be identified by caller.
+/// Fixed, boot-aligned batch boundaries; reads never delayed.
+///
+/// A flush barrier drains pending writes immediately.
+/// Logger PIDs must be identified by caller.
 /// Wakes are gaps >= APST timeout, with first request counted as one cold wake.
+#[must_use]
 pub fn replay(
     requests: &[Request],
     delay_us: u64,
@@ -50,9 +53,10 @@ pub fn replay(
             continue;
         }
         if r.op == b'F' && !(loggers.contains(&r.pid) && logger_us > 0) {
-            for t in pending.drain(..) {
+            for &t in &pending {
                 times.push(core::cmp::min(t, r.time_us));
             }
+            pending.clear();
             times.push(r.time_us);
             continue;
         }
@@ -65,8 +69,7 @@ pub fn replay(
             .time_us
             .saturating_add(delay.saturating_sub(1))
             .checked_div(delay)
-            .map(|n| n.saturating_mul(delay))
-            .unwrap_or(r.time_us);
+            .map_or(r.time_us, |n| n.saturating_mul(delay));
         pending.push(t);
     }
     times.extend(pending);
@@ -161,6 +164,8 @@ pub struct Model {
     pub wakes_s: f64,
 }
 impl Model {
+    // Preserve the original floating-point rounding and overflow behavior.
+    #[allow(clippy::manual_midpoint)]
     pub fn fit(a: Observation, b: Observation) -> Result<Self, &'static str> {
         let d = a.all_idle_fraction - b.all_idle_fraction;
         if d.abs() < 0.01 {
@@ -183,6 +188,7 @@ impl Model {
         }
         Ok(model)
     }
+    #[must_use]
     pub fn predict(&self, overlap: f64) -> f64 {
         self.rest_w + self.idle_w * overlap + self.active_w * (1.0 - overlap)
     }
@@ -337,9 +343,9 @@ pub fn validation(samples: &[Sample], ranges: [(u64, u64); 3]) -> Result<String,
                 points.push(observation(pair, pair[0].time_us, pair[1].time_us)?);
             }
         }
-        let n = points.len() as f64;
-        let mx = points.iter().map(|o| o.busy_cores).sum::<f64>() / n;
-        let my = points.iter().map(|o| o.wakes_s).sum::<f64>() / n;
+        let count = points.len() as f64;
+        let mx = points.iter().map(|o| o.busy_cores).sum::<f64>() / count;
+        let my = points.iter().map(|o| o.wakes_s).sum::<f64>() / count;
         let var = points
             .iter()
             .map(|o| {
@@ -450,6 +456,8 @@ pub struct Simulator {
     pub interrupt_models: Option<[(f64, f64); 2]>,
 }
 impl Simulator {
+    // Preserve the original floating-point rounding and overflow behavior.
+    #[allow(clippy::manual_midpoint)]
     pub fn fit(candidates: [Candidate; 2]) -> Result<Self, &'static str> {
         let changes: Vec<_> = (0..10)
             .filter(|i| candidates[0].setting.0[*i] != candidates[1].setting.0[*i])
@@ -505,8 +513,10 @@ impl Simulator {
         };
         let package = self
             .activity
-            .map(|m| m.predict(adjusted))
-            .unwrap_or(self.model.predict(overlap) - self.model.rest_w);
+            .map_or_else(
+                || self.model.predict(overlap) - self.model.rest_w,
+                |m| m.predict(adjusted),
+            );
         let target_index = self
             .candidates
             .iter()
@@ -514,8 +524,9 @@ impl Simulator {
             .unwrap();
         let interrupts = self
             .interrupt_models
-            .map(|m| (m[target_index].0 + m[target_index].1 * busy).max(0.0))
-            .unwrap_or(target.observation.wakes_s);
+            .map_or(target.observation.wakes_s, |m| {
+                (m[target_index].0 + m[target_index].1 * busy).max(0.0)
+            });
         Ok(Prediction {
             battery_w: package + target.observation.rest_w,
             interrupts_s: interrupts,
@@ -583,6 +594,7 @@ pub struct ActivityModel {
     pub coefficients: [f64; 3],
 }
 impl ActivityModel {
+    #[must_use]
     pub fn predict(&self, o: Observation) -> f64 {
         self.coefficients[0]
             + self.coefficients[1] * o.busy_cores
