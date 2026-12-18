@@ -152,6 +152,65 @@ not `powerlog`. Tasks:
 Counted, not measured power: it shows the deadline herd is real (−44 % from one knob) and that the parks
 alone do little while herd's 10 ms poll still sets a deadline every tick. Laptop runs follow.
 
+**Laptop, first reading** (kernel `ad2f5c19`, entry 14: 8 threads, no Bluetooth, backlight 30 %, all
+knobs off, idle, 60 s, 47 % battery):
+
+| | value | label |
+|---|---|---|
+| CPU package (RAPL) | **6.0 W** (359 J / 60 s) | measured |
+| battery | 10.4 W (`power_mw`), ~9.6 W from `energy_now_mwh` (10 mWh steps) | measured |
+| rest of platform | ~4.4 W | derived (battery − package) |
+| interrupts | ~14 700 /s across 8 cores | counted |
+
+An idle Zen 5 package should be well under 1 W; 6 W of package power at idle is where the battery goes.
+
+**Laptop A/B, knobs added one at a time** (idle, herdr on the console, 60 s settle + 360 s window each,
+2026-12-18, battery 44 % → 33 %):
+
+| window | battery W | package W (RAPL) | interrupts/s | halted |
+|---|---|---|---|---|
+| A all off | 10.36 | 5.95 | 11 812 | 93.9 % |
+| B + `deadline_bsp=1` | 9.92 | 5.72 | 2 132 | 97.6 % |
+| C + `idlesleep=100` | 9.91 | 5.72 | 1 448 | 97.7 % |
+| D + `netpark_ms=500 pumppark_ms=200` | 9.89 | 5.71 | 1 512 | 98.6 % |
+| E + `idlemwait=1` | **40.04** | **29.97** | 1 959 | 14.9 % |
+
+- `deadline_bsp` is worth ~0.45 W at the battery (−4 %) and removes 82 % of interrupts. The rest of
+  the interrupt cut buys nothing measurable.
+- **The package sits at 5.7 W with cores ~98 % halted.** Wakeups are not where the package power goes:
+  `hlt` on this machine reaches a shallow state only. The next lever is the C-state the core enters,
+  not how often it leaves it.
+- **`idlemwait=1` is broken on this machine**: MWAIT returns at once, the idle loop spins (halted
+  14.9 %) and the package draws 30 W. Turned off after the window; power back to ~11 W within a minute.
+  Do not use it until the MWAIT path is understood (`MONITOR` address, the hint value, or
+  `MWAITX`/firmware C-state setup).
+
+**`idleio` (kernel `d498d42f`)**: the CPU reports `cstate_io_base=0x413`,
+`cstate_config=0x4f82c58102a08912`. 30 s windows on top of the B–D set, battery 26 %:
+
+| `idleio` | package mW | battery mW |
+|---|---|---|
+| 1 | 5 700 | 9 977 |
+| 2 | 5 709 | 9 946 |
+| 3 | 5 707 | 9 928 |
+| 0 | 5 704 | 9 928 |
+
+No action moves the package. Either `hlt` already reaches the state the firmware set up (CC6 is a
+core state; the package floor is the SoC — display engine scanning the GOP framebuffer out of DRAM,
+data fabric, memory PHY — which no core idle instruction touches), or the port read returns without
+entering anything. A per-read TSC count would tell which; not done yet. The 5.7 W floor is not a
+scheduler problem.
+
+### Setup notes from the first boot
+
+- herdr on the console: the console service is `/bin/sh` sourcing `/etc/console.rc`; a guarded block
+  there `exec`s `/bin/herdr` when `/etc/console.herdr` exists (an exported marker stops herdr's panes,
+  which source the same file, from nesting). `console.rc.bak-power` is the original.
+- Running `herd` with no arguments starts a **second supervisor** (no argument means `daemon`); killed by
+  SIGPIPE, it left a duplicate `klogd`, `powersaved` and `backlight-cap` behind. Killed, they stay as
+  zombies with parent 0: nothing reaps an orphan on amd64. Harmless here; a kernel gap worth fixing.
+
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.

@@ -39,7 +39,8 @@ busy/idle (idle is measured halt time) and `intr`. `/proc/<pid>/stat` field 14: 
 | knob | range | what it does |
 |---|---|---|
 | `idlesleep=` | 0–100 ticks | idle cores may sleep up to N × 10 ms in one shot (0 = off) |
-| `idlemwait=` | 0/1 | `mwait` instead of `hlt` when idle |
+| `idlemwait=` | 0/1 | `mwait` instead of `hlt` when idle — **never set it: it spins the idle loop at 30 W on this CPU** |
+| `idleio=` | 0–3 | read AMD C-state entry port n−1 before `hlt` (`cstate_io_base=`/`cstate_config=` in `/proc/power`) |
 | `deadline_bsp=` | 0/1 | only core 0 wakes for sleeping threads' deadlines (the others stop waking every 10 ms) |
 | `netpark_ms=` | 10–1000 | netpoll's idle park, never past the TCP stack's next timer |
 | `pumppark_ms=` | 10–1000 | console pump's idle park after 2 s without input — **also the latency of the first key after a quiet spell** |
@@ -48,6 +49,21 @@ busy/idle (idle is measured halt time) and `intr`. `/proc/<pid>/stat` field 14: 
 Known wakeup sources you should be able to find in the data: herd (PID 1) polls with a 10 ms
 `nanosleep`; herdr's pane shells and pty threads each take ~0.6 % CPU while idle; the MT7925 wifi
 station loop polls every 50 ms idle. If your attribution does not find these, it is wrong.
+
+## What is already measured (2026-12-18, idle, herdr on, 8 threads, backlight 30 %)
+
+| configuration | battery W | package W |
+|---|---|---|
+| all knobs off | 10.36 | 5.95 |
+| `deadline_bsp=1` | 9.92 | 5.72 |
+| + `idlesleep=100`, `netpark_ms=500`, `pumppark_ms=200` | 9.89 | 5.71 |
+| + `idleio=1`, `2` or `3` | ~9.93 | 5.70 |
+
+Interrupts fell from 11 800/s to 1 500/s with almost no change in package power: at idle the package
+draws ~5.7 W **whatever the cores do**, and ~4.2 W goes elsewhere (panel, wifi, NVMe, memory). The
+interesting question for your policy is therefore the *working* phase (a `cargo build`): how many cores,
+how long, and what the idle floor costs while the agent waits on the model. Start from the
+`deadline_bsp=1 idlesleep=100 netpark_ms=500 pumppark_ms=200` set, not from all-off.
 
 ## Tasks, in order
 
