@@ -242,3 +242,22 @@ measurement.
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
 - `docs/archive/AKUMA_ACPI_POWER.md`, `docs/archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md` — the battery decode.
 - `overlays/yoga7/README.md` — boot entries and `cycle.py`.
+
+## APST with a quiet drive (2026-12-18, evening)
+
+Repeated after `klogd` stopped writing every 2 s (`4ea51eeb`, `flush_ms=60000`): idle box, herdr on the
+console, backlight 30 %, smp=8, the 1 GiB cache, on battery. A/B/A/B, 165 s each after a 15 s settle,
+run on the yoga so no ssh traffic fell inside a phase; battery power from `energy_now_mwh` (1 mWh
+resolution, ~0.2 % of a phase), package from `pkg_energy_uj`.
+
+| `nvme_apst_ms` | battery | package | disk writes |
+|---|---|---|---|
+| 0 | 10,472 mW | 5,798 mW | 141 |
+| 100 | 10,036 mW | 5,773 mW | 118 |
+| 0 | 10,255 mW | 5,765 mW | 118 |
+| 100 | 10,254 mW | 5,778 mW | 118 |
+
+Mean off 10,364 mW, mean on 10,145 mW: -219 mW, but two phases of the same setting differ by up to
+217 mW and the last pair is equal, so APST's effect is inside the noise. That fits the drive's own
+table: its operational states idle at 150 mW and PS4 at 5 mW, so the most APST can save is ~0.15 W.
+The package stayed at 5.8 W throughout: the drive is not where the idle watts are.
