@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use libakuma::{close, open, open_flags, print, read_dir, read_fd, sleep_ms, write_fd};
-use powerlog::{keep_stat_line, parse_period, parse_stat};
+use powerlog::{keep_stat_line, parse_period, parse_stat, split_diskstat, status_switch_ins};
 
 const DIR: &str = "/var/log/powerlog";
 
@@ -61,8 +61,9 @@ fn next_run() -> u64 {
     n
 }
 
-fn sample(seq: u64, out: &mut String) {
-    out.clear();
+/// Append one sample to `out`. `trace_seq` is the last disk-trace sequence
+/// number already logged; updated.
+fn sample(seq: u64, out: &mut String, trace_seq: &mut u64) {
     let _ = writeln!(out, "sample {seq} t_us={} unix={}", libakuma::uptime(), libakuma::time() / 1_000_000);
     out.push_str("[power]\n");
     if let Some(p) = slurp("/proc/power", 4096) {
@@ -75,6 +76,17 @@ fn sample(seq: u64, out: &mut String) {
             out.push('\n');
         }
     }
+    if let Some(d) = slurp("/proc/diskstat", 40 * 1024) {
+        let (counters, fresh, max) = split_diskstat(&d, *trace_seq);
+        out.push_str("[disk]\n");
+        out.push_str(counters);
+        out.push_str("[disktrace]\n");
+        for l in fresh {
+            out.push_str(l);
+            out.push('\n');
+        }
+        *trace_seq = max;
+    }
     out.push_str("[procs]\n");
     if let Some(dir) = read_dir("/proc") {
         for e in dir {
@@ -83,7 +95,13 @@ fn sample(seq: u64, out: &mut String) {
             }
             let Some(line) = slurp(&format!("/proc/{}/stat", e.name), 512) else { continue };
             if let Some((pid, comm, utime)) = parse_stat(line.trim_end()) {
-                let _ = writeln!(out, "{pid} {} {utime}", comm.replace(' ', "_"));
+                let _ = write!(out, "{pid} {} {utime} ", comm.replace(' ', "_"));
+                match slurp(&format!("/proc/{}/status", e.name), 1024).as_deref().and_then(status_switch_ins) {
+                    Some(n) => {
+                        let _ = writeln!(out, "{n}");
+                    }
+                    None => out.push_str("-\n"),
+                }
             }
         }
     }
@@ -93,9 +111,14 @@ fn sample(seq: u64, out: &mut String) {
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     let mut period_ms = 5000;
+    let mut flush_ms = 0;
     for a in (1..libakuma::argc()).filter_map(libakuma::arg) {
-        match a.strip_prefix("period_ms=").and_then(parse_period) {
-            Some(ms) => period_ms = ms,
+        if let Some(ms) = a.strip_prefix("period_ms=").and_then(parse_period) {
+            period_ms = ms;
+            continue;
+        }
+        match a.strip_prefix("flush_ms=").and_then(parse_period) {
+            Some(ms) => flush_ms = ms,
             None => {
                 print(&format!("[powerlog] unknown or bad argument: {a}\n"));
                 libakuma::exit(2);
@@ -108,15 +131,27 @@ pub extern "C" fn main() {
     }
     let run = next_run();
     let path = format!("{DIR}/run-{run}.log");
-    print(&format!("[powerlog] rev {} -> {path} every {period_ms} ms\n", libakuma::GIT_REV));
-    let mut buf = String::with_capacity(8192);
+    // At least one sample per flush: `flush_ms` below the period is the period.
+    let flush_ms = flush_ms.max(period_ms);
+    print(&format!(
+        "[powerlog] rev {} -> {path} every {period_ms} ms, written every {flush_ms} ms\n",
+        libakuma::GIT_REV
+    ));
+    let mut buf = String::with_capacity(16 * 1024);
     let mut seq = 0u64;
+    let mut trace_seq = 0u64;
+    let mut since_flush = 0u64;
     loop {
-        sample(seq, &mut buf);
-        if !write_all(&path, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_APPEND, buf.as_bytes()) {
-            print(&format!("[powerlog] write {path} failed\n"));
-        }
+        sample(seq, &mut buf, &mut trace_seq);
         seq += 1;
+        since_flush += period_ms;
+        if since_flush >= flush_ms {
+            if !write_all(&path, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_APPEND, buf.as_bytes()) {
+                print(&format!("[powerlog] write {path} failed\n"));
+            }
+            buf.clear();
+            since_flush = 0;
+        }
         sleep_ms(period_ms);
     }
 }
