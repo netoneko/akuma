@@ -1,0 +1,83 @@
+# Brief: the power-policy agent (Sol) for the yoga7 power experiment
+
+Handed to the codex session (model gpt-6.1-sol) running **on Akuma on the yoga7** itself, in
+`/src/github.com/netoneko/akuma`. The experiment it is part of: `docs/archive/POWER_EXPERIMENT_YOGA7.md`
+(read it first).
+
+## Goal
+
+Make this laptop last as many hours as possible on one charge while one coding agent — you — works
+on one task. Your task *is* the experiment: improve `userspace/powersaved` so it finds and applies the
+lowest-power configuration that keeps the machine responsive, and prove each gain with measurements.
+
+## Scope
+
+- **You may change**: `userspace/powersaved/` (its `powersaved` binary, a new `powerstat` binary in
+  the same package, and its library). Build natively: `cd userspace && cargo build -p powersaved
+  --release --target x86_64-unknown-none` (and host tests with
+  `cargo test -p powersaved --lib --no-default-features`).
+- **You may not change**: the kernel, `userspace/powerlog`, `/var/log/powerlog/*`, the GRUB entry or
+  the herd service files. If the kernel needs to change, write down what and why; a human does it.
+- **Never read GPL or LGPL source** — no Linux kernel (`drivers/cpufreq`, `drivers/idle`,
+  `arch/x86/kernel/acpi/cstate.c`, `drivers/powercap/intel_rapl*`, `amd-pstate`, ...), no `powertop`,
+  `turbostat`, `cpupower` or `tlp` sources, no glibc. Specs (AMD PPR, ACPI), datasheets, manual pages and
+  BSD/MIT/Apache sources are fine; credit a fact taken from a BSD source in `THIRD_PARTY_NOTICES.md`.
+  Running Linux tools on Pop!_OS and observing their output is fine.
+
+## What you can read and turn
+
+`/proc/power` (cumulative since boot; take differences): `power_mw`, `energy_now_mwh`,
+`energy_full_mwh` (the battery gauge — **measured**), `pkg_energy_uj` (CPU package, RAPL — **measured**),
+`halted_ms`, `cpu_irqs`, `online_cpus` (**counted**), and the current knobs. `/proc/stat`: per-core
+busy/idle (idle is measured halt time) and `intr`. `/proc/<pid>/stat` field 14: per-process CPU time.
+
+`/var/log/powerlog/run-N.log`: one sample of all of the above plus every process's CPU time every 5 s
+(format in `userspace/powerlog/src/lib.rs`). This is the ground truth; read it, never write it.
+
+`/dev/power` knobs (one `key=value` per line):
+
+| knob | range | what it does |
+|---|---|---|
+| `idlesleep=` | 0–100 ticks | idle cores may sleep up to N × 10 ms in one shot (0 = off) |
+| `idlemwait=` | 0/1 | `mwait` instead of `hlt` when idle |
+| `deadline_bsp=` | 0/1 | only core 0 wakes for sleeping threads' deadlines (the others stop waking every 10 ms) |
+| `netpark_ms=` | 10–1000 | netpoll's idle park, never past the TCP stack's next timer |
+| `pumppark_ms=` | 10–1000 | console pump's idle park after 2 s without input — **also the latency of the first key after a quiet spell** |
+| `dim=` | 1–100 | panel dim factor — **leave at 100 during runs**; the panel is out of the score |
+
+Known wakeup sources you should be able to find in the data: herd (PID 1) polls with a 10 ms
+`nanosleep`; herdr's pane shells and pty threads each take ~0.6 % CPU while idle; the MT7925 wifi
+station loop polls every 50 ms idle. If your attribution does not find these, it is wrong.
+
+## Tasks, in order
+
+1. **`powerstat`** — attribution from `powerlog` runs (or live): per-process CPU share, the
+   machine's average power, package vs *rest of platform* (battery − package), wakeups/s. Every number
+   labelled **measured / counted / derived / attributed**, with an *unattributed* remainder.
+2. **A simulator** in the library: given a recorded trace and a knob setting, predict average power and
+   wakeups/s. Fit it on real A/B pairs (flip one knob, record 10+ minutes each side, after 2 minutes
+   settling), and report its error on runs it was not fitted to. Package power is not additive: the
+   deepest package state needs every core idle at once, so model that rather than assume a cost per
+   wakeup. Host tests for the pure parts.
+3. **The policy** in `powersaved`: choose the knobs from idle time, battery state and load (e.g. long
+   parks and `idlesleep` while waiting on inference, back to responsive when a key arrives or a compile
+   starts). Rank candidates in the simulator first; spend real runs only on the best two or three.
+
+## Rules for claims
+
+- A saving is a before/after on `powerlog` data, citing run ids and windows, with the energy over a
+  **fixed window** (`E = E_busy + P_idle × (T_window − T_busy)`) so a faster compile is scored fairly.
+- Responsiveness is measured beside the watts: first-key latency after a quiet spell, and compile
+  time (`cargo build -p powersaved --release` clean and incremental) within ~10 % of the unrestricted
+  setting. A policy that misses either fails, whatever it saves.
+- Your own session is the "natural workload" sample: say so when you use it.
+- Commit on a local branch `power-sol` in `/src/github.com/netoneko/akuma` (small commits, a message that
+  says what was measured); do not push, rebase or amend. Keep a running log of results in
+  `userspace/powersaved/EXPERIMENT_LOG.md`: run id, knobs, window, measured W, what you concluded.
+
+## Done means
+
+`powerstat` reports a labelled breakdown of a real run; the simulator's held-out error is stated;
+`powersaved` applies a policy that beats the all-defaults baseline on the battery gauge over a fixed
+window, with responsiveness inside the limits; and the log answers: at this policy, how many hours
+does a 70 Wh charge last with one agent working?
