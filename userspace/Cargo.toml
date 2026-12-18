@@ -35,6 +35,7 @@ members = [
     "wall",
     "klogd",
     "powersaved",
+    "powerlog",
     "copypaste",
     "probes/vfatprobe",
 ]

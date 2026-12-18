@@ -1,0 +1,23 @@
+[package]
+name = "powerlog"
+version = "0.1.0"
+edition = "2024"
+
+# `powerlog` — the power experiment's recorder (docs/archive/POWER_EXPERIMENT_YOGA7.md).
+# Every few seconds it appends one sample of /proc/power, /proc/stat and every
+# process's CPU time to /var/log/powerlog/run-N.log. Deliberately a package of its
+# own, not part of powersaved: powersaved is the code under experiment, and the
+# ground truth must not change when it does.
+#
+# `--no-default-features` drops libakuma so `cargo test --lib` links against a
+# std host (same arrangement as powersaved/klogd).
+[features]
+default = ["akuma"]
+akuma = ["dep:libakuma"]
+
+[[bin]]
+name = "powerlog"
+path = "src/main.rs"
+
+[dependencies]
+libakuma = { path = "../libakuma", optional = true }

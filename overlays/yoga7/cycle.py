@@ -6,8 +6,8 @@
 1. ship the kernel (default: this tree's `no-tests` build) to the ESP, verified
    by md5; this tree's grub.cfg too, re-embedding grubx64.efi when it changed;
 2. copy this overlay's rootfs/ onto p5 (unmounted again before the boot), with
-   `--delay` written to /etc/yoga7/autoreboot.delay, and userspace/copypaste's
-   wl-copy, wl-paste and herdr-paste to /bin (built if missing);
+   `--delay` written to /etc/yoga7/autoreboot.delay, userspace/copypaste's
+   wl-copy, wl-paste and herdr-paste, and powersaved and powerlog to /bin;
 3. `arm.sh <entry>` (default 4, the unattended entry: Akuma resets itself
    after the delay and the one-shot puts Pop back);
 4. wait for Pop to answer ssh again, mount p5 read-only, and print the newest
@@ -134,9 +134,28 @@ def push_bt():
        "&& rm -f /mnt/akuma-p5/usr/local/bin/vol; r=$?; sync; umount /mnt/akuma-p5; exit $r")
 
 
+def power_tar():
+    """userspace/powersaved and userspace/powerlog at /bin: the power daemon and the
+    power experiment's recorder (docs/archive/POWER_EXPERIMENT_YOGA7.md)."""
+    import io, tarfile
+    subprocess.run(["cargo", "build", "-q", "-p", "powersaved", "-p", "powerlog", "--target", "x86_64-unknown-none", "--release"],
+                   cwd=os.path.join(ROOT, "userspace"), check=True)
+    rel = os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name in ("powersaved", "powerlog"):
+            info = t.gettarinfo(os.path.join(rel, name), "./bin/" + name)
+            info.mode = 0o755
+            info.uid = info.gid = 0
+            with open(os.path.join(rel, name), "rb") as f:
+                t.addfile(info, f)
+    return buf.getvalue()
+
+
 def push_rootfs(delay, kiosk=False, url=None, attended=False, bt=False):
     tar = subprocess.run(["tar", "-C", os.path.join(OVERLAY, "rootfs"), "-cf", "-", "."], capture_output=True, check=True).stdout
     push_tar(copypaste_tar())
+    push_tar(power_tar())
     if bt:
         push_bt()
     if kiosk:
