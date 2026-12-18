@@ -53,7 +53,16 @@ pub fn init(machine: &MachineDescription) {
             serial::put_hexn(u64::from(r.value), 2);
             serial::puts("\n");
         }
-        Some(_) => serial::puts("  [reboot] FADT reset register is not 0xCF9; full reset only\n"),
+        Some(r) => {
+            // Logged whole, so the next step is known (another port, MMIO, PCI config).
+            serial::puts("  [reboot] FADT reset register is not 0xCF9 (space ");
+            serial::put_dec(u64::from(r.space));
+            serial::puts(" address 0x");
+            serial::put_hex(r.address);
+            serial::puts(" value 0x");
+            serial::put_hexn(u64::from(r.value), 2);
+            serial::puts("); full reset only\n");
+        }
         None => serial::puts("  [reboot] no FADT reset register; full reset only\n"),
     }
 }
