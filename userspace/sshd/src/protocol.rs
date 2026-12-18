@@ -931,7 +931,10 @@ async fn bridge_process(
     child_stdin: Option<u32>,
     cook: bool,
 ) -> Result<(), NetError> {
-    match bridge_process_inner(stream, session, pid, stdout_fd, child_stdin, cook).await {
+    crate::add_wait_fd(stdout_fd as i32);
+    let result = bridge_process_inner(stream, session, pid, stdout_fd, child_stdin, cook).await;
+    crate::remove_wait_fd(stdout_fd as i32);
+    match result {
         Ok(report) => report,
         Err(e) => {
             eprintln(&format!(

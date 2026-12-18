@@ -427,6 +427,7 @@ fn serve(listener: TcpListener, ssh_config: config::SshdConfig) -> ! {
                             // stdout in one loop via `try_read`, which is only
                             // correct on a non-blocking fd.
                             set_nonblocking(conn_fd, true);
+                            add_wait_fd(conn_fd);
 
                             let ssh_stream = SshStream::new(stream);
                             block_on(protocol::handle_connection(ssh_stream, ssh_config.clone()));
@@ -523,16 +524,68 @@ fn noop_waker() -> Waker {
     unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
 }
 
+/// The fds this process's session waits on (its connection and, once a shell
+/// runs, the shell's output), so [`block_on`] can sleep in `poll` instead of a
+/// 1 ms nap. A forked session is one per process; `-1` marks a free slot.
+static WAIT_FDS: [core::sync::atomic::AtomicI32; 4] = [const { core::sync::atomic::AtomicI32::new(-1) }; 4];
+
+/// Wake [`block_on`] when `fd` becomes readable.
+pub(crate) fn add_wait_fd(fd: i32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    for slot in &WAIT_FDS {
+        if slot.compare_exchange(-1, fd, Relaxed, Relaxed).is_ok() {
+            return;
+        }
+    }
+}
+
+/// Stop waiting on `fd` (it is about to be closed: a closed fd polls ready).
+pub(crate) fn remove_wait_fd(fd: i32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    for slot in &WAIT_FDS {
+        let _ = slot.compare_exchange(fd, -1, Relaxed, Relaxed);
+    }
+}
+
+/// Longest [`block_on`] sleeps once a session has been quiet for a while: what
+/// a timer-only wait (keepalive, a child's exit with no output) is late by.
+const IDLE_WAIT_MAX_MS: i32 = 50;
+
 fn block_on<F: core::future::Future>(mut future: F) -> F::Output {
     let mut future = unsafe { Pin::new_unchecked(&mut future) };
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
+    // Consecutive pending passes with nothing readable. It sets the poll
+    // timeout (1 ms, growing to IDLE_WAIT_MAX_MS), so a session moving data,
+    // including one held up by a full socket (which `POLLIN` cannot see),
+    // keeps a 1 ms pace, and an idle one wakes ~20 times a second instead of
+    // the ~900 a 1 ms sleep cost (yoga7, 2026-12-18).
+    let mut quiet: i32 = 0;
 
     loop {
         match future.as_mut().poll(&mut cx) {
             Poll::Ready(val) => return val,
             Poll::Pending => {
-                sleep_ms(1);
+                let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; 4];
+                let mut n = 0;
+                for slot in &WAIT_FDS {
+                    let fd = slot.load(core::sync::atomic::Ordering::Relaxed);
+                    if fd >= 0 {
+                        fds[n].fd = fd;
+                        n += 1;
+                    }
+                }
+                let timeout = (quiet + 1).min(IDLE_WAIT_MAX_MS);
+                if n == 0 {
+                    sleep_ms(timeout as u64);
+                    quiet += 1;
+                } else {
+                    match poll(&mut fds[..n], timeout) {
+                        r if r > 0 => quiet = 0,
+                        0 => quiet += 1,
+                        _ => sleep_ms(1),
+                    }
+                }
             }
         }
     }
