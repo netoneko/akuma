@@ -73,6 +73,23 @@ pub fn merge(acc: &mut Vec<u8>, cur: &[u8]) -> bool {
     true
 }
 
+/// A `period_ms=`/`flush_ms=` value: 100 ms to an hour.
+#[must_use]
+pub fn parse_ms(v: &str) -> Option<u64> {
+    v.parse::<u64>().ok().filter(|ms| (100..=3_600_000).contains(ms))
+}
+
+/// Bytes of new log held between flushes before one is forced: a log storm
+/// writes early instead of growing the buffer.
+pub const PENDING_CAP: usize = 256 * 1024;
+
+/// Whether a pass that has held new lines for `since_flush_ms`, `pending`
+/// bytes of them, must write now.
+#[must_use]
+pub const fn due(since_flush_ms: u64, flush_ms: u64, pending: usize) -> bool {
+    pending >= PENDING_CAP || since_flush_ms >= flush_ms
+}
+
 /// What a fresh ring snapshot `cur` adds to the previous one `prev`, for the
 /// append-only full log (`klog-N.all`).
 ///
@@ -113,6 +130,21 @@ pub fn new_tail<'a>(prev: &[u8], cur: &'a [u8]) -> (&'a [u8], bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn periods_are_bounded() {
+        assert_eq!(super::parse_ms("60000"), Some(60_000));
+        assert_eq!(super::parse_ms("99"), None);
+        assert_eq!(super::parse_ms("3600001"), None);
+        assert_eq!(super::parse_ms("x"), None);
+    }
+
+    #[test]
+    fn a_flush_is_due_by_time_or_by_size() {
+        assert!(!super::due(1_000, 60_000, 10));
+        assert!(super::due(60_000, 60_000, 10));
+        assert!(super::due(0, 60_000, super::PENDING_CAP));
+    }
+
     use super::*;
 
     fn lines(ring: &str) -> Vec<u8> {

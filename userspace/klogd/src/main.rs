@@ -1,6 +1,10 @@
 //! `klogd` — keep the kernel log on disk while the box is up.
 //!
-//! Every 5 s: `dmesg` (the `syslog(2)` ring) to `$DIR/klog-N.dmesg`, written to
+//! Every `period_ms=` (2 s) the ring is read and its new lines kept; every
+//! `flush_ms=` (default: the period) they reach the disk, and only when
+//! something changed, so an idle box's drive can sleep (the yoga7 wrote 36
+//! blocks and a `sync` every 2 s with nothing new, 2026-12-18). On a flush:
+//! `dmesg` (the `syslog(2)` ring) to `$DIR/klog-N.dmesg`, written to
 //! a temp file and renamed so a hang mid-write leaves the previous complete
 //! copy; the `[herd]` lifecycle lines to `$DIR/herd-N.log`, append-only
 //! across ring wraps (see the library half); and every new line of the ring
@@ -28,7 +32,7 @@ use klogd::merge;
 use libakuma::{fs, mkdir_p, open, open_flags, print, rename, sleep_ms, syscall, write_fd};
 
 const DIR: &str = "/var/log/ryzen";
-/// 2 s, not 5: a burst (a crash dump, `strace_err` under a browser) can
+/// The default `period_ms=`. 2 s, not 5: a burst (a crash dump, `strace_err` under a browser) can
 /// write more than the 64 KiB ring between two passes, and `klog-N.all`
 /// then carries a gap marker where the lines were lost.
 const PERIOD_MS: u64 = 2000;
@@ -72,9 +76,21 @@ fn append(fd: i32, data: &[u8], len: &mut u64) {
 
 #[no_mangle]
 pub extern "C" fn main() {
-    print("[klogd] rev ");
-    print(libakuma::GIT_REV);
-    print("\n");
+    let mut period_ms = PERIOD_MS;
+    let mut flush_ms = 0;
+    for a in (1..libakuma::argc()).filter_map(libakuma::arg) {
+        if let Some(ms) = a.strip_prefix("period_ms=").and_then(klogd::parse_ms) {
+            period_ms = ms;
+        } else if let Some(ms) = a.strip_prefix("flush_ms=").and_then(klogd::parse_ms) {
+            flush_ms = ms;
+        } else {
+            print(&format!("[klogd] unknown or bad argument: {a}\n"));
+            libakuma::exit(2);
+        }
+    }
+    // A flush at most every pass: below the period it is the period.
+    let flush_ms = flush_ms.max(period_ms);
+    print(&format!("[klogd] rev {} every {period_ms} ms, written every {flush_ms} ms\n", libakuma::GIT_REV));
 
     mkdir_p(DIR);
     let count_path = format!("{DIR}/count");
@@ -102,27 +118,46 @@ pub extern "C" fn main() {
     let mut prev_len = 0usize;
     let mut acc: Vec<u8> = Vec::new();
 
+    // New lines for `klog-N.all` since the last flush, and whether the ring
+    // copy and the herd log have changed since then.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut ring_dirty = false;
+    let mut herd_dirty = false;
+    let mut since_flush: u64 = 0;
+
     loop {
         let got = syscall(SYS_SYSLOG, READ_ALL, ring.as_mut_ptr() as u64, ring.len() as u64, 0, 0, 0) as i64;
         if got > 0 {
             let snap = &ring[..got as usize];
-            put(&klog, snap);
-            if all >= 0 && all_len < ALL_CAP {
-                let (tail, gap) = klogd::new_tail(&prev[..prev_len], snap);
-                if gap {
-                    append(all, klogd::GAP, &mut all_len);
-                }
-                append(all, tail, &mut all_len);
+            let (tail, gap) = klogd::new_tail(&prev[..prev_len], snap);
+            if gap {
+                pending.extend_from_slice(klogd::GAP);
+            }
+            if gap || !tail.is_empty() {
+                pending.extend_from_slice(tail);
+                ring_dirty = true;
             }
             let mut cur: Vec<u8> = Vec::new();
             klogd::herd_lines(snap, &mut cur);
-            if merge(&mut acc, &cur) {
-                put(&herd, &acc);
-            }
-            syscall(SYS_SYNC, 0, 0, 0, 0, 0, 0);
+            herd_dirty |= merge(&mut acc, &cur);
             prev_len = got as usize;
             core::mem::swap(&mut ring, &mut prev);
         }
-        sleep_ms(PERIOD_MS);
+        if (ring_dirty || herd_dirty) && klogd::due(since_flush, flush_ms, pending.len()) {
+            if ring_dirty {
+                put(&klog, &prev[..prev_len]);
+                if all >= 0 && all_len < ALL_CAP {
+                    append(all, &pending, &mut all_len);
+                }
+            }
+            if herd_dirty {
+                put(&herd, &acc);
+            }
+            syscall(SYS_SYNC, 0, 0, 0, 0, 0, 0);
+            pending.clear();
+            (ring_dirty, herd_dirty, since_flush) = (false, false, 0);
+        }
+        sleep_ms(period_ms);
+        since_flush += period_ms;
     }
 }
