@@ -107,7 +107,7 @@ fn fd_wants_rump_poll_interval(_fd: i32) -> bool {
     false
 }
 
-/// Safety ceiling for a `ppoll`/`poll` whose every fd wakes its waiter.
+/// Safety ceiling for a `ppoll`/`poll`/`epoll_pwait` whose every fd wakes its waiter.
 ///
 /// [`BLOCKING_POLL_INTERVAL_US`] (10 ms) re-checks in case an fd cannot wake the
 /// waiter; for one that can, it only costs wakeups. On the yoga7 every idle
@@ -119,17 +119,20 @@ const PUSH_BLOCKING_POLL_INTERVAL_US: u64 = 100_000;
 /// Does waiting on `fd` for `events` get woken by the fd itself?
 ///
 /// Yes when the readiness probe (`epoll_check_fd_readiness_at`) registers the
-/// waker for this kind and the caller waits only for input (`POLLIN`,
-/// `POLLPRI`, `POLLRDNORM`, `POLLRDHUP`): the write side has not been checked
-/// kind by kind, so a `POLLOUT` keeps the 10 ms ceiling. A socket qualifies
-/// because a received frame rings the netpoll doorbell and the stack's poll
-/// fires the socket's wakers.
-fn fd_wakes_reader(fd: i32, events: i16) -> bool {
-    const INPUT: i16 = 0x0001 | 0x0002 | 0x0040 | 0x2000;
+/// waker for this kind and the caller waits only for input (`IN`, `PRI`,
+/// `RDNORM`, `RDHUP`; the `POLL*` and `EPOLL*` spellings share the values, and
+/// epoll's registration flags `ET`/`ONESHOT`/`WAKEUP`/`EXCLUSIVE` are ignored):
+/// the write side has not been checked kind by kind, so an `OUT` keeps the
+/// 10 ms ceiling. A socket qualifies because a received frame rings the netpoll
+/// doorbell and the stack's poll fires the socket's wakers. An epoll fd inside
+/// a poll set does not: its probe does not reach every fd of its own list.
+fn fd_wakes_reader(fd: i32, events: u32) -> bool {
+    const INPUT: u32 = 0x0001 | 0x0002 | 0x0040 | 0x2000;
+    const REGISTRATION: u32 = 0xF000_0000;
     if fd < 0 {
         return true; // ignored by poll(2): it cannot need a re-check
     }
-    if events & !INPUT != 0 {
+    if events & !(INPUT | REGISTRATION) != 0 {
         return false;
     }
     let Some(proc) = akuma_exec::process::current_process_shared() else { return false };
@@ -1092,6 +1095,10 @@ pub fn sys_epoll_pwait(epfd: u32, events_ptr: UserAddr, maxevents: i32, timeout:
         } else { 
             &stack_snapshot[..snapshot_count] 
         };
+        // Whether every entry wakes this waiter by itself (`fd_wakes_reader`),
+        // which lets the park ceiling below rise from 10 ms to 100 ms. An empty
+        // list is a pure timer wait and keeps the old ceiling.
+        let mut all_wake = !fds.is_empty();
 
         for &fd in fds {
             if ready_count >= maxevents { break; }
@@ -1128,6 +1135,7 @@ pub fn sys_epoll_pwait(epfd: u32, events_ptr: UserAddr, maxevents: i32, timeout:
             // Pass waker to register interest for event-driven wakeups.
             // epoll_check_fd_readiness locks PROCESS_TABLE.
             let revents = epoll_check_fd_readiness(fd, entry.requested(), Some(&waker));
+            all_wake = all_wake && fd_wakes_reader(fd as i32, entry.events);
 
             // Level- vs edge-triggered, and what the entry remembers afterwards.
             // See `akuma_syscalls_poll::edge::scan`.
@@ -1179,7 +1187,12 @@ pub fn sys_epoll_pwait(epfd: u32, events_ptr: UserAddr, maxevents: i32, timeout:
 
         // The per-lap backstop: `epoll_ctl` can change the interest list under
         // us, and a rump fd in it wants 1 ms rather than 10 ms.
-        machine.set_backstop(effective_poll_interval_us(any_fd_wants_rump_poll_interval(fds)));
+        let has_rump_fd = any_fd_wants_rump_poll_interval(fds);
+        machine.set_backstop(if all_wake && !has_rump_fd {
+            PUSH_BLOCKING_POLL_INTERVAL_US
+        } else {
+            effective_poll_interval_us(has_rump_fd)
+        });
 
         let ready = ready_count > 0;
         let obs = Observation {
@@ -1816,7 +1829,7 @@ pub fn ppoll_timeout_us(fds_ptr: UserAddr, nfds: usize, timeout_us: Option<u64>)
     // Rump sockets have no push readiness yet (MSG_PEEK probe only), so a
     // shorter per-iteration sleep ceiling keeps their poll cadence tight.
     let has_rump_fd = kernel_fds.iter().any(|p| fd_wants_rump_poll_interval(p.fd));
-    let all_wake = nfds > 0 && kernel_fds.iter().all(|p| fd_wakes_reader(p.fd, p.events));
+    let all_wake = nfds > 0 && kernel_fds.iter().all(|p| fd_wakes_reader(p.fd, u32::from(p.events as u16)));
 
     // The wait policy this syscall has always had, now stated instead of
     // open-coded: one poll per lap, no fruitless-progress spin, no epoch guard,
