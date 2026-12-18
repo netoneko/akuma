@@ -527,13 +527,17 @@ pub fn getb() -> Option<u8> {
     }
     let mut guard = KBD.lock()?;
     let k = guard.kbd();
-    if let Some(b) = k.q_pop() {
-        return Some(b);
-    }
+    // `pending` first: [`has_byte`] decodes only with the queue empty, so the
+    // byte it kept is the *first* byte of the sequence whose rest it queued.
+    // Popping the queue first sent Super+V as `[118;9u` then `ESC`, and herdr
+    // took the late `ESC` for a lone Esc key.
     let pending = k.pending;
     if pending != 0 {
         k.pending = 0;
         return Some(pending as u8);
+    }
+    if let Some(b) = k.q_pop() {
+        return Some(b);
     }
     let follow = k.alt_follow;
     if follow != 0 {

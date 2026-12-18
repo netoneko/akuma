@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1797
-- **Docs contributing at least one fix:** 548
+- **Total distinct fixes counted:** 1798
+- **Docs contributing at least one fix:** 549
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -32,9 +32,9 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Boot & Drivers | 164 | 9.1% | 35 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
 | Misc / Cross-cutting | 102 | 5.7% | 30 |
-| Console & Terminal | 66 | 3.7% | 24 |
+| Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1797** | **100.0%** | **548** |
+| **Total** | **1798** | **100.0%** | **549** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2762,7 +2762,10 @@ aren't recorded anywhere else.)
 - The wasm kernel's `net::send` on a datagram socket took a second `&mut` to the socket it already held to allocate an ephemeral port (undefined behaviour the old cell hid); the port is now bound through the held borrow.
 - The wasm kernel's `fs::openat` held a borrow of the disk in a `match` scrutinee across arms that borrowed it again; the value is now bound first.
 
-## Console & Terminal (66 fixes, 24 docs)
+## Console & Terminal (67 fixes, 25 docs)
+
+### docs/archive/SUPER_V_PASTE_ESCAPE_ORDER.md
+- The amd64 i8042 decoder's `getb()` returned the queued tail of a key sequence before the first byte `has_byte()` had kept in `pending`, so Super+V reached herdr as `[118;9u` then a lone `ESC` and the `super+v` binding never matched; `getb()` now returns `pending` first
 
 ### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
 - the framebuffer console's RIS (`ESC c`) left mouse reporting, SGR mouse, synchronized output and the saved cursor set, and DECSTR (`CSI ! p`) was dropped, so `reset` after a crashed TUI left the touchpad typing reports into the shell; RIS now clears every program mode and DECSTR is a soft reset
@@ -3077,7 +3080,7 @@ Also scanned 2026-11-20 (`ecosystem-demo-stage1`, 39 commits: the box-0 policy f
 
 Also scanned 2026-11-22 (the ecosystem demo's agent trials, `demo-trial-run`): counted TOKIO_EXEC_LEADER_SLOT_REUSE (Scheduler & Process Management, 1). AKUMA_ECOSYSTEM_DEMO_AGENT_TRIAL is a findings write-up and AKUMA_ECOSYSTEM_DEMO's stage-3 section a status note: no counted fix. The trial's rig changes (`ECO_HEADROOM_MB`, the apk relock, `agents.py`, `rework.py`, `judge.py`, `scalarun.py`) are not fixes.
 
-Also scanned 2026-12-18 (`post-hanukkah-cleanup`: codex's code-mode host, the bluetooth `/dev/dsp` tap, Super+V paste). Counted above: PIPE_EPOLLOUT_EDGE_NEVER_REARMED (Networking, 2) and one more bullet for CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, the amd64 `sched_*` getters), whose main subject is now fixed by the first. The bluetooth tap (`4bb0f6a5`) is a feature, not a fix.
+Also scanned 2026-12-18 (`post-hanukkah-cleanup`: codex's code-mode host, the bluetooth `/dev/dsp` tap, Super+V paste). Counted above: PIPE_EPOLLOUT_EDGE_NEVER_REARMED (Networking, 2), SUPER_V_PASTE_ESCAPE_ORDER (Console & Terminal, 1) and one more bullet for CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, the amd64 `sched_*` getters), whose main subject is now fixed by the first. The bluetooth tap (`4bb0f6a5`) is a feature, not a fix.
 
 Also scanned 2026-11-23 (`investigate-codex-code-mode-host`): counted GATE_AND_HOOK_TAKE_EVERY_CORE (Toolchain & Self-Hosting, 3: gate pinning, wpa dev opt-level, KVM for the Denver JVM gate); counted CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, 1: the `getrandom` zero-length `EFAULT`). The doc's main subject, the HTTP/2 keep-alive loss of code-mode sessions on the main kernel, is open and uncounted. `6fc768ca` (copy for the bootstrap page) is not a fix.
 
