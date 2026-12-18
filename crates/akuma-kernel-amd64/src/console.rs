@@ -411,14 +411,23 @@ extern "C" fn pump_daemon() -> ! {
             // is seen here instead of waiting out the park. (`add_poller` can
             // allocate a map node: one small allocation per long park, only
             // once the console has been quiet for two seconds.)
-            if park > PUMP_IDLE_PARK_US && let Some(ch) = channel() {
+            let long = park > PUMP_IDLE_PARK_US;
+            if long && let Some(ch) = channel() {
                 ch.add_poller(akuma_threading::current_thread_id());
                 if ch.has_stdout_data() {
                     crate::sched::yield_now();
                     continue;
                 }
             }
-            crate::sched::block_until_deadline(crate::net::uptime_us() + park);
+            let start = crate::net::uptime_us();
+            crate::sched::block_until_deadline(start + park);
+            // Woken early by output: a program writes one screen update as many
+            // small writes, and drawing the first at once would show the cursor
+            // between them (a visible flicker per spinner frame). Let the rest
+            // of the update arrive for one tick, as a tick-long park always did.
+            if long && crate::net::uptime_us().saturating_sub(start) < park {
+                crate::sched::block_until_deadline(crate::net::uptime_us() + PUMP_IDLE_PARK_US);
+            }
         }
     }
 }

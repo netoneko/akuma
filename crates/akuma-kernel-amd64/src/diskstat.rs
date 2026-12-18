@@ -8,19 +8,28 @@
 //! filesystem passes here once, in the issuing thread's context (ext2 writes
 //! through), and the pid is the one that caused it. Requests the kernel issues
 //! from its own threads show pid 0.
+//!
+//! The counters and the file exist only with the `power-stats` feature; the
+//! APST control (`nvme_apst_ms=`) is always here.
 
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
-use akuma_power::disk::{self, Op, PowerState, Stats, Trace};
+use akuma_power::disk::PowerState;
+#[cfg(feature = "power-stats")]
+use akuma_power::disk::{self, Op, Stats, Trace};
+#[cfg(feature = "power-stats")]
 use spinning_top::Spinlock;
 
+#[cfg(feature = "power-stats")]
 static STATS: Stats = Stats::new();
+#[cfg(feature = "power-stats")]
 static TRACE: Spinlock<Trace> = Spinlock::new(Trace::new());
 /// APST as `/dev/power` last set it: idle ms (0 = off, the boot state) and the
 /// state it ends in.
 static APST_MS: AtomicU32 = AtomicU32::new(0);
 static APST_STATE: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(feature = "power-stats")]
 /// Count one request. `offset`/`bytes` are the device-window offset and length.
 pub fn note(op: Op, offset: u64, bytes: usize) {
     let now = crate::net::uptime_us();
@@ -46,6 +55,7 @@ pub fn apst_possible() -> bool {
     crate::drivers::nvme_power_states(&mut states).is_some_and(|(_, apst)| apst)
 }
 
+#[cfg(feature = "power-stats")]
 /// The renderer registered for `/proc/diskstat`.
 pub fn render(out: &mut [u8]) -> usize {
     let snap = STATS.snapshot(crate::net::uptime_us());

@@ -845,6 +845,7 @@ pub fn nvme_open_partition(number: u32) -> Result<(), &'static str> {
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
     crate::diskstat::note(akuma_power::disk::Op::Read, offset, buf.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.read_bytes)(offset, buf))
 }
@@ -852,6 +853,7 @@ pub fn nvme_read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> 
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_write_bytes(offset: u64, data: &[u8]) -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
     crate::diskstat::note(akuma_power::disk::Op::Write, offset, data.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.write_bytes)(offset, data))
 }
@@ -859,6 +861,7 @@ pub fn nvme_write_bytes(offset: u64, data: &[u8]) -> Result<(), &'static str> {
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_flush() -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
     crate::diskstat::note(akuma_power::disk::Op::Flush, 0, 0);
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.flush)())
 }

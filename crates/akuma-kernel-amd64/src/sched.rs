@@ -2160,14 +2160,18 @@ pub fn halted_tsc(core: usize) -> u64 {
 /// is awake. Lets a reader count a halt before it ends, so `/proc/stat`'s busy
 /// time does not grow through a long sleep and then drop when it is credited.
 static HALT_SINCE: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
-/// Cores inside a halt right now.
+/// Cores inside a halt right now (`power-stats`).
+#[cfg(feature = "power-stats")]
 static HALTING: AtomicU32 = AtomicU32::new(0);
 /// TSC when the last core joined an all-cores halt (valid while `HALTING`
 /// equals the online count).
+#[cfg(feature = "power-stats")]
 static ALL_IDLE_SINCE: AtomicU64 = AtomicU64::new(0);
 /// Cycles every online core spent halted at once, and how many such spells.
 /// The package can reach its deepest idle only inside them.
+#[cfg(feature = "power-stats")]
 static ALL_IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "power-stats")]
 static ALL_IDLE_SPELLS: AtomicU64 = AtomicU64::new(0);
 
 /// Mark this core as entering a halt; returns the start TSC for [`note_halted`].
@@ -2175,6 +2179,7 @@ static ALL_IDLE_SPELLS: AtomicU64 = AtomicU64::new(0);
 fn begin_halt() -> u64 {
     let now = akuma_cpu::tsc::rdtsc();
     HALT_SINCE[smp::cpu_index()].store(now, Ordering::Release);
+    #[cfg(feature = "power-stats")]
     if HALTING.fetch_add(1, Ordering::AcqRel) + 1 >= smp::online_cpus() as u32 {
         ALL_IDLE_SINCE.store(now, Ordering::Release);
         ALL_IDLE_SPELLS.fetch_add(1, Ordering::Relaxed);
@@ -2191,6 +2196,7 @@ fn begin_halt() -> u64 {
 fn note_halted(since: u64) {
     let now = akuma_cpu::tsc::rdtsc();
     let spent = now.wrapping_sub(since);
+    #[cfg(feature = "power-stats")]
     if HALTING.fetch_sub(1, Ordering::AcqRel) >= smp::online_cpus() as u32 {
         let start = ALL_IDLE_SINCE.load(Ordering::Acquire);
         ALL_IDLE_TSC.fetch_add(now.saturating_sub(start), Ordering::Relaxed);
@@ -2215,14 +2221,21 @@ pub fn halted_tsc_now(core: usize) -> u64 {
 }
 
 /// Cycles all online cores spent halted at once (including a spell in
-/// progress), and the number of such spells.
+/// progress), and the number of such spells; `None` without `power-stats`.
 #[must_use]
-pub fn all_idle_tsc() -> (u64, u64) {
-    let mut t = ALL_IDLE_TSC.load(Ordering::Relaxed);
-    if HALTING.load(Ordering::Acquire) >= smp::online_cpus() as u32 {
-        t += akuma_cpu::tsc::rdtsc().saturating_sub(ALL_IDLE_SINCE.load(Ordering::Acquire));
+// `None` is the answer of a build without `power-stats`; the lint sees one build.
+#[allow(clippy::unnecessary_wraps)]
+pub fn all_idle_tsc() -> Option<(u64, u64)> {
+    #[cfg(feature = "power-stats")]
+    {
+        let mut t = ALL_IDLE_TSC.load(Ordering::Relaxed);
+        if HALTING.load(Ordering::Acquire) >= smp::online_cpus() as u32 {
+            t += akuma_cpu::tsc::rdtsc().saturating_sub(ALL_IDLE_SINCE.load(Ordering::Acquire));
+        }
+        Some((t, ALL_IDLE_SPELLS.load(Ordering::Relaxed)))
     }
-    (t, ALL_IDLE_SPELLS.load(Ordering::Relaxed))
+    #[cfg(not(feature = "power-stats"))]
+    None
 }
 
 /// Times task slot `tid` was switched in (`/proc/<pid>/status`'s `switch_ins:`).

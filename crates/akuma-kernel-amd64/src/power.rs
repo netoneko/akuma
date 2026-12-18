@@ -86,6 +86,7 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
     akuma_vfs_glue::set_power_renderer(render_proc);
     akuma_vfs_glue::set_core_counters(core_counters);
     akuma_vfs_glue::set_thread_switch_ins(crate::sched::switch_ins);
+    #[cfg(feature = "power-stats")]
     akuma_vfs_glue::set_diskstat_renderer(crate::diskstat::render);
 }
 
@@ -200,8 +201,8 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         halted_ms += (u128::from(crate::sched::halted_tsc(c)) * 1000 / u128::from(hz)) as u64;
         irqs += crate::smp::ticks_on(c) + crate::smp::wake_ipis_on(c);
     }
-    let (all_idle_tsc, spells) = crate::sched::all_idle_tsc();
-    let all_idle = Some(((u128::from(all_idle_tsc) * 1000 / u128::from(hz)) as u64, spells));
+    let all_idle = crate::sched::all_idle_tsc()
+        .map(|(tsc, spells)| ((u128::from(tsc) * 1000 / u128::from(hz)) as u64, spells));
     let t = render::Tuning {
         idlesleep: crate::sched::idle_sleep_ticks(),
         idlemwait: crate::sched::idle_mwait(),
