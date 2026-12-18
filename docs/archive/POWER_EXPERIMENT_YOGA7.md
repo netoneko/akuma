@@ -271,6 +271,31 @@ allows (~0.15 W), so either "rest" drifts over 12 minutes on a discharging pack 
 non-operational state lets more than the drive sleep. PCIe ASPM (`aspm=`, `a0aab9c6`) is the
 candidate for the second, so the next run measures `aspm` and APST together, longer.
 
+## PCIe ASPM (2026-12-18, night, kernel `a0aab9c6`)
+
+The boot listing (`aspm <supported> on <enabled>`) shows the firmware already has L1 on both ends of
+the NVMe link (00:02.1 -> bf:00.0) and the MT7925 link (00:02.3 -> c0:00.0). Off: the internal links
+under 00:08.1/.2/.3 (GPU c1:00.0 and its audio/PSP/xHCI/ACP functions, c2:00.x, the xHCI and USB4
+controllers c3:00.x), all of which support L0s+L1. No function offers clock power management.
+`aspm=l1` therefore changes only the internal links. Idle, battery 61 %, 165 s phases after a 15 s
+settle, run on the yoga:
+
+| setting | battery | package |
+|---|---|---|
+| `aspm=boot` | 10,254 mW | 5,941 mW |
+| `aspm=l1` | 10,690 mW | 5,896 mW |
+| `aspm=boot` | 10,255 mW | 5,909 mW |
+| `aspm=l1` | 10,472 mW | 5,751 mW |
+| `aspm=boot`, `nvme_apst_ms=100` | 9,818 mW | 5,762 mW |
+| `aspm=l1`, `nvme_apst_ms=100` | 10,254 mW | 5,747 mW |
+
+Every `l1` phase is above the `boot` phase beside it (+0.22 to +0.44 W at the battery) while the
+package falls a little (up to -0.15 W): L1 on the internal links costs power outside the package.
+A plausible cause, not verified: with no GPU driver the display engine scans the GOP framebuffer out
+continuously, so the GPU link cycles in and out of L1. **Keep `aspm=boot`.** APST with the firmware
+ASPM read 9.82 W against 10.25 W in both earlier `boot` phases (-0.44 W), within the model's
+0.25-0.42 W from run 10; one phase, but the third reading in the same direction.
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
