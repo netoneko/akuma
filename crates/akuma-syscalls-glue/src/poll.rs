@@ -107,6 +107,50 @@ fn fd_wants_rump_poll_interval(_fd: i32) -> bool {
     false
 }
 
+/// Safety ceiling for a `ppoll`/`poll` whose every fd wakes its waiter.
+///
+/// [`BLOCKING_POLL_INTERVAL_US`] (10 ms) re-checks in case an fd cannot wake the
+/// waiter; for one that can, it only costs wakeups. On the yoga7 every idle
+/// `poll` waiter (herdr's threads, `sh`, `sshd`, `ssh`) woke ~100 times a second
+/// that way, about a thousand wakeups a second on a machine doing nothing. This
+/// stays a ceiling, not "forever", so a lost wake costs 100 ms, not a hang.
+const PUSH_BLOCKING_POLL_INTERVAL_US: u64 = 100_000;
+
+/// Does waiting on `fd` for `events` get woken by the fd itself?
+///
+/// Yes when the readiness probe (`epoll_check_fd_readiness_at`) registers the
+/// waker for this kind and the caller waits only for input (`POLLIN`,
+/// `POLLPRI`, `POLLRDNORM`, `POLLRDHUP`): the write side has not been checked
+/// kind by kind, so a `POLLOUT` keeps the 10 ms ceiling. A socket qualifies
+/// because a received frame rings the netpoll doorbell and the stack's poll
+/// fires the socket's wakers.
+fn fd_wakes_reader(fd: i32, events: i16) -> bool {
+    const INPUT: i16 = 0x0001 | 0x0002 | 0x0040 | 0x2000;
+    if fd < 0 {
+        return true; // ignored by poll(2): it cannot need a re-check
+    }
+    if events & !INPUT != 0 {
+        return false;
+    }
+    let Some(proc) = akuma_exec::process::current_process_shared() else { return false };
+    matches!(
+        proc.get_fd(fd as u32),
+        Some(
+            akuma_exec::process::FileDescriptor::Socket(_)
+                | akuma_exec::process::FileDescriptor::EventFd(_)
+                | akuma_exec::process::FileDescriptor::ChildStdout(_)
+                | akuma_exec::process::FileDescriptor::PipeRead(_)
+                | akuma_exec::process::FileDescriptor::UnixSocket { .. }
+                | akuma_exec::process::FileDescriptor::TimerFd(_)
+                | akuma_exec::process::FileDescriptor::PidFd(_)
+                | akuma_exec::process::FileDescriptor::Stdin
+                | akuma_exec::process::FileDescriptor::DevTty
+                | akuma_exec::process::FileDescriptor::PtyMaster(_)
+                | akuma_exec::process::FileDescriptor::PtySlave(_)
+        )
+    )
+}
+
 /// True if any of the polled raw fd numbers (epoll interest list / ppoll fds)
 /// wants the tightened rump poll cadence (see `fd_wants_rump_poll_interval`).
 /// Its one caller is `sys_epoll_pwait`, hence the `sc-epoll` gate on both arms.
@@ -1772,6 +1816,7 @@ pub fn ppoll_timeout_us(fds_ptr: UserAddr, nfds: usize, timeout_us: Option<u64>)
     // Rump sockets have no push readiness yet (MSG_PEEK probe only), so a
     // shorter per-iteration sleep ceiling keeps their poll cadence tight.
     let has_rump_fd = kernel_fds.iter().any(|p| fd_wants_rump_poll_interval(p.fd));
+    let all_wake = nfds > 0 && kernel_fds.iter().all(|p| fd_wakes_reader(p.fd, p.events));
 
     // The wait policy this syscall has always had, now stated instead of
     // open-coded: one poll per lap, no fruitless-progress spin, no epoch guard,
@@ -1780,7 +1825,11 @@ pub fn ppoll_timeout_us(fds_ptr: UserAddr, nfds: usize, timeout_us: Option<u64>)
     let mut machine = WaitMachine::new(
         start_time,
         if infinite { None } else { Some(timeout_us) },
-        WaitPolicy::epoll(effective_poll_interval_us(has_rump_fd)),
+        WaitPolicy::epoll(if all_wake && !has_rump_fd {
+            PUSH_BLOCKING_POLL_INTERVAL_US
+        } else {
+            effective_poll_interval_us(has_rump_fd)
+        }),
     );
 
     loop {
