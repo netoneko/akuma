@@ -29,6 +29,14 @@ Every command except `list` and `auto` talks to `bt auto` over the abstract Unix
 `akuma.bt`. Without the service they say so. `play` and `tone` wait up to 15 s for the stream
 when headphones are connected but A2DP is still coming up.
 
+## Everything on `/dev/dsp` goes to the headphones
+
+While a stream is up, `bt auto` takes the OSS mixer's output tap (`DSP_TAP`, `docs/reference/subsystems/drivers/hda.md`
+§ OSS playback): every program that plays through `/dev/dsp` (plain `kiosk-mpv`, ALSA via the OSS plugin, `wavplay`)
+is heard on the headphones, converted from 48 kHz to the stream's rate. When the headphones suspend or disconnect `bt`
+closes the tap and the sound continues on the speakers without the player noticing. `bt status` says
+`playing the mixer (/dev/dsp)`. Priority: `bt play`, then the tap, then `/run/bt.pcm`.
+
 ## Any program as a source: `/run/bt.pcm`
 
 `bt auto` makes the FIFO `/run/bt.pcm` and reads it whenever no `bt play` is running: raw
@@ -37,7 +45,7 @@ s16le, 44.1 kHz, stereo. When its writer closes, the next one can open it. mpv:
 ```sh
 mpv --ao=pcm --ao-pcm-file=/run/bt.pcm --ao-pcm-waveheader=no \
     --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16 video.mp4
-MPV_AO=bt kiosk-mpv video.mp4          # on yoga7, the same through the kiosk
+MPV_AO=bt kiosk-mpv video.mp4          # on yoga7, the same through the kiosk (older path; plain kiosk-mpv now uses the tap)
 ```
 
 The writer is paced by the stream: `bt` reads only as fast as the SBC encoder takes PCM.

@@ -17,6 +17,13 @@ pub const SOCKET: &[u8] = b"akuma.bt";
 /// headphones: `mpv --ao=pcm --ao-pcm-file=/run/bt.pcm --ao-pcm-waveheader=no
 /// --audio-samplerate=44100 --audio-channels=stereo --audio-format=s16`.
 pub const PCM_FIFO: &str = "/run/bt.pcm";
+/// The sound mixer's device: the service takes its output (the tap) while headphones
+/// stream, so every program playing on `/dev/dsp` plays on them.
+pub const DSP: &str = "/dev/dsp";
+/// `akuma_oss::TAP`, `_IO('P', 0xa0)`: this open takes the mixed output.
+pub const DSP_TAP: u64 = 0x50a0;
+/// The tap's format: 48 kHz S16_LE stereo.
+pub const DSP_RATE: u32 = 48_000;
 /// The format of [`PCM_FIFO`].
 pub const PCM_FIFO_RATE: u32 = 44_100;
 pub const PCM_FIFO_CHANNELS: u8 = 2;

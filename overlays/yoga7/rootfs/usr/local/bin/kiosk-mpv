@@ -11,11 +11,12 @@
 # mpv is the bundle in /root/mpv-root (Alpine edge's mpv and its libraries, run
 # through that bundle's own musl loader; MPV_ROOT=path for another). Picture:
 # wl_shm (needs a kiosk with wp_viewporter). Sound: ALSA -> /etc/asound.conf ->
-# /dev/dsp. MPV_AO=bt plays on the Bluetooth headphones instead: raw PCM into
-# /run/bt.pcm, the FIFO `bt auto` reads (userspace/bt). KIOSK=path picks
+# /dev/dsp, on the Bluetooth headphones while they stream (`bt auto` takes the
+# mixer's output) and on the speakers otherwise. MPV_AO=bt is the older path:
+# raw PCM into /run/bt.pcm, the FIFO `bt auto` reads (userspace/bt). KIOSK=path picks
 # another compositor binary; MPV_AO=null mutes;
 # KIOSK_NOPI=1 preloads the PI-mutex shim on a kernel without PI futexes.
-[ -n "$1" ] || { sed -n '2,14p' "$0"; exit 2; }
+[ -n "$1" ] || { sed -n '2,18p' "$0"; exit 2; }
 R=${MPV_ROOT:-/root/mpv-root}
 [ -x $R/usr/bin/mpv ] || { echo "kiosk-mpv: no mpv bundle at $R" >&2; exit 1; }
 f=$1; shift

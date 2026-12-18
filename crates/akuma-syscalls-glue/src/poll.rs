@@ -769,6 +769,15 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
             can_read: requested & ep::EPOLLIN != 0 && crate::bt::readable(handle),
         },
         #[cfg(feature = "sound")]
+        // The output tap reads like the tap node: readable when mix is queued.
+        akuma_exec::process::FileDescriptor::DevVmix { channel, .. }
+            if akuma_virtio_sound::oss::is_tap(channel) =>
+        {
+            FdState::DevTun {
+                can_read: requested & ep::EPOLLIN != 0 && akuma_virtio_sound::oss::tap_readable(channel),
+            }
+        },
+        #[cfg(feature = "sound")]
         akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
             FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write(channel) }
         },

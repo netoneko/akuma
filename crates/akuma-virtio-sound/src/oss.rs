@@ -1,5 +1,15 @@
-//! Per-open HDA virtual playback. Lock order: VMIX -> HDA, never the reverse.
-//! Every hold is one bounded step, with preemption inhibited; no step waits.
+//! Per-open HDA virtual playback. Lock order: VMIX -> TAP -> HDA, never the
+//! reverse. Every hold is one bounded step, with preemption inhibited; no step
+//! waits.
+//!
+//! **The output tap** ([`tap_attach`], `akuma_oss::TAP`): one open can take the
+//! mixed output for itself, and while it holds it every `service` writes the mix
+//! to [`TAP`]'s ring, read through that open's fd, instead of the card. The
+//! Bluetooth daemon does, so players keep `/dev/dsp` and audio moves to the
+//! headphones and back without any player reopening. The mixer's clock
+//! (`submitted` against `played`) is kept continuous across the switch by
+//! [`Device::base`]: on each change of output it is re-based so that everything
+//! submitted counts as played, and the new output starts from now.
 #![forbid(unsafe_code)]
 use crate::{AudioError, hda_backend};
 use akuma_oss::{self as abi, Geometry, Playback};
@@ -12,10 +22,18 @@ use spinning_top::Spinlock;
 /// 8192 (one whole source ring) emptied a channel faster than aplay refilled it;
 /// 4096 was clean in both (docs/archive/OSS_VMIX_CLEANROOM.md § Rig results).
 const AHEAD: u64 = 4096;
+/// The tap's ring: 2048 frames, 42.7 ms at 48 kHz. The mixer runs at most this
+/// far ahead of the reader, which is the tap's share of the latency.
+const TAP_FRAMES: usize = 2048;
 struct Device {
     mixer: Mixer,
     submitted: u64,
     initialized: bool,
+    /// Added to the output's own frame counter to give `played` on the mixer's
+    /// clock; re-based when the output changes (see the module header).
+    base: u64,
+    /// Whether the last step went to the tap (`false`: the card).
+    tapped: bool,
     pending: [u8; QUANTUM * 4],
     len: usize,
     offset: usize,
@@ -24,6 +42,8 @@ static DEVICE: Spinlock<Device> = Spinlock::new(Device {
     mixer: Mixer::new(),
     submitted: 0,
     initialized: false,
+    base: 0,
+    tapped: false,
     pending: [0; QUANTUM * 4],
     len: 0,
     offset: 0,
@@ -34,6 +54,70 @@ fn state<R>(f: impl FnOnce(&mut Device) -> R) -> R {
     f(&mut DEVICE.lock())
 }
 
+/// The output tap's ring and its reader.
+struct Tap {
+    /// The channel that holds the tap; `None`: output goes to the card.
+    owner: Option<u64>,
+    ring: [u8; TAP_FRAMES * 4],
+    /// Read position and bytes held, both multiples of a frame.
+    head: usize,
+    len: usize,
+    /// Frames the reader has taken since the tap was attached.
+    consumed: u64,
+}
+static TAP: Spinlock<Tap> =
+    Spinlock::new(Tap { owner: None, ring: [0; TAP_FRAMES * 4], head: 0, len: 0, consumed: 0 });
+
+impl Tap {
+    fn write(&mut self, data: &[u8]) -> usize {
+        let n = (data.len() & !3).min(self.ring.len() - self.len);
+        for (i, &b) in data[..n].iter().enumerate() {
+            let at = (self.head + self.len + i) % self.ring.len();
+            self.ring[at] = b;
+        }
+        self.len += n;
+        n
+    }
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        let n = (out.len() & !3).min(self.len);
+        for (i, o) in out[..n].iter_mut().enumerate() {
+            *o = self.ring[(self.head + i) % self.ring.len()];
+        }
+        self.head = (self.head + n) % self.ring.len();
+        self.len -= n;
+        self.consumed += (n / 4) as u64;
+        n
+    }
+    fn free_frames(&self) -> u32 {
+        ((self.ring.len() - self.len) / 4) as u32
+    }
+}
+
+/// The current output's frame counter and free frames, on the mixer's clock:
+/// re-bases [`Device::base`] when the output changed since the last call.
+/// Called with VMIX held; takes TAP, and HDA through `progress`.
+fn progress(d: &mut Device, b: &hda_backend::Ops) -> (u64, u32, bool) {
+    let (raw, free, tapped) = {
+        let tap = TAP.lock();
+        if tap.owner.is_some() { (tap.consumed, tap.free_frames(), true) } else {
+            drop(tap);
+            let (hw, hw_free) = (b.progress)();
+            (hw, hw_free, false)
+        }
+    };
+    if !d.initialized {
+        // Boot's optional HDA self-test may have advanced the hardware clock.
+        d.base = 0;
+        d.submitted = raw;
+        d.tapped = tapped;
+        d.initialized = true;
+    } else if tapped != d.tapped {
+        d.base = d.submitted.wrapping_sub(raw);
+        d.tapped = tapped;
+    }
+    (raw.wrapping_add(d.base), free, tapped)
+}
+
 /// No waiting, no interrupt work, at most 256 output frames across eight channels.
 /// The daemon calls this independently of syscalls; writes also help refill.
 pub fn service() -> Result<bool, AudioError> {
@@ -41,12 +125,7 @@ pub fn service() -> Result<bool, AudioError> {
         return Ok(false);
     };
     state(|d| {
-        let (played, free) = (b.progress)();
-        if !d.initialized {
-            // Boot's optional HDA self-test may have advanced the hardware clock.
-            d.submitted = played;
-            d.initialized = true;
-        }
+        let (played, free, tapped) = progress(d, &b);
         for c in &mut d.mixer.channels {
             if c.refs == 0 && c.draining && c.queued() == 0 && c.tail <= played {
                 c.draining = false;
@@ -69,15 +148,19 @@ pub fn service() -> Result<bool, AudioError> {
         // Prebuffer one default source fragment before starting a quiet DAC.
         // This avoids starting on the first 5.3 ms quantum and then yielding
         // before the next one. Exhausted short output and drains force start.
-        (b.configure)(1024, true, false);
-        let n = (b.write_step)(&d.pending[d.offset..d.len])?;
+        let n = if tapped {
+            TAP.lock().write(&d.pending[d.offset..d.len])
+        } else {
+            (b.configure)(1024, true, false);
+            (b.write_step)(&d.pending[d.offset..d.len])?
+        };
         d.submitted += (n / 4) as u64;
         d.offset += n;
         if d.offset == d.len {
             d.len = 0;
             d.offset = 0;
         }
-        if n != 0 {
+        if n != 0 && !tapped {
             let force = d.mixer.channels.iter().any(|c| c.draining)
                 || !d
                     .mixer
@@ -110,6 +193,10 @@ pub fn release(id: u64) {
             c.refs -= 1;
             if c.refs == 0 {
                 c.begin_drain();
+                let mut t = TAP.lock();
+                if t.owner == Some(id) {
+                    t.owner = None;
+                }
             }
         }
     });
@@ -156,8 +243,8 @@ pub fn sync_step(id: u64) -> Result<bool, AudioError> {
         }
     });
     service()?;
-    let played = (b.progress)().0;
     state(|d| {
+        let played = progress(d, &b).0;
         let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
         if c.queued() != 0 || c.tail > played {
             return Ok(false);
@@ -180,8 +267,8 @@ pub fn reset(id: u64) {
 pub fn scalar(id: u64, cmd: u32, value: i32) -> Result<i32, AudioError> {
     service()?;
     let b = hda_backend::ops().ok_or(AudioError::NotInitialized)?;
-    let played = (b.progress)().0;
     state(|d| {
+        let played = progress(d, &b).0;
         let mix_end = d.submitted + ((d.len - d.offset) / 4) as u64;
         let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
         let invalid = AudioError::InvalidParam;
@@ -322,6 +409,62 @@ pub fn position(id: u64, copyout: impl FnOnce(&abi::CountInfo) -> bool) -> bool 
     true
 }
 
+/// `akuma_oss::TAP`: channel `id` takes the mixed output. `false` if another
+/// open holds it or `id` is not open. The channel itself plays nothing.
+#[must_use]
+pub fn tap_attach(id: u64) -> bool {
+    state(|d| {
+        if d.mixer.get(id).is_none() {
+            return false;
+        }
+        let mut t = TAP.lock();
+        if t.owner.is_some_and(|o| o != id) {
+            return false;
+        }
+        if t.owner.is_none() {
+            t.owner = Some(id);
+            t.head = 0;
+            t.len = 0;
+            t.consumed = 0;
+        }
+        true
+    })
+}
+
+/// Does channel `id` hold the tap?
+#[must_use]
+pub fn is_tap(id: u64) -> bool {
+    let _preempt = PreemptGuard::new();
+    TAP.lock().owner == Some(id)
+}
+
+/// `read` on the tap: whole frames of the mix, 48 kHz S16_LE stereo.
+///
+/// `None` if `id` does not hold the tap; `Some(0)` when nothing is mixed yet
+/// (the caller waits or answers `EAGAIN`). Refills the ring before and after.
+pub fn tap_read(id: u64, out: &mut [u8]) -> Option<usize> {
+    let _ = service();
+    let n = {
+        let _preempt = PreemptGuard::new();
+        let mut t = TAP.lock();
+        if t.owner != Some(id) {
+            return None;
+        }
+        t.read(out)
+    };
+    let _ = service();
+    Some(n)
+}
+
+/// Is there mix to read on the tap held by `id`?
+#[must_use]
+pub fn tap_readable(id: u64) -> bool {
+    let _ = service();
+    let _preempt = PreemptGuard::new();
+    let t = TAP.lock();
+    t.owner == Some(id) && t.len != 0
+}
+
 fn unpack_volume(value: i32) -> [u8; 2] {
     [(value as u8).min(100), ((value >> 8) as u8).min(100)]
 }
@@ -408,9 +551,12 @@ mod tests {
             d.mixer.pcm = [100; 2];
             d.initialized = false;
             d.submitted = 0;
+            d.base = 0;
+            d.tapped = false;
             d.len = 0;
             d.offset = 0;
         });
+        TAP.lock().owner = None;
         let mut f = FAKE.lock();
         f.played = 0;
         f.queued = 0;
@@ -440,7 +586,59 @@ mod tests {
         }));
         bytes
     }
+    /// One test body for both, because they share the device statics and the
+    /// test harness runs tests on threads.
     #[test]
+    fn mixer_and_tap() {
+        independent_channels_lifecycle_accounting_and_submission_errors();
+        tap_takes_the_output_and_gives_it_back();
+    }
+
+    fn tap_takes_the_output_and_gives_it_back() {
+        setup();
+        let player = open().unwrap();
+        let tap = open().unwrap();
+        // Something already went to the card.
+        write_step_with_state(player, &[1; 64]).unwrap();
+        service().unwrap();
+        assert!(!is_tap(player));
+        let mut out = [0u8; 256];
+        assert_eq!(tap_read(tap, &mut out), None); // not attached yet
+        let card_before = FAKE.lock().output.len();
+        assert!(card_before > 0);
+
+        assert!(tap_attach(tap));
+        assert!(tap_attach(tap)); // idempotent for the holder
+        assert!(!tap_attach(player)); // one holder
+        assert!(is_tap(tap));
+        // While tapped the mix goes to the reader, not the card.
+        write_step_with_state(player, &[0x11; 400]).unwrap();
+        scalar(player, abi::POST, 0).unwrap();
+        service().unwrap();
+        assert!(tap_readable(tap));
+        let (mut drained, mut heard) = (0, false);
+        for _ in 0..64 {
+            let n = tap_read(tap, &mut out).unwrap();
+            assert_eq!(n % 4, 0);
+            heard |= out[..n].iter().any(|&b| b != 0);
+            drained += n;
+        }
+        assert!(drained >= 400 && heard, "drained {drained} heard {heard}");
+        assert_eq!(FAKE.lock().output.len(), card_before);
+        assert!(sync_step(player).unwrap());
+        // The tap's open goes away: the card gets the output again, from now.
+        release(tap);
+        assert!(!is_tap(tap));
+        assert_eq!(tap_read(tap, &mut out), None);
+        write_step_with_state(player, &[0x22; 64]).unwrap();
+        scalar(player, abi::POST, 0).unwrap();
+        service().unwrap();
+        assert!(FAKE.lock().output.len() > card_before);
+        advance(4096);
+        assert!(sync_step(player).unwrap());
+        close(player);
+    }
+
     fn independent_channels_lifecycle_accounting_and_submission_errors() {
         setup();
         let a = open().unwrap();

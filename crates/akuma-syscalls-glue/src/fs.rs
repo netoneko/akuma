@@ -375,6 +375,33 @@ fn fill_user(buf_ptr: UserAddr, count: usize, mut source: impl FnMut(&mut [u8]) 
     count as u64
 }
 
+/// `read` on `/dev/dsp`: only the output tap (`akuma_oss::TAP`) has anything to
+/// read, the mixed output, in whole 48 kHz S16_LE stereo frames; any other open
+/// is `EINVAL` (there is no capture). Waits for mix like an HCI socket waits
+/// for a packet, polling each millisecond.
+#[cfg(feature = "sound")]
+fn dsp_tap_read(channel: u64, buf: UserAddr, count: usize, nonblock: bool) -> u64 {
+    let mut chunk = [0u8; 1024];
+    let want = count.min(chunk.len());
+    loop {
+        match akuma_virtio_sound::oss::tap_read(channel, &mut chunk[..want]) {
+            None => return EINVAL,
+            Some(0) => {}
+            Some(n) => {
+                return if copy_to_user(buf.get(), &chunk[..n]).is_err() { EFAULT } else { n as u64 };
+            }
+        }
+        if nonblock {
+            return EAGAIN;
+        }
+        if akuma_exec::process::should_interrupt_blocking_syscall() {
+            return EINTR;
+        }
+        let now = akuma_primitives::clock::uptime_us();
+        akuma_exec::threading::schedule_blocking(now + 1_000);
+    }
+}
+
 pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     let buf_ptr = buf_ptr.get();
     // Per-stage fixed-cost attribution (`read-profile`; ZST otherwise). Created
@@ -437,6 +464,10 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     }
     if let akuma_exec::process::FileDescriptor::BtHci { handle, .. } = fd {
         return super::bt::read(handle, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
+    }
+    #[cfg(feature = "sound")]
+    if let akuma_exec::process::FileDescriptor::DevVmix { channel, .. } = fd {
+        return dsp_tap_read(channel, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
     }
     match fd {
         akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::read(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),

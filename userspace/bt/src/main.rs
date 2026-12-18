@@ -472,6 +472,8 @@ struct Service {
     /// The scan in progress, one entry per address: a device answers an
     /// inquiry more than once, often without its name the first time.
     found: Vec<(text::Addr, u32, Option<i8>, Option<String>)>,
+    /// The mixer's output ([`ctl::DSP`] holding the tap) while the headphones stream.
+    tap: Option<Player>,
     /// [`ctl::PCM_FIFO`], open for reading, when it could be made.
     fifo: Option<Player>,
     /// The FIFO's writer is sending audio (set by data, cleared at its EOF).
@@ -526,7 +528,7 @@ impl Service {
             (None, None) => reply(fd, "not connected"),
         }
         match (self.hs.streaming(), self.hs.format()) {
-            (true, Some((r, c))) => reply(fd, &format!("stream: SBC {r} Hz, {c} channel(s){}", if self.player.is_some() { ", playing" } else if self.fifo_live { ", playing from /run/bt.pcm" } else { ", silent" })),
+            (true, Some((r, c))) => reply(fd, &format!("stream: SBC {r} Hz, {c} channel(s){}", if self.player.is_some() { ", playing" } else if self.tap.is_some() { ", playing the mixer (/dev/dsp)" } else if self.fifo_live { ", playing from /run/bt.pcm" } else { ", silent" })),
             _ => reply(fd, "stream: none"),
         }
         reply(fd, "ok");
@@ -690,13 +692,22 @@ impl Service {
                     f.conv = Convert::new(ctl::PCM_FIFO_RATE, ctl::PCM_FIFO_CHANNELS, *rate, *channels);
                     f.held.clear();
                 }
+                // Take the mixer's output for the headphones.
+                if let Some(t) = self.tap.take() {
+                    close(t.fd);
+                }
+                self.tap = open_tap(*rate, *channels);
             }
-            Notice::Suspended => log("stream suspended"),
+            Notice::Suspended => {
+                log("stream suspended");
+                self.release_tap();
+            }
             Notice::Disconnected { addr, reason } => {
                 log(&format!("disconnected from {} (0x{reason:02x})", AddrText(*addr)));
                 if let Some(p) = self.player.take() {
                     close(p.fd);
                 }
+                self.release_tap();
             }
             Notice::Underrun { frames } => log(&format!("{frames} frame(s) of PCM underrun")),
             Notice::Error(e) => log(e),
@@ -737,7 +748,16 @@ impl Service {
         }
     }
 
-    /// Keep the encoder fed: from the player, else silence.
+    /// Give the mixer's output back to the sound card.
+    fn release_tap(&mut self) {
+        if let Some(t) = self.tap.take() {
+            close(t.fd);
+            log("sound back on the speakers");
+        }
+    }
+
+    /// Keep the encoder fed: from `bt play`, else the mixer's tap, else the FIFO,
+    /// else silence.
     fn feed(&mut self) {
         let (frames, frame) = self.hs.pcm_wanted();
         if frames == 0 {
@@ -747,8 +767,14 @@ impl Service {
         if self.scratch.len() < want {
             self.scratch.resize(want, 0);
         }
-        let from_fifo = self.player.is_none();
-        let Some(p) = self.player.as_mut().or(self.fifo.as_mut()) else {
+        // 0: `bt play`, 1: the mixer's tap, 2: the FIFO.
+        let src = if self.player.is_some() { 0 } else if self.tap.is_some() { 1 } else { 2 };
+        let live = src != 0;
+        let Some(p) = (match src {
+            0 => self.player.as_mut(),
+            1 => self.tap.as_mut(),
+            _ => self.fifo.as_mut(),
+        }) else {
             self.scratch[..want].fill(0);
             self.hs.write_pcm(&self.scratch[..want]);
             return;
@@ -791,19 +817,24 @@ impl Service {
         if whole > 0 {
             self.hs.write_pcm(&self.scratch[..whole]);
         }
-        if from_fifo && filled > 0 {
+        if src == 2 && filled > 0 {
             self.fifo_live = true;
         }
         if p.eof && p.held.len() < 4 {
             close(p.fd);
-            if from_fifo {
-                self.fifo_live = false;
-                // Its writer closed: open again for the next one.
-                self.fifo = open_fifo();
-            } else {
-                self.player = None;
+            match src {
+                0 => self.player = None,
+                1 => {
+                    self.tap = None;
+                    log("the mixer's tap closed; sound back on the speakers");
+                }
+                _ => {
+                    self.fifo_live = false;
+                    // Its writer closed: open again for the next one.
+                    self.fifo = open_fifo();
+                }
             }
-        } else if filled == 0 && from_fifo {
+        } else if filled == 0 && live {
             // Nothing written to the FIFO: keep the stream alive with silence.
             self.scratch[..want].fill(0);
             self.hs.write_pcm(&self.scratch[..want]);
@@ -854,7 +885,7 @@ impl Service {
             let mut fds: Vec<PollFd> = Vec::with_capacity(3 + self.clients.len());
             fds.push(PollFd { fd: self.hci, events: POLLIN, revents: 0 });
             fds.push(PollFd { fd: listener, events: POLLIN, revents: 0 });
-            let source = self.player.as_ref().or(self.fifo.as_ref()).map_or(-1, |p| p.fd);
+            let source = self.player.as_ref().or(self.tap.as_ref()).or(self.fifo.as_ref()).map_or(-1, |p| p.fd);
             let wants = self.hs.pcm_wanted().0 > 0;
             fds.push(PollFd { fd: if wants { source } else { -1 }, events: POLLIN, revents: 0 });
             for c in &self.clients {
@@ -919,6 +950,25 @@ impl Service {
 
 /// Make and open [`ctl::PCM_FIFO`] without blocking: a nonblocking reader
 /// returns at once and reads `EAGAIN` until a writer comes.
+/// Open [`ctl::DSP`] and take the mixer's output (`akuma_oss::TAP`), converted to
+/// the stream's `rate` and `channels`. `None` (logged) on a kernel without sound or the
+/// tap, or when another program holds it; the FIFO is still there.
+fn open_tap(rate: u32, channels: u8) -> Option<Player> {
+    let fd = open(ctl::DSP, open_flags::O_RDONLY | open_flags::O_NONBLOCK | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        log(&format!("{}: cannot open ({fd}); only `bt play` and {} play", ctl::DSP, ctl::PCM_FIFO));
+        return None;
+    }
+    let r = syscall(syscall::IOCTL, fd as u64, ctl::DSP_TAP, 0, 0, 0, 0) as i64;
+    if r < 0 {
+        log(&format!("{}: the mixer refused its output ({r})", ctl::DSP));
+        close(fd);
+        return None;
+    }
+    log("sound from the mixer (/dev/dsp) goes to the headphones");
+    Some(Player { fd, conv: Convert::new(ctl::DSP_RATE, 2, rate, channels), held: Vec::new(), eof: false })
+}
+
 fn open_fifo() -> Option<Player> {
     let _ = mkdir_p("/run");
     let r = libakuma::mkfifo(ctl::PCM_FIFO, 0o666);
@@ -955,7 +1005,7 @@ fn cmd_auto() -> ! {
     let hci = open_controller().unwrap_or_else(|e| fail(&e));
     let pcm: &'static mut [i16] = Box::leak(vec![0i16; PCM_SAMPLES].into_boxed_slice());
     let hs = Headset::new(LOCAL_NAME, pcm, now()).unwrap_or_else(|e| fail(e));
-    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new(), found: Vec::new(), fifo: open_fifo(), fifo_live: false };
+    let mut s = Service { hci, hs, clients: Vec::new(), player: None, pair_names: Vec::new(), scratch: Vec::new(), found: Vec::new(), tap: None, fifo: open_fifo(), fifo_live: false };
     s.load_bonds();
     // Go back to the last headphones (or the only ones), if they auto-connect.
     let all = bonds();
