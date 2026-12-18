@@ -279,21 +279,16 @@ pub fn config_space(addr: Address) -> [u8; 256] {
 /// Read a config-space word via its containing dword.
 #[must_use]
 pub fn read_u16_config(addr: Address, offset: u8) -> u16 {
-    let d = read_u32(addr, offset & !3);
-    if offset & 2 != 0 { (d >> 16) as u16 } else { d as u16 }
+    PCI_CONFIG.read_word(addr.config_address(0), offset & !1)
 }
 
-/// Write a config-space word as a dword read-modify-write, so the
-/// neighbouring half is untouched.
+/// Write a config-space word with a 16-bit access.
+///
+/// The other half of its dword is not written: Status beside Command and Link
+/// Status beside Link Control hold write-1-to-clear bits that a dword
+/// read-modify-write would clear.
 pub fn write_u16_config(addr: Address, offset: u8, value: u16) {
-    let base = offset & !3;
-    let mut d = read_u32(addr, base);
-    if offset & 2 != 0 {
-        d = (d & 0x0000_ffff) | (u32::from(value) << 16);
-    } else {
-        d = (d & 0xffff_0000) | u32::from(value);
-    }
-    write_u32(addr, base, d);
+    PCI_CONFIG.write_word(addr.config_address(0), offset & !1, value);
 }
 
 /// Print the enumerated devices — the amd64 equivalent of an `lspci`, worth

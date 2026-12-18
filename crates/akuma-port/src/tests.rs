@@ -22,7 +22,7 @@ fn range(name: &str) -> PortRange {
 fn assert_within(log: &[Op], names: &[&str]) {
     for op in log {
         let hit = names.iter().map(|n| range(n)).any(|p| {
-            (p.first..=p.last).contains(&op.port) && p.width == op.width
+            (p.first..=p.last).contains(&op.port) && p.widths & op.width != 0
         });
         assert!(hit, "{op:?} is outside {names:?}");
     }
@@ -277,6 +277,31 @@ fn pci_config_selects_with_a_dword_then_moves_a_dword() {
             r4(0xCFC, 0x1234_8086),
             w4(0xCF8, 0x8000_0804),
             w4(0xCFC, 0x0000_0006),
+        ]
+    );
+    assert_within(&log, &["pci-config-address", "pci-config-data"]);
+}
+
+/// A word access selects the dword and moves only its half: the other half
+/// (Link Status beside Link Control) is never written.
+#[test]
+fn pci_config_word_moves_only_its_half() {
+    reset();
+    queue_read(0xCFE, 0xBEEF);
+    assert_eq!(PCI_CONFIG.read_word(0x8000_0800, 0x52), 0xBEEF);
+    PCI_CONFIG.write_word(0x8000_0800, 0x50, 0x0042);
+    PCI_CONFIG.write_word(0x8000_0800, 0x52, 0x0001);
+    let log = take_log();
+    let w2 = |port, value| Op { write: true, port, width: 2, value };
+    assert_eq!(
+        log,
+        [
+            w4(0xCF8, 0x8000_0850),
+            Op { write: false, port: 0xCFE, width: 2, value: 0xBEEF },
+            w4(0xCF8, 0x8000_0850),
+            w2(0xCFC, 0x0042),
+            w4(0xCF8, 0x8000_0850),
+            w2(0xCFE, 0x0001),
         ]
     );
     assert_within(&log, &["pci-config-address", "pci-config-data"]);
