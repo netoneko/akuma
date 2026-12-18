@@ -961,6 +961,22 @@ pub fn set_idle_sleep_ticks(ticks: u8) {
     }
 }
 
+/// `idleio`: 0 = the idle bracket is a plain `hlt`; `n` = read C-state entry
+/// port `n - 1` first (`power::cstate_io`), then `hlt`. Set only through
+/// `/dev/power`, which refuses it where the CPU has no usable ports.
+static IDLE_IO: AtomicU32 = AtomicU32::new(0);
+
+/// `/proc/power`'s `idleio=`.
+#[must_use]
+pub fn idle_io() -> u8 {
+    IDLE_IO.load(Ordering::Relaxed) as u8
+}
+
+/// `/dev/power`'s `idleio=<0..=3>` (checked by the caller).
+pub fn set_idle_io(n: u8) {
+    IDLE_IO.store(u32::from(n.min(3)), Ordering::Relaxed);
+}
+
 /// Is the idle bracket waiting in `mwait`?
 #[must_use]
 pub fn idle_mwait() -> bool {
@@ -1244,7 +1260,18 @@ pub fn idle_loop() -> ! {
             // `idlemwait` swaps the same bracket's wait instruction; the CPUID
             // gate ran at `set_idle_policy_from_cmdline`.
             let halt_tsc = akuma_cpu::tsc::rdtsc();
-            if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
+            let io = IDLE_IO.load(Ordering::Relaxed);
+            if io != 0
+                && let Some(ports) = crate::power::cstate_io()
+            {
+                // The entry read with interrupts still masked: it returns
+                // when one is pending (IF does not matter to a C-state
+                // exit), and the `hlt` bracket after it takes that interrupt
+                // at once. A read the core does not honour returns at once
+                // and the `hlt` is an ordinary idle, so this never spins.
+                ports.enter((io - 1) as u8);
+                akuma_cpu::park::wfi();
+            } else if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
                 // The lightest MWAIT hint (`IDLE_MWAIT` is set only when CPUID
                 // advertises MONITOR/MWAIT).
                 akuma_cpu::park::wfi_mwait();

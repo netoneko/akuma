@@ -118,8 +118,11 @@ fn rapl_init() {
     let hypervisor = leaf1.ecx & (1 << 31) != 0;
     let base_family = (leaf1.eax >> 8) & 0xf;
     let family = if base_family == 0xf { base_family + ((leaf1.eax >> 20) & 0xff) } else { base_family };
-    let has = amd && !hypervisor && family >= 0x17
-        && __cpuid(0x8000_0000).eax >= 0x8000_0007
+    if !(amd && !hypervisor && family >= 0x17) {
+        return;
+    }
+    cstate_init();
+    let has = __cpuid(0x8000_0000).eax >= 0x8000_0007
         && __cpuid(0x8000_0007).edx & (1 << 14) != 0;
     if !has {
         return;
@@ -128,6 +131,36 @@ fn rapl_init() {
     RAPL_SCALED.store(akuma_power::rapl::uj_per_count_scaled(unit), Ordering::Release);
     rapl_sample();
     serial::puts("  [power] RAPL package energy counter on\n");
+}
+
+/// `CStateBaseAddr`'s port base, 0 = none (not AMD bare metal, or the core
+/// traps no ports). Set once at boot.
+static CSTATE_IO_BASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// `CStateConfig`, raw, as read at boot.
+static CSTATE_CONFIG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The local APIC timer keeps counting in deep C-states (CPUID 6 EAX bit 2,
+/// `ARAT`). Without it a core in CC6 misses its own timer, and with
+/// `deadline_bsp` the boot core's timer is every parked thread's alarm.
+static CSTATE_ARAT: AtomicBool = AtomicBool::new(false);
+
+/// Read AMD's C-state entry setup (AMD family 17h+ bare metal; the caller
+/// checked). Reported in `/proc/power`, and what `idleio=` needs.
+fn cstate_init() {
+    let base = akuma_cpu::msr::read(akuma_cpu::msr::Msr::CStateBaseAddr) & 0xFFFF;
+    CSTATE_IO_BASE.store(base as u32, Ordering::Release);
+    CSTATE_CONFIG.store(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CStateConfig), Ordering::Release);
+    CSTATE_ARAT.store(core::arch::x86_64::__cpuid(6).eax & (1 << 2) != 0, Ordering::Release);
+}
+
+/// The C-state entry ports `idleio=` reads, when the CPU has usable ones:
+/// a base that clears every fixed device, and an APIC timer that survives the
+/// state.
+#[must_use]
+pub fn cstate_io() -> Option<akuma_port::CStateIo> {
+    if !CSTATE_ARAT.load(Ordering::Acquire) {
+        return None;
+    }
+    akuma_port::CStateIo::new(u16::try_from(CSTATE_IO_BASE.load(Ordering::Acquire)).ok()?)
 }
 
 /// Fold the package counter into [`PKG_ENERGY`]. Called often enough that the
@@ -162,8 +195,14 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         netpark_ms: crate::net::park_max_ms(),
         pumppark_ms: crate::console::pump_park_max_ms(),
         deadline_bsp: crate::lapic::deadline_bsp_only(),
+        idleio: crate::sched::idle_io(),
     };
-    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, irqs, online, t)
+    let base = CSTATE_IO_BASE.load(Ordering::Acquire);
+    let cstates = (base != 0).then(|| render::CStates {
+        io_base: base as u16,
+        config: CSTATE_CONFIG.load(Ordering::Acquire),
+    });
+    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, irqs, online, cstates, t)
 }
 
 /// `ecram=0x<physical address>` on the command line: a window the AML scan did
@@ -413,10 +452,13 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     for line in lines() {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
-                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false)) => {}
+                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0)) => {}
+            Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true)) | Parsed::Invalid => return crate::fd::errno::EINVAL,
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_)) | Parsed::Invalid => {
+                return crate::fd::errno::EINVAL;
+            }
         }
     }
     for line in lines() {
@@ -431,6 +473,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::NetParkMs(ms)) => crate::net::set_park_max_ms(ms),
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
+            Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
             Parsed::Invalid => {}
         }
     }

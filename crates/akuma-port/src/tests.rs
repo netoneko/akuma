@@ -396,3 +396,25 @@ fn no_method_of_port_b_ever_writes_the_nmi_or_status_bits() {
         assert!(op.value & 0b0000_1100 == 0b0000_1100 || op.value & 0b0000_1100 == 0, "{op:?}");
     }
 }
+
+#[test]
+fn cstate_io_stays_in_its_three_ports() {
+    reset();
+    let c = CStateIo::new(0x413).expect("a typical Zen base");
+    c.enter(0);
+    c.enter(1);
+    c.enter(2);
+    c.enter(3);
+    let log = take_log();
+    assert_eq!(log, [r(0x413, 0xFF), r(0x414, 0xFF), r(0x415, 0xFF)]);
+}
+
+#[test]
+fn cstate_io_refuses_zero_wrap_and_fixed_devices() {
+    assert_eq!(CStateIo::new(0), None);
+    assert_eq!(CStateIo::new(0xFFFE), None);
+    // 0x402..0x404 would reach pm1a-control at 0x404.
+    assert_eq!(CStateIo::new(0x402), None);
+    assert_eq!(CStateIo::new(0x3F7), None);
+    assert!(CStateIo::new(0x405).is_some());
+}

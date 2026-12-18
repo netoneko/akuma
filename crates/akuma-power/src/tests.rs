@@ -325,15 +325,17 @@ fn regions_real_table() {
 
 #[test]
 fn cpu_facts_lines() {
-    use crate::render::{render_cpu_facts, Tuning};
-    let mut out = [0u8; 256];
-    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, deadline_bsp: true };
-    let n = render_cpu_facts(&mut out, Some(123), 4567, 89, 8, t);
+    use crate::render::{render_cpu_facts, CStates, Tuning};
+    let mut out = [0u8; 320];
+    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, deadline_bsp: true, idleio: 2 };
+    let c = CStates { io_base: 0x413, config: 0x2020_2020 };
+    let n = render_cpu_facts(&mut out, Some(123), 4567, 89, 8, Some(c), t);
     let s = core::str::from_utf8(&out[..n]).unwrap();
     assert_eq!(
         s,
-        "pkg_energy_uj=123\nhalted_ms=4567\ncpu_irqs=89\nonline_cpus=8\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\ndeadline_bsp=1\n"
+        "pkg_energy_uj=123\nhalted_ms=4567\ncpu_irqs=89\nonline_cpus=8\ncstate_io_base=0x413\ncstate_config=0x20202020\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\ndeadline_bsp=1\nidleio=2\n"
     );
-    let n = render_cpu_facts(&mut out, None, 0, 0, 1, t);
-    assert!(!core::str::from_utf8(&out[..n]).unwrap().contains("pkg_energy_uj"));
+    let n = render_cpu_facts(&mut out, None, 0, 0, 1, None, t);
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(!s.contains("pkg_energy_uj") && !s.contains("cstate_"));
 }

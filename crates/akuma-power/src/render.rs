@@ -148,6 +148,16 @@ pub struct Tuning {
     pub netpark_ms: u16,
     pub pumppark_ms: u16,
     pub deadline_bsp: bool,
+    /// `0` = `hlt`; `n` = C-state entry action `n - 1` before the `hlt`.
+    pub idleio: u8,
+}
+
+/// AMD's C-state entry setup as the CPU reports it: `CStateBaseAddr`'s port
+/// base and `CStateConfig` raw.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct CStates {
+    pub io_base: u16,
+    pub config: u64,
 }
 
 /// Machine-wide CPU counters for the energy experiment.
@@ -156,7 +166,7 @@ pub struct Tuning {
 /// energy counter, RAPL; absent where the CPU has none), `halted_ms=` (time
 /// all cores spent halted, summed), `cpu_irqs=` (timer ticks + wake IPIs taken,
 /// summed over cores — each one is a wake when the core was halted) and
-/// `online_cpus=`. Then the knobs, one line each, so a log of `/proc/power`
+/// `online_cpus=`, and where the CPU reports them `cstate_io_base=`/`cstate_config=`. Then the knobs, one line each, so a log of `/proc/power`
 /// records which configuration each sample was taken under.
 pub fn render_cpu_facts(
     out: &mut [u8],
@@ -164,6 +174,7 @@ pub fn render_cpu_facts(
     halted_ms: u64,
     cpu_irqs: u64,
     online_cpus: usize,
+    cstates: Option<CStates>,
     t: Tuning,
 ) -> usize {
     let mut w = Buf { buf: out, pos: 0 };
@@ -173,10 +184,15 @@ pub fn render_cpu_facts(
     let _ = writeln!(w, "halted_ms={halted_ms}");
     let _ = writeln!(w, "cpu_irqs={cpu_irqs}");
     let _ = writeln!(w, "online_cpus={online_cpus}");
+    if let Some(c) = cstates {
+        let _ = writeln!(w, "cstate_io_base=0x{:x}", c.io_base);
+        let _ = writeln!(w, "cstate_config=0x{:x}", c.config);
+    }
     let _ = writeln!(w, "idlesleep={}", t.idlesleep);
     let _ = writeln!(w, "idlemwait={}", u8::from(t.idlemwait));
     let _ = writeln!(w, "netpark_ms={}", t.netpark_ms);
     let _ = writeln!(w, "pumppark_ms={}", t.pumppark_ms);
     let _ = writeln!(w, "deadline_bsp={}", u8::from(t.deadline_bsp));
+    let _ = writeln!(w, "idleio={}", t.idleio);
     w.pos
 }

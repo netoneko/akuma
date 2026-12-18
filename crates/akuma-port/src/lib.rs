@@ -492,3 +492,57 @@ impl Debugcon {
 
 #[cfg(test)]
 mod tests;
+
+// ---------------------------------------------------------------------------
+// C-state entry ports (AMD)
+// ---------------------------------------------------------------------------
+
+/// The I/O ports a Zen core traps as C-state entry requests.
+///
+/// AMD PPR, `MSRC001_0073 CStateBaseAddr`: a read of `base + n` (n = 0..=2) asks the
+/// core to enter the C-state `CStateConfig` (`MSRC001_0294`) configures for
+/// action `n` — the ACPI `P_LVLx` mechanism, with the address supplied by the
+/// core instead of the FADT. The read returns when an interrupt is pending,
+/// whether or not `IF` is set, so a caller enters with interrupts masked and
+/// takes the interrupt after.
+///
+/// The base is per machine, so this device is built from it at run time: the
+/// constructor refuses a base whose ports would land on any fixed device in
+/// [`RANGES`], and a base the core reports as 0 (no trapping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CStateIo {
+    base: u16,
+}
+
+impl CStateIo {
+    /// Ports `base..base + SPAN` are the three entry actions.
+    pub const SPAN: u16 = 3;
+
+    /// `None` for 0 (the core traps nothing), a range that would run past
+    /// `0xFFFF`, or one overlapping a fixed device.
+    #[must_use]
+    pub fn new(base: u16) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        let last = base.checked_add(Self::SPAN - 1)?;
+        if RANGES.iter().any(|r| base <= r.last && r.first <= last) {
+            return None;
+        }
+        Some(Self { base })
+    }
+
+    /// The first port.
+    #[must_use]
+    pub const fn base(&self) -> u16 {
+        self.base
+    }
+
+    /// Request C-state entry action `action` (0..=2; anything larger does
+    /// nothing): one byte read of `base + action`, value ignored.
+    pub fn enter(&self, action: u8) {
+        if u16::from(action) < Self::SPAN {
+            let _ = raw::inb(self.base + u16::from(action));
+        }
+    }
+}

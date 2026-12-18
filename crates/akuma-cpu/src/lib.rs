@@ -413,6 +413,13 @@ pub mod msr {
         /// `PKG_ENERGY_STAT` (AMD PPR, `MSRC001_029B`): package energy, 32-bit
         /// wrapping count in `RaplPwrUnit` units. Read-only; same CPUID gate.
         PkgEnergyStat = 0xC001_029B,
+        /// `CStateBaseAddr` (AMD PPR, `MSRC001_0073`): bits 15:0 are the first
+        /// of the I/O ports a read of which enters a C-state
+        /// (`akuma_port::CStateIo`). Read-only here. AMD family 17h+ on bare metal.
+        CStateBaseAddr = 0xC001_0073,
+        /// `CStateConfig` (AMD PPR, `MSRC001_0294`): which C-state each of the
+        /// three I/O entry actions requests. Read-only here, reported raw.
+        CStateConfig = 0xC001_0294,
     }
 
     /// A 64-bit address is canonical when bits 63:47 are all equal (48-bit
@@ -1141,9 +1148,11 @@ pub mod park {
     /// `HLT`, with the lightest hint (`EAX=0`) and no extension flags (`ECX=0`).
     ///
     /// Both registers are zeroed on purpose: a garbage hint is a
-    /// firmware-defined C-state, not an idle. No `MONITOR` is armed, so this
-    /// wakes on an interrupt and nothing else — the same contract as `hlt` with
-    /// a different, on some parts cheaper, wake path. **Callers must have
+    /// firmware-defined C-state, not an idle. **No `MONITOR` is armed, and on
+    /// AMD Zen 5 that makes `mwait` return at once**: measured on the yoga7
+    /// (2026-12-18, `docs/archive/POWER_EXPERIMENT_YOGA7.md`), an idle loop on
+    /// it spun at 15 % halted and drew 30 W of package power. It is not an
+    /// idle until a monitor is armed first. **Callers must have
     /// checked `CPUID.01H:ECX.MONITOR` first**; `mwait` is `#UD` without it.
     /// That precondition is the caller's, and a violation is a fault, not a
     /// memory-safety problem.

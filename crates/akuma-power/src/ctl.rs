@@ -45,6 +45,12 @@ pub enum Ctl {
     /// deadlines; the other idle cores no longer all wake at the machine-wide
     /// earliest one.
     DeadlineBsp(bool),
+    /// `idleio=<n>`, `0..=3` — `0`: the idle bracket halts with `hlt`. `n` of
+    /// 1–3: it first reads C-state entry port `n - 1` (AMD `CStateBaseAddr +
+    /// n - 1`, the action `CStateConfig` maps to a C-state), then `hlt`s. The
+    /// kernel refuses `1..=3` (`EINVAL`) where the CPU reports no entry ports or
+    /// its local APIC timer stops in deep C-states (no `ARAT`).
+    IdleIo(u8),
 }
 
 /// The result of decoding one line: accepted, or refused with the errno the
@@ -85,6 +91,10 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"deadline_bsp" => match value {
             b"0" => Parsed::Ok(Ctl::DeadlineBsp(false)),
             b"1" => Parsed::Ok(Ctl::DeadlineBsp(true)),
+            _ => Parsed::Invalid,
+        },
+        b"idleio" => match parse_u16(value) {
+            Some(n) if n <= 3 => Parsed::Ok(Ctl::IdleIo(n as u8)),
             _ => Parsed::Invalid,
         },
         b"netpark_ms" => match parse_u16(value) {
@@ -155,6 +165,9 @@ mod tests {
         assert_eq!(parse(b"idlemwait=1"), Parsed::Ok(Ctl::IdleMwait(true)));
         assert_eq!(parse(b"idlemwait=0\n"), Parsed::Ok(Ctl::IdleMwait(false)));
         assert_eq!(parse(b"idlemwait=2"), Parsed::Invalid);
+        assert_eq!(parse(b"idleio=0"), Parsed::Ok(Ctl::IdleIo(0)));
+        assert_eq!(parse(b"idleio=3\n"), Parsed::Ok(Ctl::IdleIo(3)));
+        assert_eq!(parse(b"idleio=4"), Parsed::Invalid);
         assert_eq!(parse(b"deadline_bsp=1"), Parsed::Ok(Ctl::DeadlineBsp(true)));
         assert_eq!(parse(b"deadline_bsp=yes"), Parsed::Invalid);
         assert_eq!(parse(b"netpark_ms=10"), Parsed::Ok(Ctl::NetParkMs(10)));
