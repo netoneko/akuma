@@ -150,6 +150,8 @@ pub struct Tuning {
     pub deadline_bsp: bool,
     /// `0` = `hlt`; `n` = C-state entry action `n - 1` before the `hlt`.
     pub idleio: u8,
+    /// The last `aspm=` applied (`boot`, `off`, `l1`).
+    pub aspm: &'static str,
 }
 
 /// AMD's C-state entry setup as the CPU reports it: `CStateBaseAddr`'s port
@@ -201,5 +203,6 @@ pub fn render_cpu_facts(
     let _ = writeln!(w, "pumppark_ms={}", t.pumppark_ms);
     let _ = writeln!(w, "deadline_bsp={}", u8::from(t.deadline_bsp));
     let _ = writeln!(w, "idleio={}", t.idleio);
+    let _ = writeln!(w, "aspm={}", t.aspm);
     w.pos
 }

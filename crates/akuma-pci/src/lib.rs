@@ -20,6 +20,8 @@
 //! exercised by booting the machine, exactly as `akuma-multiboot2` and
 //! `akuma-ryzen-amd64` are.
 
+pub mod aspm;
+
 /// A device's location in the PCI topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Address {

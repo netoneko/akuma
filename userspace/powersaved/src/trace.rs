@@ -197,6 +197,7 @@ pub fn report(
         "pumppark_ms",
         "idleio",
         "idlemwait",
+        "aspm",
         "dim",
         "backlight",
     ] {

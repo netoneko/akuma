@@ -56,6 +56,30 @@ pub enum Ctl {
     /// non-operational state after `ms` of no commands (NVMe APST). `EINVAL`
     /// where the drive does not support APST or has no such state.
     NvmeApstMs(u16),
+    /// `aspm=boot|off|l1` — PCIe link power management on every link the
+    /// kernel can see: `boot` puts back what the firmware left, `off` clears
+    /// ASPM, `l1` turns L1 on where both ends of a link support it.
+    Aspm(AspmCtl),
+}
+
+/// The value of `aspm=`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum AspmCtl {
+    Boot,
+    Off,
+    L1,
+}
+
+impl AspmCtl {
+    /// The word `aspm=` takes and `/proc/power` prints.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Boot => "boot",
+            Self::Off => "off",
+            Self::L1 => "l1",
+        }
+    }
 }
 
 /// The result of decoding one line: accepted, or refused with the errno the
@@ -100,6 +124,12 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"nvme_apst_ms" => match parse_u16(value) {
             Some(ms) if ms <= 60_000 => Parsed::Ok(Ctl::NvmeApstMs(ms)),
+            _ => Parsed::Invalid,
+        },
+        b"aspm" => match value {
+            b"boot" => Parsed::Ok(Ctl::Aspm(AspmCtl::Boot)),
+            b"off" => Parsed::Ok(Ctl::Aspm(AspmCtl::Off)),
+            b"l1" => Parsed::Ok(Ctl::Aspm(AspmCtl::L1)),
             _ => Parsed::Invalid,
         },
         b"idleio" => match parse_u16(value) {
@@ -164,7 +194,7 @@ fn parse_u16(value: &[u8]) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Ctl, Parsed};
+    use super::{parse, AspmCtl, Ctl, Parsed};
 
     #[test]
     fn idle_and_park_knobs() {
@@ -178,6 +208,10 @@ mod tests {
         assert_eq!(parse(b"idleio=3\n"), Parsed::Ok(Ctl::IdleIo(3)));
         assert_eq!(parse(b"idleio=4"), Parsed::Invalid);
         assert_eq!(parse(b"nvme_apst_ms=0"), Parsed::Ok(Ctl::NvmeApstMs(0)));
+        assert_eq!(parse(b"aspm=l1"), Parsed::Ok(Ctl::Aspm(AspmCtl::L1)));
+        assert_eq!(parse(b"aspm=boot"), Parsed::Ok(Ctl::Aspm(AspmCtl::Boot)));
+        assert_eq!(parse(b"aspm=off"), Parsed::Ok(Ctl::Aspm(AspmCtl::Off)));
+        assert_eq!(parse(b"aspm=L1"), Parsed::Invalid);
         assert_eq!(parse(b"nvme_apst_ms=60000"), Parsed::Ok(Ctl::NvmeApstMs(60000)));
         assert_eq!(parse(b"nvme_apst_ms=60001"), Parsed::Invalid);
         assert_eq!(parse(b"deadline_bsp=1"), Parsed::Ok(Ctl::DeadlineBsp(true)));

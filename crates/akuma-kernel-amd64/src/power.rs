@@ -210,6 +210,7 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         pumppark_ms: crate::console::pump_park_max_ms(),
         deadline_bsp: crate::lapic::deadline_bsp_only(),
         idleio: crate::sched::idle_io(),
+        aspm: crate::pci::aspm_mode(),
     };
     let base = CSTATE_IO_BASE.load(Ordering::Acquire);
     let cstates = (base != 0).then(|| render::CStates {
@@ -466,7 +467,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     for line in lines() {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
-                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0)) => {}
+                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
@@ -490,6 +491,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
+            Parsed::Ok(Ctl::Aspm(mode)) => {
+                let n = crate::pci::set_aspm(mode);
+                serial::puts("  [power] aspm=");
+                serial::puts(mode.name());
+                serial::puts(": ");
+                serial::put_dec(u64::from(n));
+                serial::puts(" link(s)\n");
+            }
             Parsed::Ok(Ctl::NvmeApstMs(ms)) => {
                 // Validated above; the controller can still refuse the command.
                 if crate::diskstat::set_apst_ms(ms).is_err() {

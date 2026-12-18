@@ -264,6 +264,7 @@ pub fn observation(samples: &[Sample], start: u64, end: u64) -> Result<Observati
             "pumppark_ms",
             "idleio",
             "idlemwait",
+            "aspm",
             "dim",
             "backlight",
             "online_cpus",

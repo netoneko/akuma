@@ -72,6 +72,27 @@ Three invariants, each stated where it is enforced (`crates/akuma-kernel-amd64/s
 phases and the QEMU smoke evidence were in `proposals/RYZEN_POWERSAVE_DEMON.md`, removed in
 `7416fa60` (`git show 7416fa60^:proposals/RYZEN_POWERSAVE_DEMON.md`).
 
+## PCIe link power (`aspm=`)
+
+The kernel does not manage PCIe ASPM on its own: each link keeps the Link Control the firmware
+left, which the boot `pci:` listing prints per function as `aspm <supported> on <enabled>`
+(plus `clkpm on|off` where the device can gate its reference clock). `/dev/power`'s
+`aspm=` changes it at runtime, on every link between a root or switch port and the function
+below it:
+
+| value | effect |
+|---|---|
+| `boot` | each Link Control back as the firmware left it |
+| `off` | ASPM off on both ends; clock power management untouched |
+| `l1` | L1 on both ends where both support it, clock PM on the function below where it can; L0s off |
+
+Enabling writes the port above first and disabling the function below first, because the
+function below is what requests L1 (`akuma_pci::aspm::order`). The decisions are host-tested in
+`akuma_pci::aspm`; `crates/akuma-kernel-amd64/src/pci.rs` only reads and writes config space.
+`/proc/power` prints the last value as `aspm=`. Only the standard registers: L1 PM Substates sit
+in extended config space, which the 0xCF8 mechanism cannot reach. A boot self-test applies `l1`
+and `boot` and checks both (`pci: aspm=...`).
+
 ## Watchdog feeding
 
 With `idlesleep` the BSP's tick count is credited in jumps (`lapic::credit_shot_fired`,
