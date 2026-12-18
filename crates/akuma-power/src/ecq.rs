@@ -140,6 +140,67 @@ fn hex(c: u8) -> Option<u8> {
     }
 }
 
+/// The first `Notify` in a `_Qxx` body: which device (its last name segment) and the value.
+///
+/// The meaning of a value is the ACPI spec's for that device class
+/// (`0x80` status change on an AC adapter, battery, lid or thermal zone, `0x81`
+/// battery information, `0x86`/`0x87` brightness); which query number fires it is
+/// the vendor's, and only its AML says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub device: [u8; 4],
+    pub value: u8,
+}
+
+impl Target {
+    /// Packed for an `AtomicU64` slot: bit 40 marks it present.
+    #[must_use]
+    pub fn pack(self) -> u64 {
+        1 << 40 | u64::from(u32::from_le_bytes(self.device)) | u64::from(self.value) << 32
+    }
+
+    #[must_use]
+    pub fn unpack(v: u64) -> Option<Self> {
+        (v & 1 << 40 != 0).then(|| Self { device: (v as u32).to_le_bytes(), value: (v >> 32) as u8 })
+    }
+}
+
+fn first_notify(body: &[u8]) -> Option<Target> {
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == NOTIFY_OP
+            && let Some((device, used)) = name_string(&body[i + 1..])
+            && let Some([BYTE_PREFIX, value]) = body.get(i + 1 + used..i + 3 + used)
+        {
+            return Some(Target { device, value: *value });
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Every `_Qxx` method in `aml`, with the first device it notifies (`None` for a
+/// handler that notifies nothing a byte-valued `Notify` names).
+pub fn for_each_query(aml: &[u8], mut f: impl FnMut(u8, Option<Target>)) {
+    let mut i = 0;
+    while i + 1 < aml.len() {
+        if aml[i] == METHOD_OP
+            && let Some((len, used)) = pkg_length(&aml[i + 1..])
+        {
+            let name_at = i + 1 + used;
+            let end = i + 1 + len;
+            if let Some([b'_', b'Q', h, l, _flags]) = aml.get(name_at..name_at + 5)
+                && end <= aml.len()
+                && end > name_at + 5
+                && let (Some(h), Some(l)) = (hex(*h), hex(*l))
+            {
+                f(h << 4 | l, first_notify(&aml[name_at + 5..end]));
+            }
+        }
+        i += 1;
+    }
+}
+
 /// What one `_Qxx` body notifies, if it is one of ours.
 fn classify_body(body: &[u8]) -> Option<Event> {
     let mut i = 0;
@@ -272,6 +333,26 @@ mod tests {
         let mut m = QueryMap::default();
         scan(&aml, &mut m);
         assert!(m.is_empty());
+    }
+
+    #[test]
+    fn every_query_is_reported_with_what_it_notifies() {
+        let aml = [method(b"15", b"LID0", 0x80), method(b"37", b"\\\x2E_SB_ADP0", 0x80), method(b"1D", b"BAT0", 0x81)].concat();
+        let mut seen = Vec::new();
+        for_each_query(&aml, |q, t| seen.push((q, t)));
+        assert_eq!(
+            seen,
+            [
+                (0x15, Some(Target { device: *b"LID0", value: 0x80 })),
+                (0x37, Some(Target { device: *b"ADP0", value: 0x80 })),
+                (0x1D, Some(Target { device: *b"BAT0", value: 0x81 })),
+            ]
+        );
+        for (_, t) in seen {
+            let t = t.unwrap();
+            assert_eq!(Target::unpack(t.pack()), Some(t));
+        }
+        assert_eq!(Target::unpack(0), None);
     }
 
     #[test]

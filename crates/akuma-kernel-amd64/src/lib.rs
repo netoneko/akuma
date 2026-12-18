@@ -266,6 +266,7 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
     // `/proc/power`: after `mem::init`, because mapping the EC window allocates
     // page-table frames.
     power::init(&machine, cmdline);
+    reboot::init(&machine);
     // `smp=N` and the idle wake budget: one call, shared with the multiboot2 path.
     boot::apply_cmdline_policies(cmdline);
 

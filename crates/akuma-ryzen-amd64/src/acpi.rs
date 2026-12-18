@@ -303,6 +303,38 @@ pub fn acpi_mode<M: PhysMem + ?Sized>(m: &M, rsdp: &Rsdp) -> Option<AcpiMode> {
     })
 }
 
+/// The FADT's reset register (ACPI 6.5 §5.2.9, §4.8.3.6): writing `value` to it resets the
+/// machine the way the firmware expects an OS to, which on a PC chipset is a warm reset.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct ResetReg {
+    /// Generic Address Structure space id: 0 memory, 1 system I/O, 2 PCI configuration.
+    pub space: u8,
+    pub address: u64,
+    pub value: u8,
+}
+
+/// GAS space id of a system I/O port.
+pub const GAS_SYSTEM_IO: u8 = 1;
+/// FADT `Flags` bit 10: `RESET_REG` is valid.
+const RESET_REG_SUP: u32 = 1 << 10;
+
+/// [`ResetReg`] from the FADT: `Flags` at offset 112, `RESET_REG` (a 12-byte GAS: space id,
+/// bit width, bit offset, access size, 64-bit address) at 116, `RESET_VALUE` at 128.
+///
+/// `None` when the FADT predates the field, the flag says it is not supported, or the
+/// address is zero.
+#[must_use]
+pub fn reset_reg<M: PhysMem + ?Sized>(m: &M, rsdp: &Rsdp) -> Option<ResetReg> {
+    let fadt = find_table(m, rsdp, b"FACP")?;
+    if fadt.length < 129 || read_u32(m, fadt.addr + 112)? & RESET_REG_SUP == 0 {
+        return None;
+    }
+    let space = crate::mem::read_n::<1, M>(m, fadt.addr + 116)?[0];
+    let address = u64::from_le_bytes(crate::mem::read_n::<8, M>(m, fadt.addr + 120)?);
+    let value = crate::mem::read_n::<1, M>(m, fadt.addr + 128)?[0];
+    (address != 0).then_some(ResetReg { space, address, value })
+}
+
 /// Most IOAPICs this will report. One is what both machines have.
 pub const MAX_IOAPICS: usize = 4;
 /// Most CPUs this will report, matching the largest vCPU count measured.

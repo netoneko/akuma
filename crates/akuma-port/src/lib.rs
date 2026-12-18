@@ -424,7 +424,17 @@ pub struct ResetControl;
 pub const RESET_CONTROL: ResetControl = ResetControl;
 
 impl ResetControl {
-    const PORT: u16 = 0xCF9;
+    /// The reset control register's port, which a FADT `RESET_REG` names when the
+    /// firmware resets through it (the usual case on a PC chipset).
+    pub const PORT: u16 = 0xCF9;
+
+    /// Write the firmware's own reset value (the FADT's `RESET_VALUE`, when its
+    /// `RESET_REG` is this port). On AMD that is usually `0x06`: a warm reset
+    /// without the full-reset bit, so the machine restarts without passing
+    /// through power-on.
+    pub fn request_firmware_reset(&self, value: u8) {
+        raw::outb(Self::PORT, value);
+    }
 
     /// Ask the chipset for a hard reset. On a machine that honours it this does
     /// not come back; the caller sequences everything that must happen first

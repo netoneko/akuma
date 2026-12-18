@@ -6,9 +6,14 @@
 //! `system_reset`, is a PSCI `smc`: an AArch64 firmware call that does nothing
 //! on x86. So the *action* is shared and the *effect* is here.
 //!
-//! Three ways to reset an x86 PC, tried in order — each is a fallback for the
+//! Four ways to reset an x86 PC, tried in order — each is a fallback for the
 //! last failing silently:
 //!
+//! 0. **The FADT's reset register**, when it names `0xCF9` ([`init`] reads it at
+//!    boot): the firmware's own value, a warm reset on AMD (`0x06`). A full reset
+//!    passes through power-on, and Lenovo's firmware (yoga7) then stops at its
+//!    charging screen when the charger is in and the battery low, which looked
+//!    like a dead machine (`docs/archive/POWER_EXPERIMENT_YOGA7.md`).
 //! 1. **`0xCF9`, the reset-control register.** `0x0E` = full reset. Every Intel
 //!    PCH and most others honour it; it is what the reference machine needs.
 //! 2. **The i8042 pulse.** `0xFE` to port `0x64` pulses the CPU's RESET line —
@@ -24,8 +29,34 @@ use akuma_boot::{Action, decode};
 #[cfg(not(feature = "no-tests"))]
 use akuma_selftest::Suite;
 
+use core::sync::atomic::{AtomicU16, Ordering};
+
+use akuma_ryzen_amd64::MachineDescription;
+use akuma_ryzen_amd64::acpi::{self, GAS_SYSTEM_IO};
+
 use crate::fd::errno;
 use crate::serial;
+
+/// The FADT's `RESET_VALUE` with bit 8 set when its `RESET_REG` is the
+/// reset-control port; 0 when there is none to use.
+static FIRMWARE_RESET: AtomicU16 = AtomicU16::new(0);
+
+/// Read the FADT's reset register once, at boot. Only a system-I/O register at
+/// `0xCF9` is used: that port is the one `akuma-port` reaches, and it is what
+/// PC firmware names.
+pub fn init(machine: &MachineDescription) {
+    let reg = machine.rsdp.as_ref().and_then(|r| acpi::reset_reg(&crate::machine::Physmap, r));
+    match reg {
+        Some(r) if r.space == GAS_SYSTEM_IO && r.address == u64::from(akuma_port::ResetControl::PORT) => {
+            FIRMWARE_RESET.store(0x100 | u16::from(r.value), Ordering::Relaxed);
+            serial::puts("  [reboot] FADT reset: 0xCF9 <- ");
+            serial::put_hexn(u64::from(r.value), 2);
+            serial::puts("\n");
+        }
+        Some(_) => serial::puts("  [reboot] FADT reset register is not 0xCF9; full reset only\n"),
+        None => serial::puts("  [reboot] no FADT reset register; full reset only\n"),
+    }
+}
 
 
 /// Reset the machine. Never returns.
@@ -66,6 +97,12 @@ pub fn perform_reset() -> ! {
     // would reset the firmware's POST or the next OS's boot. Stopped last, so
     // a reset that hangs before this point is still caught by it.
     crate::watchdog::stop();
+    let firmware = FIRMWARE_RESET.load(Ordering::Relaxed);
+    if firmware & 0x100 != 0 {
+        akuma_port::RESET_CONTROL.request_firmware_reset(firmware as u8);
+        spin(100_000);
+        serial::puts("[reboot] FADT reset did not take; full reset\n");
+    }
     akuma_port::RESET_CONTROL.request_hard_reset();
     spin(100_000);
 
