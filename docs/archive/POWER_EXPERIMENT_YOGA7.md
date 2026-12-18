@@ -256,6 +256,21 @@ Mean off 10,364 mW, mean on 10,145 mW: -219 mW, but two phases of the same setti
 table: its operational states idle at 150 mW and PS4 at 5 mW, so the most APST can save is ~0.15 W.
 The package stayed at 5.8 W throughout: the drive is not where the idle watts are.
 
+The model (`powerstat RUN model`, `userspace/powersaved`, on `/var/log/powerlog/run-10.log` copied
+read-only from p5) fitted two ways, 15 s settle skipped:
+
+| fit (A vs B) | held out | APST on vs off | held-out error |
+|---|---|---|---|
+| off 685.7–830.7 s vs on 845.8–1010.8 s | off 1025.9–1190.9 s | 9.98 vs 10.40 W (-0.42 W) | -0.05 W (0.5 %) |
+| off 1025.9–1190.9 s vs on 1206.0–1371.0 s | on 845.8–1010.8 s | 10.21 vs 10.45 W (-0.25 W) | +0.23 W (2.3 %) |
+
+The first window as recorded was refused as mixed: `powersaved policy=trial` set `deadline_bsp=0`
+from 660 to 680 s, when the ssh session that ran the A/B started. Both fits put the saving in the
+package-excluded "rest" (package 5.77 vs 5.78 W). 0.25-0.42 W is more than the drive's own table
+allows (~0.15 W), so either "rest" drifts over 12 minutes on a discharging pack or the drive's
+non-operational state lets more than the drive sleep. PCIe ASPM (`aspm=`, `a0aab9c6`) is the
+candidate for the second, so the next run measures `aspm` and APST together, longer.
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
