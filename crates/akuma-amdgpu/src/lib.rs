@@ -39,6 +39,12 @@ pub mod smu14 {
     pub const MSG_ALLOW_GFXOFF: u16 = 0x19;
     /// Keep the graphics engine powered.
     pub const MSG_DISALLOW_GFXOFF: u16 = 0x1A;
+    /// `SetSoftMaxFclkByFreq`: the fabric clock's soft ceiling in MHz.
+    ///
+    /// With no graphics driver
+    /// the firmware runs FCLK at its top level (2000 MHz on the yoga7) even at idle; a 400 MHz
+    /// ceiling, with display stutter on, lets FCLK and MEMCLK idle at 400 (socket 5.7 -> 2.7 W).
+    pub const MSG_SET_SOFT_MAX_FCLK: u16 = 0x1E;
 
     /// Mailbox registers, dword offsets inside MP1's first register segment
     /// (`smu_v14_0_0_ppt.c`): message, argument, response.
@@ -66,6 +72,34 @@ pub mod smu14 {
     /// holds the fabric and memory clocks at their top levels on the yoga7 (FCLK 2000 /
     /// MEMCLK 1000 MHz, socket 5.7 W); 200 MHz lets them fall to 400/400 (2.7 W), Linux's idle.
     pub const DISPLAY_MSG_SET_HARD_MIN_DCFCLK: u16 = 0x07;
+    /// Display mailbox: the table buffer's GPU address, and the upload (`dcn35_smu.c`).
+    pub const DISPLAY_MSG_SET_DRAM_ADDR_HIGH: u16 = 0x0e;
+    pub const DISPLAY_MSG_SET_DRAM_ADDR_LOW: u16 = 0x0f;
+    pub const DISPLAY_MSG_TRANSFER_TABLE_DRAM2SMU: u16 = 0x11;
+    /// `TABLE_WATERMARKS` (`smu14_driver_if_v14_0_0.h`).
+    pub const TABLE_WATERMARKS: u32 = 1;
+
+    /// `Watermarks_t`: `WatermarkRowGeneric_t WatermarkRow[WM_COUNT = 2][NUM_WM_RANGES = 4]`
+    /// (12 bytes each) and `uint32_t MmHubPadding[7]`.
+    pub const WM_TABLE_SIZE: usize = 2 * 4 * 12 + 7 * 4;
+
+    /// The watermark-ranges table: which display watermark set is safe at which clocks.
+    ///
+    /// One row, set A (`WmSetting` 0) for a P-state change (`WmType` 0) over every
+    /// DCFCLK and memory clock, and the SOCCLK row likewise, which is what amdgpu's
+    /// `dcn35_build_watermark_ranges` reduces to with one valid set. Fits Akuma's use, where
+    /// `dcn_wm=linux` put the same values in all four sets.
+    #[must_use]
+    pub fn wm_ranges_one_set() -> [u8; WM_TABLE_SIZE] {
+        let mut t = [0u8; WM_TABLE_SIZE];
+        // Row [WM_SOCCLK = 0][0] at 0, row [WM_DCFCLK = 1][0] at 4 * 12.
+        for row in [0, 4 * 12] {
+            // MinClock 0, MaxClock 0xffff, MinMclk 0, MaxMclk 0xffff, WmSetting 0, WmType 0.
+            t[row + 2..row + 4].copy_from_slice(&0xffffu16.to_le_bytes());
+            t[row + 6..row + 8].copy_from_slice(&0xffffu16.to_le_bytes());
+        }
+        t
+    }
 }
 
 /// The power firmware's metrics table (`SmuMetrics_t` of `smu14_driver_if_v14_0_0.h`, OpenBSD's

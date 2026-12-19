@@ -30,6 +30,41 @@ pub fn choose(idle_ms: u64, battery_pct: u64, busy_fraction: f64) -> Knobs {
         }
     }
 }
+/// The fabric clock ceiling while the CPUs work, MHz: the yoga7's top FCLK level.
+pub const FCLK_OPEN: u64 = 2000;
+/// The ceiling while they idle: the lowest level, where Linux idles (socket 5.7 -> 2.7 W).
+pub const FCLK_IDLE: u64 = 400;
+/// Aggregate busy (percent of all online CPUs) that opens the ceiling: about two-thirds of one
+/// core of eight, so single-threaded work counts. Idle measures ~2.6 %.
+pub const FCLK_OPEN_AT_PCT: u64 = 8;
+/// Below this the ceiling may close again ...
+pub const FCLK_CLOSE_BELOW_PCT: u64 = 5;
+/// ... after this many consecutive quiet laps (2 s at the trial policy's 100 ms period).
+pub const FCLK_CLOSE_AFTER_LAPS: u32 = 20;
+
+/// The fabric clock ceiling for this lap: open (`FCLK_OPEN`) under CPU load, closed
+/// (`FCLK_IDLE`) once the CPUs have stayed quiet. A band (open at 8 %, quiet below 5 %) plus a
+/// dwell (`quiet_laps`, which the caller counts) keep bursty load from flapping it; opening is
+/// immediate because a closed ceiling under load costs memory bandwidth.
+#[must_use]
+pub fn fclk_max(open: bool, busy_fraction: f64, quiet_laps: u32) -> u64 {
+    let busy_pct = if busy_fraction.is_finite() { (busy_fraction * 100.0) as u64 } else { 100 };
+    if busy_pct >= FCLK_OPEN_AT_PCT {
+        return FCLK_OPEN;
+    }
+    if open && (busy_pct >= FCLK_CLOSE_BELOW_PCT || quiet_laps < FCLK_CLOSE_AFTER_LAPS) {
+        return FCLK_OPEN;
+    }
+    FCLK_IDLE
+}
+
+/// Count of consecutive laps below [`FCLK_CLOSE_BELOW_PCT`], for [`fclk_max`].
+#[must_use]
+pub fn quiet_laps(previous: u32, busy_fraction: f64) -> u32 {
+    let quiet = busy_fraction.is_finite() && busy_fraction * 100.0 < FCLK_CLOSE_BELOW_PCT as f64;
+    if quiet { previous.saturating_add(1) } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,5 +80,26 @@ mod tests {
         for idle in [0, 9000, 10000, 100000] {
             assert_eq!(choose(idle, 10, 0.0).pumppark_ms, 10);
         }
+    }
+
+    #[test]
+    fn fclk_opens_at_once_and_closes_after_quiet() {
+        // Idle at boot (ceiling never set = treated as open): closes only after the dwell.
+        assert_eq!(fclk_max(true, 0.026, 0), FCLK_OPEN);
+        assert_eq!(fclk_max(true, 0.026, FCLK_CLOSE_AFTER_LAPS), FCLK_IDLE);
+        // Load opens it immediately, from closed.
+        assert_eq!(fclk_max(false, 0.10, 100), FCLK_OPEN);
+        assert_eq!(fclk_max(false, f64::NAN, 100), FCLK_OPEN);
+        // Inside the band it holds whatever it was.
+        assert_eq!(fclk_max(false, 0.06, 100), FCLK_IDLE);
+        assert_eq!(fclk_max(true, 0.06, 100), FCLK_OPEN);
+        // The dwell counter.
+        let mut q = 0;
+        for _ in 0..FCLK_CLOSE_AFTER_LAPS {
+            q = quiet_laps(q, 0.02);
+        }
+        assert_eq!(q, FCLK_CLOSE_AFTER_LAPS);
+        assert_eq!(quiet_laps(q, 0.06), 0);
+        assert_eq!(quiet_laps(q, f64::NAN), 0);
     }
 }

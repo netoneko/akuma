@@ -77,6 +77,7 @@ pub fn register() {
         set_spare_pipes: amdgpu::set_spare_pipes,
         smu_raw: amdgpu::smu_raw,
         smu_metrics: amdgpu::smu_metrics,
+        upload_wm_ranges: amdgpu::upload_wm_ranges,
         dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]

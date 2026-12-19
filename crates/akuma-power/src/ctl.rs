@@ -90,6 +90,12 @@ pub enum Ctl {
     /// display mailbox (`akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK`); the boot
     /// firmware's floor keeps the fabric and memory clocks at their maximum.
     DcfclkMin(u16),
+    /// `dcn_wm_ranges=1` — upload the display watermark-ranges table
+    /// (`akuma_amdgpu::smu14::wm_ranges_one_set`) through the display mailbox.
+    DcnWmRanges,
+    /// `fclk_max=<MHz>` — the fabric clock's soft ceiling (`akuma_amdgpu::smu14::
+    /// MSG_SET_SOFT_MAX_FCLK`); `powersaved` lowers it while the CPUs are idle.
+    FclkMax(u16),
 }
 
 /// The value of `aspm=`.
@@ -169,6 +175,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"smu" => parse_smu(value).map_or(Parsed::Invalid, Parsed::Ok),
         b"smu_metrics" if value == b"1" => Parsed::Ok(Ctl::SmuMetrics),
+        b"dcn_wm_ranges" if value == b"1" => Parsed::Ok(Ctl::DcnWmRanges),
+        b"fclk_max" => match parse_u16(value) {
+            Some(mhz) if mhz > 0 => Parsed::Ok(Ctl::FclkMax(mhz)),
+            _ => Parsed::Invalid,
+        },
         b"dcfclk_min" => match parse_u16(value) {
             Some(mhz) => Parsed::Ok(Ctl::DcfclkMin(mhz)),
             None => Parsed::Invalid,
@@ -339,6 +350,10 @@ mod tests {
         assert_eq!(parse(b"smu_metrics=0"), Parsed::Invalid);
         assert_eq!(parse(b"dcfclk_min=200"), Parsed::Ok(Ctl::DcfclkMin(200)));
         assert_eq!(parse(b"dcfclk_min=0x10"), Parsed::Invalid);
+        assert_eq!(parse(b"dcn_wm_ranges=1"), Parsed::Ok(Ctl::DcnWmRanges));
+        assert_eq!(parse(b"dcn_wm_ranges=0"), Parsed::Invalid);
+        assert_eq!(parse(b"fclk_max=400"), Parsed::Ok(Ctl::FclkMax(400)));
+        assert_eq!(parse(b"fclk_max=0"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {

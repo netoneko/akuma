@@ -105,6 +105,7 @@ pub extern "C" fn main() {
     print(&format!("[powersaved] rev {} watching idle\n", libakuma::GIT_REV));
     let mut last_error = None;
     let mut previous = None;
+    let mut quiet = 0u32;
     loop {
         let result = snapshot().and_then(|text| {
             let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
@@ -120,6 +121,15 @@ pub extern "C" fn main() {
                 let knobs = powersaved::policy::choose(idle_ms,value("percent").unwrap_or(100),busy);
                 for (key,target) in [("deadline_bsp",knobs.deadline_bsp),("idlesleep",knobs.idlesleep),("netpark_ms",knobs.netpark_ms),("pumppark_ms",knobs.pumppark_ms)] {
                     if value(key)!=Some(target) { write_control(&format!("{key}={target}\n"))?; }
+                }
+                // The fabric clock ceiling, where the kernel has a GPU power driver (`fclk_max=`
+                // present: a number, or `boot` before the first write, which counts as open).
+                if let Some(cur) = fact(&text,"fclk_max") {
+                    use powersaved::policy::{fclk_max, quiet_laps, FCLK_IDLE};
+                    quiet = quiet_laps(quiet,busy);
+                    let open = cur.parse::<u64>().map_or(true, |v| v > FCLK_IDLE);
+                    let target = fclk_max(open,busy,quiet);
+                    if cur.parse::<u64>().ok()!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
                 }
             }
             if let Some(target) = step(current, idle_ms, &cfg.stages, cfg.base_pct) {

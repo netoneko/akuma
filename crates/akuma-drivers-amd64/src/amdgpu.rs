@@ -33,7 +33,7 @@ const VRAM_BAR: usize = 0;
 
 /// The metrics buffer: one page mapped for the CPU, and the firmware already told its GPU
 /// address. Under the mailbox lock (taken inside it).
-static METRICS_PAGE: Spinlock<Option<MmioWindow>> = Spinlock::new(None);
+static METRICS_PAGE: Spinlock<Option<(MmioWindow, u64)>> = Spinlock::new(None);
 /// The GPU's BAR0 base, recorded at probe.
 static VRAM_BAR_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -344,7 +344,7 @@ fn metrics_page() -> Option<(u64, u64)> {
     let bar = VRAM_BAR_BASE.load(core::sync::atomic::Ordering::Acquire);
     let end = g.phys + u64::from(g.pitch) * u64::from(g.height);
     let page = end.next_multiple_of(2 << 20);
-    if bar == 0 || g.phys < bar || page + 4096 > bar + 512 * 1024 * 1024 {
+    if bar == 0 || g.phys < bar || page + 8192 > bar + 512 * 1024 * 1024 {
         serial::puts("  [amdgpu] metrics: framebuffer 0x");
         serial::put_hex(g.phys);
         serial::puts(" not inside BAR0 0x");
@@ -355,28 +355,41 @@ fn metrics_page() -> Option<(u64, u64)> {
     Some((page, VRAM_MC_BASE? + (page - bar)))
 }
 
-/// `drivers::GpuPower::smu_metrics`: point the firmware at [`metrics_page`] once, then ask for
-/// a copy of `SmuMetrics_t` and decode it.
+/// The two buffer pages ([`metrics_page`] and the next), mapped once; `(window, gpu address)`.
+fn buffers(page: &mut Option<(MmioWindow, u64)>) -> Option<&(MmioWindow, u64)> {
+    if page.is_none() {
+        let (cpu, gpu) = metrics_page()?;
+        let bar = akuma_pci::Bar::Memory { address: cpu, size: 8192, prefetchable: false, is_64bit: true };
+        let Some(win) = pci::map_bar_window(bar, 8192) else {
+            say("buffers: could not map the pages");
+            return None;
+        };
+        serial::puts("  [amdgpu] smu buffers cpu 0x");
+        serial::put_hex(cpu);
+        serial::puts(" gpu 0x");
+        serial::put_hex(gpu);
+        serial::puts("\n");
+        *page = Some((win, gpu));
+    }
+    page.as_ref()
+}
+
+/// The PPSMC driver table address has been sent (metrics).
+static METRICS_LOCATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// `drivers::GpuPower::smu_metrics`: point the firmware at the first buffer page once, then ask
+/// for a copy of `SmuMetrics_t` and decode it.
 pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
     use akuma_amdgpu::metrics::{
         Metrics, MSG_SET_DRIVER_DRAM_ADDR_HIGH, MSG_SET_DRIVER_DRAM_ADDR_LOW, MSG_TRANSFER_TABLE_SMU2DRAM, SIZE,
         TABLE_SMU_METRICS,
     };
+    use core::sync::atomic::Ordering;
     let mut g = MAILBOX.lock();
     let mb = g.as_mut()?;
     let mut page = METRICS_PAGE.lock();
-    if page.is_none() {
-        let (cpu, gpu) = metrics_page()?;
-        let bar = akuma_pci::Bar::Memory { address: cpu, size: 4096, prefetchable: false, is_64bit: true };
-        let Some(win) = pci::map_bar_window(bar, 4096) else {
-            say("metrics: could not map the buffer page");
-            return None;
-        };
-        serial::puts("  [amdgpu] metrics buffer cpu 0x");
-        serial::put_hex(cpu);
-        serial::puts(" gpu 0x");
-        serial::put_hex(gpu);
-        serial::puts("\n");
+    let &(_, gpu) = buffers(&mut page)?;
+    if !METRICS_LOCATED.load(Ordering::Acquire) {
         if let Err(e) = mb.send(MSG_SET_DRIVER_DRAM_ADDR_HIGH, (gpu >> 32) as u32) {
             say_err("metrics address high", e);
             return None;
@@ -385,18 +398,52 @@ pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
             say_err("metrics address low", e);
             return None;
         }
-        *page = Some(win);
+        METRICS_LOCATED.store(true, Ordering::Release);
     }
     if let Err(e) = mb.send(MSG_TRANSFER_TABLE_SMU2DRAM, TABLE_SMU_METRICS) {
         say_err("metrics transfer", e);
         return None;
     }
-    let win = page.as_ref()?;
+    let (win, _) = page.as_ref()?;
     let mut b = [0u8; SIZE];
     for (i, chunk) in b.chunks_exact_mut(4).enumerate() {
         chunk.copy_from_slice(&win.try_read::<u32>(i * 4).unwrap_or(0).to_le_bytes());
     }
     Some(Metrics::from_bytes(&b))
+}
+
+/// `drivers::GpuPower::upload_wm_ranges`: write `akuma_amdgpu::smu14::wm_ranges_one_set` into
+/// the second buffer page and have the firmware read it through the display mailbox
+/// (`dcn35_notify_wm_ranges`: address high, low, `TransferTableDram2Smu(TABLE_WATERMARKS)`).
+pub fn upload_wm_ranges() -> bool {
+    use akuma_amdgpu::smu14::{
+        wm_ranges_one_set, DISPLAY_MSG_SET_DRAM_ADDR_HIGH, DISPLAY_MSG_SET_DRAM_ADDR_LOW,
+        DISPLAY_MSG_TRANSFER_TABLE_DRAM2SMU, TABLE_WATERMARKS,
+    };
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    let mut page = METRICS_PAGE.lock();
+    let Some((win, gpu)) = buffers(&mut page) else { return false };
+    let t = wm_ranges_one_set();
+    let mut padded = [0u8; 128];
+    padded[..t.len()].copy_from_slice(&t);
+    for (i, w) in padded.chunks_exact(4).enumerate() {
+        let _ = win.try_write::<u32>(4096 + i * 4, u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    }
+    let at = gpu + 4096;
+    let steps = [
+        (DISPLAY_MSG_SET_DRAM_ADDR_HIGH, (at >> 32) as u32),
+        (DISPLAY_MSG_SET_DRAM_ADDR_LOW, at as u32),
+        (DISPLAY_MSG_TRANSFER_TABLE_DRAM2SMU, TABLE_WATERMARKS),
+    ];
+    for (msg, arg) in steps {
+        if let Err(e) = mb.send_display(msg, arg) {
+            say_err("wm ranges", e);
+            return false;
+        }
+    }
+    say("wm ranges uploaded (one set, all clocks)");
+    true
 }
 
 /// `drivers::GpuPower::set_gfxoff`.

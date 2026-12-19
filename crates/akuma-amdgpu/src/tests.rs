@@ -219,3 +219,17 @@ fn metrics_decode_and_render() {
     );
     assert_eq!(render(&mut out, None), 0);
 }
+
+#[test]
+fn wm_ranges_one_set_layout() {
+    use super::smu14::{wm_ranges_one_set, WM_TABLE_SIZE};
+    assert_eq!(WM_TABLE_SIZE, 124);
+    let t = wm_ranges_one_set();
+    // SOCCLK row 0 and DCFCLK row 0: 0..0xffff clocks, 0..0xffff memory clock, set A.
+    for row in [0usize, 48] {
+        assert_eq!(&t[row..row + 12], &[0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0, 0]);
+    }
+    // Everything else zero.
+    let nonzero = t.iter().filter(|&&b| b != 0).count();
+    assert_eq!(nonzero, 8);
+}
