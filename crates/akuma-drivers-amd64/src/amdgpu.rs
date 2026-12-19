@@ -23,6 +23,19 @@ const REG_BYTES: u64 = 512 * 1024;
 /// debugfs: `C2PMSG_66` (byte `0x58a08`) held the last message `0x06` and `C2PMSG_90` (byte
 /// `0x58a68`) its answer `1`.
 const MP1_BASE: Option<u32> = Some(0x16000);
+/// Where VRAM (on this APU: the firmware's carve-out of system RAM) starts in the GPU's own
+/// address space, read under Pop 2026-12-19 from amdgpu's boot line `VRAM: 512M
+/// 0x0000008000000000 - 0x000000801FFFFFFF`; BAR0 (`0x4800000000`, 512 MiB) is the CPU's
+/// window onto all of it, so a byte at BAR0 + x is at GPU address `VRAM_MC_BASE + x`.
+const VRAM_MC_BASE: Option<u64> = Some(0x80_0000_0000);
+/// BAR0, the VRAM window.
+const VRAM_BAR: usize = 0;
+
+/// The metrics buffer: one page mapped for the CPU, and the firmware already told its GPU
+/// address. Under the mailbox lock (taken inside it).
+static METRICS_PAGE: Spinlock<Option<MmioWindow>> = Spinlock::new(None);
+/// The GPU's BAR0 base, recorded at probe.
+static VRAM_BAR_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The mailbox, once [`init`] reached the firmware. The lock serialises `/dev/power` writers.
 static MAILBOX: Spinlock<Option<Mailbox<Window>>> = Spinlock::new(None);
@@ -95,6 +108,9 @@ pub fn init(cmdline: &str) -> Option<u32> {
         say("Radeon 840M found; MP1 base not measured yet, SMU mailbox left alone");
         return None;
     };
+    if let Some(akuma_pci::Bar::Memory { address, .. }) = dev.bars[VRAM_BAR] {
+        VRAM_BAR_BASE.store(address, core::sync::atomic::Ordering::Release);
+    }
     let bar = dev.bars[REG_BAR]?;
     let (size, _) = pci::probe_bar_size(dev.addr, REG_BAR as u8);
     if size < REG_BYTES {
@@ -313,6 +329,74 @@ pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
             })
         }
     }
+}
+
+/// The metrics buffer: the first page of the 2 MiB block after the boot framebuffer, inside
+/// VRAM (BAR0's window), which nothing uses under Akuma (no graphics driver allocates VRAM;
+/// amdgpu itself puts its GART table near there). Not inside the framebuffer: that is mapped
+/// with 2 MiB pages and owned by the console. `(cpu physical, gpu address)`; `None` when the
+/// framebuffer is not in BAR0's window.
+fn metrics_page() -> Option<(u64, u64)> {
+    let Some(g) = akuma_kernel_amd64::drivers::services::display::geometry() else {
+        say("metrics: no framebuffer geometry");
+        return None;
+    };
+    let bar = VRAM_BAR_BASE.load(core::sync::atomic::Ordering::Acquire);
+    let end = g.phys + u64::from(g.pitch) * u64::from(g.height);
+    let page = end.next_multiple_of(2 << 20);
+    if bar == 0 || g.phys < bar || page + 4096 > bar + 512 * 1024 * 1024 {
+        serial::puts("  [amdgpu] metrics: framebuffer 0x");
+        serial::put_hex(g.phys);
+        serial::puts(" not inside BAR0 0x");
+        serial::put_hex(bar);
+        serial::puts("\n");
+        return None;
+    }
+    Some((page, VRAM_MC_BASE? + (page - bar)))
+}
+
+/// `drivers::GpuPower::smu_metrics`: point the firmware at [`metrics_page`] once, then ask for
+/// a copy of `SmuMetrics_t` and decode it.
+pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
+    use akuma_amdgpu::metrics::{
+        Metrics, MSG_SET_DRIVER_DRAM_ADDR_HIGH, MSG_SET_DRIVER_DRAM_ADDR_LOW, MSG_TRANSFER_TABLE_SMU2DRAM, SIZE,
+        TABLE_SMU_METRICS,
+    };
+    let mut g = MAILBOX.lock();
+    let mb = g.as_mut()?;
+    let mut page = METRICS_PAGE.lock();
+    if page.is_none() {
+        let (cpu, gpu) = metrics_page()?;
+        let bar = akuma_pci::Bar::Memory { address: cpu, size: 4096, prefetchable: false, is_64bit: true };
+        let Some(win) = pci::map_bar_window(bar, 4096) else {
+            say("metrics: could not map the buffer page");
+            return None;
+        };
+        serial::puts("  [amdgpu] metrics buffer cpu 0x");
+        serial::put_hex(cpu);
+        serial::puts(" gpu 0x");
+        serial::put_hex(gpu);
+        serial::puts("\n");
+        if let Err(e) = mb.send(MSG_SET_DRIVER_DRAM_ADDR_HIGH, (gpu >> 32) as u32) {
+            say_err("metrics address high", e);
+            return None;
+        }
+        if let Err(e) = mb.send(MSG_SET_DRIVER_DRAM_ADDR_LOW, gpu as u32) {
+            say_err("metrics address low", e);
+            return None;
+        }
+        *page = Some(win);
+    }
+    if let Err(e) = mb.send(MSG_TRANSFER_TABLE_SMU2DRAM, TABLE_SMU_METRICS) {
+        say_err("metrics transfer", e);
+        return None;
+    }
+    let win = page.as_ref()?;
+    let mut b = [0u8; SIZE];
+    for (i, chunk) in b.chunks_exact_mut(4).enumerate() {
+        chunk.copy_from_slice(&win.try_read::<u32>(i * 4).unwrap_or(0).to_le_bytes());
+    }
+    Some(Metrics::from_bytes(&b))
 }
 
 /// `drivers::GpuPower::set_gfxoff`.

@@ -76,6 +76,7 @@ pub fn register() {
         set_watermarks: amdgpu::set_watermarks,
         set_spare_pipes: amdgpu::set_spare_pipes,
         smu_raw: amdgpu::smu_raw,
+        smu_metrics: amdgpu::smu_metrics,
         dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]

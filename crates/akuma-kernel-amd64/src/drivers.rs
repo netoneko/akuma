@@ -93,6 +93,8 @@ pub struct GpuPower {
     /// One raw SMU message on the graphics (`false`) or display (`true`) mailbox: `Ok` is the
     /// argument register after, `Err` the response code (0: no answer; `u32::MAX`: no window).
     pub smu_raw: fn(display: bool, msg: u16, arg: u32) -> Result<u32, u32>,
+    /// Have the firmware copy its metrics table out and decode it; `None` when it could not.
+    pub smu_metrics: fn() -> Option<akuma_amdgpu::metrics::Metrics>,
     /// The display registers `/proc/power` reports; `None` without the register window.
     pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
 }
@@ -132,6 +134,11 @@ pub fn gpu_power_set_spare_pipes(gate: bool) -> bool {
 /// One raw SMU message; `Err(u32::MAX)` without a driver.
 pub fn gpu_power_smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
     GPU_POWER.get().map_or(Err(u32::MAX), |d| (d.smu_raw)(display, msg, arg))
+}
+
+/// The power firmware's metrics; `None` without a driver.
+pub fn gpu_power_smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
+    GPU_POWER.get().and_then(|d| (d.smu_metrics)())
 }
 
 /// The display registers; `None` without a driver.

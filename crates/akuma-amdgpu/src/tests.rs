@@ -178,3 +178,44 @@ fn the_display_mailbox_is_its_own_port() {
     // dcn35_smu.c: C2PMSG 67/83/91, each one above the graphics driver's 66/82/90.
     assert_eq!((DISPLAY.msg, DISPLAY.arg, DISPLAY.resp), (PPSMC.msg + 1, PPSMC.arg + 1, PPSMC.resp + 1));
 }
+
+#[test]
+fn metrics_offsets_follow_the_struct() {
+    use super::metrics::*;
+    // u16[16] x3, then 14 u16 scalars (GfxTemperature..IpuclkFrequency), IpuBusy[8],
+    // DRAMReads, DRAMWrites, CoreC0Residency[16], IpuPower: 2 * (48 + 14 + 8 + 2 + 16 + 1) = 178,
+    // padded to 180 for ApuPower.
+    assert_eq!(GFXCLK, 96 + 2 * 7);
+    assert_eq!(FCLK, GFXCLK + 2);
+    assert_eq!(SOCCLK, FCLK + 4);
+    assert_eq!(DRAM_READS, 126 + 16);
+    assert_eq!(CORE_C0, DRAM_WRITES + 2);
+    assert_eq!(CORE_C0 + 32 + 2, 180);
+    assert_eq!(APU_POWER, 180);
+    assert_eq!(SOCKET_POWER, APU_POWER + 12);
+    assert_eq!(MEMCLK, METRICS_COUNTER + 4);
+    // MEMCLK..IpuWrites (4 x u16 = 8), 7 throttle u32s (28): Psys at 216 + 28.
+    assert_eq!(PSYS, MEMCLK + 8 + 28);
+    // Psys, spare1, spare[6].
+    assert_eq!(SIZE, PSYS + 4 + 24);
+}
+
+#[test]
+fn metrics_decode_and_render() {
+    use super::metrics::*;
+    let mut b = [0u8; SIZE];
+    b[FCLK..FCLK + 2].copy_from_slice(&400u16.to_le_bytes());
+    b[SOCKET_POWER..SOCKET_POWER + 4].copy_from_slice(&3300u32.to_le_bytes());
+    b[CORE_C0 + 2..CORE_C0 + 4].copy_from_slice(&7u16.to_le_bytes());
+    let m = Metrics::from_bytes(&b);
+    assert_eq!((m.fclk, m.socket_mw, m.core_c0[1]), (400, 3300, 7));
+    let mut out = [0u8; 512];
+    let n = render(&mut out, Some(m));
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert_eq!(
+        s,
+        "smu_metrics=fclk:400 socclk:0 memclk:0 gfxclk:0 socket_mw:3300 gfx_mw:0 cores_mw:0 dram_mbs:0/0\n\
+         smu_core_c0=0,7,0,0,0,0,0,0\n"
+    );
+    assert_eq!(render(&mut out, None), 0);
+}

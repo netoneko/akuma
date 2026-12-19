@@ -451,6 +451,11 @@ pub fn set_dim_pct(pct: u8) {
 
 /// The GPU's SMU answered at boot: its PMFW version, 0 = no GPU power driver.
 static SMU_FW: AtomicU32 = AtomicU32::new(0);
+/// The display clock floor the firmware set for the last `dcfclk_min=`, MHz; 0 = the boot
+/// firmware's.
+static DCFCLK_MIN: AtomicU32 = AtomicU32::new(0);
+/// The last `smu_metrics=1` copy.
+static SMU_METRICS: spinning_top::Spinlock<Option<akuma_amdgpu::metrics::Metrics>> = spinning_top::Spinlock::new(None);
 /// The last `smu=`: display flag in bit 63, message in 32..48, argument in 0..32; 0 none yet.
 static SMU_LAST: AtomicU64 = AtomicU64::new(0);
 /// Its answer: response code in 32..64 (1 OK, 0 no answer), argument register in 0..32.
@@ -561,14 +566,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
-            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
+            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
             Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
-                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. })
+                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_))
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
@@ -610,6 +615,19 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                 };
                 SMU_LAST.store(u64::from(display) << 63 | u64::from(msg) << 32 | u64::from(arg), Ordering::Release);
                 SMU_LAST_ANSWER.store(u64::from(code) << 32 | u64::from(ret), Ordering::Release);
+            }
+            Parsed::Ok(Ctl::DcfclkMin(mhz)) => {
+                let msg = akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK;
+                match crate::drivers::gpu_power_smu_raw(true, msg, u32::from(mhz)) {
+                    Ok(set) => DCFCLK_MIN.store(set.max(1), Ordering::Release),
+                    Err(_) => return crate::fd::errno::EIO,
+                }
+            }
+            Parsed::Ok(Ctl::SmuMetrics) => {
+                let Some(m) = crate::drivers::gpu_power_smu_metrics() else {
+                    return crate::fd::errno::EIO;
+                };
+                *SMU_METRICS.lock() = Some(m);
             }
             Parsed::Ok(Ctl::DcnPipes(gate)) => {
                 if !crate::drivers::gpu_power_set_spare_pipes(gate) {
@@ -684,8 +702,11 @@ pub fn render_proc(out: &mut [u8]) -> usize {
         _ => None,
     };
     let n = n + akuma_amdgpu::render(&mut out[n..], (fw != 0).then_some(fw), gfxoff);
-    let n = n + render_smu_last(&mut out[n..]);
-    n + akuma_amdgpu::dcn36::render(&mut out[n..], crate::drivers::gpu_power_dcn())
+    let n = n + akuma_amdgpu::dcn36::render(&mut out[n..], crate::drivers::gpu_power_dcn());
+    let n = n + render_dcfclk_min(&mut out[n..], fw != 0);
+    let m = *SMU_METRICS.lock();
+    let n = n + akuma_amdgpu::metrics::render(&mut out[n..], m);
+    n + render_smu_last(&mut out[n..])
 }
 
 /// `/proc/power`'s `smu_last=<p|d> <msg> <arg> resp=<code> ret=<arg after>`, once `smu=` ran.
@@ -707,5 +728,20 @@ fn render_smu_last(out: &mut [u8]) -> usize {
         ans >> 32,
         ans & 0xffff_ffff,
     );
+    pos
+}
+
+/// `/proc/power`'s `dcfclk_min=<MHz>|boot`, while the GPU power driver is up.
+fn render_dcfclk_min(out: &mut [u8], up: bool) -> usize {
+    use core::fmt::Write;
+    if !up {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = match DCFCLK_MIN.load(Ordering::Acquire) {
+        0 => writeln!(w, "dcfclk_min=boot"),
+        v => writeln!(w, "dcfclk_min={v}"),
+    };
     pos
 }

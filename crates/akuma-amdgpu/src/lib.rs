@@ -59,6 +59,119 @@ pub mod smu14 {
     /// The display driver's mailbox (C2PMSG 67/83/91, `dcn35_smu.c`: `VBIOSSMC_MSG_*`, a
     /// different message namespace; 0x19 here is `DispIPS2Exit`, not `AllowGfxOff`).
     pub const DISPLAY: Port = Port { msg: 0x283, arg: 0x293, resp: 0x29b };
+
+    /// Display mailbox `SetHardMinDcfclkByFreq` (`dcn35_smu.c`): the display's clock floor.
+    ///
+    /// In MHz; the firmware answers with the floor it set. The boot firmware leaves a floor that
+    /// holds the fabric and memory clocks at their top levels on the yoga7 (FCLK 2000 /
+    /// MEMCLK 1000 MHz, socket 5.7 W); 200 MHz lets them fall to 400/400 (2.7 W), Linux's idle.
+    pub const DISPLAY_MSG_SET_HARD_MIN_DCFCLK: u16 = 0x07;
+}
+
+/// The power firmware's metrics table (`SmuMetrics_t` of `smu14_driver_if_v14_0_0.h`, OpenBSD's
+/// MIT import): live clocks, power and per-core residency, filtered by the firmware.
+///
+/// The driver hands the firmware a buffer's GPU address (`PPSMC` `SetDriverDramAddrHigh`/`Low`)
+/// once, then asks for a copy (`TransferTableSmu2Dram` with [`TABLE_SMU_METRICS`]).
+pub mod metrics {
+    pub const MSG_SET_DRIVER_DRAM_ADDR_HIGH: u16 = 0x0d;
+    pub const MSG_SET_DRIVER_DRAM_ADDR_LOW: u16 = 0x0e;
+    pub const MSG_TRANSFER_TABLE_SMU2DRAM: u16 = 0x0f;
+    pub const TABLE_SMU_METRICS: u32 = 7;
+    /// `sizeof(SmuMetrics_t)`.
+    pub const SIZE: usize = 272;
+
+    // Byte offsets in `SmuMetrics_t` (16 cores of u16 first; the u32 block is 4-aligned at 180).
+    pub const CORE_FREQUENCY: usize = 0;
+    pub const CORE_POWER: usize = 32;
+    pub const GFXCLK: usize = 110;
+    pub const FCLK: usize = 112;
+    pub const SOCCLK: usize = 116;
+    pub const DRAM_READS: usize = 142;
+    pub const DRAM_WRITES: usize = 144;
+    pub const CORE_C0: usize = 146;
+    pub const APU_POWER: usize = 180;
+    pub const GFX_POWER: usize = 184;
+    pub const SOCKET_POWER: usize = 192;
+    pub const ALL_CORE_POWER: usize = 196;
+    pub const METRICS_COUNTER: usize = 204;
+    pub const MEMCLK: usize = 208;
+    pub const PSYS: usize = 244;
+
+    /// The fields `/proc/power` reports.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Metrics {
+        pub fclk: u16,
+        pub socclk: u16,
+        pub memclk: u16,
+        pub gfxclk: u16,
+        pub socket_mw: u32,
+        pub apu_mw: u32,
+        pub gfx_mw: u32,
+        pub all_core_mw: u32,
+        pub psys_mw: u16,
+        pub dram_read_mbs: u16,
+        pub dram_write_mbs: u16,
+        pub counter: u32,
+        pub core_mhz: [u16; 8],
+        pub core_mw: [u16; 8],
+        pub core_c0: [u16; 8],
+    }
+
+    fn u16_at(b: &[u8; SIZE], o: usize) -> u16 {
+        u16::from_le_bytes([b[o], b[o + 1]])
+    }
+
+    fn u32_at(b: &[u8; SIZE], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    impl Metrics {
+        /// Decode the first eight cores' worth (the yoga7 has eight).
+        #[must_use]
+        pub fn from_bytes(b: &[u8; SIZE]) -> Self {
+            let per_core = |base: usize| core::array::from_fn(|i| u16_at(b, base + 2 * i));
+            Self {
+                fclk: u16_at(b, FCLK),
+                socclk: u16_at(b, SOCCLK),
+                memclk: u16_at(b, MEMCLK),
+                gfxclk: u16_at(b, GFXCLK),
+                socket_mw: u32_at(b, SOCKET_POWER),
+                apu_mw: u32_at(b, APU_POWER),
+                gfx_mw: u32_at(b, GFX_POWER),
+                all_core_mw: u32_at(b, ALL_CORE_POWER),
+                psys_mw: u16_at(b, PSYS),
+                dram_read_mbs: u16_at(b, DRAM_READS),
+                dram_write_mbs: u16_at(b, DRAM_WRITES),
+                counter: u32_at(b, METRICS_COUNTER),
+                core_mhz: per_core(CORE_FREQUENCY),
+                core_mw: per_core(CORE_POWER),
+                core_c0: per_core(CORE_C0),
+            }
+        }
+    }
+
+    /// `/proc/power`'s `smu_metrics=` and `smu_core_c0=` lines, from the last `smu_metrics=1`.
+    pub fn render(out: &mut [u8], m: Option<Metrics>) -> usize {
+        use akuma_primitives::console::FmtBuf;
+        use core::fmt::Write;
+        let Some(m) = m else { return 0 };
+        let mut pos = 0;
+        let mut w = FmtBuf { buf: out, pos: &mut pos };
+        // Two lines: /proc/power renders into a 1 KiB stack buffer.
+        let _ = writeln!(
+            w,
+            "smu_metrics=fclk:{} socclk:{} memclk:{} gfxclk:{} socket_mw:{} gfx_mw:{} cores_mw:{} dram_mbs:{}/{}",
+            m.fclk, m.socclk, m.memclk, m.gfxclk, m.socket_mw, m.gfx_mw, m.all_core_mw, m.dram_read_mbs,
+            m.dram_write_mbs
+        );
+        let _ = write!(w, "smu_core_c0=");
+        for (i, x) in m.core_c0.iter().enumerate() {
+            let _ = write!(w, "{}{x}", if i == 0 { "" } else { "," });
+        }
+        let _ = writeln!(w);
+        pos
+    }
 }
 
 /// DCN 3.6 (the yoga7's display engine): the read-only power survey.

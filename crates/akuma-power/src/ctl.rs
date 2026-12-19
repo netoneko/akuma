@@ -83,6 +83,13 @@ pub enum Ctl {
     /// driver's mailbox (`p`) or the display's (`d`); the answer is `/proc/power`'s `smu_last=`.
     /// An experiment knob: the firmware checks the message, nothing here does.
     Smu { display: bool, msg: u16, arg: u32 },
+    /// `smu_metrics=1` — ask the power firmware for its metrics table; `/proc/power`'s
+    /// `smu_*` lines show the copy.
+    SmuMetrics,
+    /// `dcfclk_min=<MHz>` — the display clock's hard floor, through the power firmware's
+    /// display mailbox (`akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK`); the boot
+    /// firmware's floor keeps the fabric and memory clocks at their maximum.
+    DcfclkMin(u16),
 }
 
 /// The value of `aspm=`.
@@ -161,6 +168,11 @@ pub fn parse(line: &[u8]) -> Parsed {
             _ => Parsed::Invalid,
         },
         b"smu" => parse_smu(value).map_or(Parsed::Invalid, Parsed::Ok),
+        b"smu_metrics" if value == b"1" => Parsed::Ok(Ctl::SmuMetrics),
+        b"dcfclk_min" => match parse_u16(value) {
+            Some(mhz) => Parsed::Ok(Ctl::DcfclkMin(mhz)),
+            None => Parsed::Invalid,
+        },
         b"dcn_pipes" => match value {
             b"gate" => Parsed::Ok(Ctl::DcnPipes(true)),
             b"on" => Parsed::Ok(Ctl::DcnPipes(false)),
@@ -323,6 +335,10 @@ mod tests {
         assert_eq!(parse(b"smu=p:1"), Parsed::Invalid);
         assert_eq!(parse(b"smu=p:0x1:0"), Parsed::Invalid);
         assert_eq!(parse(b"smu=p:1:123456789"), Parsed::Invalid);
+        assert_eq!(parse(b"smu_metrics=1"), Parsed::Ok(Ctl::SmuMetrics));
+        assert_eq!(parse(b"smu_metrics=0"), Parsed::Invalid);
+        assert_eq!(parse(b"dcfclk_min=200"), Parsed::Ok(Ctl::DcfclkMin(200)));
+        assert_eq!(parse(b"dcfclk_min=0x10"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {
