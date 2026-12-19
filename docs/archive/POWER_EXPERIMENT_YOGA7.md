@@ -341,6 +341,60 @@ story. The PSR window is inside the noise; repeat it with nobody touching the ma
 for the die: the GPU's graphics engine left ungated without a driver (only the driver asks the SMU
 for GFXOFF), core clocks and voltage with no CPPC request, and the C-state the cores actually reach.
 
+## GFXOFF, CPPC and display stutter (2026-12-19, entry 15 jobs)
+
+Unattended runs on entry 15 (`overlays/yoga7/jobs/`), nobody at the laptop, backlight 30 %, 150 s
+windows after a 120 s settle and 20 s after each change. Package from RAPL energy, battery from the EC.
+
+**GFXOFF** (`gfxoff=`, SMU message through `akuma-amdgpu`, kernel `c5b8778a`): accepted by the
+firmware, no effect. Two rounds each way, 5.73-5.76 W package and 9.9-10.0 W battery either side. With
+no graphics driver the graphics engine is presumably never brought up, so there is nothing to gate.
+
+**CPPC** (`epp=`, same run): the firmware's legacy P-states are already as frugal as CPPC's most
+efficient preference.
+
+| Window | package | battery |
+|---|---|---|
+| CPPC off (legacy P-states) | 5.72-5.76 W | 9.9-10.0 W |
+| EPP 255 | 5.69-5.71 W | 10.56 W |
+| EPP 128 | 6.38-6.41 W | 10.95-11.2 W |
+| EPP 0 | 9.44 W | 15.1 W |
+
+CPPC stays off by default.
+
+**The display engine (DCN 3.6).** `akuma_amdgpu::dcn36::SURVEY` is read at boot under Akuma and by
+`overlays/yoga7/dcn-survey.py` under Pop. Same OTG timing (2079x1235 total, 1920x1200). The differences:
+
+| Register | Pop (amdgpu) | Akuma (boot firmware) |
+|---|---|---|
+| `DCHUBBUB_ARB_DRAM_STATE_CNTL` | `0x20001000` | `0x20001002`: self-refresh forced off |
+| `DOMAIN1-3,16_PG_STATUS` | `0x80000000` (gated) | `0x10000000`: spare pipes powered |
+| `ARB_SAT_LEVEL` | `0x5a0` | `0xffffffff` |
+| SR enter / exit watermark (set A) | `0x388` / `0x358` | `0x19b` / `0x153` |
+| `HUBP0_DCHUBP_CNTL` | `0x000e0400` | `0x000f1002` (`TTU_DISABLE`) |
+| `DMCUB_CNTL` | `0x000900c6` | `0x001900c6` (`PWAIT_MODE_STATUS`) |
+
+**Stutter** (`stutter=`, kernel `6e55a016`, boot watermarks): -0.6 W at the battery in all three
+rounds (9.32-9.36 W on, 9.91-9.94 W off) while the package moved ~50 mW, so the saving is the DRAM.
+Pipe 0's sticky underflow flag set.
+
+**Stutter on amdgpu's watermarks** (`dcn_wm=linux`, kernel `49f406b5`; underflow cleared at each change):
+
+| Window | stutter | package | battery | underflow |
+|---|---|---|---|---|
+| boot watermarks | off | 5.72 W | 9.94 W | 0 |
+| amdgpu watermarks | off | 5.75 W | 9.92 W | 0 |
+| amdgpu watermarks (x2) | on | 5.75 W | **9.23-9.25 W** | 0 |
+| amdgpu watermarks (x2) | off | 5.72-5.75 W | 9.90 W | 0 |
+
+**9.23 W is the lowest battery reading Akuma has recorded** (~7.6 h from 70 Wh). It is not the default:
+the user saw the screen dark during the final stutter-on window (around 15:29 UTC) with the backlight
+reported on and no underflow. Whether stutter blanks the panel is open.
+
+The package floor is still 5.7 W under every setting tried; Pop's is 0.9 W. Open leads inside the die:
+the spare display pipes left powered, and the display idle states (IPS/Z-states) that DMCUB firmware
+drives under Linux.
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
