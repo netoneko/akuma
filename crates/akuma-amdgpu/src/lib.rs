@@ -134,11 +134,57 @@ pub mod dcn36 {
         reg & SR_FORCE_ENABLE == 0 || reg & SR_FORCE_VALUE != 0
     }
 
+    /// `DCHUBP_CNTL`: `HUBP_UNDERFLOW_CLEAR` (bit 31), write 1 to clear the status.
+    pub const HUBP_UNDERFLOW_CLEAR: u32 = 1 << 31;
+
+    /// The arbiter's watermark set A, as `(offset in segment 2, amdgpu's value)`.
+    ///
+    /// Urgency, trip to memory, self-refresh enter, enter Z8, exit, exit Z8, FCLK P-state
+    /// change, in reference-clock cycles. amdgpu's values were read under Pop for the yoga7's panel
+    /// mode (1920x1200, the same OTG timing the boot firmware sets), 2026-12-19; the boot
+    /// firmware's are tighter (enter `0x19b`, exit `0x153`) and underflow pipe 0 once
+    /// self-refresh is allowed.
+    pub const WM_SET_A: [(u32, u32); 7] = [
+        (0x04fe, 0x0157),
+        (0x0500, 0x00fc),
+        (0x0501, 0x0388),
+        (0x0502, 0x2140),
+        (0x0503, 0x0358),
+        (0x0504, 0x17e0),
+        (0x0506, 0x0337),
+    ];
+    /// Sets B, C and D follow A at this stride (amdgpu's `hubbub35_init_watermarks`
+    /// copies A into them).
+    pub const WM_SET_STRIDE: u32 = 0xb;
+    /// `DCHUBBUB_ARB_SAT_LEVEL`, and amdgpu's value (`60 * refclk_mhz`, refclk 24 MHz); the
+    /// boot firmware leaves `0xffffffff`.
+    pub const SAT_LEVEL: u32 = 0x04fa;
+    pub const LINUX_SAT_LEVEL: u32 = 0x05a0;
+    /// How many registers [`linux_watermarks`] writes.
+    pub const WM_WRITES: usize = WM_SET_A.len() * 4 + 1;
+
+    /// amdgpu's watermarks as `(offset in segment 2, value)`: set A copied into all four
+    /// sets, then the saturation level.
+    #[must_use]
+    pub fn linux_watermarks() -> [(u32, u32); WM_WRITES] {
+        let mut out = [(SAT_LEVEL, LINUX_SAT_LEVEL); WM_WRITES];
+        let mut i = 0;
+        for set in 0..4 {
+            for &(off, v) in &WM_SET_A {
+                out[i] = (off + set * WM_SET_STRIDE, v);
+                i += 1;
+            }
+        }
+        out
+    }
+
     /// The display state `/proc/power` reports.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct Dcn {
         pub dram_state: u32,
         pub hubp0: u32,
+        /// amdgpu's watermarks are in (`dcn_wm=linux`).
+        pub linux_wm: bool,
     }
 
     /// `/proc/power`'s display lines: `stutter=0|1`, `dcn_dram_state=0x…`,
@@ -152,6 +198,7 @@ pub mod dcn36 {
         let _ = writeln!(w, "stutter={}", u8::from(self_refresh_allowed(d.dram_state)));
         let _ = writeln!(w, "dcn_dram_state=0x{:08x}", d.dram_state);
         let _ = writeln!(w, "dcn_underflow={}", u8::from(d.hubp0 & HUBP_UNDERFLOW_STATUS != 0));
+        let _ = writeln!(w, "dcn_wm={}", if d.linux_wm { "linux" } else { "boot" });
         pos
     }
 }

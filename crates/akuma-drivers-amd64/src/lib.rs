@@ -73,6 +73,7 @@ pub fn register() {
         init: amdgpu::init,
         set_gfxoff: amdgpu::set_gfxoff,
         set_stutter: amdgpu::set_stutter,
+        set_watermarks: amdgpu::set_watermarks,
         dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]

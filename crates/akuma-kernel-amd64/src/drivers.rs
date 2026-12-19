@@ -85,6 +85,8 @@ pub struct GpuPower {
     /// Allow (`true`) or forbid the display hub's memory self-refresh. False without the
     /// register window.
     pub set_stutter: fn(allow: bool) -> bool,
+    /// amdgpu's watermarks (`true`) or the boot firmware's back. False without the window.
+    pub set_watermarks: fn(linux: bool) -> bool,
     /// The display registers `/proc/power` reports; `None` without the register window.
     pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
 }
@@ -109,6 +111,11 @@ pub fn gpu_power_set_gfxoff(allow: bool) -> bool {
 /// Allow or forbid display stutter; false without a driver.
 pub fn gpu_power_set_stutter(allow: bool) -> bool {
     GPU_POWER.get().is_some_and(|d| (d.set_stutter)(allow))
+}
+
+/// Switch the display watermarks; false without a driver.
+pub fn gpu_power_set_watermarks(linux: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_watermarks)(linux))
 }
 
 /// The display registers; `None` without a driver.

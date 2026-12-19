@@ -73,6 +73,9 @@ pub enum Ctl {
     /// between bursts (`akuma_amdgpu::dcn36::SR_FORCE_ENABLE`). `EINVAL` where no GPU
     /// power driver is up.
     Stutter(bool),
+    /// `dcn_wm=boot|linux` — the display hub's watermarks: the boot firmware's, or amdgpu's
+    /// for this panel mode (`akuma_amdgpu::dcn36::linux_watermarks`). `true` is `linux`.
+    DcnWm(bool),
 }
 
 /// The value of `aspm=`.
@@ -148,6 +151,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"gfxoff" => match value {
             b"0" => Parsed::Ok(Ctl::Gfxoff(false)),
             b"1" => Parsed::Ok(Ctl::Gfxoff(true)),
+            _ => Parsed::Invalid,
+        },
+        b"dcn_wm" => match value {
+            b"boot" => Parsed::Ok(Ctl::DcnWm(false)),
+            b"linux" => Parsed::Ok(Ctl::DcnWm(true)),
             _ => Parsed::Invalid,
         },
         b"stutter" => match value {
@@ -260,6 +268,9 @@ mod tests {
         assert_eq!(parse(b"stutter=1"), Parsed::Ok(Ctl::Stutter(true)));
         assert_eq!(parse(b"stutter=0"), Parsed::Ok(Ctl::Stutter(false)));
         assert_eq!(parse(b"stutter=2"), Parsed::Invalid);
+        assert_eq!(parse(b"dcn_wm=linux"), Parsed::Ok(Ctl::DcnWm(true)));
+        assert_eq!(parse(b"dcn_wm=boot"), Parsed::Ok(Ctl::DcnWm(false)));
+        assert_eq!(parse(b"dcn_wm=1"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {

@@ -131,9 +131,56 @@ pub fn init(cmdline: &str) -> Option<u32> {
     }
 }
 
+/// The boot firmware's watermarks, saved by the first `dcn_wm=linux` so `dcn_wm=boot` can put
+/// them back; `Some` while amdgpu's are in. Under the mailbox's lock order (taken inside it).
+static BOOT_WM: Spinlock<Option<[u32; akuma_amdgpu::dcn36::WM_WRITES]>> = Spinlock::new(None);
+
+/// Clear pipe 0's sticky underflow flag, so `dcn_underflow=` reports only what follows.
+fn clear_underflow(r: &mut Window) {
+    use akuma_amdgpu::dcn36::{HUBP0_DCHUBP_CNTL, HUBP_UNDERFLOW_CLEAR, SEG2};
+    let v = r.read(SEG2 + HUBP0_DCHUBP_CNTL);
+    r.write(SEG2 + HUBP0_DCHUBP_CNTL, v | HUBP_UNDERFLOW_CLEAR);
+}
+
+/// `drivers::GpuPower::set_watermarks`: amdgpu's watermarks for this panel mode into all four
+/// sets and the saturation level (`akuma_amdgpu::dcn36::linux_watermarks`), or the boot
+/// firmware's back. Clears the underflow flag after.
+pub fn set_watermarks(linux: bool) -> bool {
+    use akuma_amdgpu::dcn36::{linux_watermarks, SEG2};
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    let r = mb.regs();
+    let writes = linux_watermarks();
+    let mut saved = BOOT_WM.lock();
+    match (linux, saved.as_ref()) {
+        (true, None) => {
+            let mut boot = [0u32; akuma_amdgpu::dcn36::WM_WRITES];
+            for (b, &(off, _)) in boot.iter_mut().zip(&writes) {
+                *b = r.read(SEG2 + off);
+            }
+            for &(off, v) in &writes {
+                r.write(SEG2 + off, v);
+            }
+            *saved = Some(boot);
+            say("watermarks: amdgpu's");
+        }
+        (false, Some(boot)) => {
+            for (&b, &(off, _)) in boot.iter().zip(&writes) {
+                r.write(SEG2 + off, b);
+            }
+            *saved = None;
+            say("watermarks: boot firmware's");
+        }
+        _ => {}
+    }
+    clear_underflow(r);
+    true
+}
+
 /// `drivers::GpuPower::set_stutter`: flip the hub arbiter's forced no-self-refresh bit, a
 /// read-modify-write of `DCHUBBUB_ARB_DRAM_STATE_CNTL` under the mailbox lock. Reversible;
-/// a pipe-0 underflow (bad watermarks) shows as `dcn_underflow=1` in `/proc/power`.
+/// a pipe-0 underflow (bad watermarks) shows as `dcn_underflow=1` in `/proc/power`, cleared
+/// here so it reports only what follows the change.
 pub fn set_stutter(allow: bool) -> bool {
     use akuma_amdgpu::dcn36::{with_self_refresh, DRAM_STATE_CNTL, SEG2};
     let mut g = MAILBOX.lock();
@@ -147,6 +194,7 @@ pub fn set_stutter(allow: bool) -> bool {
     serial::puts(" -> 0x");
     serial::put_hexn(u64::from(r.read(SEG2 + DRAM_STATE_CNTL)), 8);
     serial::puts("\n");
+    clear_underflow(r);
     true
 }
 
@@ -155,7 +203,11 @@ pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
     use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, SEG2};
     let mut g = MAILBOX.lock();
     let r = g.as_mut()?.regs();
-    Some(Dcn { dram_state: r.read(SEG2 + DRAM_STATE_CNTL), hubp0: r.read(SEG2 + HUBP0_DCHUBP_CNTL) })
+    Some(Dcn {
+        dram_state: r.read(SEG2 + DRAM_STATE_CNTL),
+        hubp0: r.read(SEG2 + HUBP0_DCHUBP_CNTL),
+        linux_wm: BOOT_WM.lock().is_some(),
+    })
 }
 
 /// `drivers::GpuPower::set_gfxoff`.

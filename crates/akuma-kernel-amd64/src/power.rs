@@ -557,14 +557,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
-            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
+            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
             Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
-                | Ctl::Gfxoff(_) | Ctl::Stutter(_))
+                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_))
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
@@ -591,6 +591,11 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             }
             Parsed::Ok(Ctl::Stutter(allow)) => {
                 if !crate::drivers::gpu_power_set_stutter(allow) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::DcnWm(linux)) => {
+                if !crate::drivers::gpu_power_set_watermarks(linux) {
                     return crate::fd::errno::EIO;
                 }
             }

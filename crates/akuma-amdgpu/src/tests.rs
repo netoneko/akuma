@@ -128,6 +128,23 @@ fn dcn_render() {
     use super::dcn36::{render, Dcn};
     let mut out = [0u8; 128];
     assert_eq!(render(&mut out, None), 0);
-    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000 }));
-    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\n");
+    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000, linux_wm: false }));
+    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\ndcn_wm=boot\n");
+}
+
+#[test]
+fn linux_watermarks_cover_four_sets_and_stay_in_the_arbiter() {
+    use super::dcn36::{linux_watermarks, SAT_LEVEL, WM_SET_A, WM_WRITES};
+    let w = linux_watermarks();
+    assert_eq!(w.len(), WM_WRITES);
+    // Self-refresh enter in sets A..D: 0x501, 0x50c, 0x517, 0x522 (dcn_3_6_0_offset.h).
+    for off in [0x501, 0x50c, 0x517, 0x522] {
+        assert!(w.contains(&(off, 0x388)), "{off:#x}");
+    }
+    // FCLK P-state change in set D is 0x527.
+    assert!(w.contains(&(0x527, 0x337)));
+    assert_eq!(w[WM_WRITES - 1], (SAT_LEVEL, 0x5a0));
+    // Every write is an arbiter register, between SAT_LEVEL and set D's last.
+    assert!(w.iter().all(|&(o, _)| (0x4fa..=0x527).contains(&o)));
+    assert_eq!(WM_SET_A.len() * 4 + 1, WM_WRITES);
 }
