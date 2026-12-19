@@ -82,6 +82,11 @@ pub struct GpuPower {
     /// Allow (`true`) or forbid the firmware to power the graphics engine off. False when the
     /// firmware refused or did not answer.
     pub set_gfxoff: fn(allow: bool) -> bool,
+    /// Allow (`true`) or forbid the display hub's memory self-refresh. False without the
+    /// register window.
+    pub set_stutter: fn(allow: bool) -> bool,
+    /// The display registers `/proc/power` reports; `None` without the register window.
+    pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
 }
 
 static GPU_POWER: Registered<GpuPower> = Registered::new("no GPU power driver registered");
@@ -99,6 +104,16 @@ pub fn gpu_power_init(cmdline: &str) -> Option<u32> {
 /// Set GFXOFF; false without a driver.
 pub fn gpu_power_set_gfxoff(allow: bool) -> bool {
     GPU_POWER.get().is_some_and(|d| (d.set_gfxoff)(allow))
+}
+
+/// Allow or forbid display stutter; false without a driver.
+pub fn gpu_power_set_stutter(allow: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_stutter)(allow))
+}
+
+/// The display registers; `None` without a driver.
+pub fn gpu_power_dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
+    GPU_POWER.get().and_then(|d| (d.dcn)())
 }
 
 /// Platform events: the embedded controller's query events (brightness keys, lid), handed

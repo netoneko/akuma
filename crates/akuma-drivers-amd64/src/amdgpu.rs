@@ -131,6 +131,33 @@ pub fn init(cmdline: &str) -> Option<u32> {
     }
 }
 
+/// `drivers::GpuPower::set_stutter`: flip the hub arbiter's forced no-self-refresh bit, a
+/// read-modify-write of `DCHUBBUB_ARB_DRAM_STATE_CNTL` under the mailbox lock. Reversible;
+/// a pipe-0 underflow (bad watermarks) shows as `dcn_underflow=1` in `/proc/power`.
+pub fn set_stutter(allow: bool) -> bool {
+    use akuma_amdgpu::dcn36::{with_self_refresh, DRAM_STATE_CNTL, SEG2};
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    let r = mb.regs();
+    let old = r.read(SEG2 + DRAM_STATE_CNTL);
+    let new = with_self_refresh(old, allow);
+    r.write(SEG2 + DRAM_STATE_CNTL, new);
+    serial::puts("  [amdgpu] dram_state_cntl 0x");
+    serial::put_hexn(u64::from(old), 8);
+    serial::puts(" -> 0x");
+    serial::put_hexn(u64::from(r.read(SEG2 + DRAM_STATE_CNTL)), 8);
+    serial::puts("\n");
+    true
+}
+
+/// `drivers::GpuPower::dcn`.
+pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
+    use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, SEG2};
+    let mut g = MAILBOX.lock();
+    let r = g.as_mut()?.regs();
+    Some(Dcn { dram_state: r.read(SEG2 + DRAM_STATE_CNTL), hubp0: r.read(SEG2 + HUBP0_DCHUBP_CNTL) })
+}
+
 /// `drivers::GpuPower::set_gfxoff`.
 pub fn set_gfxoff(allow: bool) -> bool {
     let mut g = MAILBOX.lock();

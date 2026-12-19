@@ -101,6 +101,59 @@ pub mod dcn36 {
     ];
     /// The highest absolute dword the survey reads.
     pub const SURVEY_MAX_INDEX: u32 = SEG2 + 0x1bc3;
+
+    /// The display hub arbiter's memory power states, in segment 2.
+    pub const DRAM_STATE_CNTL: u32 = 0x04fc;
+    /// Pipe 0's request unit control and status, in segment 2.
+    pub const HUBP0_DCHUBP_CNTL: u32 = 0x05f3;
+    /// `DCHUBBUB_ARB_DRAM_STATE_CNTL`: `ALLOW_SELF_REFRESH_FORCE_VALUE` (bit 0) and
+    /// `_FORCE_ENABLE` (bit 1).
+    ///
+    /// Enable set with value clear forbids memory self-refresh
+    /// (the display reads memory continuously, "no stutter"): what the boot firmware
+    /// leaves on the yoga7 (`0x20001002`), where amdgpu leaves both clear (`0x20001000`)
+    /// so the hub stutters on its watermarks. amdgpu's `hubbub1_allow_self_refresh_control`
+    /// writes value 0 and enable = !allow.
+    pub const SR_FORCE_VALUE: u32 = 1 << 0;
+    pub const SR_FORCE_ENABLE: u32 = 1 << 1;
+    /// `DCHUBP_CNTL`: `HUBP_UNDERFLOW_STATUS` (bit 28), sticky until `_CLEAR` (bit 31).
+    pub const HUBP_UNDERFLOW_STATUS: u32 = 1 << 28;
+
+    /// `DRAM_STATE_CNTL` with memory self-refresh allowed (`true`: the forcing off)
+    /// or forbidden, every other field kept.
+    #[must_use]
+    pub const fn with_self_refresh(reg: u32, allow: bool) -> u32 {
+        let r = reg & !(SR_FORCE_ENABLE | SR_FORCE_VALUE);
+        if allow { r } else { r | SR_FORCE_ENABLE }
+    }
+
+    /// Whether this `DRAM_STATE_CNTL` lets the hub enter self-refresh: not forced, or
+    /// forced to allow.
+    #[must_use]
+    pub const fn self_refresh_allowed(reg: u32) -> bool {
+        reg & SR_FORCE_ENABLE == 0 || reg & SR_FORCE_VALUE != 0
+    }
+
+    /// The display state `/proc/power` reports.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Dcn {
+        pub dram_state: u32,
+        pub hubp0: u32,
+    }
+
+    /// `/proc/power`'s display lines: `stutter=0|1`, `dcn_dram_state=0x…`,
+    /// `dcn_underflow=0|1` (pipe 0's sticky underflow flag).
+    pub fn render(out: &mut [u8], dcn: Option<Dcn>) -> usize {
+        use akuma_primitives::console::FmtBuf;
+        use core::fmt::Write;
+        let Some(d) = dcn else { return 0 };
+        let mut pos = 0;
+        let mut w = FmtBuf { buf: out, pos: &mut pos };
+        let _ = writeln!(w, "stutter={}", u8::from(self_refresh_allowed(d.dram_state)));
+        let _ = writeln!(w, "dcn_dram_state=0x{:08x}", d.dram_state);
+        let _ = writeln!(w, "dcn_underflow={}", u8::from(d.hubp0 & HUBP_UNDERFLOW_STATUS != 0));
+        pos
+    }
 }
 
 /// What the response register said, when it was not "OK".
@@ -189,6 +242,11 @@ impl<R: Regs> Mailbox<R> {
         self.regs.write(m, u32::from(msg));
         decode(self.poll())?;
         Ok(self.regs.read(a))
+    }
+
+    /// The register window, for the display registers that share the BAR.
+    pub fn regs(&mut self) -> &mut R {
+        &mut self.regs
     }
 
     /// Give the bus back.

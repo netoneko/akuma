@@ -72,6 +72,8 @@ pub fn register() {
     akuma_kernel_amd64::drivers::register_gpu_power(akuma_kernel_amd64::drivers::GpuPower {
         init: amdgpu::init,
         set_gfxoff: amdgpu::set_gfxoff,
+        set_stutter: amdgpu::set_stutter,
+        dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]
     akuma_kernel_amd64::drivers::register_platform_events(akuma_kernel_amd64::drivers::PlatformEvents {

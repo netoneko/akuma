@@ -109,3 +109,25 @@ fn dcn_survey_is_segment_two_and_inside_the_bar() {
     // 512 KiB BAR5.
     assert!((SURVEY_MAX_INDEX as usize + 1) * 4 <= 512 * 1024);
 }
+
+#[test]
+fn self_refresh_bit_matches_both_captures() {
+    use super::dcn36::{self_refresh_allowed, with_self_refresh};
+    // Boot firmware (Akuma) and amdgpu (Pop) on the yoga7, 2026-12-19.
+    let (boot, linux) = (0x2000_1002, 0x2000_1000);
+    assert!(!self_refresh_allowed(boot));
+    assert!(self_refresh_allowed(linux));
+    assert_eq!(with_self_refresh(boot, true), linux);
+    assert_eq!(with_self_refresh(linux, false), boot);
+    assert_eq!(with_self_refresh(0x2000_1003, false), boot);
+    assert!(self_refresh_allowed(0x2000_1003));
+}
+
+#[test]
+fn dcn_render() {
+    use super::dcn36::{render, Dcn};
+    let mut out = [0u8; 128];
+    assert_eq!(render(&mut out, None), 0);
+    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000 }));
+    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\n");
+}

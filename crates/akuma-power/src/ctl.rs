@@ -69,6 +69,10 @@ pub enum Ctl {
     /// `gfxoff=0|1` — allow (`1`) or forbid the GPU's power-management firmware to
     /// power the idle graphics engine off. `EINVAL` where no GPU power driver is up.
     Gfxoff(bool),
+    /// `stutter=0|1` — allow (`1`) or forbid the display hub to let memory self-refresh
+    /// between bursts (`akuma_amdgpu::dcn36::SR_FORCE_ENABLE`). `EINVAL` where no GPU
+    /// power driver is up.
+    Stutter(bool),
 }
 
 /// The value of `aspm=`.
@@ -144,6 +148,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"gfxoff" => match value {
             b"0" => Parsed::Ok(Ctl::Gfxoff(false)),
             b"1" => Parsed::Ok(Ctl::Gfxoff(true)),
+            _ => Parsed::Invalid,
+        },
+        b"stutter" => match value {
+            b"0" => Parsed::Ok(Ctl::Stutter(false)),
+            b"1" => Parsed::Ok(Ctl::Stutter(true)),
             _ => Parsed::Invalid,
         },
         b"epp" => match parse_u8(value) {
@@ -248,6 +257,9 @@ mod tests {
         assert_eq!(parse(b"gfxoff=1"), Parsed::Ok(Ctl::Gfxoff(true)));
         assert_eq!(parse(b"gfxoff=0\n"), Parsed::Ok(Ctl::Gfxoff(false)));
         assert_eq!(parse(b"gfxoff=on"), Parsed::Invalid);
+        assert_eq!(parse(b"stutter=1"), Parsed::Ok(Ctl::Stutter(true)));
+        assert_eq!(parse(b"stutter=0"), Parsed::Ok(Ctl::Stutter(false)));
+        assert_eq!(parse(b"stutter=2"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {
