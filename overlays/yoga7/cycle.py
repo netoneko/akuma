@@ -8,6 +8,8 @@
 2. copy this overlay's rootfs/ onto p5 (unmounted again before the boot), with
    `--delay` written to /etc/yoga7/autoreboot.delay, userspace/copypaste's
    wl-copy, wl-paste and herdr-paste, and powersaved and powerlog to /bin;
+   `--job S` stages S as entry 15's one-shot power job (`--show-job` prints
+   its newest log, read under Pop);
 3. `arm.sh <entry>` (default 4, the unattended entry: Akuma resets itself
    after the delay and the one-shot puts Pop back);
 4. wait for Pop to answer ssh again, mount p5 read-only, and print the newest
@@ -173,6 +175,25 @@ def push_tar(tar, delay=0):
        + "; r=$?; sync; umount /mnt/akuma-p5; exit $r", data=tar)
 
 
+def push_job(path):
+    """Stage `path` as /etc/yoga7/power-job/run.sh on p5 (entry 15's `power-job` runs it once)."""
+    import io, tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        data = open(path, "rb").read()
+        info = tarfile.TarInfo("etc/yoga7/power-job/run.sh")
+        info.size, info.mode = len(data), 0o755
+        t.addfile(info, io.BytesIO(data))
+    push_tar(buf.getvalue())
+
+
+def show_jobs():
+    """Print the newest power-job log from p5 (read under Pop)."""
+    _, o = sh("mount -o ro /dev/nvme0n1p5 /mnt/akuma-p5 2>/dev/null; D=/mnt/akuma-p5/root/power-job; "
+              "N=$(cat $D/count 2>/dev/null); echo job ${N:-none}; [ -n \"$N\" ] && cat $D/$N.log; umount /mnt/akuma-p5", timeout=120)
+    print(o)
+
+
 def wait_down_up(t0, limit=900):
     down = False
     while time.time() - t0 < limit:
@@ -216,8 +237,13 @@ def main():
     # so every deploy ships it; `--bt` is kept so older command lines still work.
     ap.add_argument("--bt", action="store_true", help="accepted for compatibility: /bin/bt, /bin/hciprobe and the firmware always ship")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
+    ap.add_argument("--job", help="stage this script as entry 15's one-shot power job (/etc/yoga7/power-job/run.sh)")
+    ap.add_argument("--show-job", action="store_true", help="only print the newest power-job log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
+    if a.show_job:
+        show_jobs()
+        return
     if a.show:
         show(a.grep)
         return
@@ -232,6 +258,9 @@ def main():
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
     push_rootfs(a.delay, a.kiosk, a.url, a.attended, bt=True)
+    if a.job:
+        push_job(a.job)
+        print(f"power job staged: {a.job}")
     if a.stage:
         print(f"staged; boot it with: sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
         return
