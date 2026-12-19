@@ -74,6 +74,8 @@ pub fn register() {
         set_gfxoff: amdgpu::set_gfxoff,
         set_stutter: amdgpu::set_stutter,
         set_watermarks: amdgpu::set_watermarks,
+        set_spare_pipes: amdgpu::set_spare_pipes,
+        smu_raw: amdgpu::smu_raw,
         dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]

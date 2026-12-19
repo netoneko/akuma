@@ -76,6 +76,13 @@ pub enum Ctl {
     /// `dcn_wm=boot|linux` — the display hub's watermarks: the boot firmware's, or amdgpu's
     /// for this panel mode (`akuma_amdgpu::dcn36::linux_watermarks`). `true` is `linux`.
     DcnWm(bool),
+    /// `dcn_pipes=gate|on` — power-gate the display pipes the boot firmware left powered and
+    /// blank (`akuma_amdgpu::dcn36::SPARE_PIPES`), or power them back up. `true` is `gate`.
+    DcnPipes(bool),
+    /// `smu=<p|d>:<msg>:<arg>` — send one raw SMU message, hex without `0x`, on the graphics
+    /// driver's mailbox (`p`) or the display's (`d`); the answer is `/proc/power`'s `smu_last=`.
+    /// An experiment knob: the firmware checks the message, nothing here does.
+    Smu { display: bool, msg: u16, arg: u32 },
 }
 
 /// The value of `aspm=`.
@@ -153,6 +160,12 @@ pub fn parse(line: &[u8]) -> Parsed {
             b"1" => Parsed::Ok(Ctl::Gfxoff(true)),
             _ => Parsed::Invalid,
         },
+        b"smu" => parse_smu(value).map_or(Parsed::Invalid, Parsed::Ok),
+        b"dcn_pipes" => match value {
+            b"gate" => Parsed::Ok(Ctl::DcnPipes(true)),
+            b"on" => Parsed::Ok(Ctl::DcnPipes(false)),
+            _ => Parsed::Invalid,
+        },
         b"dcn_wm" => match value {
             b"boot" => Parsed::Ok(Ctl::DcnWm(false)),
             b"linux" => Parsed::Ok(Ctl::DcnWm(true)),
@@ -200,6 +213,34 @@ fn split_at_eq(line: &[u8]) -> Option<(&[u8], &[u8])> {
         return None;
     }
     Some((&line[..eq], &line[eq + 1..]))
+}
+
+/// Hex digits only, 1 to 8 of them, no `0x`.
+fn parse_hex32(value: &[u8]) -> Option<u32> {
+    if value.is_empty() || value.len() > 8 {
+        return None;
+    }
+    let mut n: u32 = 0;
+    for &c in value {
+        n = (n << 4) | char::from(c).to_digit(16)?;
+    }
+    Some(n)
+}
+
+/// `smu=`'s value: `p|d`, message, argument.
+fn parse_smu(value: &[u8]) -> Option<Ctl> {
+    let mut it = value.split(|&c| c == b':');
+    let display = match it.next()? {
+        b"p" => false,
+        b"d" => true,
+        _ => return None,
+    };
+    let msg = u16::try_from(parse_hex32(it.next()?)?).ok()?;
+    let arg = parse_hex32(it.next()?)?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some(Ctl::Smu { display, msg, arg })
 }
 
 /// `0..=255` in decimal, digits only — no sign, no leading-plus, no overflow
@@ -271,6 +312,17 @@ mod tests {
         assert_eq!(parse(b"dcn_wm=linux"), Parsed::Ok(Ctl::DcnWm(true)));
         assert_eq!(parse(b"dcn_wm=boot"), Parsed::Ok(Ctl::DcnWm(false)));
         assert_eq!(parse(b"dcn_wm=1"), Parsed::Invalid);
+        assert_eq!(parse(b"dcn_pipes=gate"), Parsed::Ok(Ctl::DcnPipes(true)));
+        assert_eq!(parse(b"dcn_pipes=on"), Parsed::Ok(Ctl::DcnPipes(false)));
+        assert_eq!(parse(b"dcn_pipes=off"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=d:1c:0"), Parsed::Ok(Ctl::Smu { display: true, msg: 0x1c, arg: 0 }));
+        assert_eq!(parse(b"smu=p:1E:ffffffff"), Parsed::Ok(Ctl::Smu { display: false, msg: 0x1e, arg: u32::MAX }));
+        assert_eq!(parse(b"smu=x:1:0"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=p:10000:0"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=p:1:0:0"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=p:1"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=p:0x1:0"), Parsed::Invalid);
+        assert_eq!(parse(b"smu=p:1:123456789"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {

@@ -23,7 +23,7 @@
 //! (`ec`) or 20 + 33 (`ecmm`: header, then the sample) bytes out of the window
 //! into stack arrays and renders into the caller's buffer. Nothing here can fail under memory pressure.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use akuma_power::aml::{self, MAX_DECL_LEN};
 use akuma_power::ctl::{parse, Ctl, Parsed};
@@ -451,6 +451,10 @@ pub fn set_dim_pct(pct: u8) {
 
 /// The GPU's SMU answered at boot: its PMFW version, 0 = no GPU power driver.
 static SMU_FW: AtomicU32 = AtomicU32::new(0);
+/// The last `smu=`: display flag in bit 63, message in 32..48, argument in 0..32; 0 none yet.
+static SMU_LAST: AtomicU64 = AtomicU64::new(0);
+/// Its answer: response code in 32..64 (1 OK, 0 no answer), argument register in 0..32.
+static SMU_LAST_ANSWER: AtomicU64 = AtomicU64::new(0);
 /// The last `gfxoff=` that the firmware accepted: 0 never set, 1 forbidden, 2 allowed.
 static GFXOFF: AtomicU8 = AtomicU8::new(0);
 
@@ -557,14 +561,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
-            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
+            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
             Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
-                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_))
+                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. })
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
@@ -596,6 +600,19 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             }
             Parsed::Ok(Ctl::DcnWm(linux)) => {
                 if !crate::drivers::gpu_power_set_watermarks(linux) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::Smu { display, msg, arg }) => {
+                let (code, ret) = match crate::drivers::gpu_power_smu_raw(display, msg, arg) {
+                    Ok(v) => (1, v),
+                    Err(c) => (c, 0),
+                };
+                SMU_LAST.store(u64::from(display) << 63 | u64::from(msg) << 32 | u64::from(arg), Ordering::Release);
+                SMU_LAST_ANSWER.store(u64::from(code) << 32 | u64::from(ret), Ordering::Release);
+            }
+            Parsed::Ok(Ctl::DcnPipes(gate)) => {
+                if !crate::drivers::gpu_power_set_spare_pipes(gate) {
                     return crate::fd::errno::EIO;
                 }
             }
@@ -667,5 +684,28 @@ pub fn render_proc(out: &mut [u8]) -> usize {
         _ => None,
     };
     let n = n + akuma_amdgpu::render(&mut out[n..], (fw != 0).then_some(fw), gfxoff);
+    let n = n + render_smu_last(&mut out[n..]);
     n + akuma_amdgpu::dcn36::render(&mut out[n..], crate::drivers::gpu_power_dcn())
+}
+
+/// `/proc/power`'s `smu_last=<p|d> <msg> <arg> resp=<code> ret=<arg after>`, once `smu=` ran.
+fn render_smu_last(out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let last = SMU_LAST.load(Ordering::Acquire);
+    let ans = SMU_LAST_ANSWER.load(Ordering::Acquire);
+    if last == 0 && ans == 0 {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = writeln!(
+        w,
+        "smu_last={} 0x{:x} 0x{:x} resp=0x{:x} ret=0x{:08x}",
+        if last >> 63 != 0 { 'd' } else { 'p' },
+        (last >> 32) & 0xffff,
+        last & 0xffff_ffff,
+        ans >> 32,
+        ans & 0xffff_ffff,
+    );
+    pos
 }

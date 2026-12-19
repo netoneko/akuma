@@ -87,6 +87,12 @@ pub struct GpuPower {
     pub set_stutter: fn(allow: bool) -> bool,
     /// amdgpu's watermarks (`true`) or the boot firmware's back. False without the window.
     pub set_watermarks: fn(linux: bool) -> bool,
+    /// Power-gate the spare display pipes (`true`) or power them up. False without the window
+    /// or when a pipe did not reach the state.
+    pub set_spare_pipes: fn(gate: bool) -> bool,
+    /// One raw SMU message on the graphics (`false`) or display (`true`) mailbox: `Ok` is the
+    /// argument register after, `Err` the response code (0: no answer; `u32::MAX`: no window).
+    pub smu_raw: fn(display: bool, msg: u16, arg: u32) -> Result<u32, u32>,
     /// The display registers `/proc/power` reports; `None` without the register window.
     pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
 }
@@ -116,6 +122,16 @@ pub fn gpu_power_set_stutter(allow: bool) -> bool {
 /// Switch the display watermarks; false without a driver.
 pub fn gpu_power_set_watermarks(linux: bool) -> bool {
     GPU_POWER.get().is_some_and(|d| (d.set_watermarks)(linux))
+}
+
+/// Gate or power the spare display pipes; false without a driver.
+pub fn gpu_power_set_spare_pipes(gate: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_spare_pipes)(gate))
+}
+
+/// One raw SMU message; `Err(u32::MAX)` without a driver.
+pub fn gpu_power_smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
+    GPU_POWER.get().map_or(Err(u32::MAX), |d| (d.smu_raw)(display, msg, arg))
 }
 
 /// The display registers; `None` without a driver.

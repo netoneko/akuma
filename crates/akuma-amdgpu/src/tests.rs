@@ -55,7 +55,7 @@ fn the_first_message_ignores_a_stale_zero_and_later_ones_wait_for_it() {
     // A firmware that stops answering: the next message times out...
     let mut f = mb.into_regs();
     f.answers = false;
-    let mut mb = Mailbox { regs: f, mp1_base: 0x1000, first: false };
+    let mut mb = Mailbox { regs: f, mp1_base: 0x1000, first: false, display_first: false };
     assert_eq!(mb.send(smu14::MSG_ALLOW_GFXOFF, 0), Err(SmuError::Timeout));
     // ...and the one after refuses before writing anything over it.
     let before = mb.regs.log.len();
@@ -128,8 +128,9 @@ fn dcn_render() {
     use super::dcn36::{render, Dcn};
     let mut out = [0u8; 128];
     assert_eq!(render(&mut out, None), 0);
-    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000, linux_wm: false }));
-    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\ndcn_wm=boot\n");
+    let spare_pg = [0x8000_0000, 0x1000_0000, 0x8000_0000];
+    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000, linux_wm: false, spare_pg }));
+    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\ndcn_wm=boot\ndcn_pipes_gated=2\n");
 }
 
 #[test]
@@ -147,4 +148,33 @@ fn linux_watermarks_cover_four_sets_and_stay_in_the_arbiter() {
     // Every write is an arbiter register, between SAT_LEVEL and set D's last.
     assert!(w.iter().all(|&(o, _)| (0x4fa..=0x527).contains(&o)));
     assert_eq!(WM_SET_A.len() * 4 + 1, WM_WRITES);
+}
+
+#[test]
+fn spare_pipes_from_the_survey() {
+    use super::dcn36::{may_gate, pgfsm, Keep, PGFSM_GATED, PGFSM_ON, SPARE_PIPES};
+    // Boot-firmware pipes 1-3 (yoga7, 2026-12-19): blank and in blank.
+    for cntl in [0x000f_101b, 0x000f_102b, 0x000f_103b] {
+        assert_eq!(may_gate(cntl, 0), Ok(()));
+    }
+    // Pipe 0, scanning out, is not blank.
+    assert_eq!(may_gate(0x000f_1002, 0), Err(Keep::NotBlank));
+    assert_eq!(may_gate(0x000f_101b, 1), Err(Keep::ForcedOn));
+    // Status as seen: 0x10000000 powered (only DESIRED_PWR_STATE), 0x80000000 gated.
+    assert_eq!(pgfsm(0x1000_0000), PGFSM_ON);
+    assert_eq!(pgfsm(0x8000_0000), PGFSM_GATED);
+    // The survey's DOMAINn_PG_STATUS offsets are these pipes' status registers.
+    let st: Vec<u32> = SPARE_PIPES.iter().map(|p| p.pg_status).collect();
+    assert_eq!(st, [0x87, 0x85, 0x83]);
+    for p in SPARE_PIPES {
+        assert_eq!(p.pg_status, p.pg_config + 1);
+        assert_eq!(p.hubp_clk_cntl, p.hubp_cntl + 1);
+    }
+}
+
+#[test]
+fn the_display_mailbox_is_its_own_port() {
+    use super::smu14::{DISPLAY, PPSMC};
+    // dcn35_smu.c: C2PMSG 67/83/91, each one above the graphics driver's 66/82/90.
+    assert_eq!((DISPLAY.msg, DISPLAY.arg, DISPLAY.resp), (PPSMC.msg + 1, PPSMC.arg + 1, PPSMC.resp + 1));
 }

@@ -45,6 +45,20 @@ pub mod smu14 {
     pub const C2PMSG_66_MSG: u32 = 0x282;
     pub const C2PMSG_82_ARG: u32 = 0x292;
     pub const C2PMSG_90_RESP: u32 = 0x29a;
+
+    /// One mailbox: message, argument and response registers, dword offsets in MP1's
+    /// first segment.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Port {
+        pub msg: u32,
+        pub arg: u32,
+        pub resp: u32,
+    }
+    /// The graphics driver's mailbox (`PPSMC_MSG_*`, C2PMSG 66/82/90).
+    pub const PPSMC: Port = Port { msg: C2PMSG_66_MSG, arg: C2PMSG_82_ARG, resp: C2PMSG_90_RESP };
+    /// The display driver's mailbox (C2PMSG 67/83/91, `dcn35_smu.c`: `VBIOSSMC_MSG_*`, a
+    /// different message namespace; 0x19 here is `DispIPS2Exit`, not `AllowGfxOff`).
+    pub const DISPLAY: Port = Port { msg: 0x283, arg: 0x293, resp: 0x29b };
 }
 
 /// DCN 3.6 (the yoga7's display engine): the read-only power survey.
@@ -178,6 +192,75 @@ pub mod dcn36 {
         out
     }
 
+    /// One display pipe's request unit (HUBP) and pixel processor (DPP), which share a power
+    /// domain, as offsets in segment 2 (`dcn_3_6_0_offset.h`).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Pipe {
+        pub hubp_cntl: u32,
+        pub hubp_clk_cntl: u32,
+        pub dpp_control: u32,
+        pub pg_config: u32,
+        pub pg_status: u32,
+    }
+
+    /// Pipes 1-3, highest first.
+    ///
+    /// The boot firmware leaves them powered and blank while it scans out on
+    /// pipe 0 (yoga7: `DOMAIN1-3_PG_STATUS` `0x10000000`; amdgpu gates them, `0x80000000`).
+    /// That is the order amdgpu's sequential power-down walks them.
+    pub const SPARE_PIPES: [Pipe; 3] = [
+        Pipe { hubp_cntl: 0x0887, hubp_clk_cntl: 0x0888, dpp_control: 0x1106, pg_config: 0x0086, pg_status: 0x0087 },
+        Pipe { hubp_cntl: 0x07ab, hubp_clk_cntl: 0x07ac, dpp_control: 0x0f9b, pg_config: 0x0084, pg_status: 0x0085 },
+        Pipe { hubp_cntl: 0x06cf, hubp_clk_cntl: 0x06d0, dpp_control: 0x0e30, pg_config: 0x0082, pg_status: 0x0083 },
+    ];
+    /// `DC_IP_REQUEST_CNTL`: `IP_REQUEST_EN` (bit 0) must be set before a power-gate request.
+    pub const DC_IP_REQUEST_CNTL: u32 = 0x00a0;
+    pub const IP_REQUEST_EN: u32 = 1;
+    /// `DOMAINn_PG_CONFIG`: `DOMAIN_POWER_FORCEON` (bit 0), `DOMAIN_POWER_GATE` (bit 8).
+    pub const PG_FORCEON: u32 = 1 << 0;
+    pub const PG_GATE: u32 = 1 << 8;
+    /// `DOMAINn_PG_STATUS.DOMAIN_PGFSM_PWR_STATUS` (bits 30-31): 0 powered, 2 gated.
+    pub const PGFSM_SHIFT: u32 = 30;
+    pub const PGFSM_ON: u32 = 0;
+    pub const PGFSM_GATED: u32 = 2;
+    /// `HUBP_CLK_CNTL.HUBP_CLOCK_ENABLE` (bit 0); `DPP_CONTROL.DPP_CLOCK_ENABLE` (bit 4).
+    pub const HUBP_CLOCK_ENABLE: u32 = 1 << 0;
+    pub const DPP_CLOCK_ENABLE: u32 = 1 << 4;
+    /// `DCHUBP_CNTL`: `HUBP_BLANK_EN` (bit 0) and `HUBP_IN_BLANK` (bit 3).
+    pub const HUBP_BLANK_EN: u32 = 1 << 0;
+    pub const HUBP_IN_BLANK: u32 = 1 << 3;
+
+    /// The power state machine's status field of a `DOMAINn_PG_STATUS` value.
+    #[must_use]
+    pub const fn pgfsm(status: u32) -> u32 {
+        status >> PGFSM_SHIFT
+    }
+
+    /// Why a spare pipe is left powered.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Keep {
+        /// Its domain is forced on (`DOMAIN_POWER_FORCEON`); amdgpu has no sequence that
+        /// clears it either.
+        ForcedOn,
+        /// The pipe is not blank: something may be scanning out through it.
+        NotBlank,
+    }
+
+    /// Whether a pipe may be power-gated: blank (requested and reached) and not forced on.
+    ///
+    /// # Errors
+    /// The reason it stays powered.
+    pub const fn may_gate(hubp_cntl: u32, pg_config: u32) -> Result<(), Keep> {
+        if pg_config & PG_FORCEON != 0 {
+            return Err(Keep::ForcedOn);
+        }
+        let blank = HUBP_BLANK_EN | HUBP_IN_BLANK;
+        if hubp_cntl & blank != blank {
+            return Err(Keep::NotBlank);
+        }
+        Ok(())
+    }
+
     /// The display state `/proc/power` reports.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct Dcn {
@@ -185,6 +268,8 @@ pub mod dcn36 {
         pub hubp0: u32,
         /// amdgpu's watermarks are in (`dcn_wm=linux`).
         pub linux_wm: bool,
+        /// `DOMAINn_PG_STATUS` of [`SPARE_PIPES`], in that order.
+        pub spare_pg: [u32; 3],
     }
 
     /// `/proc/power`'s display lines: `stutter=0|1`, `dcn_dram_state=0x…`,
@@ -199,6 +284,8 @@ pub mod dcn36 {
         let _ = writeln!(w, "dcn_dram_state=0x{:08x}", d.dram_state);
         let _ = writeln!(w, "dcn_underflow={}", u8::from(d.hubp0 & HUBP_UNDERFLOW_STATUS != 0));
         let _ = writeln!(w, "dcn_wm={}", if d.linux_wm { "linux" } else { "boot" });
+        let gated = d.spare_pg.iter().filter(|&&s| pgfsm(s) == PGFSM_GATED).count();
+        let _ = writeln!(w, "dcn_pipes_gated={gated}");
         pos
     }
 }
@@ -247,15 +334,17 @@ pub struct Mailbox<R: Regs> {
     /// The first message ignores the response register: nothing has answered
     /// anything yet, and amdgpu does the same on its first message.
     first: bool,
+    /// The same, for the display mailbox.
+    display_first: bool,
 }
 
 impl<R: Regs> Mailbox<R> {
     pub const fn new(regs: R, mp1_base: u32) -> Self {
-        Self { regs, mp1_base, first: true }
+        Self { regs, mp1_base, first: true, display_first: true }
     }
 
-    fn poll(&mut self) -> u32 {
-        let resp = self.mp1_base + smu14::C2PMSG_90_RESP;
+    fn poll(&mut self, port: smu14::Port) -> u32 {
+        let resp = self.mp1_base + port.resp;
         for _ in 0..POLL_STEPS {
             let v = self.regs.read(resp);
             if v != 0 {
@@ -273,21 +362,29 @@ impl<R: Regs> Mailbox<R> {
     /// The previous message never answered ([`SmuError::Timeout`] before
     /// anything is written), or the firmware's own refusal.
     pub fn send(&mut self, msg: u16, arg: u32) -> Result<u32, SmuError> {
-        let (m, a, r) = (
-            self.mp1_base + smu14::C2PMSG_66_MSG,
-            self.mp1_base + smu14::C2PMSG_82_ARG,
-            self.mp1_base + smu14::C2PMSG_90_RESP,
-        );
-        if self.first {
-            self.first = false;
-        } else if self.poll() == 0 {
+        let first = core::mem::replace(&mut self.first, false);
+        self.transact(smu14::PPSMC, first, msg, arg)
+    }
+
+    /// [`Self::send`] on the display mailbox ([`smu14::DISPLAY`]).
+    ///
+    /// # Errors
+    /// As [`Self::send`].
+    pub fn send_display(&mut self, msg: u16, arg: u32) -> Result<u32, SmuError> {
+        let first = core::mem::replace(&mut self.display_first, false);
+        self.transact(smu14::DISPLAY, first, msg, arg)
+    }
+
+    fn transact(&mut self, port: smu14::Port, first: bool, msg: u16, arg: u32) -> Result<u32, SmuError> {
+        let (m, a, r) = (self.mp1_base + port.msg, self.mp1_base + port.arg, self.mp1_base + port.resp);
+        if !first && self.poll(port) == 0 {
             // Still executing the last one: writing now would clobber it.
             return Err(SmuError::Timeout);
         }
         self.regs.write(r, 0);
         self.regs.write(a, arg);
         self.regs.write(m, u32::from(msg));
-        decode(self.poll())?;
+        decode(self.poll(port))?;
         Ok(self.regs.read(a))
     }
 

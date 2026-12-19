@@ -107,6 +107,9 @@ pub fn init(cmdline: &str) -> Option<u32> {
     };
     let mut w = Window(win);
     survey(&mut w);
+    serial::puts("  [amdgpu] display smu resp at boot=0x");
+    serial::put_hex(u64::from(w.read(base + smu14::DISPLAY.resp)));
+    serial::puts("\n");
     let resp = w.read(base + smu14::C2PMSG_90_RESP);
     serial::puts("  [amdgpu] smu resp at boot=0x");
     serial::put_hex(u64::from(resp));
@@ -198,16 +201,118 @@ pub fn set_stutter(allow: bool) -> bool {
     true
 }
 
+/// Wait up to 10 ms for a pipe's power state machine to report `want`.
+fn wait_pgfsm(r: &mut Window, status: u32, want: u32) -> bool {
+    use akuma_amdgpu::dcn36::{pgfsm, SEG2};
+    for _ in 0..10_000 {
+        if pgfsm(r.read(SEG2 + status)) == want {
+            return true;
+        }
+        r.delay_us(1);
+    }
+    false
+}
+
+/// `drivers::GpuPower::set_spare_pipes`: amdgpu's per-pipe sequence
+/// (`pg_cntl35_hubp_dpp_pg_control`, OpenBSD's MIT import) on pipes 3, 2, 1. Gate: refuse a
+/// pipe that is forced on or not blank, stop its HUBP and DPP clocks (as amdgpu's plane
+/// disable does first), set `IP_REQUEST_EN`, set `DOMAIN_POWER_GATE`, wait for status 2. On:
+/// clear the gate, wait for status 0; the clocks stay off (the pipes carry nothing).
+pub fn set_spare_pipes(gate: bool) -> bool {
+    use akuma_amdgpu::dcn36::{
+        may_gate, pgfsm, Keep, DC_IP_REQUEST_CNTL, DPP_CLOCK_ENABLE, HUBP_CLOCK_ENABLE, IP_REQUEST_EN,
+        PGFSM_GATED, PGFSM_ON, PG_GATE, SEG2, SPARE_PIPES,
+    };
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    let r = mb.regs();
+    let mut ok = true;
+    for (i, p) in SPARE_PIPES.iter().enumerate() {
+        let n = 3 - i as u64;
+        let want = if gate { PGFSM_GATED } else { PGFSM_ON };
+        if pgfsm(r.read(SEG2 + p.pg_status)) == want {
+            continue;
+        }
+        let cfg = r.read(SEG2 + p.pg_config);
+        if gate {
+            if let Err(k) = may_gate(r.read(SEG2 + p.hubp_cntl), cfg) {
+                serial::puts("  [amdgpu] pipe ");
+                serial::put_dec(n);
+                serial::puts(match k {
+                    Keep::ForcedOn => " forced on, left powered\n",
+                    Keep::NotBlank => " not blank, left powered\n",
+                });
+                ok = false;
+                continue;
+            }
+            let c = r.read(SEG2 + p.hubp_clk_cntl);
+            r.write(SEG2 + p.hubp_clk_cntl, c & !HUBP_CLOCK_ENABLE);
+            let c = r.read(SEG2 + p.dpp_control);
+            r.write(SEG2 + p.dpp_control, c & !DPP_CLOCK_ENABLE);
+        }
+        if r.read(SEG2 + DC_IP_REQUEST_CNTL) & IP_REQUEST_EN == 0 {
+            r.write(SEG2 + DC_IP_REQUEST_CNTL, IP_REQUEST_EN);
+        }
+        r.write(SEG2 + p.pg_config, if gate { cfg | PG_GATE } else { cfg & !PG_GATE });
+        let reached = wait_pgfsm(r, p.pg_status, want);
+        serial::puts("  [amdgpu] pipe ");
+        serial::put_dec(n);
+        serial::puts(if gate { " gate" } else { " power on" });
+        serial::puts(if reached { ": done, status 0x" } else { ": TIMED OUT, status 0x" });
+        serial::put_hexn(u64::from(r.read(SEG2 + p.pg_status)), 8);
+        serial::puts("\n");
+        ok &= reached;
+    }
+    clear_underflow(r);
+    ok
+}
+
 /// `drivers::GpuPower::dcn`.
 pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
-    use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, SEG2};
+    use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, SEG2, SPARE_PIPES};
     let mut g = MAILBOX.lock();
     let r = g.as_mut()?.regs();
+    let mut spare_pg = [0; 3];
+    for (s, p) in spare_pg.iter_mut().zip(&SPARE_PIPES) {
+        *s = r.read(SEG2 + p.pg_status);
+    }
     Some(Dcn {
         dram_state: r.read(SEG2 + DRAM_STATE_CNTL),
         hubp0: r.read(SEG2 + HUBP0_DCHUBP_CNTL),
         linux_wm: BOOT_WM.lock().is_some(),
+        spare_pg,
     })
+}
+
+/// `drivers::GpuPower::smu_raw`: one message, logged with its answer.
+pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return Err(u32::MAX) };
+    let r = if display { mb.send_display(msg, arg) } else { mb.send(msg, arg) };
+    serial::puts(if display { "  [amdgpu] smu d:0x" } else { "  [amdgpu] smu p:0x" });
+    serial::put_hex(u64::from(msg));
+    serial::puts(" arg 0x");
+    serial::put_hex(u64::from(arg));
+    match r {
+        Ok(v) => {
+            serial::puts(" -> ok 0x");
+            serial::put_hex(u64::from(v));
+            serial::puts("\n");
+            Ok(v)
+        }
+        Err(e) => {
+            serial::puts("\n");
+            say_err("smu raw", e);
+            Err(match e {
+                SmuError::Timeout => 0,
+                SmuError::Failed => 0xff,
+                SmuError::UnknownCmd => 0xfe,
+                SmuError::BadPrereq => 0xfd,
+                SmuError::Busy => 0xfc,
+                SmuError::Other(v) => v,
+            })
+        }
+    }
 }
 
 /// `drivers::GpuPower::set_gfxoff`.
