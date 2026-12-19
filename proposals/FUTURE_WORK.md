@@ -180,6 +180,17 @@ in `malloc`; `clock_gettime` and the getters before them. What is left:
 | E2 | The list is the wrong way round | each new non-blocking syscall is exposed until someone adds it | replace it with an allowlist of the calls that wait (they already test `should_interrupt_blocking_syscall`), with `SA_RESTART` restarts as Linux does |
 | E3 | Some signal storms are handled only ~50 times a second: a thread-directed `tgkill` storm (200 of 612k sent in 4 s) and `memintr.c`'s process-directed one aimed at a thread that has it unblocked while the sender blocks it (~190 of 2-3 M); a process-directed storm from an unblocked thread was handled every time | a pending handled signal may wait for a tick instead of the next return to user | measure delivery latency in each shape against Linux; deliver at syscall exit |
 
+### io_uring (added 2026-12-19)
+
+`io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427, the same numbers on x86_64 and asm-generic) answer
+`ENOSYS` unconditionally in `crates/akuma-syscalls-glue/src/lib.rs`; runtimes fall back to epoll and threads, which is
+why that is safe today (`docs/reference/subsystems/syscalls/aio.md` keeps it apart from the older Linux AIO ABI).
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| U1 | **Implement io_uring.** Setup that allocates the SQ/CQ rings and SQE array and maps them into the caller (`IORING_OFF_SQ_RING`/`CQ_RING`/`SQES` through `mmap` on the ring fd, `IORING_FEAT_SINGLE_MMAP`); `enter` that consumes SQEs and, with `IORING_ENTER_GETEVENTS`, waits for `min_complete` CQEs through the `akuma-net-yarn` wait loop; a first opcode set of `NOP`, `READ`/`WRITE`, `READV`/`WRITEV`, `FSYNC`, `POLL_ADD`/`POLL_REMOVE`, `TIMEOUT`, `ACCEPT`, `CONNECT`, `RECV`/`SEND`, `CLOSE`, `OPENAT`, `STATX`, with `-EINVAL` CQEs for the rest and `IORING_REGISTER_PROBE` saying so honestly | programs that require io_uring fail outright (Firecracker's `Async` block engine, `tokio-uring`/`glommio`-style runtimes, `fio --ioengine=io_uring`), and batching is the cheapest way to cut syscall-per-I/O cost on the NVMe paths | the family-crate model (`akuma-syscalls-uring`: ring index arithmetic, SQE/CQE wire structs in `akuma-syscalls-linux` admitted through `akuma-pod`, opcode decode, the completion-order decision; host-tested) wired in both kernels; a probe in `userspace/probes/` run against real Linux too (the `epoll_suite.py --linux` pattern); `fio` with `io_uring` completing on the yoga7's NVMe. Sources: the `io_uring(7)`, `io_uring_setup(2)`, `io_uring_enter(2)` man pages; check liburing's licence per file before opening any of it, and read no Linux source |
+| U2 | Linked SQEs (`IOSQE_IO_LINK`), `IOSQE_ASYNC`, registered buffers/files, `SQPOLL` | the second tier runtimes use once the first works | after U1, by what a measured consumer actually sends |
+
 ### Wasm kernel, parked (`docs/reference/subsystems/wasm.md` § Not done)
 
 Merged 2026-11-28 as a proof of concept (`akuma-kernel-wasm`, `akuma-kernel-wasm-core`, on unkernel's kwemu); work is paused. The list in the reference doc is the specification; the items that cut across other crates:
