@@ -296,6 +296,34 @@ continuously, so the GPU link cycles in and out of L1. **Keep `aspm=boot`.** APS
 ASPM read 9.82 W against 10.25 W in both earlier `boot` phases (-0.44 W), within the model's
 0.25-0.42 W from run 10; one phase, but the third reading in the same direction.
 
+**APST on at boot (2026-12-19).** Herd's oneshot `nvme-apst` (`overlays/yoga7/rootfs/etc/herd/enabled/`,
+script `/etc/yoga7/nvme-apst.sh`) writes `nvme_apst_ms=` from `/etc/yoga7/nvme_apst_ms` (100); entry 14
+names it explicitly, the everyday entries get it from `enabled/`. The kernel's boot state stays off.
+
+## Pop on the same machine (2026-12-19)
+
+Linux 7.2 (Pop, COSMIC) on battery, screen on, panel **brighter** than Akuma's 30 % (amdgpu 140000/400000),
+the user working in a terminal: `power_now` averaged **5.5 W** over 20 s, and powertop read **3.85 W**
+with ~1,700 wakeups/s and 13 % CPU. Akuma idles at ~9.8-10.3 W with far fewer wakeups, so the
+~4.5-6 W gap is device and display power management, not CPU activity. What Linux has that Akuma lacks:
+
+| Function | Linux | Akuma |
+|---|---|---|
+| eDP panel | amdgpu, PSR active (`psr_state` 6): the panel refreshes itself, the display engine stops fetching | GOP framebuffer scanned out continuously |
+| xHCI c1:00.4 (camera only) | runtime-suspended, D3cold | firmware state |
+| xHCI c3:00.3, c3:00.4 (Type-C ports, nothing plugged) | D3cold | firmware state |
+| xHCI c3:00.0 (Bluetooth `0489:e111`) | D0 | D0 when `bt` |
+| USB4 c3:00.5/.6 | D0 (thunderbolt driver, routers active) | no driver |
+| HDMI audio c1:00.1 | D3cold | firmware state |
+| NPU c2:00.1 | D3hot | firmware state |
+| Root port 00:01.2 (USB4 PCIe tunnel, `HotPlug+`) | D3cold | firmware state |
+
+Bus map: usb1 = c1:00.4 (Integrated Camera `30c9:011c`), usb2/3 = c3:00.0, usb4/5 = c3:00.3,
+usb6/7 = c3:00.4. 00:01.1/.2 are not empty slots but the USB4 controllers' PCIe tunnel ports
+(bus ranges 01-5f, 60-be). The `amd_pmc` SMU idle mask read `0xffce9add`; its `smu_fw_info` active-time
+counters are per s0i3 entry, so they say nothing about screen-on idle. Linux kept USB4 in D0, so USB4
+is not needed for Linux's figure. Keyboard and touchpad are not on USB (i8042 and I²C-HID).
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
