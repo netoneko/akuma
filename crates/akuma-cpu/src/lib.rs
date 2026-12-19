@@ -420,6 +420,19 @@ pub mod msr {
         /// `CStateConfig` (AMD PPR, `MSRC001_0294`): which C-state each of the
         /// three I/O entry actions requests. Read-only here, reported raw.
         CStateConfig = 0xC001_0294,
+        /// `CPPC_CAPABILITY_1` (AMD, `MSRC001_02B0`): the core's highest,
+        /// nominal, lowest-nonlinear and lowest performance levels, 8 bits each
+        /// (`akuma_cppc_amd64::Caps`). Read-only. Only safe to read where
+        /// [`cppc_supported`] — an rdmsr of an absent MSR `#GP`s.
+        CppcCaps1 = 0xC001_02B0,
+        /// `CPPC_ENABLE` (`MSRC001_02B1`): bit 0 hands this core's clock and
+        /// voltage to CPPC; it cannot be cleared again before a reset. Written
+        /// only through [`enable_cppc`]; same CPUID gate for reads.
+        CppcEnable = 0xC001_02B1,
+        /// `CPPC_REQUEST` (`MSRC001_02B3`): EPP, desired, min and max
+        /// performance, 8 bits each; bits 63:32 reserved. Written only through
+        /// [`set_cppc_request`]; same CPUID gate for reads.
+        CppcRequest = 0xC001_02B3,
     }
 
     /// A 64-bit address is canonical when bits 63:47 are all equal (48-bit
@@ -542,9 +555,67 @@ pub mod msr {
         unsafe { write(Msr::Pat, pat) };
     }
 
+    /// This CPU has no CPPC (CPUID `8000_0008h` EBX bit 27 clear), so the
+    /// write was not attempted: the MSRs would `#GP`.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct NoCppc;
+
+    /// CPUID `8000_0008h` EBX bit 27: AMD's CPPC MSRs exist. `false` off x86_64
+    /// bare metal and on CPUs whose extended leaves stop short of `8000_0008h`.
+    #[must_use]
+    pub fn cppc_supported() -> bool {
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        {
+            core::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0008
+                && core::arch::x86_64::__cpuid(0x8000_0008).ebx & (1 << 27) != 0
+        }
+        #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+        false
+    }
+
+    /// Hand this core's clock and voltage to CPPC (`CPPC_ENABLE` bit 0).
+    ///
+    /// One way: the bit stays set until a reset. Per logical CPU, so each core
+    /// runs it for itself. `Err` without writing where [`cppc_supported`] is false.
+    pub fn enable_cppc() -> Result<(), NoCppc> {
+        if !cppc_supported() {
+            return Err(NoCppc);
+        }
+        // SAFETY: the MSR exists (CPUID gate above) and bit 0 is its only
+        // defined bit. What it changes is performance policy (which P-state
+        // the core picks), not any address the kernel dereferences.
+        unsafe { write(Msr::CppcEnable, 1) };
+        Ok(())
+    }
+
+    /// Write this core's `CPPC_REQUEST`. The argument is the defined low 32
+    /// bits (EPP, desired, min, max), so the reserved upper half cannot be set.
+    /// `Err` without writing where [`cppc_supported`] is false.
+    pub fn set_cppc_request(req: u32) -> Result<(), NoCppc> {
+        if !cppc_supported() {
+            return Err(NoCppc);
+        }
+        // SAFETY: the MSR exists (CPUID gate above) and every value of the
+        // four 8-bit fields is valid (the hardware clamps the window to its
+        // capabilities); reserved bits are zero by the type. Performance
+        // policy only, as for `enable_cppc`.
+        unsafe { write(Msr::CppcRequest, u64::from(req)) };
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn cppc_writes_are_refused_without_the_cpuid_bit() {
+            // The host stub reports no CPPC, so both are refused before any write.
+            assert!(!cppc_supported());
+            assert_eq!(enable_cppc(), Err(NoCppc));
+            assert_eq!(set_cppc_request(0x8000_1ac4), Err(NoCppc));
+            assert_eq!(Msr::CppcCaps1 as u32, 0xC001_02B0);
+            assert_eq!(Msr::CppcRequest as u32, 0xC001_02B3);
+        }
 
         #[test]
         fn canonical_is_sign_extension_of_bit_47() {

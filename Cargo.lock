@@ -179,6 +179,10 @@ name = "akuma-cow"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-cppc-amd64"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-cpu"
 version = "0.1.0"
 
@@ -532,6 +536,7 @@ dependencies = [
  "akuma-cmos-rtc",
  "akuma-config",
  "akuma-cow",
+ "akuma-cppc-amd64",
  "akuma-cpu",
  "akuma-dmesg",
  "akuma-elf",

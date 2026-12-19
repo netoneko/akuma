@@ -353,6 +353,7 @@ akuma-syscalls-net = { path = "../akuma-syscalls-net" }
 # no scrollback. The ring is host-tested; what stays here is the lock.
 akuma-dmesg = { path = "../akuma-dmesg" }
 akuma-power = { path = "../akuma-power" }
+akuma-cppc-amd64 = { path = "../akuma-cppc-amd64" }
 akuma-kacho = { path = "../akuma-kacho" }
 # The `/proc/<pid>/{stat,status,cmdline}` byte formats, shared with the AArch64
 # kernel's `ProcFilesystem`. That filesystem *compiles* here since C1 step 4a

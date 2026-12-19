@@ -1259,6 +1259,9 @@ pub fn idle_loop() -> ! {
             // vector is installed and its handler takes the BKL itself.
             // `idlemwait` swaps the same bracket's wait instruction; the CPUID
             // gate ran at `set_idle_policy_from_cmdline`.
+            // A pending `epp=` lands on this core before it sleeps (the
+            // writer kicked it out of its last halt for exactly this).
+            crate::power::cppc_apply_local();
             let halt_tsc = begin_halt();
             let io = IDLE_IO.load(Ordering::Relaxed);
             if io != 0

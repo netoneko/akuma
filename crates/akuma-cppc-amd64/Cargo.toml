@@ -1,0 +1,10 @@
+[package]
+name = "akuma-cppc-amd64"
+version = "0.1.0"
+edition = "2024"
+description = "AMD CPPC: the CPPC_CAPABILITY_1/CPPC_REQUEST layouts, the autonomous request the kernel asks every core for, and its /proc/power lines."
+
+[lints]
+workspace = true
+
+[dependencies]

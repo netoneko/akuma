@@ -25,6 +25,11 @@ use alloc::format;
 use core::fmt::Write as _;
 
 use super::{DirEntry, Filesystem, FsError, FsStats, Metadata};
+
+/// `/proc/power`'s render buffer: the battery block, the kernel's idle and
+/// C-state facts and (on AMD with CPPC) the `cppc_*` lines run to ~670 bytes on
+/// the yoga7; a render that outgrows this is cut short, not refused.
+const POWER_SCRATCH: usize = 1024;
 use akuma_exec::{process::{self, Pid, ProcessState}, threading};
 
 // ============================================================================
@@ -922,7 +927,7 @@ impl ProcFilesystem {
                 }
                 tree::Global::Power => {
                     let size = crate::power_renderer().map_or(0, |render| {
-                        let mut scratch = [0u8; 768];
+                        let mut scratch = [0u8; POWER_SCRATCH];
                         render(&mut scratch).min(scratch.len())
                     });
                     meta(RO, size as u64, None)
@@ -1262,7 +1267,7 @@ impl Filesystem for ProcFilesystem {
 
         // /proc/power — same shape as the four below: a stack buffer, no `Vec`.
         if path == "power" && let Some(render) = crate::power_renderer() {
-            let mut scratch = [0u8; 768];
+            let mut scratch = [0u8; POWER_SCRATCH];
             let len = render(&mut scratch).min(scratch.len());
             if offset >= len {
                 return Ok(0);
@@ -1621,7 +1626,7 @@ impl Filesystem for ProcFilesystem {
 
         // /proc/power — the one allocation is the trait boundary's.
         if path == "power" && let Some(render) = crate::power_renderer() {
-            let mut scratch = [0u8; 768];
+            let mut scratch = [0u8; POWER_SCRATCH];
             let len = render(&mut scratch).min(scratch.len());
             return Ok(scratch[..len].to_vec());
         }

@@ -23,7 +23,7 @@
 //! (`ec`) or 20 + 33 (`ecmm`: header, then the sample) bytes out of the window
 //! into stack arrays and renders into the caller's buffer. Nothing here can fail under memory pressure.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use akuma_power::aml::{self, MAX_DECL_LEN};
 use akuma_power::ctl::{parse, Ctl, Parsed};
@@ -134,6 +134,7 @@ fn rapl_init() {
         return;
     }
     cstate_init();
+    cppc_init();
     let has = __cpuid(0x8000_0000).eax >= 0x8000_0007
         && __cpuid(0x8000_0007).edx & (1 << 14) != 0;
     if !has {
@@ -162,6 +163,80 @@ fn cstate_init() {
     CSTATE_IO_BASE.store(base as u32, Ordering::Release);
     CSTATE_CONFIG.store(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CStateConfig), Ordering::Release);
     CSTATE_ARAT.store(core::arch::x86_64::__cpuid(6).eax & (1 << 2) != 0, Ordering::Release);
+}
+
+/// AMD CPPC (`akuma_cppc_amd64`): set at boot where CPUID has it (AMD bare
+/// metal only; `rapl_init`'s gate).
+static CPPC_OK: AtomicBool = AtomicBool::new(false);
+/// The request every core is to hold (`CPPC_REQUEST`'s low 32 bits), valid once
+/// [`CPPC_GEN`] is non-zero.
+static CPPC_TARGET: AtomicU32 = AtomicU32::new(0);
+/// Bumped by every `epp=`; 0 = none yet (the firmware's P-state stands).
+static CPPC_GEN: AtomicU32 = AtomicU32::new(0);
+/// The last `epp=`, for `/proc/power`.
+static CPPC_EPP: AtomicU8 = AtomicU8::new(0);
+/// Per core: the [`CPPC_GEN`] it last applied.
+static CPPC_APPLIED: [AtomicU32; crate::smp::MAX_CPUS] = [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
+
+fn cppc_init() {
+    if akuma_cpu::msr::cppc_supported() {
+        CPPC_OK.store(true, Ordering::Release);
+        serial::puts("  [power] CPPC available (epp= turns it on)\n");
+    }
+}
+
+/// `/dev/power`'s `epp=<n>`: CPPC on and every core asked for its whole window,
+/// autonomous, with preference `epp`. This core applies it now; the others are
+/// kicked and apply it from their idle loop ([`cppc_apply_local`]), each for
+/// itself because the MSRs are per logical CPU. `false` without CPPC.
+#[must_use]
+pub fn set_epp(epp: u8) -> bool {
+    if !CPPC_OK.load(Ordering::Acquire) || akuma_cpu::msr::enable_cppc().is_err() {
+        return false;
+    }
+    // Read the capabilities after enabling: FreeBSD notes the register can
+    // still hold its reset value before (`Caps::window` falls back then).
+    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
+    let req = akuma_cppc_amd64::Request::autonomous(caps, epp);
+    CPPC_EPP.store(epp, Ordering::Relaxed);
+    CPPC_TARGET.store(req.to_msr() as u32, Ordering::Relaxed);
+    CPPC_GEN.fetch_add(1, Ordering::Release);
+    cppc_apply_local();
+    for cpu in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
+        crate::smp::kick_core(cpu);
+    }
+    true
+}
+
+/// Bring this core's `CPPC_REQUEST` up to the last `epp=`. Called from the idle
+/// loop before every halt: one relaxed load when nothing changed.
+pub fn cppc_apply_local() {
+    let g = CPPC_GEN.load(Ordering::Acquire);
+    let cpu = crate::smp::cpu_index();
+    if g == 0 || cpu >= crate::smp::MAX_CPUS || CPPC_APPLIED[cpu].load(Ordering::Relaxed) == g {
+        return;
+    }
+    let req = CPPC_TARGET.load(Ordering::Relaxed);
+    if akuma_cpu::msr::enable_cppc().is_ok() && akuma_cpu::msr::set_cppc_request(req).is_ok() {
+        CPPC_APPLIED[cpu].store(g, Ordering::Relaxed);
+    }
+}
+
+/// `/proc/power`'s `cppc_*` lines, read on the core serving the read.
+fn cppc_report() -> Option<akuma_cppc_amd64::Report> {
+    use akuma_cpu::msr::{read, Msr};
+    if !CPPC_OK.load(Ordering::Acquire) {
+        return None;
+    }
+    let g = CPPC_GEN.load(Ordering::Acquire);
+    let online = crate::smp::online_cpus().min(crate::smp::MAX_CPUS);
+    Some(akuma_cppc_amd64::Report {
+        caps: akuma_cppc_amd64::Caps::from_msr(read(Msr::CppcCaps1)),
+        enabled: read(Msr::CppcEnable) & 1 != 0,
+        request: akuma_cppc_amd64::Request::from_msr(read(Msr::CppcRequest)),
+        cores_applied: if g == 0 { 0 } else { (0..online).filter(|&c| CPPC_APPLIED[c].load(Ordering::Relaxed) == g).count() },
+        epp: (g != 0).then(|| CPPC_EPP.load(Ordering::Relaxed)),
+    })
 }
 
 /// The C-state entry ports `idleio=` reads, when the CPU has usable ones:
@@ -468,12 +543,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
+            Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_)) | Parsed::Invalid => {
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_))
+            | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
         }
@@ -491,6 +568,15 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
+            Parsed::Ok(Ctl::Epp(epp)) => {
+                // Checked above; `false` only if the enable write was refused.
+                if !set_epp(epp) {
+                    return crate::fd::errno::EIO;
+                }
+                serial::puts("  [power] cppc on, epp=");
+                serial::put_dec(u64::from(epp));
+                serial::puts("\n");
+            }
             Parsed::Ok(Ctl::Aspm(mode)) => {
                 let n = crate::pci::set_aspm(mode);
                 serial::puts("  [power] aspm=");
@@ -541,5 +627,6 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     };
     let n = n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct());
     let n = n + render::render_backlight(&mut out[n..], user_backlight());
-    n + render_cpu_facts(&mut out[n..])
+    let n = n + render_cpu_facts(&mut out[n..]);
+    n + akuma_cppc_amd64::render(&mut out[n..], cppc_report())
 }

@@ -60,6 +60,12 @@ pub enum Ctl {
     /// kernel can see: `boot` puts back what the firmware left, `off` clears
     /// ASPM, `l1` turns L1 on where both ends of a link support it.
     Aspm(AspmCtl),
+    /// `epp=<0..=255>` — turn AMD CPPC on (once: the hardware cannot turn it
+    /// back off before a reset) and ask every core for its whole performance
+    /// window, autonomous, with this energy-performance preference: `0` all
+    /// performance, `255` all efficiency (`crate::cppc::Request::autonomous`).
+    /// `EINVAL` where the CPU has no CPPC.
+    Epp(u8),
 }
 
 /// The value of `aspm=`.
@@ -131,6 +137,10 @@ pub fn parse(line: &[u8]) -> Parsed {
             b"off" => Parsed::Ok(Ctl::Aspm(AspmCtl::Off)),
             b"l1" => Parsed::Ok(Ctl::Aspm(AspmCtl::L1)),
             _ => Parsed::Invalid,
+        },
+        b"epp" => match parse_u8(value) {
+            Some(epp) => Parsed::Ok(Ctl::Epp(epp)),
+            None => Parsed::Invalid,
         },
         b"idleio" => match parse_u16(value) {
             Some(n) if n <= 3 => Parsed::Ok(Ctl::IdleIo(n as u8)),
@@ -223,6 +233,10 @@ mod tests {
         assert_eq!(parse(b"pumppark_ms=100"), Parsed::Ok(Ctl::PumpParkMs(100)));
         assert_eq!(parse(b"pumppark_ms=99999999"), Parsed::Invalid);
         assert_eq!(parse(b"pumppark_ms=-1"), Parsed::Invalid);
+        assert_eq!(parse(b"epp=0"), Parsed::Ok(Ctl::Epp(0)));
+        assert_eq!(parse(b"epp=255\n"), Parsed::Ok(Ctl::Epp(255)));
+        assert_eq!(parse(b"epp=256"), Parsed::Invalid);
+        assert_eq!(parse(b"epp="), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {
