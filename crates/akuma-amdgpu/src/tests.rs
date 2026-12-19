@@ -95,3 +95,17 @@ fn message_numbers_are_smu_14_0_0s() {
     assert_eq!(smu14::MSG_DISALLOW_GFXOFF, 0x1A);
     assert_eq!((smu14::C2PMSG_66_MSG, smu14::C2PMSG_82_ARG, smu14::C2PMSG_90_RESP), (0x282, 0x292, 0x29a));
 }
+
+#[test]
+fn dcn_survey_is_segment_two_and_inside_the_bar() {
+    use super::dcn36::{SEG2, SURVEY, SURVEY_MAX_INDEX};
+    // The measured AUX_CONTROL (absolute 0x5410) is DP_AUX0_AUX_CONTROL (0x1f50) in segment 2.
+    assert_eq!(SEG2 + 0x1f50, 0x5410);
+    // The backlight notes' Linux reading of absolute 0x36b6 is DMCUB_CNTL.
+    assert!(SURVEY.contains(&("DMCUB_CNTL", 0x36b6 - SEG2)));
+    for &(_, off) in SURVEY {
+        assert!(SEG2 + off <= SURVEY_MAX_INDEX);
+    }
+    // 512 KiB BAR5.
+    assert!((SURVEY_MAX_INDEX as usize + 1) * 4 <= 512 * 1024);
+}

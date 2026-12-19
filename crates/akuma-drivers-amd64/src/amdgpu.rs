@@ -65,6 +65,19 @@ fn say_err(what: &str, e: SmuError) {
     serial::puts("\n");
 }
 
+/// Log the display engine's power registers as the boot firmware left them, once, for the
+/// diff against amdgpu's (`akuma_amdgpu::dcn36`). Reads only.
+fn survey(w: &mut Window) {
+    use akuma_amdgpu::dcn36::{SEG2, SURVEY};
+    for &(name, off) in SURVEY {
+        serial::puts("  [amdgpu] dcn ");
+        serial::puts(name);
+        serial::puts("=0x");
+        serial::put_hexn(u64::from(w.read(SEG2 + off)), 8);
+        serial::puts("\n");
+    }
+}
+
 /// `drivers::GpuPower::init`: find the GPU, map its registers, ask the firmware its version.
 pub fn init(cmdline: &str) -> Option<u32> {
     if cmdline.split_ascii_whitespace().any(|t| t == "amdgpu=off") {
@@ -93,6 +106,7 @@ pub fn init(cmdline: &str) -> Option<u32> {
         return None;
     };
     let mut w = Window(win);
+    survey(&mut w);
     let resp = w.read(base + smu14::C2PMSG_90_RESP);
     serial::puts("  [amdgpu] smu resp at boot=0x");
     serial::put_hex(u64::from(resp));

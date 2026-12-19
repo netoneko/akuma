@@ -47,6 +47,62 @@ pub mod smu14 {
     pub const C2PMSG_90_RESP: u32 = 0x29a;
 }
 
+/// DCN 3.6 (the yoga7's display engine): the read-only power survey.
+///
+/// The display engine's power features that need no display firmware (memory
+/// stutter: self-refresh watermarks and the allow bit; hub clock gating; pipe power
+/// gating) are set up by a graphics driver, and the boot firmware's framebuffer may
+/// leave them off. This list is read once at boot under Akuma and, by
+/// `overlays/yoga7/dcn-survey.py` (which parses this table), under Pop with amdgpu
+/// loaded, so the two states can be diffed. Offsets from OpenBSD's import of AMD's
+/// `dcn_3_6_0_offset.h` (MIT), all in DCN register segment 2; reads only, of control
+/// and status registers (no FIFO ports).
+pub mod dcn36 {
+    /// DCN segment 2 in dwords: `regDP_AUX0_AUX_CONTROL` is `0x1f50` in segment 2,
+    /// and `akuma-dcn-aux` measured it at absolute `0x5410`.
+    pub const SEG2: u32 = 0x34C0;
+    /// `(name, offset in segment 2)`.
+    pub const SURVEY: &[(&str, u32)] = &[
+        ("DMCUB_CNTL", 0x01f6),
+        ("DMCUB_CNTL2", 0x0200),
+        ("DMCUB_SCRATCH0", 0x01e3),
+        ("DMU_CLK_CNTL", 0x00cb),
+        ("DOMAIN0_PG_STATUS", 0x0081),
+        ("DOMAIN1_PG_STATUS", 0x0083),
+        ("DOMAIN2_PG_STATUS", 0x0085),
+        ("DOMAIN3_PG_STATUS", 0x0087),
+        ("DOMAIN16_PG_STATUS", 0x008a),
+        ("DCCG_GATE_DISABLE_CNTL3", 0x005a),
+        ("DCHUBBUB_SDPIF_CFG0", 0x046f),
+        ("DCHUBBUB_SDPIF_CFG1", 0x0470),
+        ("DCHUBBUB_ARB_DF_REQ_OUTSTAND", 0x04f9),
+        ("DCHUBBUB_ARB_SAT_LEVEL", 0x04fa),
+        ("DCHUBBUB_ARB_DRAM_STATE_CNTL", 0x04fc),
+        ("DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A", 0x04fe),
+        ("DCHUBBUB_ARB_REFCYC_PER_TRIP_TO_MEMORY_A", 0x0500),
+        ("DCHUBBUB_ARB_ALLOW_SR_ENTER_WATERMARK_A", 0x0501),
+        ("DCHUBBUB_ARB_ALLOW_SR_ENTER_WATERMARK_Z8_A", 0x0502),
+        ("DCHUBBUB_ARB_ALLOW_SR_EXIT_WATERMARK_A", 0x0503),
+        ("DCHUBBUB_ARB_ALLOW_SR_EXIT_WATERMARK_Z8_A", 0x0504),
+        ("DCHUBBUB_ARB_FCLK_PSTATE_CHANGE_WATERMARK_A", 0x0506),
+        ("DCHUBBUB_ARB_HOSTVM_CNTL", 0x052a),
+        ("DCHUBBUB_ARB_WATERMARK_CHANGE_CNTL", 0x052b),
+        ("DCHUBBUB_CLOCK_CNTL", 0x053c),
+        ("DCFCLK_CNTL", 0x053d),
+        ("DCHUBBUB_CTRL_STATUS", 0x0541),
+        ("HUBP0_DCHUBP_CNTL", 0x05f3),
+        ("HUBP1_DCHUBP_CNTL", 0x06cf),
+        ("HUBP2_DCHUBP_CNTL", 0x07ab),
+        ("HUBP3_DCHUBP_CNTL", 0x0887),
+        ("OTG0_OTG_H_TOTAL", 0x1b2a),
+        ("OTG0_OTG_V_TOTAL", 0x1b2f),
+        ("OTG0_OTG_CONTROL", 0x1b43),
+        ("OTG1_OTG_CONTROL", 0x1bc3),
+    ];
+    /// The highest absolute dword the survey reads.
+    pub const SURVEY_MAX_INDEX: u32 = SEG2 + 0x1bc3;
+}
+
 /// What the response register said, when it was not "OK".
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum SmuError {
