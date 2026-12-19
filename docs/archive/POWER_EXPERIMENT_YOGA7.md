@@ -324,6 +324,23 @@ usb6/7 = c3:00.4. 00:01.1/.2 are not empty slots but the USB4 controllers' PCIe 
 counters are per s0i3 entry, so they say nothing about screen-on idle. Linux kept USB4 in D0, so USB4
 is not needed for Linux's figure. Keyboard and touchpad are not on USB (i8042 and I²C-HID).
 
+Package (RAPL `package-0`: the whole processor die - cores, GPU, display engine, memory controller,
+fabric) on Pop: **0.9 W** at rest against Akuma's 5.7 W, so ~4.8 W of the ~6.6 W gap is inside the
+die. Pop uses `amd-pstate-epp` (`balance_performance`, idle cores at 619 MHz) and spends most idle time
+in ACPI C3 (I/O port 0x415, CC6). 15 s A/B windows, each reverted, with the user at the laptop (noisy):
+
+| Pop window | package mW | battery mW |
+|---|---|---|
+| base | 2 662 / 1 344 / 1 380 / 1 194 | 3 572 / 4 501 / 4 420 / 3 491 |
+| C2/C3 disabled (C1 only, like Akuma's `hlt`) | 3 016 | 5 116 |
+| EPP `performance` | 1 802 | 4 295 |
+| `disallow_edp_enter_psr` (PSR off) | 818 | 3 734 |
+
+Even C1-only Linux stays near 3 W, well under Akuma's 5.7 W, so the idle instruction is not the whole
+story. The PSR window is inside the noise; repeat it with nobody touching the machine. Next suspects
+for the die: the GPU's graphics engine left ungated without a driver (only the driver asks the SMU
+for GFXOFF), core clocks and voltage with no CPPC request, and the C-state the cores actually reach.
+
 ## Background
 
 - `docs/reference/subsystems/power.md` — `/proc/power`, the ledger, `idlesleep`.
