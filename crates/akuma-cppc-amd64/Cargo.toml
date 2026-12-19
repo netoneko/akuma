@@ -8,3 +8,5 @@ description = "AMD CPPC: the CPPC_CAPABILITY_1/CPPC_REQUEST layouts, the autonom
 workspace = true
 
 [dependencies]
+# console::FmtBuf: the one fmt::Write over a caller's buffer (the hook's console-print rule).
+akuma-primitives = { path = "../akuma-primitives" }

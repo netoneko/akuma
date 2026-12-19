@@ -21,6 +21,7 @@ default-members = [
     "crates/akuma-dmesg",
     "crates/akuma-power",
     "crates/akuma-cppc-amd64",
+    "crates/akuma-amdgpu",
     "crates/akuma-dcn-aux",
     "crates/akuma-dwi2c",
     "crates/akuma-hid",

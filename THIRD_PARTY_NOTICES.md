@@ -228,6 +228,9 @@ here:
 |---|---|---|---|
 | `crates/akuma-oss/src/lib.rs` (mixer/PLAYVOL constants) | VOLUME/PCM control indices, support masks, and GET/SETPLAYVOL request number 24 | FreeBSD `sys/sys/soundcard.h` (supplied as `freebsd-soundcard.h`), Hannu Savolainen / 4Front Technologies, Luigi Rizzo | BSD-2-Clause |
 | `crates/akuma-hda/src/controller.rs` (`AMD_SNOOP_REG`, `amd_snoop`) | AMD HD Audio controllers enable PCIe snoop through config byte `0x42`: mask `0xf8`, enable `0x02` | FreeBSD `sys/dev/sound/pci/hda/hdac.c` (`hdac_pcie_snoop[]`), by Stephane E. Potvin, Ariff Abdullah and Alexander Motin | BSD-2-Clause |
+| `crates/akuma-cppc-amd64` (`Caps::window`, the CPPC field names) | `CPPC_CAPABILITY_1`/`CPPC_REQUEST` field layout, CPUID `8000_0008h` EBX bit 27, the full-range fallback for unsorted capabilities | FreeBSD `sys/x86/cpufreq/hwpstate_amd.c` (Nate Lawson and others, ShengYi Hung, The FreeBSD Foundation) and `sys/x86/include/specialreg.h` | BSD-2-Clause / BSD-3-Clause |
+| `crates/akuma-amdgpu` (`smu14`, `Mailbox`) | SMU 14.0.0 message numbers (`AllowGfxOff` 0x19 and others), MP1 `C2PMSG_66/82/90` mailbox offsets, the send/poll protocol and response codes | OpenBSD's amdgpu import: `sys/dev/pci/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_0_ppsmc.h`, `pm/swsmu/smu14/smu_v14_0_0_ppt.c`, `pm/swsmu/smu_cmn.c`, Copyright Advanced Micro Devices, Inc. | MIT |
+| `crates/akuma-amdgpu` (docs) | host bridge `1022:1122` is Krackan Point | FreeBSD `sys/dev/amdsmu/amdsmu_reg.h` (The FreeBSD Foundation) | BSD-2-Clause |
 
 The record of what was read, when and by whom: `docs/archive/SOUND_SOURCE_PROVENANCE.md`. `crates/akuma-ieee80211` and `crates/akuma-wpa` implement the
 standards and are tested against RFC/FIPS vectors and frames captured from Linux.

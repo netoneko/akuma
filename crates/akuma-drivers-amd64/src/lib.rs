@@ -24,6 +24,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "amdgpu")]
+mod amdgpu;
 #[cfg(feature = "backlight")]
 mod backlight;
 #[cfg(feature = "ec")]
@@ -65,6 +67,11 @@ pub fn register() {
     akuma_kernel_amd64::drivers::register_backlight(akuma_kernel_amd64::drivers::Backlight {
         init: backlight::init,
         set_pct: backlight::set_pct,
+    });
+    #[cfg(feature = "amdgpu")]
+    akuma_kernel_amd64::drivers::register_gpu_power(akuma_kernel_amd64::drivers::GpuPower {
+        init: amdgpu::init,
+        set_gfxoff: amdgpu::set_gfxoff,
     });
     #[cfg(feature = "ec")]
     akuma_kernel_amd64::drivers::register_platform_events(akuma_kernel_amd64::drivers::PlatformEvents {

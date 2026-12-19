@@ -66,6 +66,9 @@ pub enum Ctl {
     /// performance, `255` all efficiency (`crate::cppc::Request::autonomous`).
     /// `EINVAL` where the CPU has no CPPC.
     Epp(u8),
+    /// `gfxoff=0|1` — allow (`1`) or forbid the GPU's power-management firmware to
+    /// power the idle graphics engine off. `EINVAL` where no GPU power driver is up.
+    Gfxoff(bool),
 }
 
 /// The value of `aspm=`.
@@ -136,6 +139,11 @@ pub fn parse(line: &[u8]) -> Parsed {
             b"boot" => Parsed::Ok(Ctl::Aspm(AspmCtl::Boot)),
             b"off" => Parsed::Ok(Ctl::Aspm(AspmCtl::Off)),
             b"l1" => Parsed::Ok(Ctl::Aspm(AspmCtl::L1)),
+            _ => Parsed::Invalid,
+        },
+        b"gfxoff" => match value {
+            b"0" => Parsed::Ok(Ctl::Gfxoff(false)),
+            b"1" => Parsed::Ok(Ctl::Gfxoff(true)),
             _ => Parsed::Invalid,
         },
         b"epp" => match parse_u8(value) {
@@ -237,6 +245,9 @@ mod tests {
         assert_eq!(parse(b"epp=255\n"), Parsed::Ok(Ctl::Epp(255)));
         assert_eq!(parse(b"epp=256"), Parsed::Invalid);
         assert_eq!(parse(b"epp="), Parsed::Invalid);
+        assert_eq!(parse(b"gfxoff=1"), Parsed::Ok(Ctl::Gfxoff(true)));
+        assert_eq!(parse(b"gfxoff=0\n"), Parsed::Ok(Ctl::Gfxoff(false)));
+        assert_eq!(parse(b"gfxoff=on"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {

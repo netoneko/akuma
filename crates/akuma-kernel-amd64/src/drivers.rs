@@ -72,6 +72,35 @@ pub fn backlight_set(pct: u8) -> bool {
     BACKLIGHT.get().is_some_and(|d| (d.set_pct)(pct))
 }
 
+/// GPU power: the integrated GPU's power-management firmware (the SMU) reached through its
+/// driver mailbox, with no graphics driver. Probed once PCI has been scanned.
+#[derive(Clone, Copy)]
+pub struct GpuPower {
+    /// Find the GPU and ask its firmware for its version. `None`: no GPU this driver knows,
+    /// or the mailbox did not answer; nothing else was sent.
+    pub init: fn(cmdline: &str) -> Option<u32>,
+    /// Allow (`true`) or forbid the firmware to power the graphics engine off. False when the
+    /// firmware refused or did not answer.
+    pub set_gfxoff: fn(allow: bool) -> bool,
+}
+
+static GPU_POWER: Registered<GpuPower> = Registered::new("no GPU power driver registered");
+
+/// Install the GPU power driver. Idempotent by `Registered`'s contract.
+pub fn register_gpu_power(driver: GpuPower) {
+    GPU_POWER.register(driver);
+}
+
+/// Probe the GPU's SMU; `None` without a driver.
+pub fn gpu_power_init(cmdline: &str) -> Option<u32> {
+    GPU_POWER.get().and_then(|d| (d.init)(cmdline))
+}
+
+/// Set GFXOFF; false without a driver.
+pub fn gpu_power_set_gfxoff(allow: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_gfxoff)(allow))
+}
+
 /// Platform events: the embedded controller's query events (brightness keys, lid), handed
 /// to `crate::power::platform_event`.
 #[derive(Clone, Copy)]

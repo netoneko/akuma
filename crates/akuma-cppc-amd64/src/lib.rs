@@ -18,6 +18,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use akuma_primitives::console::FmtBuf;
 use core::fmt::Write;
 
 /// `CPPC_CAPABILITY_1`: the performance levels this core offers, in CPPC's
@@ -108,7 +109,8 @@ pub struct Report {
 /// `cppc_req=epp:<e> des:<d> min:<lo> max:<hi>` (the core that served the
 /// read), `cppc_cores=<n>` and `epp=<n>|none`.
 pub fn render(out: &mut [u8], c: Option<Report>) -> usize {
-    let mut w = Buf { buf: out, pos: 0 };
+    let mut pos = 0;
+    let mut w = FmtBuf { buf: out, pos: &mut pos };
     let Some(c) = c else { return 0 };
     let _ = writeln!(w, "cppc={}", u8::from(c.enabled));
     let _ = writeln!(w, "cppc_caps={}/{}/{}/{}", c.caps.highest, c.caps.nominal, c.caps.efficient, c.caps.lowest);
@@ -123,23 +125,7 @@ pub fn render(out: &mut [u8], c: Option<Report>) -> usize {
             let _ = writeln!(w, "epp=none");
         }
     }
-    w.pos
-}
-
-/// A `fmt::Write` over a byte slice that drops what does not fit (the
-/// `/proc/power` snapshot is a fixed buffer; a short read is better than none).
-struct Buf<'a> {
-    buf: &'a mut [u8],
-    pos: usize,
-}
-
-impl Write for Buf<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let n = s.len().min(self.buf.len() - self.pos);
-        self.buf[self.pos..self.pos + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.pos += n;
-        Ok(())
-    }
+    pos
 }
 
 #[cfg(test)]

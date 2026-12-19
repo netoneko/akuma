@@ -93,6 +93,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-amdgpu"
+version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
+
+[[package]]
 name = "akuma-bkl"
 version = "0.1.0"
 dependencies = [
@@ -181,6 +188,9 @@ version = "0.1.0"
 [[package]]
 name = "akuma-cppc-amd64"
 version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
 
 [[package]]
 name = "akuma-cpu"
@@ -209,6 +219,7 @@ version = "0.1.0"
 name = "akuma-drivers-amd64"
 version = "0.1.0"
 dependencies = [
+ "akuma-amdgpu",
  "akuma-boot-amd64",
  "akuma-bt-hci",
  "akuma-bt-mtk",
@@ -530,6 +541,7 @@ version = "0.0.10"
 dependencies = [
  "akuma-affinity",
  "akuma-alloc",
+ "akuma-amdgpu",
  "akuma-bkl",
  "akuma-boot",
  "akuma-boot-amd64",

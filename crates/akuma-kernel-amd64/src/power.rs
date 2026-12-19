@@ -449,6 +449,18 @@ pub fn set_dim_pct(pct: u8) {
 // driver. Absent, everything above behaves as it did.
 // ---------------------------------------------------------------------------
 
+/// The GPU's SMU answered at boot: its PMFW version, 0 = no GPU power driver.
+static SMU_FW: AtomicU32 = AtomicU32::new(0);
+/// The last `gfxoff=` that the firmware accepted: 0 never set, 1 forbidden, 2 allowed.
+static GFXOFF: AtomicU8 = AtomicU8::new(0);
+
+/// Probe the GPU's power firmware (after the PCI scan). Sends only the version query.
+pub fn init_gpu_power(cmdline: &str) {
+    if let Some(v) = crate::drivers::gpu_power_init(cmdline) {
+        SMU_FW.store(v.max(1), Ordering::Release);
+    }
+}
+
 /// A backlight driver came up.
 static BACKLIGHT_UP: AtomicBool = AtomicBool::new(false);
 /// The user's brightness level, percent `1..=100`: what the panel showed at boot, then
@@ -458,6 +470,7 @@ static USER_BACKLIGHT: AtomicU8 = AtomicU8::new(100);
 /// Probe the backlight (after the PCI scan). Adopts what the panel shows as the user
 /// level and writes nothing.
 pub fn init_backlight(cmdline: &str) {
+    init_gpu_power(cmdline);
     if let Some(pct) = crate::drivers::backlight_init(cmdline) {
         USER_BACKLIGHT.store(pct.clamp(1, 100), Ordering::Release);
         BACKLIGHT_UP.store(true, Ordering::Release);
@@ -544,12 +557,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
+            Parsed::Ok(Ctl::Gfxoff(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_))
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
+                | Ctl::Gfxoff(_))
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
@@ -568,6 +583,12 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
+            Parsed::Ok(Ctl::Gfxoff(allow)) => {
+                if !crate::drivers::gpu_power_set_gfxoff(allow) {
+                    return crate::fd::errno::EIO;
+                }
+                GFXOFF.store(if allow { 2 } else { 1 }, Ordering::Release);
+            }
             Parsed::Ok(Ctl::Epp(epp)) => {
                 // Checked above; `false` only if the enable write was refused.
                 if !set_epp(epp) {
@@ -628,5 +649,12 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let n = n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct());
     let n = n + render::render_backlight(&mut out[n..], user_backlight());
     let n = n + render_cpu_facts(&mut out[n..]);
-    n + akuma_cppc_amd64::render(&mut out[n..], cppc_report())
+    let n = n + akuma_cppc_amd64::render(&mut out[n..], cppc_report());
+    let fw = SMU_FW.load(Ordering::Acquire);
+    let gfxoff = match GFXOFF.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    };
+    n + akuma_amdgpu::render(&mut out[n..], (fw != 0).then_some(fw), gfxoff)
 }

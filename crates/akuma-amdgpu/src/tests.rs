@@ -1,0 +1,97 @@
+extern crate std;
+use std::vec::Vec;
+
+use super::{decode, smu14, Mailbox, Regs, SmuError};
+
+/// A fake SMU: answers a message by writing `reply` to the response register
+/// and `ret` to the argument register when the message register is written.
+struct Fake {
+    regs: [u32; 0x300],
+    log: Vec<(u32, u32)>,
+    reply: u32,
+    ret: u32,
+    answers: bool,
+}
+
+impl Regs for Fake {
+    fn read(&mut self, index: u32) -> u32 {
+        self.regs[(index - 0x1000) as usize]
+    }
+    fn write(&mut self, index: u32, value: u32) {
+        self.log.push((index, value));
+        self.regs[(index - 0x1000) as usize] = value;
+        if index == 0x1000 + smu14::C2PMSG_66_MSG && self.answers {
+            self.regs[smu14::C2PMSG_90_RESP as usize] = self.reply;
+            self.regs[smu14::C2PMSG_82_ARG as usize] = self.ret;
+        }
+    }
+    fn delay_us(&mut self, _us: u32) {}
+}
+
+fn fake(reply: u32, ret: u32) -> Fake {
+    Fake { regs: [0; 0x300], log: Vec::new(), reply, ret, answers: true }
+}
+
+#[test]
+fn a_message_is_response_cleared_argument_then_message() {
+    let mut mb = Mailbox::new(fake(1, 0x0055_1234), 0x1000);
+    assert_eq!(mb.send(smu14::MSG_GET_PMFW_VERSION, 0), Ok(0x0055_1234));
+    let f = mb.into_regs();
+    assert_eq!(
+        f.log,
+        [
+            (0x1000 + smu14::C2PMSG_90_RESP, 0),
+            (0x1000 + smu14::C2PMSG_82_ARG, 0),
+            (0x1000 + smu14::C2PMSG_66_MSG, u32::from(smu14::MSG_GET_PMFW_VERSION)),
+        ]
+    );
+}
+
+#[test]
+fn the_first_message_ignores_a_stale_zero_and_later_ones_wait_for_it() {
+    // Response register 0 at start: the first send goes ahead anyway.
+    let mut mb = Mailbox::new(fake(1, 0), 0x1000);
+    assert_eq!(mb.send(smu14::MSG_TEST, 0), Ok(0));
+    // A firmware that stops answering: the next message times out...
+    let mut f = mb.into_regs();
+    f.answers = false;
+    let mut mb = Mailbox { regs: f, mp1_base: 0x1000, first: false };
+    assert_eq!(mb.send(smu14::MSG_ALLOW_GFXOFF, 0), Err(SmuError::Timeout));
+    // ...and the one after refuses before writing anything over it.
+    let before = mb.regs.log.len();
+    assert_eq!(mb.send(smu14::MSG_ALLOW_GFXOFF, 0), Err(SmuError::Timeout));
+    assert_eq!(mb.regs.log.len(), before);
+}
+
+#[test]
+fn refusals_decode() {
+    for (code, want) in [
+        (0xFF, SmuError::Failed),
+        (0xFE, SmuError::UnknownCmd),
+        (0xFD, SmuError::BadPrereq),
+        (0xFC, SmuError::Busy),
+        (0x42, SmuError::Other(0x42)),
+    ] {
+        assert_eq!(decode(code), Err(want));
+        let mut mb = Mailbox::new(fake(code, 0), 0x1000);
+        assert_eq!(mb.send(smu14::MSG_ALLOW_GFXOFF, 0), Err(want));
+    }
+    assert_eq!(decode(1), Ok(()));
+}
+
+#[test]
+fn proc_power_lines() {
+    let mut out = [0u8; 64];
+    assert_eq!(super::render(&mut out, None, Some(true)), 0);
+    let n = super::render(&mut out, Some(0x0055_2b00), None);
+    assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), "smu_fw=0x00552b00\ngfxoff=boot\n");
+    let n = super::render(&mut out, Some(1), Some(true));
+    assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), "smu_fw=0x00000001\ngfxoff=1\n");
+}
+
+#[test]
+fn message_numbers_are_smu_14_0_0s() {
+    assert_eq!(smu14::MSG_ALLOW_GFXOFF, 0x19);
+    assert_eq!(smu14::MSG_DISALLOW_GFXOFF, 0x1A);
+    assert_eq!((smu14::C2PMSG_66_MSG, smu14::C2PMSG_82_ARG, smu14::C2PMSG_90_RESP), (0x282, 0x292, 0x29a));
+}

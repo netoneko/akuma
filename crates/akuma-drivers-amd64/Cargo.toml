@@ -12,7 +12,7 @@ workspace = true
 # bin's default (bare-metal) image enables; the root `Cargo.toml` names the smaller sets.
 [features]
 # `bluetooth` is opt-in, as `hda` is: not in `all` or `storage-and-input`.
-all = ["backlight", "ec", "fbcon", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
+all = ["amdgpu", "backlight", "ec", "fbcon", "i8042", "kvm", "mt7925", "nvme", "rtw89", "touchpad", "wifi", "xhci"]
 # The bin's `no-tests`: drivers register no boot-suite checks.
 no-tests = []
 # The storage and keyboard drivers a test box keeps (the bin's `headless`).
@@ -65,6 +65,9 @@ i8042 = ["dep:akuma-port", "dep:spinning_top", "dep:akuma-keys", "dep:akuma-prim
 # user level and `powersaved`'s dim (`docs/archive/AKUMA_YOGA7_BACKLIGHT.md`). Off, `dim=` scales
 # the console's colours as before.
 backlight = ["dep:akuma-dcn-aux", "dep:akuma-power", "dep:akuma-primitives", "dep:spinning_top"]
+# The integrated GPU's power-management firmware (SMU) through its driver mailbox: GFXOFF with
+# no graphics driver (`crates/akuma-amdgpu`). Inert until the chip's MP1 base is measured.
+amdgpu = ["dep:akuma-amdgpu", "dep:akuma-primitives", "dep:spinning_top"]
 # The ACPI embedded controller's query events: the brightness keys (and lid) by the DSDT's
 # `_Qxx` notifies, polled from the console pump.
 ec = ["dep:akuma-port", "dep:akuma-power", "dep:akuma-ryzen-amd64", "dep:spinning_top"]
@@ -81,6 +84,7 @@ akuma-kvm-amd64 = { path = "../akuma-kvm-amd64", optional = true }
 akuma-primitives = { path = "../akuma-primitives", optional = true }
 akuma-boot-amd64 = { path = "../akuma-boot-amd64", optional = true }
 akuma-cpu = { path = "../akuma-cpu", optional = true }
+akuma-amdgpu = { path = "../akuma-amdgpu", optional = true }
 akuma-dcn-aux = { path = "../akuma-dcn-aux", optional = true }
 akuma-dma = { path = "../akuma-dma", optional = true }
 akuma-dwi2c = { path = "../akuma-dwi2c", optional = true }

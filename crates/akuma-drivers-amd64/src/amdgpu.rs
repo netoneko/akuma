@@ -1,0 +1,132 @@
+//! The integrated GPU's power-management firmware (SMU, "MP1"), reached through its driver
+//! mailbox in the GPU's register BAR, with no graphics driver (`crates/akuma-amdgpu`).
+//!
+//! Deliberately narrow, like `backlight.rs`: one PCI id (the yoga7's Radeon 840M, `1002:1902`,
+//! Krackan Point, SMU 14.0.x) and an MP1 register base measured on that machine. Until the
+//! base is measured ([`MP1_BASE`] is `None`) the driver maps nothing and sends nothing: a wrong
+//! base would write the mailbox's three registers into some other IP block. At probe it sends
+//! only the firmware-version query; GFXOFF is `/dev/power`'s `gfxoff=`. `amdgpu=off` on the
+//! command line skips it.
+use akuma_amdgpu::{smu14, Mailbox, Regs, SmuError};
+use akuma_kernel_amd64::drivers::services::{pci, polltime::spin_us, serial};
+use akuma_primitives::mmio::MmioWindow;
+use spinning_top::Spinlock;
+
+const VENDOR: u16 = 0x1002;
+const DEVICE: u16 = 0x1902;
+/// The 512 KiB register BAR (`MMIO` in `lspci -v`), as `backlight.rs` maps it.
+const REG_BAR: usize = 5;
+const REG_BYTES: u64 = 512 * 1024;
+/// MP1's first register segment in dwords, from amdgpu's IP discovery on this chip (read under
+/// Pop: `/sys/class/drm/card*/device/ip_discovery/die/0/MP1/0/base_addr`). `None` until measured.
+const MP1_BASE: Option<u32> = None;
+
+/// The mailbox, once [`init`] reached the firmware. The lock serialises `/dev/power` writers.
+static MAILBOX: Spinlock<Option<Mailbox<Window>>> = Spinlock::new(None);
+
+struct Window(MmioWindow);
+
+impl Regs for Window {
+    fn read(&mut self, index: u32) -> u32 {
+        self.0.try_read::<u32>(index as usize * 4).unwrap_or(0)
+    }
+    fn write(&mut self, index: u32, value: u32) {
+        let _ = self.0.try_write::<u32>(index as usize * 4, value);
+    }
+    fn delay_us(&mut self, us: u32) {
+        spin_us(u64::from(us));
+    }
+}
+
+fn say(s: &str) {
+    serial::puts("  [amdgpu] ");
+    serial::puts(s);
+    serial::puts("\n");
+}
+
+fn say_err(what: &str, e: SmuError) {
+    serial::puts("  [amdgpu] ");
+    serial::puts(what);
+    serial::puts(": ");
+    match e {
+        SmuError::Timeout => serial::puts("no answer"),
+        SmuError::Failed => serial::puts("failed"),
+        SmuError::UnknownCmd => serial::puts("unknown command"),
+        SmuError::BadPrereq => serial::puts("prerequisites not met"),
+        SmuError::Busy => serial::puts("busy"),
+        SmuError::Other(v) => {
+            serial::puts("response 0x");
+            serial::put_hex(u64::from(v));
+        }
+    }
+    serial::puts("\n");
+}
+
+/// `drivers::GpuPower::init`: find the GPU, map its registers, ask the firmware its version.
+pub fn init(cmdline: &str) -> Option<u32> {
+    if cmdline.split_ascii_whitespace().any(|t| t == "amdgpu=off") {
+        say("off (amdgpu=off)");
+        return None;
+    }
+    let mut found = None;
+    pci::for_each(|d| {
+        if d.header.vendor_id == VENDOR && d.header.device_id == DEVICE {
+            found = Some(*d);
+        }
+    });
+    let dev = found?;
+    let Some(base) = MP1_BASE else {
+        say("Radeon 840M found; MP1 base not measured yet, SMU mailbox left alone");
+        return None;
+    };
+    let bar = dev.bars[REG_BAR]?;
+    let (size, _) = pci::probe_bar_size(dev.addr, REG_BAR as u8);
+    if size < REG_BYTES {
+        say("BAR5 smaller than expected; SMU mailbox left alone");
+        return None;
+    }
+    let Some(win) = pci::map_bar_window(bar, REG_BYTES) else {
+        say("could not map BAR5");
+        return None;
+    };
+    let mut w = Window(win);
+    let resp = w.read(base + smu14::C2PMSG_90_RESP);
+    serial::puts("  [amdgpu] smu resp at boot=0x");
+    serial::put_hex(u64::from(resp));
+    serial::puts("\n");
+    if resp == 0xFFFF_FFFF {
+        say("register BAR reads all-ones; not touching it");
+        return None;
+    }
+    let mut mb = Mailbox::new(w, base);
+    match mb.send(smu14::MSG_GET_PMFW_VERSION, 0) {
+        Ok(v) => {
+            serial::puts("  [amdgpu] smu pmfw version 0x");
+            serial::put_hex(u64::from(v));
+            serial::puts("\n");
+            *MAILBOX.lock() = Some(mb);
+            Some(v)
+        }
+        Err(e) => {
+            say_err("pmfw version query", e);
+            None
+        }
+    }
+}
+
+/// `drivers::GpuPower::set_gfxoff`.
+pub fn set_gfxoff(allow: bool) -> bool {
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    let msg = if allow { smu14::MSG_ALLOW_GFXOFF } else { smu14::MSG_DISALLOW_GFXOFF };
+    match mb.send(msg, 0) {
+        Ok(_) => {
+            say(if allow { "gfxoff allowed" } else { "gfxoff disallowed" });
+            true
+        }
+        Err(e) => {
+            say_err("gfxoff", e);
+            false
+        }
+    }
+}
