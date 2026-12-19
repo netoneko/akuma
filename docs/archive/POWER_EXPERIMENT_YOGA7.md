@@ -387,13 +387,59 @@ Pipe 0's sticky underflow flag set.
 | amdgpu watermarks (x2) | on | 5.75 W | **9.23-9.25 W** | 0 |
 | amdgpu watermarks (x2) | off | 5.72-5.75 W | 9.90 W | 0 |
 
-**9.23 W is the lowest battery reading Akuma has recorded** (~7.6 h from 70 Wh). It is not the default:
+**9.23 W was the lowest battery reading at this point** (~7.6 h from 70 Wh; see § The fabric clock for 5.4 W). It is not the default:
 the user saw the screen dark during the final stutter-on window (around 15:29 UTC) with the backlight
 reported on and no underflow. Whether stutter blanks the panel is open.
 
 The package floor is still 5.7 W under every setting tried; Pop's is 0.9 W. Open leads inside the die:
 the spare display pipes left powered, and the display idle states (IPS/Z-states) that DMCUB firmware
 drives under Linux.
+
+## The fabric clock (2026-12-19, evening; kernel `80442844`)
+
+**The package gap is the fabric and memory clocks, not the CPU or the display engine.** The power
+firmware's own metrics table (`smu_metrics=1`: `SmuMetrics_t`, copied into a VRAM page, see
+`akuma_amdgpu::metrics`) at idle under Akuma: socket 5.72 W, all cores **0.12 W**, FCLK **2000** and
+MEMCLK **1000 MHz** (their top levels), SOCCLK 600, DRAM reads 563 MB/s (the display scanning out).
+amdgpu's `pp_dpm_*` under Pop at idle: FCLK **400**, MEMCLK **400**, SOCCLK 600, with the same SMC
+feature mask (`0x0677f1f2ebfbf7fd`).
+
+Without a graphics driver the firmware runs FCLK at its top level whenever it is allowed to; under
+load it does scale (1714-1873 MHz under `dd`). What brings it down, found by bisecting raw messages
+(`smu=p|d:<msg>:<arg>`):
+
+1. Display stutter on (`dcn_wm=linux`, `stutter=1`).
+2. A display-clock floor message: display mailbox `SetHardMinDcfclkByFreq` (`dcfclk_min=200`). On a
+   fresh boot the firmware clamps it to 960 MHz and nothing moves, but without it step 3 is
+   accepted and ignored.
+3. A fabric ceiling: PPSMC `SetSoftMaxFclkByFreq` (`fclk_max=`).
+
+Socket power at idle by ceiling (stutter on, floor sent):
+
+| `fclk_max` | FCLK / MEMCLK | socket |
+|---|---|---|
+| 400 | 400 / 400 | **2.70 W** |
+| 1000 | 1000 / 800 | 3.88 W |
+| 1200 | 1195 / 995 | 4.64 W |
+| 1400 | 1394 / 998 | 4.78 W |
+| 1600 | 1595 / 999 | 4.91 W |
+| none (2000) | 1994 / 1000 | 5.65 W |
+
+Tried and without effect on FCLK: PPSMC FCLK/SOCCLK hard and soft minimums, the C-state entry ports
+(`idleio=1..3`), a one-set watermark-ranges table upload (`dcn_wm_ranges=1`), power-gating the three
+spare display pipes (`dcn_pipes=gate`; they reach amdgpu's gated state, the package does not move).
+
+**Now the default on entry 14:** `display-power` sets steps 1-2 at boot, and `powersaved`
+(`policy=trial`) sets the ceiling per 100 ms lap from the busy fraction: open (2000) at >= 8 %
+aggregate busy, about two-thirds of one core of eight; closed (400) after 2 s below 5 % (idle
+measures 2.6 %). Measured: idle 120 s, package 2.99 W (RAPL), **battery 5.39 W** (from ~9.9 W at the
+start of the day), no underflow; under `dd` the ceiling opens within a lap and closes 3 s after.
+The screen stayed normal with the floor and stutter on (user, 2026-12-19). Not yet measured:
+interactive performance with the ceiling closing between bursts, and a long unattended A/B.
+
+Leads from Sol's research brief (OpenBSD amdgpu, FreeBSD amdsmu; no GPL read) are in the session
+scratch report: the display mailbox's message set (`dcn35_smu.c`), `AllowZstatesEntry` masks, and
+that full display IPS needs DMCUB firmware.
 
 ## Background
 
