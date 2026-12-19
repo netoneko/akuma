@@ -2,9 +2,9 @@
 //! mailbox in the GPU's register BAR, with no graphics driver (`crates/akuma-amdgpu`).
 //!
 //! Deliberately narrow, like `backlight.rs`: one PCI id (the yoga7's Radeon 840M, `1002:1902`,
-//! Krackan Point, SMU 14.0.x) and an MP1 register base measured on that machine. Until the
-//! base is measured ([`MP1_BASE`] is `None`) the driver maps nothing and sends nothing: a wrong
-//! base would write the mailbox's three registers into some other IP block. At probe it sends
+//! Krackan Point, SMU 14.0.x) and an MP1 register base measured on that machine. Without a
+//! measured base ([`MP1_BASE`] `None`) the driver maps nothing and sends nothing: a wrong base
+//! would write the mailbox's three registers into some other IP block. At probe it sends
 //! only the firmware-version query; GFXOFF is `/dev/power`'s `gfxoff=`. `amdgpu=off` on the
 //! command line skips it.
 use akuma_amdgpu::{smu14, Mailbox, Regs, SmuError};
@@ -17,9 +17,12 @@ const DEVICE: u16 = 0x1902;
 /// The 512 KiB register BAR (`MMIO` in `lspci -v`), as `backlight.rs` maps it.
 const REG_BAR: usize = 5;
 const REG_BYTES: u64 = 512 * 1024;
-/// MP1's first register segment in dwords, from amdgpu's IP discovery on this chip (read under
-/// Pop: `/sys/class/drm/card*/device/ip_discovery/die/0/MP1/0/base_addr`). `None` until measured.
-const MP1_BASE: Option<u32> = None;
+/// MP1's first register segment in dwords, from amdgpu's IP discovery on this chip, read under
+/// Pop 2026-12-19: `ip_discovery/die/0/MP1/0` is MP1 14.0.5, `base_addr` `0x00016000 ...`
+/// (amdgpu drives 14.0.5 with the 14.0.0 tables). Cross-checked through amdgpu's register
+/// debugfs: `C2PMSG_66` (byte `0x58a08`) held the last message `0x06` and `C2PMSG_90` (byte
+/// `0x58a68`) its answer `1`.
+const MP1_BASE: Option<u32> = Some(0x16000);
 
 /// The mailbox, once [`init`] reached the firmware. The lock serialises `/dev/power` writers.
 static MAILBOX: Spinlock<Option<Mailbox<Window>>> = Spinlock::new(None);

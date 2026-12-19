@@ -66,7 +66,7 @@ i8042 = ["dep:akuma-port", "dep:spinning_top", "dep:akuma-keys", "dep:akuma-prim
 # the console's colours as before.
 backlight = ["dep:akuma-dcn-aux", "dep:akuma-power", "dep:akuma-primitives", "dep:spinning_top"]
 # The integrated GPU's power-management firmware (SMU) through its driver mailbox: GFXOFF with
-# no graphics driver (`crates/akuma-amdgpu`). Inert until the chip's MP1 base is measured.
+# no graphics driver (`crates/akuma-amdgpu`). yoga7's MP1 base measured 2026-12-19.
 amdgpu = ["dep:akuma-amdgpu", "dep:akuma-primitives", "dep:spinning_top"]
 # The ACPI embedded controller's query events: the brightness keys (and lid) by the DSDT's
 # `_Qxx` notifies, polled from the console pump.
