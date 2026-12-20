@@ -458,10 +458,23 @@ pub fn init_vfs() {
         // constant is only the floor. Reading the constant here would silently
         // hold the cache at 128 MB on exactly the machines that can afford 256.
         let heap_share = crate::mem::heap_size() / 4;
-        akuma_ext2::set_cache_cap_bytes(core::cmp::min(
-            core::cmp::min(ram_bytes / 8, ceiling),
-            heap_share,
-        ));
+        // `fscache_mb=N` on the boot line overrides the formula, for measuring a
+        // workload's working set without a rebuild (the power experiment's
+        // read-cache question). `mem::init_reserving` grew the heap by what the
+        // request exceeds the default quarter by; the cache gets what is above
+        // the rest of the kernel's usual three quarters, and never less than the
+        // quarter rule (a heap that fell back to a smaller size).
+        let cap = match crate::mem::fscache_request(ram_bytes as u64) {
+            Some(want) => core::cmp::min(
+                want,
+                core::cmp::max(heap_share, crate::mem::heap_size().saturating_sub(crate::mem::non_cache_heap())),
+            ),
+            None => core::cmp::min(core::cmp::min(ram_bytes / 8, ceiling), heap_share),
+        };
+        serial::puts("  fs:   block cache cap ");
+        serial::put_dec((cap / (1024 * 1024)) as u64);
+        serial::puts(" MB\n");
+        akuma_ext2::set_cache_cap_bytes(cap);
     }
 
     akuma_vfs_glue::init();

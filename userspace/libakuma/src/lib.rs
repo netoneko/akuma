@@ -168,6 +168,7 @@ pub mod syscall {
         pub const MMAP: u64 = 222;
         pub const GETDENTS64: u64 = 61;
         pub const MKDIRAT: u64 = 34;
+        pub const MKNODAT: u64 = 33;
         pub const STATFS: u64 = 43;
         pub const UNLINKAT: u64 = 35;
         pub const SYMLINKAT: u64 = 36;
@@ -272,6 +273,7 @@ pub mod syscall {
         pub const MMAP: u64 = 9;
         pub const GETDENTS64: u64 = 217;
         pub const MKDIRAT: u64 = 258;
+        pub const MKNODAT: u64 = 259;
         pub const STATFS: u64 = 137;
         pub const UNLINKAT: u64 = 263;
         pub const SYMLINKAT: u64 = 266;
@@ -1345,6 +1347,9 @@ pub mod open_flags {
     pub const O_CREAT: u32 = 0o100;
     pub const O_TRUNC: u32 = 0o1000;
     pub const O_APPEND: u32 = 0o2000;
+    /// Same value on x86_64 and asm-generic.
+    pub const O_NONBLOCK: u32 = 0o4000;
+    pub const O_CLOEXEC: u32 = 0o2_000_000;
 }
 
 /// Seek modes
@@ -1602,6 +1607,22 @@ pub fn write_fd(fd: i32, buf: &[u8]) -> isize {
         buf.len() as u64,
         0, 0, 0,
     ) as isize
+}
+
+/// Create a FIFO (named pipe) with permission bits `mode`.
+///
+/// Returns 0 on success, negative errno on failure (`-17`, `EEXIST`, when the
+/// path exists).
+pub fn mkfifo(path: &str, mode: u32) -> i32 {
+    let path_c = alloc::format!("{}\0", path);
+    syscall(
+        syscall::MKNODAT,
+        -100i32 as u64, // AT_FDCWD
+        path_c.as_ptr() as u64,
+        u64::from(0o010_000 | (mode & 0o7777)), // S_IFIFO
+        0,
+        0, 0,
+    ) as i32
 }
 
 /// Create a directory

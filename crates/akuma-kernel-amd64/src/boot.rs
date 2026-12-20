@@ -193,6 +193,11 @@ pub fn install_shared_sinks() {
     });
     // This kernel's character devices, behind glue's fd arms (`crate::chardev`).
     crate::chardev::register();
+    // HCI sockets, only when a Bluetooth driver is compiled in: without one,
+    // `socket(AF_BLUETOOTH)` stays `EAFNOSUPPORT` as on the other kernels.
+    if crate::drivers::bluetooth_registered() {
+        akuma_syscalls_glue::bt::register(&BT_OPS);
+    }
     // Resizing the console's terminal resizes the framebuffer view
     // (`console::resize_view`); every other terminal takes glue's answer.
     akuma_syscalls_glue::term::set_winsize_hook(crate::console::resize_view);
@@ -456,7 +461,7 @@ pub fn before_init() {
 }
 
 /// Apply the boot flags that steer the running kernel rather than the boot:
-/// `fbverbose`, `fbtrace`, `serial_quiet`, `strace`, `strace_err`, `strace_pid=`, `strace_nr=`,
+/// `fbverbose`, `fbtrace`, `serial_quiet`, `strace`, `strace_err`, `strace_pid=`, `strace_comm=`, `strace_skip=`, `strace_nr=`,
 /// `nopidfd`.
 ///
 /// One function for both entry points. Until 2026-11-10 the PVH `kmain` parsed
@@ -481,6 +486,13 @@ pub fn apply_runtime_flags(cmdline: &str) {
     if let Some(n) = token_value(cmdline, "strace_pid=").and_then(|v| v.parse::<u64>().ok()) {
         crate::usermode::SYSCALL_TRACE_PID.store(n, Relaxed);
         crate::usermode::SYSCALL_TRACE.store(true, Relaxed);
+    }
+    if let Some(text) = token_value(cmdline, "strace_comm=") {
+        crate::usermode::set_trace_comm(text);
+        crate::usermode::SYSCALL_TRACE.store(true, Relaxed);
+    }
+    if let Some(list) = token_value(cmdline, "strace_skip=") {
+        crate::usermode::trace_skip_from(list);
     }
     if let Some(list) = token_value(cmdline, "strace_nr=") {
         crate::usermode::trace_nrs_from(list);
@@ -569,3 +581,13 @@ pub fn suite_emit(s: &str) {
     crate::smp::bkl_drop_window();
 }
 
+
+/// `akuma-syscalls-glue`'s HCI sockets, over the Bluetooth class's forwarders.
+static BT_OPS: akuma_syscalls_glue::bt::BtOps = akuma_syscalls_glue::bt::BtOps {
+    present: crate::drivers::bluetooth_present,
+    send: crate::drivers::bluetooth_send,
+    recv: crate::drivers::bluetooth_recv,
+    has_packet: crate::drivers::bluetooth_has_packet,
+    release: crate::drivers::bluetooth_release,
+    max_acl: crate::drivers::bluetooth_max_acl,
+};

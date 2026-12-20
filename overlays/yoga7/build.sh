@@ -56,9 +56,9 @@ fi
 rustup target add x86_64-unknown-none
 
 K=target/x86_64-unknown-none/release/akuma
-cargo build -p akuma --target x86_64-unknown-none --release --features vfat,ext4,linux-tid || exit 1
+cargo build -p akuma --target x86_64-unknown-none --release --features yoga7 || exit 1
 cp $K $OUT/akuma-amd64.tests
-cargo build -p akuma --target x86_64-unknown-none --release --features no-tests,vfat,ext4,linux-tid || exit 1
+cargo build -p akuma --target x86_64-unknown-none --release --features no-tests,yoga7 || exit 1
 cp $K $OUT/akuma-amd64
 nm $K | grep -q 'mt7925' || { echo "the kernel has no mt7925 driver"; exit 1; }
 

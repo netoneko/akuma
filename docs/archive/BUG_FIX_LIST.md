@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1793
-- **Docs contributing at least one fix:** 546
+- **Total distinct fixes counted:** 1804
+- **Docs contributing at least one fix:** 555
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 285 | 15.9% | 57 |
+| Syscall / ABI Compatibility Audits | 288 | 16.0% | 59 |
 | Memory & Virtual Memory | 207 | 11.5% | 75 |
-| Scheduler & Process Management | 165 | 9.2% | 58 |
+| Scheduler & Process Management | 165 | 9.1% | 58 |
 | SMP & Locking | 144 | 8.0% | 63 |
-| Networking | 126 | 7.0% | 45 |
-| Userspace Apps & Libraries | 66 | 3.7% | 26 |
-| Rump Kernel & Syscall Proxy | 26 | 1.5% | 6 |
+| Networking | 129 | 7.2% | 47 |
+| Userspace Apps & Libraries | 67 | 3.7% | 27 |
+| Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 157 | 8.8% | 52 |
-| Boot & Drivers | 164 | 9.1% | 35 |
+| VFS & Filesystem | 157 | 8.7% | 52 |
+| Boot & Drivers | 167 | 9.3% | 38 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
 | Misc / Cross-cutting | 102 | 5.7% | 30 |
-| Console & Terminal | 66 | 3.7% | 24 |
+| Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1793** | **100.0%** | **546** |
+| **Total** | **1804** | **100.0%** | **555** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (285 fixes, 57 docs)
+## Syscall / ABI Compatibility Audits (288 fixes, 59 docs)
+
+### docs/archive/AKUMA_NAMED_PIPES.md
+- `mkfifo` answered `Function not implemented`: Akuma had no `mknod`/`mknodat` at all; glue gained `sys_mknodat` (FIFO, regular file and socket nodes; device nodes `EPERM`) and opening a FIFO node, sessions built on the pipe code.
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -378,6 +381,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - AArch64 ran a script with `$0` as the symlink-resolved path instead of the cwd-resolved one
 - AArch64's close-on-exec sweep skipped releasing `flock`s and `/dev/dsp`
 
+### docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md
+- glue's prologue answered `EINTR` to `mmap`/`munmap`/`mprotect`/`mremap`/`madvise`/`brk` while a process-directed signal was between post and delivery; musl's `mmap` does not retry, so hx aborted in `malloc` ("memory allocation of N bytes failed") with 14 GiB free; the six are on `never_interrupted` now (`memintr` probe)
+
 ### docs/archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md
 - The syscall prologue answered `EINTR` to every syscall while the thread's interrupt flag was set and the first syscall consumed it, so a `clock_gettime` (which Linux never fails with `EINTR`) landed in the window between a signal's post and its handler frame and panicked codex's TUI on a resize; `never_interrupted` now lists the calls that cannot block (`clock_gettime`, the id getters, `uname`, `sysinfo`, `getrandom`, `getrlimit`, ...) so they no longer consume the flag
 
@@ -385,6 +391,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - `getcpu` (x86_64 nr 309) was unserved on the main amd64 kernel, so HotSpot fell back to the unmapped legacy vsyscall page and the JVM died before `main` with `SIGSEGV at pc=0xffffffffff600800`; the kernel serves it, and the gate probe has a `getcpu` check
 
 ### docs/archive/CODEX_CODE_MODE_HOST_KEEPALIVE.md
+- `sched_getparam`, `sched_getscheduler` and `sched_get_priority_max/min` were `ENOSYS` on amd64 (no x86_64 rows in `akuma-syscalls-abi`, no glue arms), so V8 logged `pthread_getschedparam failed: 38` per thread; they now answer as Linux does for a `SCHED_OTHER` task, `ESRCH` for an invisible one
 - `getrandom(buf, 0)` returned `EFAULT` for the dangling pointer (address 1) Rust passes for an empty slice, because `sys_getrandom` validated `buf` before looking at `len`; Linux answers 0, so a zero-length request now returns 0 first (codex-code-mode-host's runtime process hit it)
 
 ### docs/archive/SENDFILE_MISSING.md
@@ -1349,7 +1356,10 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (126 fixes, 45 docs)
+## Networking (129 fixes, 47 docs)
+
+### docs/archive/WIFI_QUEUE_SIZES.md
+- yoga7 downloads fell from ~700 to ~250 KiB/s with `frame TX ring full`: the 16-frame queues between the MT7925 driver and the stack and its 64 TX tokens were too small for one TCP window; now 128 of 256 frames and 256 tokens (`wifiq=`, `wifitx=`).
 
 ### docs/archive/WIFI_RX_STALL.md
 - Connected MT7925 receive silence with continuing TX had no recovery deadline; a tested 30-second watchdog now records source 5 and retained rings and starts normal rejoin.
@@ -1464,6 +1474,10 @@ aren't recorded anywhere else.)
 - `SO_RCVTIMEO`/`SO_SNDTIMEO` were accepted by `setsockopt` and silently discarded, with no `getsockopt` arm at all, so a 2 s read timeout actually fired at 30041 ms (the cap above) and the client could not detect the loss; now a real per-socket `struct timeval` with POSIX zero-means-block-forever, `EINVAL` on a malformed value, and a working 16-byte readback
 - The `EPOLLET` **write** edge was never re-armed — `epoll_on_fd_drained` reset `EPOLLIN` and had no `EPOLLOUT` counterpart — so a client that filled the 16 KB transmit buffer and waited for `EPOLLOUT` could wait forever; intermittent because `epoll_pwait` drives `smoltcp_net::poll()` at the top of its own loop and usually flushed the buffer before `can_send()` was ever *observed* false. Added `epoll_on_fd_write_blocked`, called from `sendto`/`sendmsg`/`write` on every short write and every `EAGAIN`
 
+### docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md
+- `sys_write`'s pipe arms (`PipeWrite`, the pre-table `UnixSocket` pipe pair) re-armed the `EPOLLET` `EPOLLOUT` edge on no short write, so a tokio writer that filled a pipe (tokio clears write readiness on `0 < n < len` and never writes again to see `EAGAIN`) waited forever on an empty pipe; codex stopped mid-frame writing a cell request into its code-mode host's stdin and its keepalive killed the host 40 s later; fixed by calling `epoll_on_fd_write_blocked` on every short write and `EAGAIN`, as the TCP arm does
+- `unix_send_anc` had the same gap for AF_UNIX stream sockets and their pre-table pipe path (no re-arm on a short write or a non-blocking `EAGAIN`); fixed the same way
+
 ### docs/archive/TOKIO_PIPE_EPOLL_HANG.md
 - `PipeRead` ignored `O_NONBLOCK` and blocked instead of returning `EAGAIN`, and a pipe's `EPOLLET` `EPOLLIN` edge was never re-armed on read/EAGAIN (nor was `EPOLLHUP` ever reported once the last writer closed), so any edge-triggered reader (tokio/mio, and therefore `nca`) that drained a child's stdout then went back to `epoll_wait` for EOF hung forever, looking like a healthy-but-stuck process; fixed by honoring `fd_is_nonblock` in `PipeRead`'s `sys_read` arm and calling `epoll_on_fd_drained` on every pipe read and `EAGAIN`, plus reporting `EPOLLHUP` once the last writer is gone
 - The `Stdin` arm of `sys_read` had the identical two defects (no `O_NONBLOCK` check, no `epoll_on_fd_drained` re-arm), independently and never carried over from the `PipeRead` fix above — since `nca`'s keystroke path also goes through edge-triggered epoll (crossterm's default `mio` backend) on fd 0, a read after draining one keystroke blocked inside the syscall for the full idle gap until the next one arrived, manifesting as multi-minute input freezes; fixed the same way, mirroring the `PipeRead` fix in the `Stdin` arm
@@ -1569,7 +1583,10 @@ aren't recorded anywhere else.)
 - Closing a listener leaked both pipes of every queued, never-accepted connection (about 200 pipes per Firefox run).
 - Sockets kept alive only by descriptors queued unread on their own receive queues were never freed; a socket's teardown now discards its unread descriptors and a garbage collector frees unreachable cycles.
 
-## Userspace Apps & Libraries (66 fixes, 26 docs)
+## Userspace Apps & Libraries (67 fixes, 27 docs)
+
+### docs/archive/POWER_EXPERIMENT_YOGA7.md
+- `powersaved`'s fabric ceiling opened for a single 100 ms burst lap, holding the yoga7's fabric clock high ~40 % of idle time (package 3.16 W instead of 2.70 W); it now opens only on sustained load (`policy::Fabric`).
 
 ### docs/archive/AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW.md
 (The review's proposals, landed on `yoga7-power-wifi`, merged 2026-12-01 as `94563890`. Host-tested; not yet checked on the yoga's panel.)
@@ -2233,7 +2250,16 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (164 fixes, 35 docs)
+## Boot & Drivers (167 fixes, 38 docs)
+
+### docs/archive/PCI_CONFIG_WORD_WRITE.md
+- amd64 PCI config 16-bit writes were a dword read-modify-write through `0xCFC`, so writing Link Control (`aspm=`), Command or PMCSR wrote back the neighbouring half and cleared its write-1-to-clear status bits; `akuma_port::PciConfigPorts::{read_word, write_word}` now write the word alone.
+
+### docs/archive/YOGA7_SLOW_REBOOT_USB_FLUSH.md
+- yoga7 `reboot -f` froze the box ~55 s with Bluetooth up: `usb_flush` sent SYNCHRONIZE CACHE to a USB disk that did not exist because the xHCI driver took its initial `block_len` as "a disk is there"; `Xhci::disk()` now requires a slot and a READ CAPACITY answer.
+
+### docs/archive/YOGA7_STUTTER_BLACKOUT.md
+- With display stutter on, the yoga7's panel went dark (pipe 0 frozen on one line, no underflow flagged) because the boot firmware scans out with `HUBP_TTU_DISABLE` set, so the hub never woke DRAM from self-refresh for scanout; `dcn_wm=linux` now writes pipe 0's urgency registers (values read off the hardware under Pop, no Linux code) and clears `TTU_DISABLE`, and `/proc/power` reports `dcn_scanout=moving|stuck`.
 
 ### docs/archive/KERNEL_STACK_FRAMES.md
 - The amd64 KVM VM task's direct-call chain (`vm_task -> machine::run -> serve -> Relay::poll -> shuttle`) needed 33.5 KiB on a 32 KiB kernel stack with no guard page, so a service guest's relay could write over the heap; the VM task, its vCPU workers and both wifi daemons now run on 128 KiB large stacks (`spawn_daemon_on_large`), and `scripts/check_stack_frames.py` holds every frame of 2 KiB or more to a budget
@@ -2754,7 +2780,10 @@ aren't recorded anywhere else.)
 - The wasm kernel's `net::send` on a datagram socket took a second `&mut` to the socket it already held to allocate an ephemeral port (undefined behaviour the old cell hid); the port is now bound through the held borrow.
 - The wasm kernel's `fs::openat` held a borrow of the disk in a `match` scrutinee across arms that borrowed it again; the value is now bound first.
 
-## Console & Terminal (66 fixes, 24 docs)
+## Console & Terminal (67 fixes, 25 docs)
+
+### docs/archive/SUPER_V_PASTE_ESCAPE_ORDER.md
+- The amd64 i8042 decoder's `getb()` returned the queued tail of a key sequence before the first byte `has_byte()` had kept in `pending`, so Super+V reached herdr as `[118;9u` then a lone `ESC` and the `super+v` binding never matched; `getb()` now returns `pending` first
 
 ### docs/archive/YOGA7_SLOW_BOOT_AND_CONSOLE_RESET.md
 - the framebuffer console's RIS (`ESC c`) left mouse reporting, SGR mouse, synchronized output and the saved cursor set, and DECSTR (`CSI ! p`) was dropped, so `reset` after a crashed TUI left the touchpad typing reports into the shell; RIS now clears every program mode and DECSTR is a soft reset
@@ -2991,6 +3020,8 @@ aren't recorded anywhere else.)
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
 
+Also scanned 2026-12-20 (closing `post-hanukkah-cleanup`: Bluetooth, named pipes, the yoga7 power experiment and its fabric clock, the display stutter blackout). Counted above: AKUMA_NAMED_PIPES (Syscall / ABI, 1), PCI_CONFIG_WORD_WRITE and YOGA7_SLOW_REBOOT_USB_FLUSH (Boot & Drivers, 1 each), YOGA7_STUTTER_BLACKOUT (Boot & Drivers, 1), WIFI_QUEUE_SIZES (Networking, 1), POWER_EXPERIMENT_YOGA7 (Userspace Apps, 1: powersaved's burst-held fabric ceiling). No counted fix: AKUMA_BLUETOOTH is a feature (its open items are open), PCIE_IDLE_RESEARCH is research, POWER_EXPERIMENT_SOL_BRIEF is an agent brief, and POWER_EXPERIMENT_YOGA7's other findings are measurements (`idlemwait` stays broken, the 14:11 reset is unexplained). Uncounted, commit message only: the ssh client's idle pump woke ~870 times a second (`42fc7e1c`, described in `389bd0cd`) and klogd rewrote and synced its ring copy every 2 s whether or not anything was logged, so the NVMe drive never idled (`4ea51eeb`).
+
 Also scanned 2026-12-12 (`smoltcp-0.14`, merged to `main`). No counted fix: SMOLTCP_0_14_UPGRADE is a dependency upgrade (smoltcp 0.12.0 to 0.14.0); the TCP and DHCP fixes it brings are upstream's, and the faster transmit it measured on yoga7 is a consequence of them, not an Akuma fix.
 
 Also scanned 2026-12-11 (`oss-cleanroom`, merged to `main`). No counted fix: ACCEPTANCE_PLAYBOOKS and ACCEPTANCE_01..13 are the retired `acceptance/` playbooks, moved; APK_TOOLS_CRATE_BUILD_NOTES, APK_TOOLS_CRATE_REMOVAL, TCC_PORT_REMOVAL, LLAMA_CPP_PORT, LLAMA_CPP_AMD64_BUILD and LLAMA_CPP_PORT_REMOVAL record ports and their removal (the llama.cpp removal found AVX-512 advertised but not enabled, FUTURE_WORK Y7, open); AKUMA_MEDIA_ECOSYSTEM is a narrative over fixes counted in their own docs; SOUND_SOURCE_PROVENANCE is a provenance record; UNNECESSARY_LOCKS_AUDIT is a read-only audit of candidates; YOGA_CHROMIUM_HANG_HYPOTHESES is the analysis whose hypothesis 1 is counted under SOUND_DSP_LOCK_HELD_ACROSS_YIELD. The branch's other archive edits are path updates from moving `acceptance/`, `probes/` and `devtools/`.
@@ -3068,6 +3099,8 @@ Also scanned 2026-11-18 (`more-improvements`: real bubblewrap and codex's sandbo
 Also scanned 2026-11-20 (`ecosystem-demo-stage1`, 39 commits: the box-0 policy follow-up, the merge gate, the ecosystem demo stages 1-2, Denver box wiring). Counted above: BOX0_ONLY_AUDIT's follow-up (Containers, 8 bullets), AKUMA_ECOSYSTEM_DEMO (the `getcpu` arm; Syscall / ABI) and EXEC_FROM_THREAD_DETACH (Scheduler). The tokio kernels' fixes (TOKIO_KERNELS_LOOPBACK_STARVATION, DENVER_BOX_WIRING) are in `TAOXICHUAN_BUG_FIX_LIST.md`. No counted fix: AKUMA_NESTED_BOXES, KERNEL_CONVERGENCE (proposals), DENVER_CODEX_TOOLS (a feature), MERGE_GATE_FIRST_RUN (findings; its fixes are the two tokio docs and the budget ratchet, `7ffa9165`, stale numbers rather than a defect). Fix-shaped commits with no archive doc, uncounted: `97b60eae` (sshd spun at ~3700 syscalls/s when idle in the cooperative loop; it blocks in `poll`; recorded as E5 in `proposals/FUTURE_WORK.md`), the demo image builder's JKS `cacerts` generation (a rig change), and the clippy rot fixes of `aadd4a76`/`4b508eb1`/`99300fe0` (the hook had never been installed; recorded in MERGE_GATE_FIRST_RUN). Also: DENVER_SCALA_CLI_CRASHES (2026-11-20, Scheduler & Process Management 3, Signals & Exceptions 1): the tokio kernels' execve from a non-leader thread, the first-run guard, the caller's stale root, and the fault-signal sigreturn's `rcx`/`r11`. Also scanned 2026-11-22 (the merge of C2, C3, C4, C7): counted AMD64_SOCKET_WAIT_STARVATION (Networking, 1) and AMD64_BOOT_EPOCH (Boot & Drivers, 1); AARCH64_TOKIO_SOCKET_PARK is in `TAOXICHUAN_BUG_FIX_LIST.md`. Uncounted: the C3 spawn-ring change (48 to 256 slots, a capacity limit with no archive doc; `2b6c71d3`) and the gateprobe stage/sent/served/echoed counters (a rig change).
 
 Also scanned 2026-11-22 (the ecosystem demo's agent trials, `demo-trial-run`): counted TOKIO_EXEC_LEADER_SLOT_REUSE (Scheduler & Process Management, 1). AKUMA_ECOSYSTEM_DEMO_AGENT_TRIAL is a findings write-up and AKUMA_ECOSYSTEM_DEMO's stage-3 section a status note: no counted fix. The trial's rig changes (`ECO_HEADROOM_MB`, the apk relock, `agents.py`, `rework.py`, `judge.py`, `scalarun.py`) are not fixes.
+
+Also scanned 2026-12-18 (`post-hanukkah-cleanup`: codex's code-mode host, the bluetooth `/dev/dsp` tap, Super+V paste). Counted above: PIPE_EPOLLOUT_EDGE_NEVER_REARMED (Networking, 2), SUPER_V_PASTE_ESCAPE_ORDER (Console & Terminal, 1) and one more bullet for CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, the amd64 `sched_*` getters), whose main subject is now fixed by the first. The bluetooth tap (`4bb0f6a5`) is a feature, not a fix.
 
 Also scanned 2026-11-23 (`investigate-codex-code-mode-host`): counted GATE_AND_HOOK_TAKE_EVERY_CORE (Toolchain & Self-Hosting, 3: gate pinning, wpa dev opt-level, KVM for the Denver JVM gate); counted CODEX_CODE_MODE_HOST_KEEPALIVE (Syscall / ABI, 1: the `getrandom` zero-length `EFAULT`). The doc's main subject, the HTTP/2 keep-alive loss of code-mode sessions on the main kernel, is open and uncounted. `6fc768ca` (copy for the bootstrap page) is not a fix.
 

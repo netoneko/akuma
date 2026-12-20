@@ -122,6 +122,7 @@ mod ramdisk;
 mod phys;
 #[cfg(target_arch = "x86_64")]
 mod cpuinfo;
+mod diskstat;
 mod power;
 #[cfg(target_arch = "x86_64")]
 mod pipe;
@@ -265,6 +266,7 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
     // `/proc/power`: after `mem::init`, because mapping the EC window allocates
     // page-table frames.
     power::init(&machine, cmdline);
+    reboot::init(&machine);
     // `smp=N` and the idle wake budget: one call, shared with the multiboot2 path.
     boot::apply_cmdline_policies(cmdline);
 
@@ -306,6 +308,11 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
     } else {
         have_disk && fs::mount_root()
     };
+    // `bt` (with `pci`): a USB Bluetooth controller on the xHCI — under QEMU, a
+    // host controller passed through with `-device usb-host`.
+    if have_pci && have_fs {
+        drivers::bluetooth_init(cmdline);
+    }
 
     // Networking, after the heap (the stack allocates) and after the virtio
     // window is set (the NIC is another slot in the same array the disk came

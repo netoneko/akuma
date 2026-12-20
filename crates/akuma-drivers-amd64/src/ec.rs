@@ -5,17 +5,19 @@
 //! standard `0x62`/`0x66` — and logs whether the firmware has the machine in ACPI mode.
 //! `poll`, from the console pump, reads the EC status byte; when `SCI_EVT` is up it issues
 //! `QR_EC`, reads the query number and hands a mapped one to `power::platform_event`.
-//! Akuma runs no AML, so an unmapped query is dropped (logged once each).
+//! Akuma runs no AML, so an unmapped query is dropped; every query is still logged,
+//! with the device its `_Qxx` notifies and the value (`ecq::for_each_query`), so a
+//! power event nobody answers (charger, battery, thermal) shows up in `dmesg`.
 //!
 //! Command line: `ec=off` disables it; `ec=acpi` asks the firmware for ACPI mode
 //! (`SMI_CMD` ← `ACPI_ENABLE`) when the FADT names the FCH's standard ports, for firmware
 //! that only raises EC events to an OS that has taken the SCI.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-use akuma_kernel_amd64::drivers::services::{machine::Physmap, polltime::spin_us, power, serial};
+use akuma_kernel_amd64::drivers::services::{lapic, machine::Physmap, polltime::spin_us, power, serial};
 use akuma_port::{ACPI_EC, ACPI_MODE, AcpiModePorts};
-use akuma_power::ecq::{self, QueryMap, status};
+use akuma_power::ecq::{self, Event, QueryMap, Target, status};
 use akuma_ryzen_amd64::acpi::TableHeader;
 use akuma_ryzen_amd64::{MachineDescription, PhysMem};
 use spinning_top::Spinlock;
@@ -24,8 +26,10 @@ static UP: AtomicBool = AtomicBool::new(false);
 static Q_UP: AtomicU8 = AtomicU8::new(0);
 static Q_DOWN: AtomicU8 = AtomicU8::new(0);
 static Q_LID: AtomicU8 = AtomicU8::new(0);
-/// Queries seen that map to nothing, one bit per query number, so each is logged once.
-static UNMAPPED_SEEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// What each `_Qxx` notifies (`Target::pack`, 0 = no handler or no notify), from the tables.
+static TARGETS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+/// Times each query arrived this boot.
+static COUNTS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 /// Consecutive handshakes that timed out; at [`MAX_FAILS`] polling stops, so a wedged EC
 /// cannot cost every console-pump pass a millisecond of spinning.
 static FAILS: AtomicU8 = AtomicU8::new(0);
@@ -57,6 +61,12 @@ fn scan_table(t: &TableHeader, map: &mut QueryMap, ports: &mut bool) {
             return;
         }
         ecq::scan(&buf[..n], map);
+        // A handler inside the chunk overlap is seen twice; the first record stays.
+        ecq::for_each_query(&buf[..n], |q, t| {
+            if let Some(t) = t {
+                let _ = TARGETS[usize::from(q)].compare_exchange(0, t.pack(), Ordering::Relaxed, Ordering::Relaxed);
+            }
+        });
         *ports |= ecq::declares_standard_ports(&buf[..n]);
         if at + n as u64 >= end {
             break;
@@ -109,6 +119,25 @@ pub fn discover(machine: &MachineDescription, cmdline: &str) {
     show(" down=", map.brightness_down);
     show(" lid=", map.lid);
     serial::puts("\n");
+    // Every handler the tables define, eight to a line: what could arrive.
+    let mut shown = 0;
+    for (q, slot) in TARGETS.iter().enumerate() {
+        let Some(t) = Target::unpack(slot.load(Ordering::Relaxed)) else { continue };
+        serial::puts(if shown % 8 == 0 { "  [ec] handlers:" } else { "" });
+        serial::puts(" _Q");
+        serial::put_hexn(q as u64, 2);
+        serial::puts("=");
+        serial::puts(core::str::from_utf8(&t.device).unwrap_or("????"));
+        serial::puts("/");
+        serial::put_hexn(u64::from(t.value), 2);
+        shown += 1;
+        if shown % 8 == 0 {
+            serial::puts("\n");
+        }
+    }
+    if shown % 8 != 0 {
+        serial::puts("\n");
+    }
 
     match akuma_ryzen_amd64::acpi::acpi_mode(&Physmap, rsdp) {
         Some(m) if m.smi_cmd == u32::from(AcpiModePorts::SMI_CMD) && m.pm1a_cnt == u32::from(AcpiModePorts::PM1A_CNT) => {
@@ -191,15 +220,34 @@ pub fn poll() {
         if q == 0 {
             break;
         }
-        if let Some(e) = map.classify(q) {
-            power::platform_event(e);
-            continue;
+        let n = COUNTS[usize::from(q)].fetch_add(1, Ordering::Relaxed) + 1;
+        let event = map.classify(q);
+        // Brightness keys auto-repeat: their first press is enough to show the mapping works.
+        if !matches!(event, Some(Event::BrightnessUp | Event::BrightnessDown)) || n == 1 {
+            log_query(q, event.is_some(), n);
         }
-        let bit = 1u64 << (q % 64);
-        if UNMAPPED_SEEN[usize::from(q / 64)].fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-            serial::puts("  [ec] unmapped query _Q");
-            serial::put_hexn(u64::from(q), 2);
-            serial::puts("\n");
+        if let Some(e) = event {
+            power::platform_event(e);
         }
     }
+}
+
+/// One `dmesg` line per query: `[ec] t=<ms> _Q37 ADP0 0x80 #3 unanswered`.
+fn log_query(q: u8, answered: bool, n: u32) {
+    serial::puts("  [ec] t=");
+    serial::put_dec(lapic::tsc_uptime_us().unwrap_or(0) / 1000);
+    serial::puts(" _Q");
+    serial::put_hexn(u64::from(q), 2);
+    match Target::unpack(TARGETS[usize::from(q)].load(Ordering::Relaxed)) {
+        Some(t) => {
+            serial::puts(" ");
+            serial::puts(core::str::from_utf8(&t.device).unwrap_or("????"));
+            serial::puts(" 0x");
+            serial::put_hexn(u64::from(t.value), 2);
+        }
+        None => serial::puts(" (no notify)"),
+    }
+    serial::puts(" #");
+    serial::put_dec(u64::from(n));
+    serial::puts(if answered { "\n" } else { " unanswered\n" });
 }

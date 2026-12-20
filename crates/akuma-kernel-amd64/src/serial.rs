@@ -371,32 +371,39 @@ pub fn set_serial_quiet(quiet: bool) {
 
 /// [`putb`] for **console traffic** — the shell's output and the line
 /// discipline's echo — which reaches both displays even during quiet mode.
+/// It is not kept in [`KLOG`]: a full-screen program's redraws (herdr, an
+/// editor) wrap the 64 KiB ring in seconds and push the kernel's own lines out
+/// before `klogd` saves them.
 ///
 /// Its one caller is the console pump, so it exists only with `console`.
 #[cfg(feature = "console")]
 pub fn putb_tty(byte: u8) {
-    putb_console(byte, true);
+    putb_console(byte, true, false);
 }
 
-/// Write userspace console traffic to the UART, with optional framebuffer forcing.
-pub fn putb_console(byte: u8, force_fb: bool) {
+/// Write userspace console traffic to the UART, with optional framebuffer
+/// forcing; `log` keeps a copy in [`KLOG`] (for init's own lines, which are
+/// boot diagnostics; never for a program's screen output).
+pub fn putb_console(byte: u8, force_fb: bool, log: bool) {
     if fatal_active() {
         return;
     }
     let _g = lock();
-    putb_raw_m(byte, force_fb || fb_open(), true);
+    putb_raw_m(byte, force_fb || fb_open(), true, log);
 }
 
 /// [`putb`] without the lock, for callers that hold it across a whole string.
 fn putb_raw(byte: u8) {
-    putb_raw_m(byte, fb_open(), !SERIAL_QUIET.load(Ordering::Relaxed) || fatal_active());
+    putb_raw_m(byte, fb_open(), !SERIAL_QUIET.load(Ordering::Relaxed) || fatal_active(), true);
 }
 
 /// Save the byte in the log and send it to the displays selected by the caller.
-fn putb_raw_m(byte: u8, mirror: bool, uart: bool) {
+fn putb_raw_m(byte: u8, mirror: bool, uart: bool, log: bool) {
     // Keep a copy for `dmesg` (see `KLOG`). First, so a byte survives even if
     // the mirror or the port below hangs.
-    klog_push(byte);
+    if log {
+        klog_push(byte);
+    }
     // A quiet boot's splash shows the latest message (`splash::note_byte`).
     crate::splash::note_byte(byte);
 

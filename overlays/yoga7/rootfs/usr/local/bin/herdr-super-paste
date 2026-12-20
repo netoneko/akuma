@@ -1,0 +1,23 @@
+#!/bin/sh
+# herdr's Super+V binding (keys.command, type = "shell"): type the clipboard into the focused
+# pane with `herdr pane send-text`, the path that works by hand (FUTURE_WORK F21: the binding
+# running /bin/herdr-paste stopped pasting and never reached herdr's API).
+#
+# Trade-off: the clipboard is an argument of `herdr pane send-text` while it runs, so any process
+# can read it from /proc/<pid>/cmdline for that moment. herdr-paste's socket path avoided that.
+# Plain typed keys, no bracketed paste: a multi-line paste into a shell runs line by line.
+#
+# Each run appends one line to /tmp/herdr-super-paste.log, so an empty log after Super+V means
+# the key never reached the binding.
+log=/tmp/herdr-super-paste.log
+pane=${HERDR_ACTIVE_PANE_ID:-$HERDR_PANE_ID}
+if [ -z "$pane" ]; then
+    echo "$(date '+%F %T') no pane id (HERDR_ACTIVE_PANE_ID/HERDR_PANE_ID unset)" >>"$log"
+    exit 1
+fi
+text=$(/bin/herdr-paste --stdout) || { echo "$(date '+%F %T') pane=$pane herdr-paste --stdout failed" >>"$log"; exit 1; }
+[ -n "$text" ] || { echo "$(date '+%F %T') pane=$pane clipboard empty" >>"$log"; exit 0; }
+/bin/herdr pane send-text "$pane" "$text" >/dev/null 2>>"$log"
+rc=$?
+echo "$(date '+%F %T') pane=$pane bytes=${#text} rc=$rc" >>"$log"
+exit $rc

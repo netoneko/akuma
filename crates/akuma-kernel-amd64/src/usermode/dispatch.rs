@@ -641,6 +641,8 @@ fn fs(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // errno-table divergences the fold adopted are stated in
         // `AKUMA_AMD64_4B_FOLD_BATCH1.md`.
         Syscall::Mkdirat => to_glue(call, [a1, a2, a3, 0, 0, 0]),
+        // `mknodat(dirfd, path, mode, dev)`: FIFOs for `mkfifo` (glue's `fifo`).
+        Syscall::Mknodat => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         Syscall::Unlinkat => to_glue(call, [a1, a2, a3, 0, 0, 0]),
         Syscall::Renameat => to_glue(call, [a1, a2, a3, a4, 0, 0]),
         // `mount(source, target, fstype, flags, data)` / `umount2(target,

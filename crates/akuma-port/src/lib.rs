@@ -60,29 +60,30 @@ pub struct PortRange {
     pub name: &'static str,
     pub first: u16,
     pub last: u16,
-    /// Access width in bytes this crate uses: 1 or 4.
-    pub width: u8,
+    /// The access widths this crate uses there, as a mask of byte counts:
+    /// 1, 2, 4, or a union (`pci-config-data` is `4 | 2`).
+    pub widths: u8,
 }
 
 /// Every I/O port this crate can touch. The registry the types are checked
 /// against, and the list to read when asking "who owns port N?".
 pub const RANGES: [PortRange; 16] = [
-    PortRange { name: "pic-master-mask", first: 0x21, last: 0x21, width: 1 },
-    PortRange { name: "pit", first: 0x40, last: 0x43, width: 1 },
-    PortRange { name: "i8042-data", first: 0x60, last: 0x60, width: 1 },
-    PortRange { name: "system-control-b", first: 0x61, last: 0x61, width: 1 },
-    PortRange { name: "acpi-ec-data", first: 0x62, last: 0x62, width: 1 },
-    PortRange { name: "i8042-status-command", first: 0x64, last: 0x64, width: 1 },
-    PortRange { name: "acpi-ec-status-command", first: 0x66, last: 0x66, width: 1 },
-    PortRange { name: "cmos", first: 0x70, last: 0x71, width: 1 },
-    PortRange { name: "pic-slave-mask", first: 0xA1, last: 0xA1, width: 1 },
-    PortRange { name: "smi-command", first: 0xB0, last: 0xB0, width: 1 },
-    PortRange { name: "debugcon", first: 0xE9, last: 0xE9, width: 1 },
-    PortRange { name: "uart-com1", first: 0x3F8, last: 0x3FF, width: 1 },
-    PortRange { name: "pm1a-control", first: 0x404, last: 0x404, width: 1 },
-    PortRange { name: "pci-config-address", first: 0xCF8, last: 0xCFB, width: 4 },
-    PortRange { name: "reset-control", first: 0xCF9, last: 0xCF9, width: 1 },
-    PortRange { name: "pci-config-data", first: 0xCFC, last: 0xCFF, width: 4 },
+    PortRange { name: "pic-master-mask", first: 0x21, last: 0x21, widths: 1 },
+    PortRange { name: "pit", first: 0x40, last: 0x43, widths: 1 },
+    PortRange { name: "i8042-data", first: 0x60, last: 0x60, widths: 1 },
+    PortRange { name: "system-control-b", first: 0x61, last: 0x61, widths: 1 },
+    PortRange { name: "acpi-ec-data", first: 0x62, last: 0x62, widths: 1 },
+    PortRange { name: "i8042-status-command", first: 0x64, last: 0x64, widths: 1 },
+    PortRange { name: "acpi-ec-status-command", first: 0x66, last: 0x66, widths: 1 },
+    PortRange { name: "cmos", first: 0x70, last: 0x71, widths: 1 },
+    PortRange { name: "pic-slave-mask", first: 0xA1, last: 0xA1, widths: 1 },
+    PortRange { name: "smi-command", first: 0xB0, last: 0xB0, widths: 1 },
+    PortRange { name: "debugcon", first: 0xE9, last: 0xE9, widths: 1 },
+    PortRange { name: "uart-com1", first: 0x3F8, last: 0x3FF, widths: 1 },
+    PortRange { name: "pm1a-control", first: 0x404, last: 0x404, widths: 1 },
+    PortRange { name: "pci-config-address", first: 0xCF8, last: 0xCFB, widths: 4 },
+    PortRange { name: "reset-control", first: 0xCF9, last: 0xCF9, widths: 1 },
+    PortRange { name: "pci-config-data", first: 0xCFC, last: 0xCFF, widths: 4 | 2 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -411,6 +412,13 @@ impl AcpiModePorts {
     pub fn request_acpi_mode(&self, acpi_enable: u8) {
         raw::outb(Self::SMI_CMD, acpi_enable);
     }
+
+    /// Ask the firmware to reset the machine, when the FADT's `RESET_REG` is
+    /// `SMI_CMD` (yoga7: `0xB0` <- `0xFB`): the firmware's own reset path, which
+    /// restarts without the cold power-on a `0xCF9` full reset goes through.
+    pub fn request_firmware_reset(&self, value: u8) {
+        raw::outb(Self::SMI_CMD, value);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -424,7 +432,17 @@ pub struct ResetControl;
 pub const RESET_CONTROL: ResetControl = ResetControl;
 
 impl ResetControl {
-    const PORT: u16 = 0xCF9;
+    /// The reset control register's port, which a FADT `RESET_REG` names when the
+    /// firmware resets through it (the usual case on a PC chipset).
+    pub const PORT: u16 = 0xCF9;
+
+    /// Write the firmware's own reset value (the FADT's `RESET_VALUE`, when its
+    /// `RESET_REG` is this port). On AMD that is usually `0x06`: a warm reset
+    /// without the full-reset bit, so the machine restarts without passing
+    /// through power-on.
+    pub fn request_firmware_reset(&self, value: u8) {
+        raw::outb(Self::PORT, value);
+    }
 
     /// Ask the chipset for a hard reset. On a machine that honours it this does
     /// not come back; the caller sequences everything that must happen first
@@ -468,6 +486,24 @@ impl PciConfigPorts {
         raw::outl(Self::ADDRESS, config_address);
         raw::outl(Self::DATA, value);
     }
+
+    /// Select the dword holding the word at `offset` (even, below 256) of the
+    /// function `config_address` names, and read that word alone through
+    /// `0xCFC + (offset & 2)`.
+    #[must_use]
+    pub fn read_word(&self, config_address: u32, offset: u8) -> u16 {
+        raw::outl(Self::ADDRESS, config_address | u32::from(offset & 0xFC));
+        raw::inw(Self::DATA + u16::from(offset & 2))
+    }
+
+    /// Write the word at `offset` alone. Unlike a dword read-modify-write it
+    /// leaves the other half of the dword unwritten, which matters wherever that
+    /// half holds write-1-to-clear status (Command beside Status, Link Control
+    /// beside Link Status). The caller owns the meaning of `value`.
+    pub fn write_word(&self, config_address: u32, offset: u8, value: u16) {
+        raw::outl(Self::ADDRESS, config_address | u32::from(offset & 0xFC));
+        raw::outw(Self::DATA + u16::from(offset & 2), value);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -492,3 +528,57 @@ impl Debugcon {
 
 #[cfg(test)]
 mod tests;
+
+// ---------------------------------------------------------------------------
+// C-state entry ports (AMD)
+// ---------------------------------------------------------------------------
+
+/// The I/O ports a Zen core traps as C-state entry requests.
+///
+/// AMD PPR, `MSRC001_0073 CStateBaseAddr`: a read of `base + n` (n = 0..=2) asks the
+/// core to enter the C-state `CStateConfig` (`MSRC001_0294`) configures for
+/// action `n` — the ACPI `P_LVLx` mechanism, with the address supplied by the
+/// core instead of the FADT. The read returns when an interrupt is pending,
+/// whether or not `IF` is set, so a caller enters with interrupts masked and
+/// takes the interrupt after.
+///
+/// The base is per machine, so this device is built from it at run time: the
+/// constructor refuses a base whose ports would land on any fixed device in
+/// [`RANGES`], and a base the core reports as 0 (no trapping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CStateIo {
+    base: u16,
+}
+
+impl CStateIo {
+    /// Ports `base..base + SPAN` are the three entry actions.
+    pub const SPAN: u16 = 3;
+
+    /// `None` for 0 (the core traps nothing), a range that would run past
+    /// `0xFFFF`, or one overlapping a fixed device.
+    #[must_use]
+    pub fn new(base: u16) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        let last = base.checked_add(Self::SPAN - 1)?;
+        if RANGES.iter().any(|r| base <= r.last && r.first <= last) {
+            return None;
+        }
+        Some(Self { base })
+    }
+
+    /// The first port.
+    #[must_use]
+    pub const fn base(&self) -> u16 {
+        self.base
+    }
+
+    /// Request C-state entry action `action` (0..=2; anything larger does
+    /// nothing): one byte read of `base + action`, value ignored.
+    pub fn enter(&self, action: u8) {
+        if u16::from(action) < Self::SPAN {
+            let _ = raw::inb(self.base + u16::from(action));
+        }
+    }
+}

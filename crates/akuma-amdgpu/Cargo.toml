@@ -1,0 +1,12 @@
+[package]
+name = "akuma-amdgpu"
+version = "0.1.0"
+edition = "2024"
+description = "AMD integrated GPU power control without a graphics driver: the SMU (MP1) driver mailbox and the SMU 14.0.x messages Akuma sends (firmware version, GFXOFF)."
+
+[lints]
+workspace = true
+
+[dependencies]
+# console::FmtBuf: the one fmt::Write over a caller's buffer (the hook's console-print rule).
+akuma-primitives = { path = "../akuma-primitives" }

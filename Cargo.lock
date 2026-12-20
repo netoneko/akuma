@@ -93,6 +93,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-amdgpu"
+version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
+
+[[package]]
 name = "akuma-bkl"
 version = "0.1.0"
 dependencies = [
@@ -138,6 +145,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-bt-hci"
+version = "0.1.0"
+dependencies = [
+ "akuma-usb",
+]
+
+[[package]]
+name = "akuma-bt-mtk"
+version = "0.1.0"
+dependencies = [
+ "akuma-bt-hci",
+]
+
+[[package]]
 name = "akuma-build-identity"
 version = "0.1.0"
 
@@ -163,6 +184,13 @@ dependencies = [
 [[package]]
 name = "akuma-cow"
 version = "0.1.0"
+
+[[package]]
+name = "akuma-cppc-amd64"
+version = "0.1.0"
+dependencies = [
+ "akuma-primitives",
+]
 
 [[package]]
 name = "akuma-cpu"
@@ -191,7 +219,10 @@ version = "0.1.0"
 name = "akuma-drivers-amd64"
 version = "0.1.0"
 dependencies = [
+ "akuma-amdgpu",
  "akuma-boot-amd64",
+ "akuma-bt-hci",
+ "akuma-bt-mtk",
  "akuma-cpu",
  "akuma-dcn-aux",
  "akuma-dma",
@@ -510,12 +541,14 @@ version = "0.0.10"
 dependencies = [
  "akuma-affinity",
  "akuma-alloc",
+ "akuma-amdgpu",
  "akuma-bkl",
  "akuma-boot",
  "akuma-boot-amd64",
  "akuma-cmos-rtc",
  "akuma-config",
  "akuma-cow",
+ "akuma-cppc-amd64",
  "akuma-cpu",
  "akuma-dmesg",
  "akuma-elf",
@@ -1216,6 +1249,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-bkl",
  "akuma-boot",
+ "akuma-bt-hci",
  "akuma-build-identity",
  "akuma-config",
  "akuma-cow",

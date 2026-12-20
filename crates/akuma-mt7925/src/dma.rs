@@ -62,15 +62,17 @@ pub mod layout {
     use super::RingSpec;
     use crate::{Region, regs};
 
-    /// TX ring 0, frames (`MT7925_TXQ_BAND0`, 2048). A slot holds a
-    /// frame's TX word block and, after it, the frame (`tx`); slot `i` is
-    /// token `i`, busy until the card's TX-free notification returns it.
+    /// TX ring 0, frames (`MT7925_TXQ_BAND0`, 2048).
+    ///
+    /// A slot holds a frame's TX word block and, after it, the frame (`tx`);
+    /// slot `i` is token `i`, busy until the card's TX-free notification
+    /// returns it ([`crate::tokens`]). 256 slots, 512 KiB: 64 ran out in bursts.
     pub const TX0: RingSpec = RingSpec {
         desc: Region::Tx0Desc,
         buf: Region::Tx0Buf,
         regs: regs::TX_RING_BASE,
         ndesc: 2048,
-        slots: 64,
+        slots: 256,
         slot_bytes: 2048,
     };
     /// TX ring 15, commands (`MT7925_TXQ_MCU_WM`, 256). Commands are at most

@@ -292,11 +292,21 @@ pub fn release(tgid: u32, fd: u32) {
 /// Every compiled radio looks for its card (each checks its own PCI id and
 /// boot token, so at most one finds anything on a given machine).
 fn card_init(cmdline: &str) {
+    // `wifiq=N`: frames the link queues hold each way (before any radio
+    // adopts the link; `akuma_net::queued::DEFAULT_SLOTS` otherwise).
+    if let Some(n) = boot_number(cmdline, "wifiq") {
+        LINK.set_capacity(n);
+    }
     #[cfg(feature = "rtw89")]
     crate::rtw89::init(cmdline);
     #[cfg(feature = "mt7925")]
     crate::mt7925::init(cmdline);
     let _ = cmdline;
+}
+
+/// `key=N` from the boot line, as a number.
+pub fn boot_number(cmdline: &str, key: &str) -> Option<usize> {
+    cmdline.split_ascii_whitespace().find_map(|t| t.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
 /// The station daemon of the radio that adopted its card.

@@ -25,6 +25,11 @@ use alloc::format;
 use core::fmt::Write as _;
 
 use super::{DirEntry, Filesystem, FsError, FsStats, Metadata};
+
+/// `/proc/power`'s render buffer: the battery block, the kernel's idle and
+/// C-state facts and (on AMD with CPPC) the `cppc_*` lines run to ~670 bytes on
+/// the yoga7; a render that outgrows this is cut short, not refused.
+const POWER_SCRATCH: usize = 1024;
 use akuma_exec::{process::{self, Pid, ProcessState}, threading};
 
 // ============================================================================
@@ -152,6 +157,7 @@ impl KernelModel {
             current_tgid: process::read_current_pid(),
             features: tree::Features {
                 power: crate::power_renderer().is_some(),
+                diskstat: crate::diskstat_renderer().is_some(),
                 sysvipc: crate::cfg_proc_sysvipc_enabled(),
                 syscall_log: crate::cfg_proc_syscall_log_enabled(),
                 // Only the amd64 syscall entry records it (`akuma_threading::note_syscall_entry`).
@@ -462,6 +468,7 @@ fn proc_stat_of<'a>(
         gid: creds.gid(),
         groups: creds.groups(),
         processor: p.thread_id.get_live().map_or(0, |t| match threading::get_thread_last_core(t) { 0xFF => 0, c => u32::from(c) }),
+        switch_ins: crate::thread_switch_ins().and_then(|f| p.thread_id.get_live().and_then(f)),
     }
 }
 
@@ -584,17 +591,37 @@ fn render_stat_system(buf: &mut [u8]) -> usize {
 
     let mut pos = 0usize;
     let mut w = FmtBuf { buf, pos: &mut pos };
-    let _ = writeln!(w, "cpu  {user_total} 0 0 {idle_total} 0 0 0 0 0 0");
-    for (i, busy) in busy_per_core[..cores].iter().enumerate() {
-        let idle = uptime_us.saturating_sub(*busy) / JIFFY_US;
-        let user = busy / JIFFY_US;
-        let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+    // A kernel that times its halts says how long each core really slept;
+    // then idle is that, busy the rest of the wall time, and both only grow.
+    let mut irqs_total = 0u64;
+    if let Some(counters) = crate::core_counters() {
+        let mut per = [(0u64, 0u64); MAX_CORES];
+        let (mut busy_sum, mut idle_sum) = (0u64, 0u64);
+        for (i, slot) in per[..cores].iter_mut().enumerate() {
+            let (halted_us, irqs) = counters(i).unwrap_or((0, 0));
+            let halted_us = halted_us.min(uptime_us);
+            *slot = ((uptime_us - halted_us) / JIFFY_US, halted_us / JIFFY_US);
+            busy_sum += slot.0;
+            idle_sum += slot.1;
+            irqs_total += irqs;
+        }
+        let _ = writeln!(w, "cpu  {busy_sum} 0 0 {idle_sum} 0 0 0 0 0 0");
+        for (i, (user, idle)) in per[..cores].iter().enumerate() {
+            let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+        }
+    } else {
+        let _ = writeln!(w, "cpu  {user_total} 0 0 {idle_total} 0 0 0 0 0 0");
+        for (i, busy) in busy_per_core[..cores].iter().enumerate() {
+            let idle = uptime_us.saturating_sub(*busy) / JIFFY_US;
+            let user = busy / JIFFY_US;
+            let _ = writeln!(w, "cpu{i} {user} 0 0 {idle} 0 0 0 0 0 0");
+        }
     }
 
     let (_total, running, blocked) = process::count_process_states();
     let total_forked = process::NEXT_PID.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(1);
 
-    let _ = writeln!(w, "intr 0");
+    let _ = writeln!(w, "intr {irqs_total}");
     let _ = writeln!(w, "ctxt 0");
     let _ = writeln!(w, "btime 0");
     let _ = writeln!(w, "processes {total_forked}");
@@ -900,8 +927,15 @@ impl ProcFilesystem {
                 }
                 tree::Global::Power => {
                     let size = crate::power_renderer().map_or(0, |render| {
-                        let mut scratch = [0u8; 768];
+                        let mut scratch = [0u8; POWER_SCRATCH];
                         render(&mut scratch).min(scratch.len())
+                    });
+                    meta(RO, size as u64, None)
+                }
+                tree::Global::Diskstat => {
+                    let size = crate::diskstat_renderer().map_or(0, |render| {
+                        let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+                        render(&mut scratch[..]).min(crate::DISKSTAT_BUF)
                     });
                     meta(RO, size as u64, None)
                 }
@@ -1037,6 +1071,7 @@ impl ProcFilesystem {
             FileDescriptor::EventFd(_) => String::from("anon_inode:[eventfd]"),
             FileDescriptor::SignalFd { .. } => String::from("anon_inode:[signalfd]"),
             FileDescriptor::NetlinkRoute(_) => String::from("socket:[netlink]"),
+            FileDescriptor::BtHci { .. } => String::from("socket:[bluetooth]"),
             FileDescriptor::DevNull => String::from("/dev/null"),
             FileDescriptor::DevUrandom => String::from("/dev/urandom"),
             FileDescriptor::DevZero => String::from("/dev/zero"),
@@ -1232,8 +1267,21 @@ impl Filesystem for ProcFilesystem {
 
         // /proc/power — same shape as the four below: a stack buffer, no `Vec`.
         if path == "power" && let Some(render) = crate::power_renderer() {
-            let mut scratch = [0u8; 768];
+            let mut scratch = [0u8; POWER_SCRATCH];
             let len = render(&mut scratch).min(scratch.len());
+            if offset >= len {
+                return Ok(0);
+            }
+            let n = buf.len().min(len - offset);
+            buf[..n].copy_from_slice(&scratch[offset..offset + n]);
+            return Ok(n);
+        }
+
+        // /proc/diskstat — the static buffer (`DISKSTAT_SCRATCH`), rendered
+        // afresh per read like the files around it.
+        if path == "diskstat" && let Some(render) = crate::diskstat_renderer() {
+            let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::DISKSTAT_BUF);
             if offset >= len {
                 return Ok(0);
             }
@@ -1578,8 +1626,15 @@ impl Filesystem for ProcFilesystem {
 
         // /proc/power — the one allocation is the trait boundary's.
         if path == "power" && let Some(render) = crate::power_renderer() {
-            let mut scratch = [0u8; 768];
+            let mut scratch = [0u8; POWER_SCRATCH];
             let len = render(&mut scratch).min(scratch.len());
+            return Ok(scratch[..len].to_vec());
+        }
+
+        // /proc/diskstat — the one allocation is the trait boundary's.
+        if path == "diskstat" && let Some(render) = crate::diskstat_renderer() {
+            let mut scratch = crate::DISKSTAT_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::DISKSTAT_BUF);
             return Ok(scratch[..len].to_vec());
         }
 

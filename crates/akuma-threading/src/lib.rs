@@ -3095,8 +3095,9 @@ pub fn slot_debug(slot: usize) -> (u8, u8) {
 /// would overwrite it — resurrecting a thread that was killed, or stamping
 /// `READY` onto a half-written slot. `WAKE_TIMES` is cleared only after a
 /// transition this core owns.
-fn wake_pass() {
+fn wake_pass() -> usize {
     let now = (runtime().uptime_us)();
+    let mut readied = 0;
     for i in 0..MAX_THREADS {
         if THREAD_STATES[i].load(Ordering::SeqCst) != thread_state::WAITING {
             continue;
@@ -3115,8 +3116,19 @@ fn wake_pass() {
             .is_ok()
         {
             WAKE_TIMES[i].store(0, Ordering::SeqCst);
+            readied += 1;
         }
     }
+    readied
+}
+
+/// Run the deadline [`wake_pass`] now, without scheduling, and say how many
+/// threads it readied. For a kernel whose boot core alone times deadlines
+/// (amd64's `deadline_bsp`): when one pass readies several sleepers, the core
+/// that ran it can take only one, and the caller wakes a halted core for the
+/// rest.
+pub fn ready_due_deadlines() -> usize {
+    wake_pass()
 }
 
 /// The earliest wake deadline of any `WAITING` thread, on the

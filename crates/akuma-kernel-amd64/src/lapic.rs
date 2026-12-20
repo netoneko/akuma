@@ -417,6 +417,41 @@ pub fn enable_and_check_clock() -> bool {
 static ONESHOT: [AtomicBool; crate::smp::MAX_CPUS] =
     [const { AtomicBool::new(false) }; crate::smp::MAX_CPUS];
 
+/// `deadline_bsp=1` (`/dev/power`): only the boot core times parked threads'
+/// deadlines. Off (every core does) by default.
+///
+/// [`akuma_threading::earliest_wake_time`] is machine-wide, so with this off
+/// **every** halting core arms its timer for the same earliest deadline: one
+/// thread parked for 10 ms (the console pump, netpoll) wakes all of them every
+/// 10 ms, and none but the first has anything to do. With it on, the boot core
+/// alone wakes for deadlines and readies the sleepers (`sched::idle_loop`
+/// kicks a halted core when it readied more than one); the others sleep on the
+/// periodic tick or their idle budget. The boot core never parks for long — it
+/// keeps the clock and pets the watchdog — and the one pinned daemon that
+/// matters (`mt7925_sta`) is pinned to it.
+static DEADLINE_BSP_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// See [`DEADLINE_BSP_ONLY`].
+pub fn set_deadline_bsp_only(on: bool) {
+    DEADLINE_BSP_ONLY.store(on, Ordering::Relaxed);
+}
+
+/// See [`DEADLINE_BSP_ONLY`].
+#[must_use]
+pub fn deadline_bsp_only() -> bool {
+    DEADLINE_BSP_ONLY.load(Ordering::Relaxed)
+}
+
+/// The parked-thread deadline this core should time, if any: every core's
+/// answer is the machine-wide earliest, unless [`DEADLINE_BSP_ONLY`] leaves it
+/// to the boot core.
+fn deadline_for_this_core() -> Option<u64> {
+    if DEADLINE_BSP_ONLY.load(Ordering::Relaxed) && crate::smp::cpu_index() != 0 {
+        return None;
+    }
+    akuma_threading::earliest_wake_time()
+}
+
 /// Times [`arm_deadline`] put a core's timer into one-shot mode.
 pub static ONESHOT_ARMS: AtomicU64 = AtomicU64::new(0);
 
@@ -461,7 +496,7 @@ pub fn arm_deadline() {
         // tick serves it sooner". Put the periodic mode back first.
         restore_periodic();
         let Some(now) = tsc_uptime_us() else { return };
-        let Some(due) = akuma_threading::earliest_wake_time() else { return };
+        let Some(due) = deadline_for_this_core() else { return };
         let per_tick = u64::from(timer::calibrated_count());
         // Already due: the wake pass will find it without a halt; arm the minimum
         // so the halt ends at once if the caller halts anyway.
@@ -602,7 +637,7 @@ pub fn arm_idle_shot(max_ticks: u32) -> u32 {
         // in exact counts, not rounded ticks, or a 3 ms futex deadline would wake
         // 10 ms late and undo `arm_deadline`'s measured win. Past the cap, sleep
         // the cap.
-        let shot_counts = match akuma_threading::earliest_wake_time() {
+        let shot_counts = match deadline_for_this_core() {
             Some(due) => {
                 let left_us = due.saturating_sub(now);
                 let exact = (left_us * per_tick).div_ceil(u64::from(US_PER_TICK_TARGET)).max(1);

@@ -742,8 +742,18 @@ pub fn install_wake_vector() {
     idt::set_handler(WAKE_VECTOR, akuma_trap_amd64::entry(akuma_trap_amd64::Kind::Wake));
 }
 
+/// Per core: wake IPIs taken ([`kick_halted_core`]'s), for the power counters.
+static WAKE_IPIS_TAKEN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Wake IPIs core `idx` has taken since boot.
+#[must_use]
+pub fn wake_ipis_on(idx: usize) -> u64 {
+    WAKE_IPIS_TAKEN.get(idx).map_or(0, |c| c.load(Ordering::Relaxed))
+}
+
 /// The wake IPI's whole job is to end a `hlt`: acknowledge it and return.
 fn wake_trap(_: &mut akuma_trap_amd64::Trap<'_>) {
+    WAKE_IPIS_TAKEN[cpu_index()].fetch_add(1, Ordering::Relaxed);
     lapic::eoi();
 }
 

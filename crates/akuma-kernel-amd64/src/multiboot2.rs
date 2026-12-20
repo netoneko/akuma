@@ -317,6 +317,7 @@ pub fn kmain_mb2(info: akuma_primitives::addr::PhysAddr, before_main: fn()) -> !
     // `/proc/power`. After `mem::init_reserving` for the same reason as `hda`:
     // mapping the EC window allocates page-table frames.
     crate::power::init(&machine, info.cmdline());
+    crate::reboot::init(&machine);
     // The touchpad: only decide here (a table scan); bring-up waits for `boot_to_init`.
     crate::drivers::pointer_discover(&machine, info.cmdline());
     // EC query events (brightness keys): reads the tables, touches no hardware but the
@@ -380,6 +381,11 @@ pub fn kmain_mb2(info: akuma_primitives::addr::PhysAddr, before_main: fn()) -> !
     // (W3/W4). After the root mount: the firmware is a file.
     if have_fs {
         crate::drivers::wireless_card_init(info.cmdline());
+    }
+    // `bt`: the USB Bluetooth controller, up to standard HCI. After the root
+    // mount for the same reason: a MediaTek controller's firmware is a file.
+    if have_fs {
+        crate::drivers::bluetooth_init(info.cmdline());
     }
 
     // Networking: the Realtek NIC if this box has one, loopback only otherwise.

@@ -122,6 +122,7 @@ pub fn dispatch_call(call: Syscall, a: [u64; 6]) -> Option<u64> {
         | Syscall::Faccessat
         | Syscall::Utimensat
         | Syscall::Mkdirat
+        | Syscall::Mknodat
         | Syscall::Unlinkat
         | Syscall::Renameat
         | Syscall::Symlinkat

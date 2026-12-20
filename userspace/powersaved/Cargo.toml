@@ -3,6 +3,9 @@ name = "powersaved"
 version = "0.1.0"
 edition = "2024"
 
+[lints]
+workspace = true
+
 # `powersaved` — the power-saving daemon. Reads `/dev/power` once a second
 # and drives the console dim factor through `/dev/power`: an idle keyboard
 # steps the screen down, a keystroke brings it straight back. Replaces the
@@ -21,3 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 libakuma = { path = "../libakuma", optional = true }
+
+[[bin]]
+name = "powerstat"
+path = "src/powerstat.rs"

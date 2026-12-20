@@ -52,6 +52,10 @@ pub enum ReadOutcome {
     Eof,
 }
 
+/// [`Pipe::set_capacity`] refused: more bytes are buffered than the new cap holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
 /// One pipe: a bounded FIFO with a closable producer end.
 #[derive(Debug)]
 pub struct Pipe {
@@ -104,6 +108,26 @@ impl Pipe {
     #[must_use]
     pub fn room(&self) -> usize {
         self.capacity - self.buf.len()
+    }
+
+    /// The byte cap: what `F_GETPIPE_SZ` reports.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Change the byte cap (`F_SETPIPE_SZ`). Refused, and nothing changes, when
+    /// more than `capacity` bytes are already buffered: data is never dropped to
+    /// make a smaller pipe fit. `capacity` is clamped to at least 1, as in
+    /// [`Self::with_capacity`]. Growing allocates nothing; the buffer grows only
+    /// as writes arrive.
+    pub fn set_capacity(&mut self, capacity: usize) -> Result<(), Busy> {
+        let capacity = capacity.max(1);
+        if self.buf.len() > capacity {
+            return Err(Busy);
+        }
+        self.capacity = capacity;
+        Ok(())
     }
 
     /// Has the producer closed its end?
@@ -185,6 +209,23 @@ mod tests {
         assert_eq!(p.read(&mut out), ReadOutcome::Read(1));
         assert_eq!(p.read(&mut out), ReadOutcome::Read(1));
         assert_eq!(p.read(&mut out), ReadOutcome::Eof);
+    }
+
+    #[test]
+    fn set_capacity_shrinks_grows_and_refuses_to_drop_data() {
+        let mut p = Pipe::with_capacity(8);
+        assert_eq!(p.write(b"abcdef"), 6);
+        assert_eq!(p.set_capacity(4), Err(Busy), "6 buffered bytes do not fit in 4");
+        assert_eq!(p.capacity(), 8, "a refused change changes nothing");
+        assert_eq!(p.set_capacity(6), Ok(()), "exactly what is buffered fits");
+        assert_eq!(p.room(), 0);
+        assert_eq!(p.write(b"g"), 0, "the smaller cap is enforced");
+        assert_eq!(p.set_capacity(16), Ok(()));
+        assert_eq!(p.write(b"ghijklmnopqrstuv"), 10, "the larger cap is enforced");
+        assert_eq!(p.set_capacity(0), Err(Busy));
+        let mut e = Pipe::new();
+        assert_eq!(e.set_capacity(0), Ok(()));
+        assert_eq!(e.capacity(), 1, "clamped to 1, as with_capacity");
     }
 
     #[test]

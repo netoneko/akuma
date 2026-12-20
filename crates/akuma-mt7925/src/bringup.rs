@@ -153,8 +153,8 @@ pub struct Card<B, M> {
     evt_len: usize,
     rx_buf: [u8; EVT_MAX],
     rx_len: usize,
-    /// TX0 slots (= tokens) the card still holds, one bit each.
-    tx_busy: u64,
+    /// TX0 slots (= tokens) the card still holds.
+    tx_busy: crate::tokens::Tokens,
     /// Tokens returned by TX-free notifications, and TX statuses seen.
     pub tx_freed: u32,
     /// The last TX status with a PID, as [`crate::tx::Status`].
@@ -186,7 +186,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
             evt_len: 0,
             rx_buf: [0; EVT_MAX],
             rx_len: 0,
-            tx_busy: 0,
+            tx_busy: crate::tokens::Tokens::new(),
             tx_freed: 0,
             last_txs: None,
             roc_granted: false,
@@ -319,7 +319,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
         let bus = &mut self.hw.bus;
         let tx0 = dma::alloc(bus, &mut self.mem, &layout::TX0);
         self.tx0 = TxRing::new(layout::TX0, tx0);
-        self.tx_busy = 0;
+        self.tx_busy.clear();
         bus.wr(regs::tx_ring_ext_ctrl(0), 0x4);
         let wm = dma::alloc(bus, &mut self.mem, &layout::WM);
         let fwdl = dma::alloc(bus, &mut self.mem, &layout::FWDL);
@@ -718,11 +718,7 @@ impl<B: Bus, M: Mem> Card<B, M> {
     fn note_tx(&mut self, evt: bool) {
         let buf = if evt { &self.evt_buf[..self.evt_len] } else { &self.rx_buf[..self.rx_len] };
         let mut busy = self.tx_busy;
-        let n = crate::tx::tx_free(buf, |t| {
-            if t < 64 {
-                busy &= !(1u64 << t);
-            }
-        });
+        let n = crate::tx::tx_free(buf, |t| busy.give(t));
         let mut last = self.last_txs;
         crate::tx::tx_status(buf, |s| last = Some(s));
         self.tx_busy = busy;
@@ -748,21 +744,31 @@ impl<B: Bus, M: Mem> Card<B, M> {
     /// The card has returned `token` (or never had it).
     #[must_use]
     pub const fn tx_done(&self, token: u16) -> bool {
-        token >= 64 || self.tx_busy & (1 << token) == 0
+        self.tx_busy.is_free(token)
     }
 
     /// TX0 tokens still held by the card.
     #[must_use]
-    pub const fn tx_in_flight(&self) -> u32 {
-        self.tx_busy.count_ones()
+    pub fn tx_in_flight(&self) -> u32 {
+        self.tx_busy.held()
+    }
+
+    /// Hand out at most `n` TX0 tokens (`wifitx=`), clamped to at least one
+    /// and at most [`crate::tokens::MAX`].
+    pub fn set_tx_tokens(&mut self, n: usize) {
+        self.tx_busy.set_limit(n);
+    }
+
+    /// How many TX0 tokens may be held at once.
+    #[must_use]
+    pub const fn tx_token_limit(&self) -> u16 {
+        self.tx_busy.limit()
     }
 
     /// Give every TX0 token back, for a card that stopped returning them
     /// (after its DMA index shows the ring drained); returns how many.
     pub fn tx_forget(&mut self) -> u32 {
-        let n = self.tx_busy.count_ones();
-        self.tx_busy = 0;
-        n
+        self.tx_busy.clear()
     }
 
     /// Send an 802.11 frame on TX ring 0 as `d` says; returns its token.
@@ -773,21 +779,21 @@ impl<B: Bus, M: Mem> Card<B, M> {
     /// frame that does not fit a slot.
     pub fn send_frame(&mut self, frame: &[u8], d: &crate::tx::Txd) -> Result<u16, Error> {
         self.tx0.reap(&mut self.hw.bus);
-        let free = !self.tx_busy;
-        if free == 0 {
+        let Some(token) = self.tx_busy.take() else {
             return Err(Error::RingFull(Stage::Tx));
-        }
-        let token = free.trailing_zeros() as u16;
+        };
         let addr = self.tx0.frame_addr(&self.mem, token);
-        let w = crate::tx::txwi(frame, d, token, addr).ok_or(Error::TooLong(Stage::Tx))?;
-        match self.tx0.push_frame(&mut self.hw.bus, &mut self.mem, token, &w, frame) {
-            Ok(_) => {
-                self.tx_busy |= 1 << token;
-                Ok(token)
-            }
-            Err(dma::RingError::Full) => Err(Error::RingFull(Stage::Tx)),
-            Err(dma::RingError::TooLong) => Err(Error::TooLong(Stage::Tx)),
+        let pushed = crate::tx::txwi(frame, d, token, addr)
+            .ok_or(Error::TooLong(Stage::Tx))
+            .and_then(|w| match self.tx0.push_frame(&mut self.hw.bus, &mut self.mem, token, &w, frame) {
+                Ok(_) => Ok(token),
+                Err(dma::RingError::Full) => Err(Error::RingFull(Stage::Tx)),
+                Err(dma::RingError::TooLong) => Err(Error::TooLong(Stage::Tx)),
+            });
+        if pushed.is_err() {
+            self.tx_busy.give(token);
         }
+        pushed
     }
 
     /// A UNI set command that must succeed (`STA_REC`, `BSS_INFO`, `ROC`, a

@@ -18,6 +18,7 @@ const DEV_POWER: &str = "/dev/power";
 /// The daemon's configuration, from argv over the shipped defaults.
 struct Config {
     stages: Vec<Stage>,
+    trial: bool,
     period_ms: u64,
     /// Brightness while nobody is idle: what a keystroke restores to.
     base_pct: u8,
@@ -25,6 +26,7 @@ struct Config {
 
 /// `key=value` argv, akuma command-line style (`ecram=0x…`, `idlesleep=<n>`).
 fn apply_arg(cfg: &mut Config, a: &str) -> Result<(), String> {
+    if a == "policy=trial" { cfg.trial = true; return Ok(()); }
     if let Some(v) = a.strip_prefix("after_ms=") {
         let ms = parse_ms(v).filter(|ms| *ms < DEFAULT_STAGES[1].after_ms)
             .ok_or_else(|| format!("bad after_ms: {a}"))?;
@@ -42,34 +44,33 @@ fn apply_arg(cfg: &mut Config, a: &str) -> Result<(), String> {
     Err(format!("unknown argument: {a}"))
 }
 
-fn snapshot() -> Result<(u64, u8), String> {
-    let fd = open(DEV_POWER, open_flags::O_RDONLY);
+fn snapshot() -> Result<String, String> {
+    let fd = open("/proc/power", open_flags::O_RDONLY);
     if fd < 0 {
         return Err(format!("open {DEV_POWER}: {fd}"));
     }
-    let mut buf = [0; 80];
+    let mut buf = [0; 2048];
     let n = read_fd(fd, &mut buf);
     close(fd);
     if n <= 0 {
         return Err(format!("read {DEV_POWER}: {n}"));
     }
     let text = core::str::from_utf8(&buf[..n as usize]).map_err(|_| String::from("invalid power snapshot"))?;
-    let idle = fact(text, "idle_ms").and_then(|v| v.parse().ok())
-        .ok_or_else(|| String::from("missing or invalid idle_ms"))?;
-    let dim = fact(text, "dim").and_then(parse_pct)
-        .ok_or_else(|| String::from("missing or invalid dim"))?;
-    Ok((idle, dim))
+    Ok(String::from(text))
 }
 
 fn set_dim(target: u8) -> Result<(), String> {
-    let line = format!("dim={target}\n");
+    write_control(&format!("dim={target}\n"))
+}
+
+fn write_control(line: &str) -> Result<(), String> {
     let fd = open(DEV_POWER, open_flags::O_WRONLY);
     if fd < 0 {
         return Err(format!("open {DEV_POWER}: {fd}"));
     }
     let n = write_fd(fd, line.as_bytes());
     close(fd);
-    if n != line.len() as isize {
+    if n != line.len().cast_signed() {
         return Err(format!("write {DEV_POWER}: {n} (expected {})", line.len()));
     }
     Ok(())
@@ -78,7 +79,7 @@ fn set_dim(target: u8) -> Result<(), String> {
 fn config() -> Result<Config, String> {
     let args: Vec<&str> = (1..libakuma::argc()).filter_map(libakuma::arg).collect();
     let stages: Vec<&str> = args.iter().filter_map(|a| a.strip_prefix("stage=")).collect();
-    let mut cfg = Config { stages: DEFAULT_STAGES.to_vec(), period_ms: 1000, base_pct: RESTORE_PCT };
+    let mut cfg = Config { stages: DEFAULT_STAGES.to_vec(), period_ms: 1000, base_pct: RESTORE_PCT, trial: false };
     if !stages.is_empty() {
         if args.iter().any(|a| a.starts_with("after_ms=")) {
             return Err(String::from("after_ms cannot be combined with custom stages"));
@@ -91,6 +92,7 @@ fn config() -> Result<Config, String> {
     for a in args.into_iter().filter(|a| !a.starts_with("stage=")) {
         apply_arg(&mut cfg, a)?;
     }
+    if cfg.trial { cfg.stages.clear(); cfg.base_pct = 100; cfg.period_ms = cfg.period_ms.min(100); }
     Ok(cfg)
 }
 
@@ -102,8 +104,36 @@ pub extern "C" fn main() {
     });
     print(&format!("[powersaved] rev {} watching idle\n", libakuma::GIT_REV));
     let mut last_error = None;
+    let mut previous = None;
+    let mut fabric = powersaved::policy::Fabric::default();
     loop {
-        let result = snapshot().and_then(|(idle_ms, current)| {
+        let result = snapshot().and_then(|text| {
+            let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
+            let idle_ms = value("idle_ms").ok_or_else(|| String::from("missing idle_ms"))?;
+            let current = value("dim").ok_or_else(|| String::from("missing dim"))? as u8;
+            if cfg.trial {
+                let now = libakuma::uptime();
+                let halted = value("halted_ms").ok_or_else(|| String::from("missing halted_ms"))?;
+                let cores = value("online_cpus").filter(|n| *n>0).ok_or_else(|| String::from("missing online_cpus"))?;
+                let busy = previous.and_then(|(t,h)| now.checked_sub(t).filter(|dt| *dt>0).zip(halted.checked_sub(h)))
+                    .map_or(1.0, |(dt,dh)| (1.0-dh as f64*1000.0/(dt as f64*cores as f64)).clamp(0.0,1.0));
+                previous = Some((now,halted));
+                let knobs = powersaved::policy::choose(idle_ms,value("percent").unwrap_or(100),busy);
+                for (key,target) in [("deadline_bsp",knobs.deadline_bsp),("idlesleep",knobs.idlesleep),("netpark_ms",knobs.netpark_ms),("pumppark_ms",knobs.pumppark_ms)] {
+                    if value(key)!=Some(target) { write_control(&format!("{key}={target}\n"))?; }
+                }
+                // The fabric clock ceiling, where the kernel has a GPU power driver (`fclk_max=`
+                // present: a number, or `boot` before the first write, which counts as open).
+                if let Some(cur) = fact(&text,"fclk_max") {
+                    let cur = cur.parse::<u64>().ok();
+                    let dram = fact(&text,"smu_metrics").and_then(powersaved::policy::dram_mbs);
+                    let target = fabric.step(cur,busy,dram);
+                    if cur!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
+                    // Sample DRAM traffic for the next lap while the ceiling is open (one SMU
+                    // message; the copy lands in /proc/power's `smu_metrics=`).
+                    if target > powersaved::policy::FCLK_IDLE { write_control("smu_metrics=1\n")?; }
+                }
+            }
             if let Some(target) = step(current, idle_ms, &cfg.stages, cfg.base_pct) {
                 set_dim(target)?;
                 print(&format!("[powersaved] idle_ms={idle_ms} dim {current} -> {target}\n"));

@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(usize::from(timeout), CHANNELS.len() * usize::from(PASSIVE_DWELL_MS) + usize::from(SCAN_MARGIN_MS));
         assert!(timeout < 8000, "station completion wait must cover the plan");
         for ch in [56, 60] {
-            assert!(b[416..416 + 2 * CHANNELS.len()].chunks_exact(2).any(|c| c == [2, ch]));
+            assert!(b[416..416 + 2 * CHANNELS.len()].as_chunks::<2>().0.contains(&[2, ch]));
         }
     }
 

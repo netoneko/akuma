@@ -24,6 +24,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "amdgpu")]
+mod amdgpu;
 #[cfg(feature = "backlight")]
 mod backlight;
 #[cfg(feature = "ec")]
@@ -66,6 +68,20 @@ pub fn register() {
         init: backlight::init,
         set_pct: backlight::set_pct,
     });
+    #[cfg(feature = "amdgpu")]
+    akuma_kernel_amd64::drivers::register_gpu_power(akuma_kernel_amd64::drivers::GpuPower {
+        init: amdgpu::init,
+        set_gfxoff: amdgpu::set_gfxoff,
+        set_stutter: amdgpu::set_stutter,
+        set_watermarks: amdgpu::set_watermarks,
+        set_spare_pipes: amdgpu::set_spare_pipes,
+        smu_raw: amdgpu::smu_raw,
+        smu_metrics: amdgpu::smu_metrics,
+        upload_wm_ranges: amdgpu::upload_wm_ranges,
+        dcn_read: amdgpu::dcn_read,
+        dcn_write: amdgpu::dcn_write,
+        dcn: amdgpu::dcn,
+    });
     #[cfg(feature = "ec")]
     akuma_kernel_amd64::drivers::register_platform_events(akuma_kernel_amd64::drivers::PlatformEvents {
         discover: ec::discover,
@@ -105,6 +121,16 @@ pub fn register() {
         #[cfg(feature = "no-tests")]
         smoke_test: None,
     });
+    #[cfg(feature = "bluetooth")]
+    akuma_kernel_amd64::drivers::register_bluetooth(akuma_kernel_amd64::drivers::Bluetooth {
+        init: xhci::bt::init,
+        present: xhci::bt::present,
+        send: xhci::bt::send,
+        recv: xhci::bt::recv,
+        has_packet: xhci::bt::has_packet,
+        release: xhci::bt::release,
+        max_acl: xhci::bt::MAX_ACL,
+    });
     #[cfg(feature = "nvme")]
     akuma_kernel_amd64::drivers::register_nvme(akuma_kernel_amd64::drivers::Nvme {
         init: nvme::init,
@@ -121,6 +147,8 @@ pub fn register() {
         close_aux_partition: nvme::close_aux_partition,
         aux_read: nvme::aux_read,
         aux_write: nvme::aux_write,
+        power_states: nvme::power_states,
+        set_apst: nvme::set_apst,
     });
     #[cfg(feature = "i8042")]
     akuma_kernel_amd64::drivers::register_keyboard(akuma_kernel_amd64::drivers::Keyboard {

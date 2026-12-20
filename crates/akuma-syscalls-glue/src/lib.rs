@@ -147,7 +147,9 @@ pub use poll::run_pselect6_eintr_test;
 #[cfg(kernel_tests)]
 pub use fs::run_writev_short_write_tests;
 pub mod pipe;
+mod fifo;
 pub mod chardev;
+pub mod bt;
 pub mod pty;
 pub mod poll;
 pub mod proc;
@@ -630,6 +632,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
             | nr::GETUID | nr::GETEUID | nr::GETGID | nr::GETEGID | nr::UNAME | nr::SYSINFO
             | nr::GETRANDOM | nr::GETRLIMIT | nr::PRLIMIT64 | nr::GETRUSAGE | nr::TIMES
             | nr::SCHED_YIELD | nr::SCHED_GETAFFINITY | nr::SET_TID_ADDRESS
+            | nr::MMAP | nr::MUNMAP | nr::MPROTECT | nr::MREMAP | nr::MADVISE | nr::BRK
     );
     // The second list is the calls that **cannot block** and that Linux never
     // answers `EINTR`. `is_current_interrupted` *consumes* the flag, so a
@@ -639,6 +642,12 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
     // so codex's TUI panicked ("Interrupted system call", std `time.rs`) on
     // the first terminal resize under herdr
     // (`docs/archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`).
+    //
+    // The memory calls are on it for the same reason: musl's `mmap` does not
+    // retry, so an `EINTR` there is a NULL from `malloc`, and hx aborted with
+    // "memory allocation of N bytes failed" at 14 GiB free; a raw `brk` answers
+    // a break, not an errno, so `-4` there is worse
+    // (`docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md`).
     if !never_interrupted && akuma_exec::process::is_current_interrupted() {
         // **`EINTR`, and nothing else.**
         //
@@ -833,6 +842,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::PSELECT6 => flat(poll::sys_pselect6(args[0] as usize, UserAddr::new(args[1]), UserAddr::new(args[2]), UserAddr::new(args[3]), UserAddr::new(args[4]), UserAddr::new(args[5]))),
         nr::PPOLL => flat(poll::sys_ppoll(UserAddr::new(args[0]), args[1] as usize, UserAddr::new(args[2]), args[3])),
         nr::MKDIRAT => flat(fs::sys_mkdirat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
+        nr::MKNODAT => flat(fifo::sys_mknodat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32, args[3])),
         nr::UNLINKAT => flat(fs::sys_unlinkat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
         nr::SYMLINKAT => flat(fs::sys_symlinkat(UserAddr::new(args[0]), args[1] as i32, UserAddr::new(args[2]))),
         nr::LINKAT => flat(fs::sys_linkat(args[0] as i32, UserAddr::new(args[1]), args[2] as i32, UserAddr::new(args[3]), args[4] as u32)),
@@ -991,6 +1001,26 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::SCHED_SETAFFINITY | nr::SCHED_SETPARAM | nr::SCHED_SETSCHEDULER => {
             if proc::task_visible(args[0] as u32) { 0 } else { ESRCH }
         }
+        // The one policy there is: SCHED_OTHER (0), static priority 0.
+        nr::SCHED_GETSCHEDULER => {
+            if proc::task_visible(args[0] as u32) { 0 } else { ESRCH }
+        }
+        nr::SCHED_GETPARAM => {
+            if !proc::task_visible(args[0] as u32) {
+                ESRCH
+            } else if write_user_val(args[1], &0i32).is_err() {
+                EFAULT
+            } else {
+                0
+            }
+        }
+        // SCHED_FIFO (1) and SCHED_RR (2) range 1..=99; SCHED_OTHER, _BATCH (3) and _IDLE (5) only 0.
+        nr::SCHED_GET_PRIORITY_MAX | nr::SCHED_GET_PRIORITY_MIN => match args[0] {
+            1 | 2 if syscall_num == nr::SCHED_GET_PRIORITY_MAX => 99,
+            1 | 2 => 1,
+            0 | 3 | 5 => 0,
+            _ => EINVAL,
+        },
         // Only PRIO_PROCESS (0) names a task. Group and user priorities are stubs.
         nr::SETPRIORITY => {
             if args[0] as u32 != 0 || proc::task_visible(args[1] as u32) { 0 } else { ESRCH }

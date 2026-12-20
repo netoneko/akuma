@@ -241,6 +241,11 @@ pub enum FileDescriptor {
     /// HDA virtual playback open description. Callbacks keep this data crate
     /// independent of the audio device; fd-table copies/releases own references.
     DevVmix { channel: u64, retain: fn(u64), release: fn(u64) },
+    /// `socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI)`: an HCI socket, `handle` into
+    /// `akuma-syscalls-glue`'s `bt` table, which holds its binding (one controller on
+    /// `HCI_CHANNEL_USER`) and its reference count. The callbacks keep this crate free of
+    /// that table, as `DevVmix`'s do: an fd-table copy retains, every release path releases.
+    BtHci { handle: u32, retain: fn(u64), release: fn(u64) },
     /// The framebuffer (`/dev/fb0`): the Linux fbdev ioctls and a
     /// write-combining `mmap` of the pixels. Only the amd64 kernel opens one —
     /// it is the one with a boot-loader framebuffer — and it holds the screen's

@@ -282,6 +282,9 @@ These are **compile-time** `pub const bool` — toggle in source and rebuild.
 | `SYSTEM_THREAD_STACK_SIZE` | 512 KB | Kernel-side system thread stack. | `crates/akuma-config` |
 | `MAX_ARG_STRLEN` | 128 KB | Max single arg string (Linux = 128KB). | `crates/akuma-config` |
 | `KERNEL_HEAP_SIZE_MB` | `0` (auto) | Override kernel heap size. | `config.rs:351` |
+| `fscache_mb=N` (amd64 boot line) | none: `min(RAM/8, 384 MB, heap/4)` | Sets the ext2 block cache to N MB without a rebuild. Above the default quarter of the heap, the heap grows by the difference (1 GiB heap + `fscache_mb=512` = a 1.25 GiB heap), so the rest of the kernel keeps its three quarters. Capped at RAM/4; the boot log prints `fs: block cache cap N MB`. | `crates/akuma-kernel-amd64/src/{mem,fs}.rs` |
+| `wifiq=N` (amd64 boot line) | 128 | Frames the wifi link queue (`akuma_net_nic::queued::FrameQueues`, between the station driver and the network stack) holds each way, 1..256. A full receive queue drops the frame (`rxq dropped` in the `[mt7925] link:` line, which also prints `queues N`). The 256-slot static is 768 KiB of `.bss` whatever N is. | `crates/akuma-drivers-amd64/src/wifi.rs` |
+| `wifitx=N` (amd64 boot line) | 256 | TX frame tokens the MT7925 may hold at once, 1..256 (`akuma_mt7925::tokens`); every token held is a `ring full` drop (`tokens held H/N` in the link line). The TX0 buffer pool is 256 x 2 KiB of DMA memory whatever N is. | `crates/akuma-drivers-amd64/src/mt7925.rs` |
 | `ENABLE_STACK_CANARIES` | `true` | Stack-overflow detection. | `config.rs:158` |
 
 ### Scheduler / concurrency

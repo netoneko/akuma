@@ -179,11 +179,27 @@ pub fn typed(text: &[u8]) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
-/// The pane `herdr-paste` types into: herdr's focused pane when a keybinding ran
-/// it (`HERDR_ACTIVE_PANE_ID`), else the pane it was typed in (`HERDR_PANE_ID`,
-/// set in every herdr pane's environment), so it also works by hand.
+/// The pane `herdr-paste` pastes into.
+///
+/// herdr's focused pane when a keybinding ran it (`HERDR_ACTIVE_PANE_ID`), else
+/// the pane it was typed in (`HERDR_PANE_ID`, set in every herdr pane's
+/// environment), so it also works by hand.
+#[must_use]
 pub fn paste_pane<'a>(active: Option<&'a str>, own: Option<&'a str>) -> Option<&'a str> {
     active.filter(|p| !p.is_empty()).or_else(|| own.filter(|p| !p.is_empty()))
+}
+
+/// `herdr-paste`'s command line: `--stdout` (`-o`) prints the clipboard
+/// instead of typing it.
+pub fn parse_herdr_paste<'a>(args: &[&'a str]) -> Result<bool, ArgError<'a>> {
+    let mut stdout = false;
+    for &a in args {
+        match a {
+            "-o" | "--stdout" => stdout = true,
+            _ => return Err(ArgError::Unsupported(a)),
+        }
+    }
+    Ok(stdout)
 }
 
 /// herdr's API socket: `HERDR_SOCKET_PATH` (set in every pane and keybinding
@@ -193,14 +209,38 @@ pub fn herdr_socket(socket_path: Option<&str>) -> Option<&str> {
     socket_path.filter(|p| !p.is_empty())
 }
 
-/// The `pane.send_text` request, one line of JSON, emitted in pieces to `out`.
+/// How `herdr-paste` hands herdr the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// `pane.paste`, which only a herdr carrying Akuma's patch has
+    /// (`userspace/copypaste/herdr-pane-paste.patch`): herdr pastes as a terminal
+    /// does, bracketed (`ESC [200~ .. ESC [201~`) when the pane's program turned
+    /// bracketed paste on. hx then inserts the text in any mode instead of
+    /// running it as keys.
+    Paste,
+    /// `pane.send_text`, every herdr: the bytes as typed keys.
+    SendText,
+}
+
+impl Method {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Paste => "pane.paste",
+            Self::SendText => "pane.send_text",
+        }
+    }
+}
+
+/// The request, one line of JSON, emitted in pieces to `out`.
 ///
 /// The text goes to herdr over its socket rather than as an argument to
 /// `herdr pane send-text`: an argument is readable by anyone in `ps` and
 /// `/proc/<pid>/cmdline` while the CLI runs, and the clipboard is often a
 /// password.
-pub fn send_text_request(pane: &str, text: &[u8], out: &mut dyn FnMut(&[u8])) {
-    out(br#"{"id":"herdr-paste","method":"pane.send_text","params":{"pane_id":""#);
+pub fn paste_request(method: Method, pane: &str, text: &[u8], out: &mut dyn FnMut(&[u8])) {
+    out(br#"{"id":"herdr-paste","method":""#);
+    out(method.name().as_bytes());
+    out(br#"","params":{"pane_id":""#);
     json_escape(pane.as_bytes(), out);
     out(br#"","text":""#);
     json_escape(text, out);
@@ -231,17 +271,31 @@ fn json_escape(s: &[u8], out: &mut dyn FnMut(&[u8])) {
     out(&s[start..]);
 }
 
-/// herdr's one-line answer: `Ok` for a `result`, else the error's `message`
-/// (or the whole line when it has none).
-pub fn send_text_reply(line: &str) -> Result<(), &str> {
+/// herdr's one-line answer to a request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply<'a> {
+    Ok,
+    /// This herdr has no such method (a stock herdr asked for `pane.paste`).
+    UnknownMethod,
+    /// The error's `message`, or the whole line when it has none.
+    Err(&'a str),
+}
+
+/// Read herdr's answer. A herdr without the method answers
+/// `invalid_request: unknown variant `pane.paste`, expected one of ...`.
+#[must_use]
+pub fn paste_reply(line: &str) -> Reply<'_> {
     if line.contains(r#""result""#) {
-        return Ok(());
+        return Reply::Ok;
+    }
+    if line.contains("unknown variant") {
+        return Reply::UnknownMethod;
     }
     let msg = line
         .split_once(r#""message":""#)
         .and_then(|(_, m)| m.split_once('"'))
-        .map_or(line.trim_end(), |(m, _)| m);
-    Err(msg)
+        .map_or_else(|| line.trim_end(), |(m, _)| m);
+    Reply::Err(msg)
 }
 
 #[cfg(test)]
@@ -318,7 +372,7 @@ mod tests {
 
     fn request(pane: &str, text: &[u8]) -> String {
         let mut v = Vec::new();
-        send_text_request(pane, text, &mut |b| v.extend_from_slice(b));
+        paste_request(Method::SendText, pane, text, &mut |b| v.extend_from_slice(b));
         String::from_utf8(v).unwrap()
     }
 
@@ -337,12 +391,37 @@ mod tests {
     }
 
     #[test]
-    fn send_text_reply_reads_result_and_error() {
-        assert_eq!(send_text_reply("{\"id\":\"herdr-paste\",\"result\":{\"type\":\"ok\"}}\n"), Ok(()));
+    fn herdr_paste_args() {
+        assert_eq!(parse_herdr_paste(&[]), Ok(false));
+        assert_eq!(parse_herdr_paste(&["--stdout"]), Ok(true));
+        assert_eq!(parse_herdr_paste(&["-o"]), Ok(true));
+        assert_eq!(parse_herdr_paste(&["-x"]), Err(ArgError::Unsupported("-x")));
+    }
+
+    #[test]
+    fn paste_request_names_the_method() {
+        let mut v = Vec::new();
+        paste_request(Method::Paste, "w1:pD", b"a\rb", &mut |b| v.extend_from_slice(b));
         assert_eq!(
-            send_text_reply(r#"{"id":"t","error":{"code":"pane_not_found","message":"pane w9 not found"}}"#),
-            Err("pane w9 not found")
+            String::from_utf8(v).unwrap(),
+            "{\"id\":\"herdr-paste\",\"method\":\"pane.paste\",\"params\":{\"pane_id\":\"w1:pD\",\"text\":\"a\\u000db\"}}\n"
         );
-        assert_eq!(send_text_reply(""), Err(""));
+    }
+
+    #[test]
+    fn paste_reply_reads_result_error_and_a_herdr_without_the_method() {
+        assert_eq!(paste_reply("{\"id\":\"herdr-paste\",\"result\":{\"type\":\"ok\"}}\n"), Reply::Ok);
+        assert_eq!(
+            paste_reply(r#"{"id":"t","error":{"code":"pane_not_found","message":"pane w9 not found"}}"#),
+            Reply::Err("pane w9 not found")
+        );
+        assert_eq!(paste_reply(""), Reply::Err(""));
+        // What herdr 0.9.5 answers to `pane.paste` (2026-12-16, yoga7).
+        assert_eq!(
+            paste_reply(
+                "{\"id\":\"x\",\"error\":{\"code\":\"invalid_request\",\"message\":\"invalid request: unknown variant `pane.paste`, expected one of `ping`\"}}"
+            ),
+            Reply::UnknownMethod
+        );
     }
 }

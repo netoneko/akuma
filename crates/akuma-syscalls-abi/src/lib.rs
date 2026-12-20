@@ -305,6 +305,9 @@ syscall_table! {
     // kernel; see the crate header, rule 2.
     Openat     => OPENAT     = 257, nr::OPENAT;
     Mkdirat    => MKDIRAT    = 258, nr::MKDIRAT;
+    /// `mknodat(dirfd, path, mode, dev)`: FIFOs (what `mkfifo(3)` makes), regular files and
+    /// socket nodes; device nodes are refused.
+    Mknodat    => MKNODAT    = 259, nr::MKNODAT;
     /// `faccessat2(dirfd, path, mode, flags)` — Linux 5.8; what Bun and libuv call for `access`
     /// and `which`. Glue has had the arm for aarch64; amd64 answered `ENOSYS` (observed 16 times
     /// in one headless Claude Code run) and callers fell back.
@@ -583,6 +586,16 @@ syscall_table! {
     SchedGetaffinity => SCHED_GETAFFINITY = 204, nr::SCHED_GETAFFINITY;
     /// Pin a thread to a set of cores (`taskset`, herd's `cpus =`). Handled natively on amd64.
     SchedSetaffinity => SCHED_SETAFFINITY = 203, nr::SCHED_SETAFFINITY;
+    /// Scheduling policy and priority, the POSIX `sched_*` family. Akuma has one policy, `SCHED_OTHER`
+    /// at priority 0: the setters accept and change nothing, the getters report that. musl's
+    /// `pthread_getschedparam` calls the two getters; V8 (codex's code-mode host) logs a line for every
+    /// `ENOSYS`.
+    SchedSetparam => SCHED_SETPARAM = 142, nr::SCHED_SETPARAM;
+    SchedGetparam => SCHED_GETPARAM = 143, nr::SCHED_GETPARAM;
+    SchedSetscheduler => SCHED_SETSCHEDULER = 144, nr::SCHED_SETSCHEDULER;
+    SchedGetscheduler => SCHED_GETSCHEDULER = 145, nr::SCHED_GETSCHEDULER;
+    SchedGetPriorityMax => SCHED_GET_PRIORITY_MAX = 146, nr::SCHED_GET_PRIORITY_MAX;
+    SchedGetPriorityMin => SCHED_GET_PRIORITY_MIN = 147, nr::SCHED_GET_PRIORITY_MIN;
     /// File-creation mask. musl reads it during start-up; glue answers the
     /// conventional `0o022` rather than tracking one.
     Umask      => UMASK      = 95,  nr::UMASK;
@@ -764,8 +777,8 @@ pub mod legacy {
     pub const CREAT_FLAGS: u64 = 0o100 | 0o1 | 0o1000;
 
     /// Every x86_64 number [`fold`] answers for.
-    pub const NUMBERS: [u64; 19] =
-        [2, 4, 6, 21, 22, 85, 111, 213, 232, 82, 83, 84, 86, 87, 88, 89, 90, 92, 94];
+    pub const NUMBERS: [u64; 20] =
+        [2, 4, 6, 21, 22, 85, 111, 213, 232, 82, 83, 84, 86, 87, 88, 89, 90, 92, 94, 133];
 
     /// The `*at` call and arguments a legacy path syscall means, or `None`
     /// when `nr` is not one of [`NUMBERS`].
@@ -785,6 +798,8 @@ pub mod legacy {
             232 => (Syscall::EpollPwait, [a1, a2, a3, a4, 0, 0]),
             82 => (Syscall::Renameat, [AT_FDCWD, a1, AT_FDCWD, a2, 0, 0]),
             83 => (Syscall::Mkdirat, [AT_FDCWD, a1, a2, 0, 0, 0]),
+            // `mknod(path, mode, dev)`: musl's `mkfifo` on x86_64.
+            133 => (Syscall::Mknodat, [AT_FDCWD, a1, a2, a3, 0, 0]),
             84 => (Syscall::Unlinkat, [AT_FDCWD, a1, AT_REMOVEDIR, 0, 0, 0]),
             86 => (Syscall::Linkat, [AT_FDCWD, a1, AT_FDCWD, a2, 0, 0]),
             87 => (Syscall::Unlinkat, [AT_FDCWD, a1, 0, 0, 0, 0]),
@@ -1160,6 +1175,12 @@ mod tests {
             (Syscall::Seccomp, 317, 277),
             (Syscall::SchedGetaffinity, 204, 123),
             (Syscall::SchedSetaffinity, 203, 122),
+            (Syscall::SchedSetparam, 142, 118),
+            (Syscall::SchedGetparam, 143, 121),
+            (Syscall::SchedSetscheduler, 144, 119),
+            (Syscall::SchedGetscheduler, 145, 120),
+            (Syscall::SchedGetPriorityMax, 146, 125),
+            (Syscall::SchedGetPriorityMin, 147, 126),
             (Syscall::Fchownat, 260, 54),
             (Syscall::Linkat, 265, 37),
             (Syscall::Membarrier, 324, 283),

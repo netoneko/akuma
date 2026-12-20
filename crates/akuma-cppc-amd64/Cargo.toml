@@ -1,0 +1,12 @@
+[package]
+name = "akuma-cppc-amd64"
+version = "0.1.0"
+edition = "2024"
+description = "AMD CPPC: the CPPC_CAPABILITY_1/CPPC_REQUEST layouts, the autonomous request the kernel asks every core for, and its /proc/power lines."
+
+[lints]
+workspace = true
+
+[dependencies]
+# console::FmtBuf: the one fmt::Write over a caller's buffer (the hook's console-print rule).
+akuma-primitives = { path = "../akuma-primitives" }

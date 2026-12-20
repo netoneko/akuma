@@ -6,8 +6,10 @@
 1. ship the kernel (default: this tree's `no-tests` build) to the ESP, verified
    by md5; this tree's grub.cfg too, re-embedding grubx64.efi when it changed;
 2. copy this overlay's rootfs/ onto p5 (unmounted again before the boot), with
-   `--delay` written to /etc/yoga7/autoreboot.delay, and userspace/copypaste's
-   wl-copy, wl-paste and herdr-paste to /bin (built if missing);
+   `--delay` written to /etc/yoga7/autoreboot.delay, userspace/copypaste's
+   wl-copy, wl-paste and herdr-paste, and powersaved and powerlog to /bin;
+   `--job S` stages S as entry 15's one-shot power job (`--show-job` prints
+   its newest log, read under Pop);
 3. `arm.sh <entry>` (default 4, the unattended entry: Akuma resets itself
    after the delay and the one-shot puts Pop back);
 4. wait for Pop to answer ssh again, mount p5 read-only, and print the newest
@@ -96,9 +98,68 @@ def copypaste_tar():
     return buf.getvalue()
 
 
-def push_rootfs(delay, kiosk=False, url=None, attended=False):
+BT_FW = "mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
+
+
+def bt_tar():
+    """userspace/bt and the hciprobe probe at /bin (docs/runbooks/bluetooth.md), and
+    userspace/vol (the mixer). hciprobe is C: built with x86_64-linux-musl-gcc when
+    the compiler is there."""
+    import io, tarfile
+    subprocess.run(["cargo", "build", "-q", "-p", "bt", "-p", "vol", "--target", "x86_64-unknown-none", "--release"],
+                   cwd=os.path.join(ROOT, "userspace"), check=True)
+    rel = os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release")
+    bins = {"bt": os.path.join(rel, "bt"), "vol": os.path.join(rel, "vol")}
+    probe = os.path.join(ROOT, "target", "hciprobe")
+    src = os.path.join(ROOT, "userspace/probes/hciprobe/hciprobe.c")
+    if subprocess.run(["x86_64-linux-musl-gcc", "-static", "-O2", "-o", probe, src]).returncode == 0:
+        bins["hciprobe"] = probe
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name, path in bins.items():
+            info = t.gettarinfo(path, "./bin/" + name)
+            info.mode = 0o755
+            info.uid = info.gid = 0
+            with open(path, "rb") as f:
+                t.addfile(info, f)
+    return buf.getvalue()
+
+
+def push_bt():
+    """The binaries, and the controller's firmware copied on yoga7 from Pop's
+    linux-firmware onto p5: it never leaves the machine (LICENCE.mediatek)."""
+    push_tar(bt_tar())
+    sh("grep -q '^/dev/nvme0n1p5 ' /proc/mounts && exit 1; mount /dev/nvme0n1p5 /mnt/akuma-p5 "
+       f"&& mkdir -p /mnt/akuma-p5/lib/firmware/mediatek/mt7925 && cp /lib/firmware/{BT_FW} /mnt/akuma-p5/lib/firmware/{BT_FW} "
+       "&& mkdir -p -m 0700 /mnt/akuma-p5/etc/bt "
+       # The Python vol this tree shipped until 2026-12-17; /usr/local/bin would shadow /bin/vol.
+       "&& rm -f /mnt/akuma-p5/usr/local/bin/vol; r=$?; sync; umount /mnt/akuma-p5; exit $r")
+
+
+def power_tar():
+    """userspace/powersaved and userspace/powerlog at /bin: the power daemon and the
+    power experiment's recorder (docs/archive/POWER_EXPERIMENT_YOGA7.md)."""
+    import io, tarfile
+    subprocess.run(["cargo", "build", "-q", "-p", "powersaved", "-p", "powerlog", "--target", "x86_64-unknown-none", "--release"],
+                   cwd=os.path.join(ROOT, "userspace"), check=True)
+    rel = os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name in ("powersaved", "powerlog"):
+            info = t.gettarinfo(os.path.join(rel, name), "./bin/" + name)
+            info.mode = 0o755
+            info.uid = info.gid = 0
+            with open(os.path.join(rel, name), "rb") as f:
+                t.addfile(info, f)
+    return buf.getvalue()
+
+
+def push_rootfs(delay, kiosk=False, url=None, attended=False, bt=False):
     tar = subprocess.run(["tar", "-C", os.path.join(OVERLAY, "rootfs"), "-cf", "-", "."], capture_output=True, check=True).stdout
     push_tar(copypaste_tar())
+    push_tar(power_tar())
+    if bt:
+        push_bt()
     if kiosk:
         push_tar(kiosk_tar(url, inject=not attended))
     if attended:
@@ -112,6 +173,25 @@ def push_tar(tar, delay=0):
        "&& tar -C /mnt/akuma-p5 --no-same-owner -xf - "
        + (f"&& echo {int(delay)} > /mnt/akuma-p5/etc/yoga7/autoreboot.delay " if delay else "")
        + "; r=$?; sync; umount /mnt/akuma-p5; exit $r", data=tar)
+
+
+def push_job(path):
+    """Stage `path` as /etc/yoga7/power-job/run.sh on p5 (entry 15's `power-job` runs it once)."""
+    import io, tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        data = open(path, "rb").read()
+        info = tarfile.TarInfo("etc/yoga7/power-job/run.sh")
+        info.size, info.mode = len(data), 0o755
+        t.addfile(info, io.BytesIO(data))
+    push_tar(buf.getvalue())
+
+
+def show_jobs():
+    """Print the newest power-job log from p5 (read under Pop)."""
+    _, o = sh("mount -o ro /dev/nvme0n1p5 /mnt/akuma-p5 2>/dev/null; D=/mnt/akuma-p5/root/power-job; "
+              "N=$(cat $D/count 2>/dev/null); echo job ${N:-none}; [ -n \"$N\" ] && cat $D/$N.log; umount /mnt/akuma-p5", timeout=120)
+    print(o)
 
 
 def wait_down_up(t0, limit=900):
@@ -153,9 +233,17 @@ def main():
     ap.add_argument("--url", help="with --kiosk: write /etc/kiosk.url (file:///root/kiosk.html is the click test)")
     ap.add_argument("--attended", action="store_true", help="with --kiosk: no /etc/kiosk.inject pointer test (someone is at the laptop); implies --no-wait")
     ap.add_argument("--stage", action="store_true", help="ship and install everything, but do not arm or reboot (someone is using Pop); `sh arm.sh <entry>` later")
+    # Bluetooth is part of the default boot (entry 0 passes `bt`, herd's enabled set runs `bt auto`),
+    # so every deploy ships it; `--bt` is kept so older command lines still work.
+    ap.add_argument("--bt", action="store_true", help="accepted for compatibility: /bin/bt, /bin/hciprobe and the firmware always ship")
     ap.add_argument("--show", action="store_true", help="only print the newest boot's log")
+    ap.add_argument("--job", help="stage this script as entry 15's one-shot power job (/etc/yoga7/power-job/run.sh)")
+    ap.add_argument("--show-job", action="store_true", help="only print the newest power-job log")
     ap.add_argument("--wait", action="store_true", help="only wait for Pop to go and come back, then --show")
     a = ap.parse_args()
+    if a.show_job:
+        show_jobs()
+        return
     if a.show:
         show(a.grep)
         return
@@ -169,7 +257,10 @@ def main():
     if ship(os.path.join(OVERLAY, "grub.cfg"), f"{ESP}/grub.cfg.embedded"):
         sh(f"grub-mkstandalone -O x86_64-efi -o {ESP}/grubx64.efi boot/grub/grub.cfg={ESP}/grub.cfg.embedded && sync")
         print("grub.cfg re-embedded")
-    push_rootfs(a.delay, a.kiosk, a.url, a.attended)
+    push_rootfs(a.delay, a.kiosk, a.url, a.attended, bt=True)
+    if a.job:
+        push_job(a.job)
+        print(f"power job staged: {a.job}")
     if a.stage:
         print(f"staged; boot it with: sh /root/akuma-yoga7/overlay/arm.sh {a.entry}")
         return

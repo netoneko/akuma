@@ -11,6 +11,8 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 |---|---|---|---|
 | `crates/akuma-seccomp/src/bpf.rs` | NetBSD `sys/net/bpf.h` | BSD-3-Clause | Below |
 | `crates/akuma-rtw89` | Linux `drivers/net/wireless/realtek/rtw89/` (v6.17) | GPL-2.0 OR BSD-3-Clause, used as BSD-3-Clause | In `crates/akuma-rtw89/src/lib.rs` |
+| `crates/akuma-bt-mtk` | Linux `drivers/bluetooth/btmtk.{c,h}` (v6.18) — only those two files, which carry an ISC SPDX line | ISC | `crates/akuma-bt-mtk/PROVENANCE.md` |
+| `userspace/bt/src/headset.rs` (pairing/streaming policy: grace period, PnP record, page and supervision timeouts, SBC frame packing) | bt-classic-rs's ESP32 A2DP-source example | MIT OR Apache-2.0 | Crate docs |
 | `userspace/rumpkernel/rumpuser/src/fiber.rs` | NetBSD `lib/librumpuser/rumpfiber.c`, itself partly from Xen MiniOS `sched.c` | BSD-2-Clause, and MIT (Xen MiniOS) | Below |
 | `userspace/rumpkernel/rumpuser/virtif_user_instr.c` | NetBSD `sys/rump/net/lib/libvirtif/virtif_user.c` (instrumentation added) | BSD-2-Clause | Below |
 | `userspace/rumpkernel/rumpuser/sp_serve_fd.c` | NetBSD `lib/librumpuser/rumpuser_sp.c` (`#include`d unmodified; the serve loop is reduced from `spserver`) | BSD-2-Clause | Below |
@@ -226,6 +228,11 @@ here:
 |---|---|---|---|
 | `crates/akuma-oss/src/lib.rs` (mixer/PLAYVOL constants) | VOLUME/PCM control indices, support masks, and GET/SETPLAYVOL request number 24 | FreeBSD `sys/sys/soundcard.h` (supplied as `freebsd-soundcard.h`), Hannu Savolainen / 4Front Technologies, Luigi Rizzo | BSD-2-Clause |
 | `crates/akuma-hda/src/controller.rs` (`AMD_SNOOP_REG`, `amd_snoop`) | AMD HD Audio controllers enable PCIe snoop through config byte `0x42`: mask `0xf8`, enable `0x02` | FreeBSD `sys/dev/sound/pci/hda/hdac.c` (`hdac_pcie_snoop[]`), by Stephane E. Potvin, Ariff Abdullah and Alexander Motin | BSD-2-Clause |
+| `crates/akuma-cppc-amd64` (`Caps::window`, the CPPC field names) | `CPPC_CAPABILITY_1`/`CPPC_REQUEST` field layout, CPUID `8000_0008h` EBX bit 27, the full-range fallback for unsorted capabilities | FreeBSD `sys/x86/cpufreq/hwpstate_amd.c` (Nate Lawson and others, ShengYi Hung, The FreeBSD Foundation) and `sys/x86/include/specialreg.h` | BSD-2-Clause / BSD-3-Clause |
+| `crates/akuma-amdgpu` (`smu14`, `Mailbox`) | SMU 14.0.0 message numbers (`AllowGfxOff` 0x19 and others), MP1 `C2PMSG_66/82/90` mailbox offsets, the send/poll protocol and response codes | OpenBSD's amdgpu import: `sys/dev/pci/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_0_ppsmc.h`, `pm/swsmu/smu14/smu_v14_0_0_ppt.c`, `pm/swsmu/smu_cmn.c`, Copyright Advanced Micro Devices, Inc. | MIT |
+| `crates/akuma-amdgpu` (`dcn36`, `metrics`, display mailbox) | DCN 3.6 register names, segment offsets and field masks (`DCHUBBUB_*`, `HUBP*`, `HUBPREQ*`, `HUBPRET*`, `DOMAIN*_PG_*`); `SmuMetrics_t` and `Watermarks_t` layouts; display mailbox registers and messages (`SetHardMinDcfclkByFreq`, `TransferTableDram2Smu`, …); how the watermark-ranges table is filled; the HUBP blank sequence | OpenBSD's amdgpu import: `sys/dev/pci/drm/amd/include/asic_reg/dcn/dcn_3_6_0_offset.h`, `dcn_3_6_0_sh_mask.h`, `pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0_0.h`, `display/dc/clk_mgr/dcn35/dcn35_smu.c`, `dcn35_clk_mgr.c`, `display/dc/pg/dcn35/dcn35_pg_cntl.c`, `display/dc/hubbub/dcn35/dcn35_hubbub.c`, `display/dc/hubp/dcn20/dcn20_hubp.c`, Copyright Advanced Micro Devices, Inc. | MIT |
+| `crates/akuma-amdgpu` (`dcn36::WM_SET_A`, `SCANOUT`, `LINUX_SAT_LEVEL`) | register values that reproduce Linux's display state | read off the yoga7's hardware while Pop!_OS's amdgpu drove the panel (`amdgpu_regs` debugfs, `overlays/yoga7/dcn-survey.py`); no source code, Linux or otherwise | — (observed) |
+| `crates/akuma-amdgpu` (docs) | host bridge `1022:1122` is Krackan Point | FreeBSD `sys/dev/amdsmu/amdsmu_reg.h` (The FreeBSD Foundation) | BSD-2-Clause |
 
 The record of what was read, when and by whom: `docs/archive/SOUND_SOURCE_PROVENANCE.md`. `crates/akuma-ieee80211` and `crates/akuma-wpa` implement the
 standards and are tested against RFC/FIPS vectors and frames captured from Linux.
@@ -242,7 +249,12 @@ should be reproduced if binaries are redistributed.
 - MIT: `talc`, `virtio-drivers`, `libm`, `generic-array`
 - Apache-2.0: `embedded-tls` (fork, pinned in `userspace/Cargo.toml`; modified
   from upstream), `picojson`, `ab_glyph`, `ab_glyph_rasterizer`, `owned_ttf_parser`
+- MIT OR Apache-2.0: `bt-core`, `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc` (bt-classic-rs,
+  in `userspace/bt` only; to be replaced, `docs/archive/AKUMA_BLUETOOTH.md` § Open)
 - All other dependencies are MIT, Apache-2.0, or dual-licensed with them.
+
+Firmware is never in this repository or its images: the MT7925 Bluetooth firmware is copied on the machine
+from its own linux-firmware package, whose `LICENCE.mediatek` permits use with MediaTek devices.
 
 Regenerate the list with `cargo metadata` in the repository root and in
 `userspace/`.

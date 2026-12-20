@@ -62,6 +62,17 @@ pub const fn heap_size_for(usable_ram: u64) -> usize {
     }
 }
 
+/// Bytes the caller asked to add on top of [`heap_size_for`]'s request, set
+/// before [`init_reserving`] (the full kernel's `fscache_mb=` above the block
+/// cache's default share). A request like the rest: if no region holds the
+/// sum, the fallback chain below is unchanged.
+static HEAP_EXTRA: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Ask for `bytes` more heap than this machine's default; call before [`init_reserving`].
+pub fn request_heap_extra(bytes: usize) {
+    HEAP_EXTRA.store(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The heap size this boot actually got, for code that runs after
 /// [`init_reserving`].
 ///
@@ -257,7 +268,9 @@ pub fn init_reserving(
         (kernel.1 - kernel.0) as usize,
         manual_heap_size_mb,
     );
-    let (heap_home, heap_bytes, heap_at) = pick(heap_size_for(facts.ram_bytes()))
+    let extra = HEAP_EXTRA.load(core::sync::atomic::Ordering::Relaxed);
+    let (heap_home, heap_bytes, heap_at) = (if extra > 0 { pick(heap_size_for(facts.ram_bytes()) + extra) } else { None })
+        .or_else(|| pick(heap_size_for(facts.ram_bytes())))
         .or_else(|| pick(scaled_heap))
         // Nothing fit even the proportional size (a fragmented machine with no region roomy
         // enough). Last resort: whatever the roomiest region actually has past its floor, capped

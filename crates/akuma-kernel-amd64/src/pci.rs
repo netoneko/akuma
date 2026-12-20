@@ -279,21 +279,16 @@ pub fn config_space(addr: Address) -> [u8; 256] {
 /// Read a config-space word via its containing dword.
 #[must_use]
 pub fn read_u16_config(addr: Address, offset: u8) -> u16 {
-    let d = read_u32(addr, offset & !3);
-    if offset & 2 != 0 { (d >> 16) as u16 } else { d as u16 }
+    PCI_CONFIG.read_word(addr.config_address(0), offset & !1)
 }
 
-/// Write a config-space word as a dword read-modify-write, so the
-/// neighbouring half is untouched.
+/// Write a config-space word with a 16-bit access.
+///
+/// The other half of its dword is not written: Status beside Command and Link
+/// Status beside Link Control hold write-1-to-clear bits that a dword
+/// read-modify-write would clear.
 pub fn write_u16_config(addr: Address, offset: u8, value: u16) {
-    let base = offset & !3;
-    let mut d = read_u32(addr, base);
-    if offset & 2 != 0 {
-        d = (d & 0x0000_ffff) | (u32::from(value) << 16);
-    } else {
-        d = (d & 0xffff_0000) | u32::from(value);
-    }
-    write_u32(addr, base, d);
+    PCI_CONFIG.write_word(addr.config_address(0), offset & !1, value);
 }
 
 /// Print the enumerated devices — the amd64 equivalent of an `lspci`, worth
@@ -347,8 +342,136 @@ pub fn report() {
                 None => {}
             }
         }
+        if let Some(l) = link_end(d) {
+            note_boot_link(d.addr, l.control);
+            serial::puts("  aspm ");
+            serial::puts(l.supported.name());
+            serial::puts(" on ");
+            serial::puts(l.enabled().name());
+            if l.clock_pm_capable {
+                serial::puts(if l.clock_pm_enabled() { " clkpm on" } else { " clkpm off" });
+            }
+        }
         serial::puts("\n");
     });
+}
+
+// ============================================================================
+// PCIe ASPM (`/dev/power`'s `aspm=`)
+// ============================================================================
+
+/// Link Control as the firmware left it, per function with a link: what
+/// `aspm=boot` puts back. `(bus << 8 | device << 3 | function, control)`.
+static ASPM_BOOT: Spinlock<([(u16, u16); MAX_DEVICES], usize)> = Spinlock::new(([(0, 0); MAX_DEVICES], 0));
+/// The last `aspm=` applied, for `/proc/power`; `None` until one is.
+static ASPM_MODE: Spinlock<Option<akuma_power::ctl::AspmCtl>> = Spinlock::new(None);
+
+fn bdf(addr: Address) -> u16 {
+    u16::from(addr.bus) << 8 | u16::from(addr.device) << 3 | u16::from(addr.function)
+}
+
+/// What [`set_aspm`] needs of a function, small enough to copy out of the
+/// registry (whose lock `for_each` holds) for the whole table.
+#[derive(Clone, Copy)]
+struct Fn {
+    addr: Address,
+    caps: u8,
+    bridge: bool,
+}
+
+impl Fn {
+    fn of(d: &Device) -> Self {
+        Self { addr: d.addr, caps: d.header.capabilities_pointer, bridge: d.header.is_bridge() }
+    }
+}
+
+fn link_end(d: &Device) -> Option<akuma_pci::aspm::LinkEnd> {
+    link_end_of(Fn::of(d))
+}
+
+fn link_end_of(f: Fn) -> Option<akuma_pci::aspm::LinkEnd> {
+    if f.caps == 0 {
+        return None;
+    }
+    akuma_pci::aspm::LinkEnd::parse(&config_space(f.addr), f.caps)
+}
+
+fn note_boot_link(addr: Address, control: u16) {
+    let key = bdf(addr);
+    let mut g = ASPM_BOOT.lock();
+    let (table, n) = &mut *g;
+    if table[..*n].iter().any(|&(k, _)| k == key) || *n == table.len() {
+        return;
+    }
+    table[*n] = (key, control);
+    *n += 1;
+}
+
+fn boot_link_control(addr: Address) -> Option<u16> {
+    let key = bdf(addr);
+    let g = ASPM_BOOT.lock();
+    g.0[..g.1].iter().find(|&&(k, _)| k == key).map(|&(_, c)| c)
+}
+
+/// The port above `bus` in `fns`: the root or switch port whose secondary bus it is.
+fn port_above(fns: &[Fn], bus: u8) -> Option<Fn> {
+    fns.iter().copied().find(|f| f.bridge && (read_u32(f.addr, 0x18) >> 8) as u8 == bus)
+}
+
+/// `/dev/power`'s `aspm=`: apply `mode` to every link between a port and the
+/// function below it. Returns how many functions' links it wrote. Enabling
+/// writes the port first, disabling the function first
+/// (`akuma_pci::aspm::order`).
+pub fn set_aspm(mode: akuma_power::ctl::AspmCtl) -> u32 {
+    use akuma_pci::aspm::{Want, order, plan, LINK_CONTROL};
+    use akuma_power::ctl::AspmCtl;
+    let mut fns = [Fn { addr: Address::new(0, 0, 0), caps: 0, bridge: false }; MAX_DEVICES];
+    let mut n = 0;
+    for_each(|d| {
+        if n < fns.len() {
+            fns[n] = Fn::of(d);
+            n += 1;
+        }
+    });
+    let fns = &fns[..n];
+    let mut written = 0;
+    for d in fns {
+        let Some(dev) = link_end_of(*d) else { continue };
+        if dev.faces_down() {
+            continue;
+        }
+        let Some(p) = port_above(fns, d.addr.bus) else { continue };
+        let Some(port) = link_end_of(p) else { continue };
+        if !port.faces_down() {
+            continue;
+        }
+        let (up, down) = match mode {
+            AspmCtl::Boot => (
+                boot_link_control(p.addr).unwrap_or(port.control),
+                boot_link_control(d.addr).unwrap_or(dev.control),
+            ),
+            AspmCtl::Off => plan(&port, &dev, Want::Off),
+            AspmCtl::L1 => plan(&port, &dev, Want::L1),
+        };
+        let at_port = port.cap + LINK_CONTROL;
+        let at_dev = dev.cap + LINK_CONTROL;
+        if order(up, port.control) {
+            write_u16_config(p.addr, at_port, up);
+            write_u16_config(d.addr, at_dev, down);
+        } else {
+            write_u16_config(d.addr, at_dev, down);
+            write_u16_config(p.addr, at_port, up);
+        }
+        written += 1;
+    }
+    *ASPM_MODE.lock() = Some(mode);
+    written
+}
+
+/// The last `aspm=` applied (`boot` before any), for `/proc/power`.
+#[must_use]
+pub fn aspm_mode() -> &'static str {
+    ASPM_MODE.lock().map_or("boot", akuma_power::ctl::AspmCtl::name)
 }
 
 fn put_bdf(addr: Address) {
@@ -382,6 +505,54 @@ pub fn smoke_test(t: &mut Suite) {
     });
     t.check("pci: every enumerated function has a real vendor id", all_sane);
     t.note("pci: functions enumerated", n as u64);
+    aspm_test(t);
+}
+
+/// `aspm=l1` sets L1 exactly where both ends of a link support it, and
+/// `aspm=boot` puts every Link Control back as the firmware left it.
+#[cfg(not(feature = "no-tests"))]
+fn aspm_test(t: &mut Suite) {
+    use akuma_power::ctl::AspmCtl;
+    // The boot values are recorded by `report`; record any it did not see.
+    for_each(|d| {
+        if let Some(l) = link_end(d) {
+            note_boot_link(d.addr, l.control);
+        }
+    });
+    let links = set_aspm(AspmCtl::L1);
+    t.note("pci: aspm=l1 links", u64::from(links));
+    let mut l1_right = true;
+    let mut fns = [Fn { addr: Address::new(0, 0, 0), caps: 0, bridge: false }; MAX_DEVICES];
+    let mut n = 0;
+    for_each(|d| {
+        if n < fns.len() {
+            fns[n] = Fn::of(d);
+            n += 1;
+        }
+    });
+    for f in &fns[..n] {
+        let Some(dev) = link_end_of(*f) else { continue };
+        if dev.faces_down() {
+            continue;
+        }
+        let Some(p) = port_above(&fns[..n], f.addr.bus).and_then(link_end_of) else { continue };
+        let both = p.supported.has_l1() && dev.supported.has_l1();
+        if dev.enabled().has_l1() != both || p.enabled().has_l1() != both || dev.enabled().has_l0s() {
+            l1_right = false;
+        }
+    }
+    t.check("pci: aspm=l1 sets L1 exactly where both ends support it", l1_right);
+    set_aspm(AspmCtl::Boot);
+    let mut restored = true;
+    for f in &fns[..n] {
+        if let (Some(l), Some(boot)) = (link_end_of(*f), boot_link_control(f.addr))
+            && l.control != boot
+        {
+            restored = false;
+        }
+    }
+    t.check("pci: aspm=boot restores every link's Link Control", restored);
+    *ASPM_MODE.lock() = None;
 }
 
 /// Stop every xHCI controller on the bus from DMA-ing, using config space only.

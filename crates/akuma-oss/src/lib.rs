@@ -24,6 +24,12 @@ pub const READ_RATE: u32 = 0x8004_5002;
 pub const READ_BITS: u32 = 0x8004_5005;
 pub const READ_CHANNELS: u32 = 0x8004_5006;
 pub const GETVERSION: u32 = 0x8004_4d76;
+/// Akuma's own, `_IO('P', 0xa0)`: make this `/dev/dsp` open the output tap.
+///
+/// While it is open the mixed output of every other open goes to its `read`
+/// (48 kHz S16_LE stereo) instead of the sound card; closing it hands the
+/// output back. The Bluetooth daemon holds it while headphones play.
+pub const TAP: u32 = 0x50a0;
 // Volume command indices and masks: permitted FreeBSD sys/sys/soundcard.h
 // (Hannu Savolainen / 4Front Technologies; Luigi Rizzo), BSD-2-Clause.
 // Direction bits remain Akuma's asm-generic/x86 ABI, as for playback above.

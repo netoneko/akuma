@@ -619,6 +619,58 @@ fn socket_node_can_be_unlinked_and_recreated() {
     assert_eq!(fs.metadata("/s.sock").unwrap().mode & 0xF000, 0xC000);
 }
 
+// ── FIFO nodes (S_IFIFO) ────────────────────────────────────────────
+
+/// `mkfifo` makes a node that `stat`s as `S_IFIFO` and holds no data; a reader
+/// such as a shell's `[ -p ]` or a player probing its output checks those bits.
+#[test]
+fn fifo_node_stats_as_ififo() {
+    let fs = mount_empty();
+    fs.create_fifo_node("/pcm").unwrap();
+    let md = fs.metadata("/pcm").unwrap();
+    assert_eq!(md.mode & 0xF000, 0x1000, "FIFO reports mode 0o{:o}", md.mode);
+    assert_eq!(md.size, 0);
+    assert!(!md.is_dir);
+}
+
+#[test]
+fn fifo_node_lookup_keys_one_inode_and_refuses_other_types() {
+    let fs = mount_empty();
+    fs.create_fifo_node("/pcm").unwrap();
+    let a = fs.lookup_fifo_node("/pcm").unwrap();
+    let b = fs.lookup_fifo_node("/pcm").unwrap();
+    assert_eq!(a.inode(), b.inode());
+    fs.write_file("/plain", b"x").unwrap();
+    assert!(matches!(fs.lookup_fifo_node("/plain"), Err(akuma_vfs::FsError::NotAFile)));
+    fs.create_socket_node("/s.sock").unwrap();
+    assert!(matches!(fs.lookup_fifo_node("/s.sock"), Err(akuma_vfs::FsError::NotAFile)));
+    assert!(matches!(fs.lookup_fifo_node("/missing"), Err(akuma_vfs::FsError::NotFound)));
+}
+
+#[test]
+fn fifo_node_on_existing_path_is_already_exists_and_unlinks() {
+    let fs = mount_empty();
+    fs.create_fifo_node("/pcm").unwrap();
+    assert!(matches!(fs.create_fifo_node("/pcm"), Err(akuma_vfs::FsError::AlreadyExists)));
+    fs.remove_file("/pcm").unwrap();
+    assert!(!fs.exists("/pcm"));
+    fs.create_fifo_node("/pcm").unwrap();
+}
+
+#[test]
+fn fifo_node_in_a_subdirectory_leaves_the_directory_readable() {
+    let fs = mount_empty();
+    fs.create_dir("/run").unwrap();
+    fs.write_file("/run/before.txt", b"a").unwrap();
+    fs.create_fifo_node("/run/pcm").unwrap();
+    fs.write_file("/run/after.txt", b"b").unwrap();
+    let names: Vec<_> = fs.read_dir("/run").unwrap().into_iter().map(|e| e.name).collect();
+    for n in ["pcm", "before.txt", "after.txt"] {
+        assert!(names.iter().any(|x| x == n), "{n} missing: {names:?}");
+    }
+    assert_eq!(fs.read_file("/run/after.txt").unwrap(), b"b");
+}
+
 /// A socket node lives in a directory like anything else, and creating one must
 /// not corrupt the directory it goes into — the `EXT2_FT_SOCK` dirent type byte
 /// is new, and an unrecognised type byte is how a directory parse goes wrong.

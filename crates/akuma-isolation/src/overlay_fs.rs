@@ -553,6 +553,18 @@ impl Filesystem for OverlayFs {
         self.read_layer(path)?.lookup_socket_node(path)
     }
 
+    fn create_fifo_node(&self, path: &str) -> Result<(), FsError> {
+        if self.find(path).is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        self.prepare_create(path)?;
+        self.upper.create_fifo_node(path)
+    }
+
+    fn lookup_fifo_node(&self, path: &str) -> Result<akuma_primitives::InodePin, FsError> {
+        self.read_layer(path)?.lookup_fifo_node(path)
+    }
+
     /// A hard link in the merged view: copy the source up, then link in the
     /// upper layer. The new name joins the **copy**, not the lower inode —
     /// what Linux overlayfs does without `index=on`, and the only thing a

@@ -1,0 +1,16 @@
+[package]
+name = "akuma-bt-mtk"
+version = "0.1.0"
+edition = "2024"
+# The bring-up is a Rust translation of MediaTek's ISC-licensed btmtk.c/btmtk.h
+# (Linux v6.18); the integration, tests and simulator are Akuma's own
+# BSD-2-Clause code. Per-file SPDX lines say which is which; PROVENANCE.md has
+# the whole record.
+license = "BSD-2-Clause AND ISC"
+description = "MediaTek MT79xx USB Bluetooth bring-up (MT7925 on yoga7): the firmware container parser, WMT command/event framing over HCI vendor command 0xfc6f and the vendor control pipe, the vendor register requests, and the setup / subsystem-reset sequences, behind a control-transfer `Bus` trait; host-tested against a simulated controller, no hardware required."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-bt-hci = { path = "../akuma-bt-hci" }

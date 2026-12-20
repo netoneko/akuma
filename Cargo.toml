@@ -20,6 +20,8 @@ default-members = [
     "crates/akuma-cpu",
     "crates/akuma-dmesg",
     "crates/akuma-power",
+    "crates/akuma-cppc-amd64",
+    "crates/akuma-amdgpu",
     "crates/akuma-dcn-aux",
     "crates/akuma-dwi2c",
     "crates/akuma-hid",
@@ -453,6 +455,9 @@ sc-epoll        = ["akuma-syscalls-glue/sc-epoll", "akuma-kernel-glue/sc-epoll",
 # set needs `--no-default-features`, because cargo features only add.
 all-drivers = ["akuma-drivers-amd64/all"]
 backlight = ["akuma-drivers-amd64/backlight"]
+# The USB Bluetooth controller (`/dev/bt*`, `bt` on the command line). Opt-in, like `hda`:
+# in no default set; the yoga7 build turns it on.
+bluetooth = ["akuma-drivers-amd64/bluetooth"]
 ec = ["akuma-drivers-amd64/ec"]
 fbcon = ["akuma-drivers-amd64/fbcon"]
 hda = ["sound"]
@@ -462,6 +467,10 @@ nvme = ["akuma-drivers-amd64/nvme"]
 # `mount -t vfat` (EFI System Partition editing): amd64 only, off by default, on for ryzen.
 # Pair it with `nvme` (in `headless`/`all-drivers`) for `/dev/nvme0n1pN` sources.
 vfat = ["akuma-kernel-amd64/vfat"]
+# Power-experiment instrumentation (amd64 only, off by default, on in the yoga7 image):
+# `/proc/diskstat` (disk-request counters and trace) and `/proc/power`'s `all_idle_*`.
+# Off, the disk forwarders and the idle halt pay nothing for them.
+power-stats = ["akuma-kernel-amd64/power-stats"]
 # Screenshots of the whole framebuffer (`/dev/fb0` `O_RDONLY` + `AKUMA_FBIO_READ_SCREEN`, host
 # root only; `userspace/graphics/fbshot`). amd64 only: on in `default` (the desktop image: ryzen,
 # yoga7), off in `headless`/`server` and in the machine half's own default, for privacy: without
@@ -479,6 +488,11 @@ xhci = ["akuma-drivers-amd64/xhci"]
 # console, the GRUB-module ramdisk, virtio-blk and the NIC (RTL8169) are in the machine half.
 # `docs/reference/build-profiles.md` § amd64 images.
 headless = ["akuma-kernel-amd64/default", "akuma-drivers-amd64/storage-and-input", "console"]
+
+# The yoga7's image (Lenovo Yoga 7, AMD; `overlays/yoga7/build.sh`), on top of the default
+# drivers: HDA sound, `mount -t vfat` for the ESP, ext4, Linux-style thread ids, Bluetooth
+# (MT7925 over USB) and the power experiment's counters. Add `no-tests` for the shipped image.
+yoga7 = ["sound", "vfat", "ext4", "linux-tid", "bluetooth", "power-stats"]
 
 # Serial and virtio for virtual machines, without physical disk and keyboard drivers.
 vm-guest = ["akuma-kernel-amd64/default", "console", "smoltcp"]

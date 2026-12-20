@@ -1,0 +1,6 @@
+# One /dev/power line each, applied in order by display-power.sh. Stutter plus a lowered
+# display-clock floor are what let powersaved's fabric-clock ceiling (fclk_max=) take the
+# fabric and memory clocks down; without the floor message the ceiling is accepted and ignored.
+dcn_wm=linux
+stutter=1
+dcfclk_min=200

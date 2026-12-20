@@ -22,7 +22,7 @@ fn range(name: &str) -> PortRange {
 fn assert_within(log: &[Op], names: &[&str]) {
     for op in log {
         let hit = names.iter().map(|n| range(n)).any(|p| {
-            (p.first..=p.last).contains(&op.port) && p.width == op.width
+            (p.first..=p.last).contains(&op.port) && p.widths & op.width != 0
         });
         assert!(hit, "{op:?} is outside {names:?}");
     }
@@ -282,6 +282,31 @@ fn pci_config_selects_with_a_dword_then_moves_a_dword() {
     assert_within(&log, &["pci-config-address", "pci-config-data"]);
 }
 
+/// A word access selects the dword and moves only its half: the other half
+/// (Link Status beside Link Control) is never written.
+#[test]
+fn pci_config_word_moves_only_its_half() {
+    reset();
+    queue_read(0xCFE, 0xBEEF);
+    assert_eq!(PCI_CONFIG.read_word(0x8000_0800, 0x52), 0xBEEF);
+    PCI_CONFIG.write_word(0x8000_0800, 0x50, 0x0042);
+    PCI_CONFIG.write_word(0x8000_0800, 0x52, 0x0001);
+    let log = take_log();
+    let w2 = |port, value| Op { write: true, port, width: 2, value };
+    assert_eq!(
+        log,
+        [
+            w4(0xCF8, 0x8000_0850),
+            Op { write: false, port: 0xCFE, width: 2, value: 0xBEEF },
+            w4(0xCF8, 0x8000_0850),
+            w2(0xCFC, 0x0042),
+            w4(0xCF8, 0x8000_0850),
+            w2(0xCFE, 0x0001),
+        ]
+    );
+    assert_within(&log, &["pci-config-address", "pci-config-data"]);
+}
+
 /// The dword-wide access to `0xCF8` must not be mistaken for the byte-wide
 /// reset register that lives inside it.
 #[test]
@@ -395,4 +420,26 @@ fn no_method_of_port_b_ever_writes_the_nmi_or_status_bits() {
         // Bits 2-3 (NMI enables) and 6-7 (status) of every write are exactly what a read returned: nothing invented.
         assert!(op.value & 0b0000_1100 == 0b0000_1100 || op.value & 0b0000_1100 == 0, "{op:?}");
     }
+}
+
+#[test]
+fn cstate_io_stays_in_its_three_ports() {
+    reset();
+    let c = CStateIo::new(0x413).expect("a typical Zen base");
+    c.enter(0);
+    c.enter(1);
+    c.enter(2);
+    c.enter(3);
+    let log = take_log();
+    assert_eq!(log, [r(0x413, 0xFF), r(0x414, 0xFF), r(0x415, 0xFF)]);
+}
+
+#[test]
+fn cstate_io_refuses_zero_wrap_and_fixed_devices() {
+    assert_eq!(CStateIo::new(0), None);
+    assert_eq!(CStateIo::new(0xFFFE), None);
+    // 0x402..0x404 would reach pm1a-control at 0x404.
+    assert_eq!(CStateIo::new(0x402), None);
+    assert_eq!(CStateIo::new(0x3F7), None);
+    assert!(CStateIo::new(0x405).is_some());
 }

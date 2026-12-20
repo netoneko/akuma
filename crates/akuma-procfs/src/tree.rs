@@ -70,6 +70,8 @@ pub struct ProcInfo {
 pub struct Features {
     /// `/proc/power` — the kernel registered a battery/AC renderer.
     pub power: bool,
+    /// `/proc/diskstat` — the kernel counts block-device requests.
+    pub diskstat: bool,
     /// `/proc/sysvipc` — the SysV IPC syscalls are compiled in.
     pub sysvipc: bool,
     /// `/proc/<pid>/syscalls` and the retained logs of exited pids.
@@ -145,6 +147,8 @@ pub enum Global {
     Loadavg,
     Cpuinfo,
     Power,
+    /// Block-device request counters and trace, for the power experiment.
+    Diskstat,
     /// Counters for self-heal and pressure-valve machinery that otherwise runs
     /// invisibly (`docs/archive/POST_AMD64_CODE_AUDIT.md` §1.3).
     Health,
@@ -152,7 +156,7 @@ pub enum Global {
 
 impl Global {
     /// Listing order at the root.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Boxes,
         Self::Cores,
         Self::Dac,
@@ -164,6 +168,7 @@ impl Global {
         Self::Loadavg,
         Self::Cpuinfo,
         Self::Power,
+        Self::Diskstat,
         Self::Health,
     ];
 
@@ -181,6 +186,7 @@ impl Global {
             Self::Loadavg => "loadavg",
             Self::Cpuinfo => "cpuinfo",
             Self::Power => "power",
+            Self::Diskstat => "diskstat",
             Self::Health => "health",
         }
     }
@@ -190,6 +196,7 @@ impl Global {
             // Host-only: a box must not see other boxes or flip enforcement.
             Self::Boxes | Self::Cores | Self::Dac => m.viewer_box() == 0,
             Self::Power => m.features().power,
+            Self::Diskstat => m.features().diskstat,
             _ => true,
         }
     }

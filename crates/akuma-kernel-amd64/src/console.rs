@@ -402,9 +402,32 @@ extern "C" fn pump_daemon() -> ! {
         if moved || !crate::lapic::timer_running() {
             crate::sched::yield_now();
         } else {
-            crate::sched::block_until_deadline(
-                crate::net::uptime_us() + PUMP_IDLE_PARK_US,
-            );
+            let park = pump_park_us();
+            // A park longer than a tick must not sit on program output: what a
+            // console program writes reaches the screen through this loop, and
+            // nothing else wakes it. Register as the channel's reader first —
+            // `ProcessChannel::write` wakes its pollers — then look once more,
+            // so a write landing between the drain above and the registration
+            // is seen here instead of waiting out the park. (`add_poller` can
+            // allocate a map node: one small allocation per long park, only
+            // once the console has been quiet for two seconds.)
+            let long = park > PUMP_IDLE_PARK_US;
+            if long && let Some(ch) = channel() {
+                ch.add_poller(akuma_threading::current_thread_id());
+                if ch.has_stdout_data() {
+                    crate::sched::yield_now();
+                    continue;
+                }
+            }
+            let start = crate::net::uptime_us();
+            crate::sched::block_until_deadline(start + park);
+            // Woken early by output: a program writes one screen update as many
+            // small writes, and drawing the first at once would show the cursor
+            // between them (a visible flicker per spinner frame). Let the rest
+            // of the update arrive for one tick, as a tick-long park always did.
+            if long && crate::net::uptime_us().saturating_sub(start) < park {
+                crate::sched::block_until_deadline(crate::net::uptime_us() + PUMP_IDLE_PARK_US);
+            }
         }
     }
 }
@@ -414,6 +437,38 @@ extern "C" fn pump_daemon() -> ! {
 /// `block_until_deadline` has (`sched::block_until_deadline`). See
 /// [`pump_daemon`].
 const PUMP_IDLE_PARK_US: u64 = crate::lapic::US_PER_TICK_TARGET as u64; // one tick
+
+/// The longest an idle pump lap parks once the console has been quiet for
+/// [`PUMP_FAST_AFTER_INPUT_MS`]: `/dev/power`'s `pumppark_ms=`, one tick until
+/// set. The keyboard and the touchpad are polled from this loop (no IRQ), so
+/// this is also the worst-case latency of the first key or touch after a
+/// quiet spell; every one after it comes at one tick again.
+static PUMP_PARK_MAX_US: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(crate::lapic::US_PER_TICK_TARGET as u64);
+
+/// How long after the last input the pump keeps parking one tick, so typing
+/// and a moving finger are served at full rate.
+#[cfg(feature = "console")]
+const PUMP_FAST_AFTER_INPUT_MS: u64 = 2_000;
+
+/// See [`PUMP_PARK_MAX_US`].
+pub fn set_pump_park_max_ms(ms: u16) {
+    PUMP_PARK_MAX_US.store(u64::from(ms) * 1000, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`PUMP_PARK_MAX_US`].
+#[must_use]
+pub fn pump_park_max_ms() -> u16 {
+    (PUMP_PARK_MAX_US.load(core::sync::atomic::Ordering::Relaxed) / 1000) as u16
+}
+
+#[cfg(feature = "console")]
+fn pump_park_us() -> u64 {
+    if crate::input::idle_ms() < PUMP_FAST_AFTER_INPUT_MS {
+        return PUMP_IDLE_PARK_US;
+    }
+    PUMP_PARK_MAX_US.load(core::sync::atomic::Ordering::Relaxed).max(PUMP_IDLE_PARK_US)
+}
 
 #[cfg(feature = "console")]
 /// Whether [`spawn_pump`] has already run.

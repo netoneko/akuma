@@ -931,6 +931,69 @@ static IDLE_QUIET_LAPS: [AtomicU32; crate::smp::MAX_CPUS] =
 /// exactly what the A/B is for. Off unless the CPUID MONITOR bit is set.
 static IDLE_MWAIT: AtomicU32 = AtomicU32::new(0);
 
+/// Does this CPU have MONITOR/MWAIT (CPUID leaf 1, ECX bit 3)? Without it the
+/// instruction is `#UD`, and an idle loop that faults on its first halt is a
+/// box that never runs anything again.
+fn cpu_has_mwait() -> bool {
+    core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0
+}
+
+/// The idle wake budget's ceiling in ticks, 0 when the long idle sleep is off —
+/// what `/proc/power`'s `idlesleep=` reports.
+#[must_use]
+pub fn idle_sleep_ticks() -> u8 {
+    if IDLE_SLEEP.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    IDLE_MAX_TICKS.load(Ordering::Relaxed).min(u32::from(u8::MAX)) as u8
+}
+
+/// `/dev/power`'s `idlesleep=<ticks>`: the same switch as the `idlesleep=`
+/// command-line knob, at runtime. 0 turns the long sleep off. The next idle
+/// lap reads it; a shot already armed runs out (it is credited either way).
+pub fn set_idle_sleep_ticks(ticks: u8) {
+    let max = u32::from(ticks).min(crate::lapic::MAX_IDLE_SHOT_TICKS);
+    if max == 0 {
+        IDLE_SLEEP.store(0, Ordering::Relaxed);
+    } else {
+        IDLE_MAX_TICKS.store(max, Ordering::Relaxed);
+        IDLE_SLEEP.store(1, Ordering::Relaxed);
+    }
+}
+
+/// `idleio`: 0 = the idle bracket is a plain `hlt`; `n` = read C-state entry
+/// port `n - 1` first (`power::cstate_io`), then `hlt`. Set only through
+/// `/dev/power`, which refuses it where the CPU has no usable ports.
+static IDLE_IO: AtomicU32 = AtomicU32::new(0);
+
+/// `/proc/power`'s `idleio=`.
+#[must_use]
+pub fn idle_io() -> u8 {
+    IDLE_IO.load(Ordering::Relaxed) as u8
+}
+
+/// `/dev/power`'s `idleio=<0..=3>` (checked by the caller).
+pub fn set_idle_io(n: u8) {
+    IDLE_IO.store(u32::from(n.min(3)), Ordering::Relaxed);
+}
+
+/// Is the idle bracket waiting in `mwait`?
+#[must_use]
+pub fn idle_mwait() -> bool {
+    IDLE_MWAIT.load(Ordering::Relaxed) != 0
+}
+
+/// `/dev/power`'s `idlemwait=0|1`. `false` (refused, nothing changed) when
+/// asked for `mwait` on a CPU without it.
+#[must_use]
+pub fn set_idle_mwait(on: bool) -> bool {
+    if on && !cpu_has_mwait() {
+        return false;
+    }
+    IDLE_MWAIT.store(u32::from(on), Ordering::Relaxed);
+    true
+}
+
 /// Parse the idle-policy knobs off the command line. Both boot paths call
 /// this (`lib.rs` and `multiboot2.rs`), the way `smp::set_cpu_cap_from_
 /// cmdline` is called from both.
@@ -944,8 +1007,7 @@ pub fn set_idle_policy_from_cmdline(cmdline: &str) {
                 // MONITOR is CPUID leaf 1, ECX bit 3. Without it the
                 // instruction is #UD, and an idle loop that faults on its
                 // first halt is a boot that never reaches userspace.
-                let ok = core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0;
-                if ok {
+                if cpu_has_mwait() {
                     IDLE_MWAIT.store(1, Ordering::Relaxed);
                 } else {
                     serial::puts("  [idle] idlemwait ignored: CPUID has no MONITOR\n");
@@ -1078,6 +1140,9 @@ pub fn idle_loop() -> ! {
                     .compare_exchange(last, now_us, Ordering::Relaxed, Ordering::Relaxed)
                     .is_ok()
             {
+                // The package energy counter is 32 bits: sample it here too,
+                // so a box nobody reads `/proc/power` on never misses a wrap.
+                crate::power::rapl_sample();
                 akuma_exec::process::dump_running_process_stats();
                 {
                     // Per-fault means, in ns, from the TSC totals `idt` keeps.
@@ -1194,8 +1259,22 @@ pub fn idle_loop() -> ! {
             // vector is installed and its handler takes the BKL itself.
             // `idlemwait` swaps the same bracket's wait instruction; the CPUID
             // gate ran at `set_idle_policy_from_cmdline`.
-            let halt_tsc = akuma_cpu::tsc::rdtsc();
-            if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
+            // A pending `epp=` lands on this core before it sleeps (the
+            // writer kicked it out of its last halt for exactly this).
+            crate::power::cppc_apply_local();
+            let halt_tsc = begin_halt();
+            let io = IDLE_IO.load(Ordering::Relaxed);
+            if io != 0
+                && let Some(ports) = crate::power::cstate_io()
+            {
+                // The entry read with interrupts still masked: it returns
+                // when one is pending (IF does not matter to a C-state
+                // exit), and the `hlt` bracket after it takes that interrupt
+                // at once. A read the core does not honour returns at once
+                // and the `hlt` is an ordinary idle, so this never spins.
+                ports.enter((io - 1) as u8);
+                akuma_cpu::park::wfi();
+            } else if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
                 // The lightest MWAIT hint (`IDLE_MWAIT` is set only when CPUID
                 // advertises MONITOR/MWAIT).
                 akuma_cpu::park::wfi_mwait();
@@ -1209,6 +1288,13 @@ pub fn idle_loop() -> ! {
             crate::lapic::settle_idle_shot();
             smp::set_halted(false);
             threading::credit_halted_time(threading::current_thread_id(), halt_started_us);
+            // `deadline_bsp`: this core alone woke for the parked deadlines, so
+            // it readies the sleepers here, and when there is more than one it
+            // can run, a halted core takes the rest rather than waiting out
+            // its idle budget.
+            if cpu == 0 && crate::lapic::deadline_bsp_only() && threading::ready_due_deadlines() > 1 {
+                smp::kick_halted_core();
+            }
         } else {
             smp::bkl_leave();
             IDLE_QUIET_LAPS[smp::cpu_index()].store(0, Ordering::Relaxed);
@@ -2041,7 +2127,7 @@ fn allow_tick_masked() {
         crate::lapic::arm_deadline();
         // Interrupts on for exactly the `hlt`, then off again — the same
         // bracket `idle_loop` uses.
-        let halt_tsc = akuma_cpu::tsc::rdtsc();
+        let halt_tsc = begin_halt();
         let halt_started_us = akuma_primitives::clock::uptime_us();
         akuma_cpu::park::wfi();
         note_halted(halt_tsc);
@@ -2073,11 +2159,92 @@ pub fn halted_tsc(core: usize) -> u64 {
     HALT_TSC.get(core).map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
+/// Per core: the TSC at which the halt now in progress began, 0 when the core
+/// is awake. Lets a reader count a halt before it ends, so `/proc/stat`'s busy
+/// time does not grow through a long sleep and then drop when it is credited.
+static HALT_SINCE: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+/// Cores inside a halt right now (`power-stats`).
+#[cfg(feature = "power-stats")]
+static HALTING: AtomicU32 = AtomicU32::new(0);
+/// TSC when the last core joined an all-cores halt (valid while `HALTING`
+/// equals the online count).
+#[cfg(feature = "power-stats")]
+static ALL_IDLE_SINCE: AtomicU64 = AtomicU64::new(0);
+/// Cycles every online core spent halted at once, and how many such spells.
+/// The package can reach its deepest idle only inside them.
+#[cfg(feature = "power-stats")]
+static ALL_IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "power-stats")]
+static ALL_IDLE_SPELLS: AtomicU64 = AtomicU64::new(0);
+
+/// Mark this core as entering a halt; returns the start TSC for [`note_halted`].
+#[inline]
+fn begin_halt() -> u64 {
+    let now = akuma_cpu::tsc::rdtsc();
+    HALT_SINCE[smp::cpu_index()].store(now, Ordering::Release);
+    #[cfg(feature = "power-stats")]
+    if HALTING.fetch_add(1, Ordering::AcqRel) + 1 >= smp::online_cpus() as u32 {
+        ALL_IDLE_SINCE.store(now, Ordering::Release);
+        ALL_IDLE_SPELLS.fetch_add(1, Ordering::Relaxed);
+    }
+    now
+}
+
 /// Add the cycles since `since` to this core's halted total.
+///
+/// The in-progress mark is cleared **before** the total grows: a reader
+/// ([`halted_tsc_now`]) that sees the mark set and the total unchanged counts
+/// the halt once, and one that sees the total change retries.
 #[inline]
 fn note_halted(since: u64) {
-    let spent = akuma_cpu::tsc::rdtsc().wrapping_sub(since);
-    HALT_TSC[smp::cpu_index()].fetch_add(spent, Ordering::Relaxed);
+    let now = akuma_cpu::tsc::rdtsc();
+    let spent = now.wrapping_sub(since);
+    #[cfg(feature = "power-stats")]
+    if HALTING.fetch_sub(1, Ordering::AcqRel) >= smp::online_cpus() as u32 {
+        let start = ALL_IDLE_SINCE.load(Ordering::Acquire);
+        ALL_IDLE_TSC.fetch_add(now.saturating_sub(start), Ordering::Relaxed);
+    }
+    let cpu = smp::cpu_index();
+    HALT_SINCE[cpu].store(0, Ordering::Release);
+    HALT_TSC[cpu].fetch_add(spent, Ordering::Release);
+}
+
+/// [`halted_tsc`] plus the halt `core` is in right now, if any.
+#[must_use]
+pub fn halted_tsc_now(core: usize) -> u64 {
+    let (Some(total), Some(since)) = (HALT_TSC.get(core), HALT_SINCE.get(core)) else { return 0 };
+    loop {
+        let t1 = total.load(Ordering::Acquire);
+        let s = since.load(Ordering::Acquire);
+        let t2 = total.load(Ordering::Acquire);
+        if t1 == t2 {
+            return if s == 0 { t1 } else { t1 + akuma_cpu::tsc::rdtsc().saturating_sub(s) };
+        }
+    }
+}
+
+/// Cycles all online cores spent halted at once (including a spell in
+/// progress), and the number of such spells; `None` without `power-stats`.
+#[must_use]
+// `None` is the answer of a build without `power-stats`; the lint sees one build.
+#[allow(clippy::unnecessary_wraps)]
+pub fn all_idle_tsc() -> Option<(u64, u64)> {
+    #[cfg(feature = "power-stats")]
+    {
+        let mut t = ALL_IDLE_TSC.load(Ordering::Relaxed);
+        if HALTING.load(Ordering::Acquire) >= smp::online_cpus() as u32 {
+            t += akuma_cpu::tsc::rdtsc().saturating_sub(ALL_IDLE_SINCE.load(Ordering::Acquire));
+        }
+        Some((t, ALL_IDLE_SPELLS.load(Ordering::Relaxed)))
+    }
+    #[cfg(not(feature = "power-stats"))]
+    None
+}
+
+/// Times task slot `tid` was switched in (`/proc/<pid>/status`'s `switch_ins:`).
+#[must_use]
+pub fn switch_ins(tid: usize) -> Option<u64> {
+    SWITCH_INS.get(tid).map(|c| c.load(Ordering::Relaxed))
 }
 
 /// Times [`idle_loop`] put the core to sleep.

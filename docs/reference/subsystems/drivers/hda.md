@@ -54,6 +54,14 @@ Supported playback ioctls: `RESET`/`HALT`, `SYNC`, `SPEED`, `STEREO`, `SETFMT`,
 `SOUND_PCM_READ_RATE/BITS/CHANNELS`, `GETPLAYVOL`, `SETPLAYVOL`, `OSS_GETVERSION`.
 Unknown requests return `ENOTTY`; capture, mmap and duplex are not advertised.
 
+**Output tap (`akuma_oss::TAP`, `_IO('P', 0xa0)`).** One `/dev/dsp` open may take the mixed
+output: after the ioctl the mixer stops feeding HDA and writes its 48 kHz S16_LE stereo mix into
+a 2048-frame ring that the tapping fd reads with `read()` (`poll` reports `POLLIN`; `O_NONBLOCK`
+gives `EAGAIN`). The mixer clock is paced by what the tap consumes, and is rebased on every
+switch so channels see no jump in their counters. A second tap is `EBUSY`. Closing the tapping
+fd gives the output back to the card. The `bt` daemon uses it to play every `/dev/dsp` program
+on Bluetooth headphones (`userspace/bt/README.md`). Lock order: VMIX, then TAP, then HDA.
+
 * Each channel has a 32 KiB raw-byte ring (256 KiB total), with geometry in
   application bytes. The default is eight 4 KiB fragments. SETFRAGMENT is a
   bounded hint; queries report the accepted frame-aligned geometry. Late or

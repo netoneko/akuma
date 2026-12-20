@@ -1,0 +1,12 @@
+[package]
+name = "akuma-bt-hci"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+description = "Pure Bluetooth HCI transport and socket logic: H4 packet framing, the USB transport mapping (control/interrupt/bulk, endpoint discovery, length-keyed reassembly), the Linux-compatible `sockaddr_hci` / HCI_CHANNEL_USER ownership rules, and the bounded receive queue a controller fills for its one user. No vendor logic, no profiles: host-tested, no controller required."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-usb = { path = "../akuma-usb" }

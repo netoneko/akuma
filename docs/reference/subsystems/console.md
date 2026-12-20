@@ -43,6 +43,15 @@ which writes the UART directly with IRQs disabled on the current core
 > self-deadlocking. On in every build; opt out with `CONSOLE_LOCK=0`. Background and verification:
 > `docs/archive/UART_SMP_INTERLEAVE_FIX.md`.
 
+## Console history (`dmesg`)
+
+The kernel keeps a 64 KiB ring of its own console output for `dmesg(1)` (`akuma-dmesg`; amd64
+`serial::KLOG`), which `klogd` saves to disk every 2 s. **On amd64 only the kernel's own prints and init's
+(pid 1's) console writes go into it**; other programs' console output (the console pump's `putb_tty`, a
+process's `write` to the console fd) reaches the screen and serial port but not the ring. A full-screen program
+on the console (herdr redrawing a pane) wraps 64 KiB in seconds, which pushed the kernel's lines out before
+`klogd` could save them. A new writer of userspace bytes passes `log = false` to `serial::putb_console`.
+
 ## Formatting without heap allocation
 
 `print_hex`/`print_dec`/`print_u64` (`:107-165`) format directly into a

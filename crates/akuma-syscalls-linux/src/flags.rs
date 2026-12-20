@@ -106,6 +106,30 @@ pub mod fcntl {
     pub const F_SETOWN: u32 = 8;
     pub const F_GETOWN: u32 = 9;
     pub const F_DUPFD_CLOEXEC: u32 = 1030;
+    /// Set a pipe's capacity (`arg` bytes); returns the capacity granted. The same number on x86_64.
+    pub const F_SETPIPE_SZ: u32 = 1031;
+    /// Read a pipe's capacity in bytes.
+    pub const F_GETPIPE_SZ: u32 = 1032;
+    /// The smallest pipe `F_SETPIPE_SZ` grants: one page. A smaller request is rounded up to it.
+    pub const PIPE_MIN_SIZE: usize = 4096;
+    /// The largest pipe `F_SETPIPE_SZ` grants, the default `/proc/sys/fs/pipe-max-size` (1 MiB).
+    /// Unlike Linux, uid 0 gets no more: a pipe's buffer is kernel heap.
+    pub const PIPE_MAX_SIZE: usize = 1024 * 1024;
+
+    /// What `F_SETPIPE_SZ` grants for `arg`, or `None` for `EPERM`.
+    ///
+    /// `arg` (an `int`) is rounded up to whole pages, at least one; past [`PIPE_MAX_SIZE`] (a
+    /// negative `int` included) is `EPERM`, per fcntl(2). `fcntl` returns the granted size, so a
+    /// caller learns the rounding.
+    #[must_use]
+    pub const fn pipe_size(arg: u64) -> Option<usize> {
+        let want = arg as u32 as usize;
+        if want > PIPE_MAX_SIZE {
+            return None;
+        }
+        let pages = want.div_ceil(PIPE_MIN_SIZE);
+        Some(if pages == 0 { PIPE_MIN_SIZE } else { pages * PIPE_MIN_SIZE })
+    }
     /// Add file seals (`arg` is a set of [`seal`] bits). Only a sealable memfd has any.
     pub const F_ADD_SEALS: u32 = 1033;
     /// Read the file's seals.
@@ -360,6 +384,22 @@ mod tests {
     #[test]
     fn o_nonblock_is_0x800() {
         assert_eq!(open::O_NONBLOCK, 0x800);
+    }
+
+    /// `F_SETPIPE_SZ` rounds up to whole pages, grants at least one, and refuses past 1 MiB,
+    /// including a negative `int` arriving sign-extended in the 64-bit register.
+    #[test]
+    fn pipe_size_rounds_to_pages_and_caps_at_one_mib() {
+        use fcntl::{PIPE_MAX_SIZE, pipe_size};
+        assert_eq!(pipe_size(0), Some(4096));
+        assert_eq!(pipe_size(1), Some(4096));
+        assert_eq!(pipe_size(4096), Some(4096));
+        assert_eq!(pipe_size(16 * 1024), Some(16 * 1024));
+        assert_eq!(pipe_size(16 * 1024 + 1), Some(20 * 1024));
+        assert_eq!(pipe_size(PIPE_MAX_SIZE as u64), Some(PIPE_MAX_SIZE));
+        assert_eq!(pipe_size(PIPE_MAX_SIZE as u64 + 1), None);
+        assert_eq!(pipe_size((-1i64) as u64), None);
+        assert_eq!(pipe_size(1 << 32 | 8192), Some(8192), "only the low 32 bits are the int");
     }
 
     /// `F_GETFL` reports the access mode and `O_APPEND`, and nothing that only

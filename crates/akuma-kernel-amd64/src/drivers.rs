@@ -72,6 +72,100 @@ pub fn backlight_set(pct: u8) -> bool {
     BACKLIGHT.get().is_some_and(|d| (d.set_pct)(pct))
 }
 
+/// GPU power: the integrated GPU's power-management firmware (the SMU) reached through its
+/// driver mailbox, with no graphics driver. Probed once PCI has been scanned.
+#[derive(Clone, Copy)]
+pub struct GpuPower {
+    /// Find the GPU and ask its firmware for its version. `None`: no GPU this driver knows,
+    /// or the mailbox did not answer; nothing else was sent.
+    pub init: fn(cmdline: &str) -> Option<u32>,
+    /// Allow (`true`) or forbid the firmware to power the graphics engine off. False when the
+    /// firmware refused or did not answer.
+    pub set_gfxoff: fn(allow: bool) -> bool,
+    /// Allow (`true`) or forbid the display hub's memory self-refresh. False without the
+    /// register window.
+    pub set_stutter: fn(allow: bool) -> bool,
+    /// amdgpu's watermarks (`true`) or the boot firmware's back. False without the window.
+    pub set_watermarks: fn(linux: bool) -> bool,
+    /// Power-gate the spare display pipes (`true`) or power them up. False without the window
+    /// or when a pipe did not reach the state.
+    pub set_spare_pipes: fn(gate: bool) -> bool,
+    /// One raw SMU message on the graphics (`false`) or display (`true`) mailbox: `Ok` is the
+    /// argument register after, `Err` the response code (0: no answer; `u32::MAX`: no window).
+    pub smu_raw: fn(display: bool, msg: u16, arg: u32) -> Result<u32, u32>,
+    /// Have the firmware copy its metrics table out and decode it; `None` when it could not.
+    pub smu_metrics: fn() -> Option<akuma_amdgpu::metrics::Metrics>,
+    /// Upload the display watermark-ranges table; false when the firmware refused it.
+    pub upload_wm_ranges: fn() -> bool,
+    /// Read / write one segment-2 display register (`dcn36::PEEK_RANGE` checked by the caller).
+    pub dcn_read: fn(u32) -> Option<u32>,
+    pub dcn_write: fn(u32, u32) -> bool,
+    /// The display registers `/proc/power` reports; `None` without the register window.
+    pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
+}
+
+static GPU_POWER: Registered<GpuPower> = Registered::new("no GPU power driver registered");
+
+/// Install the GPU power driver. Idempotent by `Registered`'s contract.
+pub fn register_gpu_power(driver: GpuPower) {
+    GPU_POWER.register(driver);
+}
+
+/// Probe the GPU's SMU; `None` without a driver.
+pub fn gpu_power_init(cmdline: &str) -> Option<u32> {
+    GPU_POWER.get().and_then(|d| (d.init)(cmdline))
+}
+
+/// Set GFXOFF; false without a driver.
+pub fn gpu_power_set_gfxoff(allow: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_gfxoff)(allow))
+}
+
+/// Allow or forbid display stutter; false without a driver.
+pub fn gpu_power_set_stutter(allow: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_stutter)(allow))
+}
+
+/// Switch the display watermarks; false without a driver.
+pub fn gpu_power_set_watermarks(linux: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_watermarks)(linux))
+}
+
+/// Gate or power the spare display pipes; false without a driver.
+pub fn gpu_power_set_spare_pipes(gate: bool) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.set_spare_pipes)(gate))
+}
+
+/// One raw SMU message; `Err(u32::MAX)` without a driver.
+pub fn gpu_power_smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
+    GPU_POWER.get().map_or(Err(u32::MAX), |d| (d.smu_raw)(display, msg, arg))
+}
+
+/// The power firmware's metrics; `None` without a driver.
+pub fn gpu_power_smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
+    GPU_POWER.get().and_then(|d| (d.smu_metrics)())
+}
+
+/// Read a display register; `None` without a driver.
+pub fn gpu_power_dcn_read(off: u32) -> Option<u32> {
+    GPU_POWER.get().and_then(|d| (d.dcn_read)(off))
+}
+
+/// Write a display register; false without a driver.
+pub fn gpu_power_dcn_write(off: u32, val: u32) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.dcn_write)(off, val))
+}
+
+/// Upload the display watermark ranges; false without a driver.
+pub fn gpu_power_upload_wm_ranges() -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.upload_wm_ranges)())
+}
+
+/// The display registers; `None` without a driver.
+pub fn gpu_power_dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
+    GPU_POWER.get().and_then(|d| (d.dcn)())
+}
+
 /// Platform events: the embedded controller's query events (brightness keys, lid), handed
 /// to `crate::power::platform_event`.
 #[derive(Clone, Copy)]
@@ -723,6 +817,79 @@ pub fn usb_smoke_test(t: &mut akuma_selftest::Suite, present: bool) {
     }
 }
 
+/// Bluetooth: HCI controllers behind `socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI)`.
+///
+/// `akuma-syscalls-glue`'s `bt` is registered by [`crate::boot`] with these forwarders. Brought
+/// up after the root mount, because a controller may need firmware from it.
+#[derive(Clone, Copy)]
+pub struct Bluetooth {
+    /// Find controllers (`bt` on the command line) and bring them up to standard HCI.
+    pub init: fn(cmdline: &str),
+    /// Is controller `dev` up?
+    pub present: fn(dev: u16) -> bool,
+    /// One H4 packet to controller `dev`; `Err` is a negated errno.
+    pub send: fn(dev: u16, packet: &[u8]) -> Result<(), u64>,
+    /// The next H4 packet from `dev`, polling it first.
+    pub recv: fn(dev: u16, out: &mut [u8]) -> Option<usize>,
+    /// Is a packet from `dev` waiting? Polls it.
+    pub has_packet: fn(dev: u16) -> bool,
+    /// Its user let go: reset `dev` and drop its queue.
+    pub release: fn(dev: u16),
+    /// The largest ACL packet one write may carry.
+    pub max_acl: usize,
+}
+
+static BLUETOOTH: Registered<Bluetooth> = Registered::new("no Bluetooth driver registered");
+
+/// Install the Bluetooth driver. Idempotent by `Registered`'s contract.
+pub fn register_bluetooth(driver: Bluetooth) {
+    BLUETOOTH.register(driver);
+}
+
+/// A Bluetooth driver is compiled in.
+#[must_use]
+pub fn bluetooth_registered() -> bool {
+    BLUETOOTH.get().is_some()
+}
+
+pub fn bluetooth_init(cmdline: &str) {
+    if let Some(d) = BLUETOOTH.get() {
+        (d.init)(cmdline);
+    }
+}
+
+#[must_use]
+pub fn bluetooth_present(dev: u16) -> bool {
+    BLUETOOTH.get().is_some_and(|d| (d.present)(dev))
+}
+
+/// # Errors
+/// The driver's negated errno, or `ENODEV` without one.
+pub fn bluetooth_send(dev: u16, packet: &[u8]) -> Result<(), u64> {
+    BLUETOOTH.get().map_or(Err(crate::fd::errno::ENODEV), |d| (d.send)(dev, packet))
+}
+
+#[must_use]
+pub fn bluetooth_recv(dev: u16, out: &mut [u8]) -> Option<usize> {
+    BLUETOOTH.get().and_then(|d| (d.recv)(dev, out))
+}
+
+#[must_use]
+pub fn bluetooth_has_packet(dev: u16) -> bool {
+    BLUETOOTH.get().is_some_and(|d| (d.has_packet)(dev))
+}
+
+pub fn bluetooth_release(dev: u16) {
+    if let Some(d) = BLUETOOTH.get() {
+        (d.release)(dev);
+    }
+}
+
+#[must_use]
+pub fn bluetooth_max_acl() -> usize {
+    BLUETOOTH.get().map_or(0, |d| d.max_acl)
+}
+
 /// NVMe: the bare-metal root disk (`root=/dev/nvme0n1pN`) and, through the hypervisor, a guest
 /// disk on a second partition. Every access is confined to the partition opened for it.
 #[derive(Clone, Copy)]
@@ -744,6 +911,10 @@ pub struct Nvme {
     pub close_aux_partition: fn(),
     pub aux_read: fn(offset: u64, buf: &mut [u8]) -> Result<(), &'static str>,
     pub aux_write: fn(offset: u64, data: &[u8]) -> Result<(), &'static str>,
+    /// The drive's power-state table into the array; `(count, APST supported)`.
+    pub power_states: fn(&mut [akuma_power::disk::PowerState; 32]) -> Option<(u8, bool)>,
+    /// APST on after `idle_ms` (the state it ends in) or off (`0`, `None`).
+    pub set_apst: fn(idle_ms: u32) -> Result<Option<u8>, &'static str>,
 }
 
 static NVME: Registered<Nvme> = Registered::new("no NVMe driver registered");
@@ -768,19 +939,36 @@ pub fn nvme_open_partition(number: u32) -> Result<(), &'static str> {
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_read_bytes(offset: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
+    crate::diskstat::note(akuma_power::disk::Op::Read, offset, buf.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.read_bytes)(offset, buf))
 }
 
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_write_bytes(offset: u64, data: &[u8]) -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
+    crate::diskstat::note(akuma_power::disk::Op::Write, offset, data.len());
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.write_bytes)(offset, data))
 }
 
 /// # Errors
 /// The driver's, or [`NO_DRIVER`].
 pub fn nvme_flush() -> Result<(), &'static str> {
+    #[cfg(feature = "power-stats")]
+    crate::diskstat::note(akuma_power::disk::Op::Flush, 0, 0);
     NVME.get().map_or(Err(NO_DRIVER), |d| (d.flush)())
+}
+
+/// The drive's power-state table; `None` without a driver or a table.
+pub fn nvme_power_states(out: &mut [akuma_power::disk::PowerState; 32]) -> Option<(u8, bool)> {
+    NVME.get().and_then(|d| (d.power_states)(out))
+}
+
+/// # Errors
+/// The driver's, or [`NO_DRIVER`].
+pub fn nvme_set_apst(idle_ms: u32) -> Result<Option<u8>, &'static str> {
+    NVME.get().map_or(Err(NO_DRIVER), |d| (d.set_apst)(idle_ms))
 }
 
 pub fn nvme_shutdown() {

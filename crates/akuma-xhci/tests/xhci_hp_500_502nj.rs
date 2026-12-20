@@ -235,6 +235,13 @@ fn control_transfer_td_encoding() {
     assert_eq!(data[2], 18);
     assert_eq!(trb_type(data[3]), trb::ty::DATA_STAGE);
     assert_eq!(data[3] & (1 << 16), 1 << 16, "DIR = IN");
+    assert_eq!(data[3] & ((1 << 2) | (1 << 5)), 0, "no ISP/IOC: reported through the status stage");
+
+    // The measured form adds ISP and IOC and changes nothing else.
+    let measured = trb::data_stage_measured(0x5_5000, 64, ControlDir::In);
+    assert_eq!(measured[3] & ((1 << 2) | (1 << 5)), (1 << 2) | (1 << 5), "ISP + IOC");
+    assert_eq!(measured[3] & !((1 << 2) | (1 << 5)), trb::data_stage(0x5_5000, 64, ControlDir::In, false)[3]);
+    assert_eq!(measured[2], 64);
 
     // Status stage of an IN control transfer goes OUT (dir bit clear).
     let status = trb::status_stage(ControlDir::In, true);
@@ -419,7 +426,7 @@ fn transfer_event_decodes_residual_and_endpoint() {
     let trb = [
         0x7000u32,
         0,
-        (u32::from(cc::SHORT_PACKET) << 24) | 100,
+        (u32::from(cc::SHORT_PACKET) << 24) | 0x64, // 100 bytes short
         (trb::ty::TRANSFER_EVENT << 10) | (3 << 24) | (3 << 16) | 1,
     ];
     match Event::decode(trb).expect("decodes") {

@@ -23,7 +23,7 @@
 //! (`ec`) or 20 + 33 (`ecmm`: header, then the sample) bytes out of the window
 //! into stack arrays and renders into the caller's buffer. Nothing here can fail under memory pressure.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use akuma_power::aml::{self, MAX_DECL_LEN};
 use akuma_power::ctl::{parse, Ctl, Parsed};
@@ -82,7 +82,217 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
         MODE_NONE
     };
     MODE.store(mode, Ordering::Release);
+    rapl_init();
     akuma_vfs_glue::set_power_renderer(render_proc);
+    akuma_vfs_glue::set_core_counters(core_counters);
+    akuma_vfs_glue::set_thread_switch_ins(crate::sched::switch_ins);
+    #[cfg(feature = "power-stats")]
+    akuma_vfs_glue::set_diskstat_renderer(crate::diskstat::render);
+}
+
+/// `/proc/stat`'s per-core numbers (`akuma_vfs_glue::CoreCounters`): halted
+/// time from the TSC the halt brackets accumulate, and the interrupts the
+/// core took (timer ticks and wake IPIs, the two that end an idle halt).
+/// The largest halted time [`core_counters`] has reported per core.
+static HALTED_US_SEEN: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+fn core_counters(core: usize) -> Option<(u64, u64)> {
+    if core >= crate::smp::online_cpus() {
+        return None;
+    }
+    let hz = crate::lapic::tsc_hz().max(1);
+    let halted_us = (u128::from(crate::sched::halted_tsc_now(core)) * 1_000_000 / u128::from(hz)) as u64;
+    // Never report less than before: a reader racing the end of a halt can
+    // miss it for a moment, and `/proc/stat` readers take differences.
+    let halted_us = HALTED_US_SEEN
+        .get(core)
+        .map_or(halted_us, |seen| seen.fetch_max(halted_us, Ordering::Relaxed).max(halted_us));
+    Some((halted_us, crate::smp::ticks_on(core) + crate::smp::wake_ipis_on(core)))
+}
+
+/// The CPU package energy total (`akuma_power::rapl`), fed by every
+/// `/proc/power` render and by [`rapl_sample`] from the 30 s stats sweep.
+static PKG_ENERGY: akuma_power::rapl::EnergyTotal = akuma_power::rapl::EnergyTotal::new();
+/// [`akuma_power::rapl::uj_per_count_scaled`] for this CPU; 0 = no RAPL.
+static RAPL_SCALED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Enable the package energy counter when the CPU has one. Only on bare
+/// metal (a hypervisor that passes the CPUID bit through need not implement
+/// the MSR, and an rdmsr of an absent MSR is a `#GP` in ring 0) and only on
+/// AMD family 17h or later, whose PPR defines these MSRs.
+fn rapl_init() {
+    use core::arch::x86_64::__cpuid;
+    let v = __cpuid(0);
+    let amd = v.ebx == u32::from_le_bytes(*b"Auth") && v.edx == u32::from_le_bytes(*b"enti")
+        && v.ecx == u32::from_le_bytes(*b"cAMD");
+    let leaf1 = __cpuid(1);
+    let hypervisor = leaf1.ecx & (1 << 31) != 0;
+    let base_family = (leaf1.eax >> 8) & 0xf;
+    let family = if base_family == 0xf { base_family + ((leaf1.eax >> 20) & 0xff) } else { base_family };
+    if !(amd && !hypervisor && family >= 0x17) {
+        return;
+    }
+    cstate_init();
+    cppc_init();
+    let has = __cpuid(0x8000_0000).eax >= 0x8000_0007
+        && __cpuid(0x8000_0007).edx & (1 << 14) != 0;
+    if !has {
+        return;
+    }
+    let unit = akuma_cpu::msr::read(akuma_cpu::msr::Msr::RaplPwrUnit);
+    RAPL_SCALED.store(akuma_power::rapl::uj_per_count_scaled(unit), Ordering::Release);
+    rapl_sample();
+    serial::puts("  [power] RAPL package energy counter on\n");
+}
+
+/// `CStateBaseAddr`'s port base, 0 = none (not AMD bare metal, or the core
+/// traps no ports). Set once at boot.
+static CSTATE_IO_BASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// `CStateConfig`, raw, as read at boot.
+static CSTATE_CONFIG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The local APIC timer keeps counting in deep C-states (CPUID 6 EAX bit 2,
+/// `ARAT`). Without it a core in CC6 misses its own timer, and with
+/// `deadline_bsp` the boot core's timer is every parked thread's alarm.
+static CSTATE_ARAT: AtomicBool = AtomicBool::new(false);
+
+/// Read AMD's C-state entry setup (AMD family 17h+ bare metal; the caller
+/// checked). Reported in `/proc/power`, and what `idleio=` needs.
+fn cstate_init() {
+    let base = akuma_cpu::msr::read(akuma_cpu::msr::Msr::CStateBaseAddr) & 0xFFFF;
+    CSTATE_IO_BASE.store(base as u32, Ordering::Release);
+    CSTATE_CONFIG.store(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CStateConfig), Ordering::Release);
+    CSTATE_ARAT.store(core::arch::x86_64::__cpuid(6).eax & (1 << 2) != 0, Ordering::Release);
+}
+
+/// AMD CPPC (`akuma_cppc_amd64`): set at boot where CPUID has it (AMD bare
+/// metal only; `rapl_init`'s gate).
+static CPPC_OK: AtomicBool = AtomicBool::new(false);
+/// The request every core is to hold (`CPPC_REQUEST`'s low 32 bits), valid once
+/// [`CPPC_GEN`] is non-zero.
+static CPPC_TARGET: AtomicU32 = AtomicU32::new(0);
+/// Bumped by every `epp=`; 0 = none yet (the firmware's P-state stands).
+static CPPC_GEN: AtomicU32 = AtomicU32::new(0);
+/// The last `epp=`, for `/proc/power`.
+static CPPC_EPP: AtomicU8 = AtomicU8::new(0);
+/// Per core: the [`CPPC_GEN`] it last applied.
+static CPPC_APPLIED: [AtomicU32; crate::smp::MAX_CPUS] = [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
+
+fn cppc_init() {
+    if akuma_cpu::msr::cppc_supported() {
+        CPPC_OK.store(true, Ordering::Release);
+        serial::puts("  [power] CPPC available (epp= turns it on)\n");
+    }
+}
+
+/// `/dev/power`'s `epp=<n>`: CPPC on and every core asked for its whole window,
+/// autonomous, with preference `epp`. This core applies it now; the others are
+/// kicked and apply it from their idle loop ([`cppc_apply_local`]), each for
+/// itself because the MSRs are per logical CPU. `false` without CPPC.
+#[must_use]
+pub fn set_epp(epp: u8) -> bool {
+    if !CPPC_OK.load(Ordering::Acquire) || akuma_cpu::msr::enable_cppc().is_err() {
+        return false;
+    }
+    // Read the capabilities after enabling: FreeBSD notes the register can
+    // still hold its reset value before (`Caps::window` falls back then).
+    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
+    let req = akuma_cppc_amd64::Request::autonomous(caps, epp);
+    CPPC_EPP.store(epp, Ordering::Relaxed);
+    CPPC_TARGET.store(req.to_msr() as u32, Ordering::Relaxed);
+    CPPC_GEN.fetch_add(1, Ordering::Release);
+    cppc_apply_local();
+    for cpu in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
+        crate::smp::kick_core(cpu);
+    }
+    true
+}
+
+/// Bring this core's `CPPC_REQUEST` up to the last `epp=`. Called from the idle
+/// loop before every halt: one relaxed load when nothing changed.
+pub fn cppc_apply_local() {
+    let g = CPPC_GEN.load(Ordering::Acquire);
+    let cpu = crate::smp::cpu_index();
+    if g == 0 || cpu >= crate::smp::MAX_CPUS || CPPC_APPLIED[cpu].load(Ordering::Relaxed) == g {
+        return;
+    }
+    let req = CPPC_TARGET.load(Ordering::Relaxed);
+    if akuma_cpu::msr::enable_cppc().is_ok() && akuma_cpu::msr::set_cppc_request(req).is_ok() {
+        CPPC_APPLIED[cpu].store(g, Ordering::Relaxed);
+    }
+}
+
+/// `/proc/power`'s `cppc_*` lines, read on the core serving the read.
+fn cppc_report() -> Option<akuma_cppc_amd64::Report> {
+    use akuma_cpu::msr::{read, Msr};
+    if !CPPC_OK.load(Ordering::Acquire) {
+        return None;
+    }
+    let g = CPPC_GEN.load(Ordering::Acquire);
+    let online = crate::smp::online_cpus().min(crate::smp::MAX_CPUS);
+    Some(akuma_cppc_amd64::Report {
+        caps: akuma_cppc_amd64::Caps::from_msr(read(Msr::CppcCaps1)),
+        enabled: read(Msr::CppcEnable) & 1 != 0,
+        request: akuma_cppc_amd64::Request::from_msr(read(Msr::CppcRequest)),
+        cores_applied: if g == 0 { 0 } else { (0..online).filter(|&c| CPPC_APPLIED[c].load(Ordering::Relaxed) == g).count() },
+        epp: (g != 0).then(|| CPPC_EPP.load(Ordering::Relaxed)),
+    })
+}
+
+/// The C-state entry ports `idleio=` reads, when the CPU has usable ones:
+/// a base that clears every fixed device, and an APIC timer that survives the
+/// state.
+#[must_use]
+pub fn cstate_io() -> Option<akuma_port::CStateIo> {
+    if !CSTATE_ARAT.load(Ordering::Acquire) {
+        return None;
+    }
+    akuma_port::CStateIo::new(u16::try_from(CSTATE_IO_BASE.load(Ordering::Acquire)).ok()?)
+}
+
+/// Fold the package counter into [`PKG_ENERGY`]. Called often enough that the
+/// 32-bit counter never wraps twice between samples (see `akuma_power::rapl`).
+pub fn rapl_sample() {
+    if RAPL_SCALED.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    PKG_ENERGY.sample(akuma_cpu::msr::read(akuma_cpu::msr::Msr::PkgEnergyStat));
+}
+
+/// Package energy since boot in microjoules, `None` without RAPL.
+fn pkg_energy_uj() -> Option<u64> {
+    let scaled = RAPL_SCALED.load(Ordering::Acquire);
+    (scaled != 0).then(|| PKG_ENERGY.microjoules(scaled))
+}
+
+/// The machine-wide CPU counters and knobs `/proc/power` appends.
+fn render_cpu_facts(out: &mut [u8]) -> usize {
+    rapl_sample();
+    let online = crate::smp::online_cpus().max(1);
+    let hz = crate::lapic::tsc_hz().max(1);
+    let mut halted_ms = 0u64;
+    let mut irqs = 0u64;
+    for c in 0..online.min(crate::smp::MAX_CPUS) {
+        halted_ms += (u128::from(crate::sched::halted_tsc(c)) * 1000 / u128::from(hz)) as u64;
+        irqs += crate::smp::ticks_on(c) + crate::smp::wake_ipis_on(c);
+    }
+    let all_idle = crate::sched::all_idle_tsc()
+        .map(|(tsc, spells)| ((u128::from(tsc) * 1000 / u128::from(hz)) as u64, spells));
+    let t = render::Tuning {
+        idlesleep: crate::sched::idle_sleep_ticks(),
+        idlemwait: crate::sched::idle_mwait(),
+        netpark_ms: crate::net::park_max_ms(),
+        pumppark_ms: crate::console::pump_park_max_ms(),
+        deadline_bsp: crate::lapic::deadline_bsp_only(),
+        idleio: crate::sched::idle_io(),
+        aspm: crate::pci::aspm_mode(),
+    };
+    let base = CSTATE_IO_BASE.load(Ordering::Acquire);
+    let cstates = (base != 0).then(|| render::CStates {
+        io_base: base as u16,
+        config: CSTATE_CONFIG.load(Ordering::Acquire),
+    });
+    render::render_cpu_facts(out, pkg_energy_uj(), halted_ms, all_idle, irqs, online, cstates, t)
 }
 
 /// `ecram=0x<physical address>` on the command line: a window the AML scan did
@@ -239,6 +449,29 @@ pub fn set_dim_pct(pct: u8) {
 // driver. Absent, everything above behaves as it did.
 // ---------------------------------------------------------------------------
 
+/// The GPU's SMU answered at boot: its PMFW version, 0 = no GPU power driver.
+static SMU_FW: AtomicU32 = AtomicU32::new(0);
+/// The display clock floor the firmware set for the last `dcfclk_min=`, MHz; 0 = the boot
+/// firmware's.
+static DCFCLK_MIN: AtomicU32 = AtomicU32::new(0);
+/// The fabric clock ceiling the firmware set for the last `fclk_max=`, MHz; 0 = never set.
+static FCLK_MAX: AtomicU32 = AtomicU32::new(0);
+/// The last `smu_metrics=1` copy.
+static SMU_METRICS: spinning_top::Spinlock<Option<akuma_amdgpu::metrics::Metrics>> = spinning_top::Spinlock::new(None);
+/// The last `smu=`: display flag in bit 63, message in 32..48, argument in 0..32; 0 none yet.
+static SMU_LAST: AtomicU64 = AtomicU64::new(0);
+/// Its answer: response code in 32..64 (1 OK, 0 no answer), argument register in 0..32.
+static SMU_LAST_ANSWER: AtomicU64 = AtomicU64::new(0);
+/// The last `gfxoff=` that the firmware accepted: 0 never set, 1 forbidden, 2 allowed.
+static GFXOFF: AtomicU8 = AtomicU8::new(0);
+
+/// Probe the GPU's power firmware (after the PCI scan). Sends only the version query.
+pub fn init_gpu_power(cmdline: &str) {
+    if let Some(v) = crate::drivers::gpu_power_init(cmdline) {
+        SMU_FW.store(v.max(1), Ordering::Release);
+    }
+}
+
 /// A backlight driver came up.
 static BACKLIGHT_UP: AtomicBool = AtomicBool::new(false);
 /// The user's brightness level, percent `1..=100`: what the panel showed at boot, then
@@ -248,6 +481,7 @@ static USER_BACKLIGHT: AtomicU8 = AtomicU8::new(100);
 /// Probe the backlight (after the PCI scan). Adopts what the panel shows as the user
 /// level and writes nothing.
 pub fn init_backlight(cmdline: &str) {
+    init_gpu_power(cmdline);
     if let Some(pct) = crate::drivers::backlight_init(cmdline) {
         USER_BACKLIGHT.store(pct.clamp(1, 100), Ordering::Release);
         BACKLIGHT_UP.store(true, Ordering::Release);
@@ -310,8 +544,8 @@ pub fn dev_read(buf: u64, len: usize) -> u64 {
     n as u64
 }
 
-/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>` and
-/// `backlight=<percent>` lines. All lines are parsed before any is applied
+/// `write(fd)` on a `/dev/power` descriptor: `dim=<percent>`,
+/// `backlight=<percent>` and the idle/polling knobs (`akuma_power::ctl`). All lines are parsed before any is applied
 /// (`wifi`'s rule), so a batch with one bad line changes nothing; `backlight=`
 /// without a backlight driver is such a bad line.
 pub fn dev_write(buf: u64, len: usize) -> u64 {
@@ -331,25 +565,152 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(_)) => {}
+            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
+                | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
+            Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
+            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
+            Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
+            Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
+            Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
+            Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_)) | Parsed::Invalid => return crate::fd::errno::EINVAL,
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
+                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. })
+            | Parsed::Invalid => {
+                return crate::fd::errno::EINVAL;
+            }
         }
     }
-    let mut applied = false;
     for line in lines() {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
             Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
+            Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),
+            Parsed::Ok(Ctl::IdleMwait(on)) => {
+                // Checked above; a `false` here only means the CPU lost MWAIT.
+                let _ = crate::sched::set_idle_mwait(on);
+            }
+            Parsed::Ok(Ctl::NetParkMs(ms)) => crate::net::set_park_max_ms(ms),
+            Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
+            Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
+            Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
+            Parsed::Ok(Ctl::Gfxoff(allow)) => {
+                if !crate::drivers::gpu_power_set_gfxoff(allow) {
+                    return crate::fd::errno::EIO;
+                }
+                GFXOFF.store(if allow { 2 } else { 1 }, Ordering::Release);
+            }
+            Parsed::Ok(Ctl::Stutter(allow)) => {
+                if !crate::drivers::gpu_power_set_stutter(allow) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::DcnWm(linux)) => {
+                if !crate::drivers::gpu_power_set_watermarks(linux) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::Smu { display, msg, arg }) => {
+                let (code, ret) = match crate::drivers::gpu_power_smu_raw(display, msg, arg) {
+                    Ok(v) => (1, v),
+                    Err(c) => (c, 0),
+                };
+                SMU_LAST.store(u64::from(display) << 63 | u64::from(msg) << 32 | u64::from(arg), Ordering::Release);
+                SMU_LAST_ANSWER.store(u64::from(code) << 32 | u64::from(ret), Ordering::Release);
+            }
+            Parsed::Ok(Ctl::DcfclkMin(mhz)) => {
+                let msg = akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK;
+                match crate::drivers::gpu_power_smu_raw(true, msg, u32::from(mhz)) {
+                    Ok(set) => DCFCLK_MIN.store(set.max(1), Ordering::Release),
+                    Err(_) => return crate::fd::errno::EIO,
+                }
+            }
+            Parsed::Ok(Ctl::DcnPeek { off, n }) => {
+                if !akuma_amdgpu::dcn36::peekable(off, n) {
+                    return crate::fd::errno::EINVAL;
+                }
+                for base in (off..off + n).step_by(4) {
+                    serial::puts("  [dcn] 0x");
+                    serial::put_hex(u64::from(base));
+                    serial::puts(":");
+                    for r in base..(base + 4).min(off + n) {
+                        serial::puts(" ");
+                        match crate::drivers::gpu_power_dcn_read(r) {
+                            Some(v) => serial::put_hex(u64::from(v)),
+                            None => serial::puts("-"),
+                        }
+                    }
+                    serial::puts("\n");
+                }
+            }
+            Parsed::Ok(Ctl::DcnPoke { off, val }) => {
+                if !akuma_amdgpu::dcn36::peekable(off, 1) {
+                    return crate::fd::errno::EINVAL;
+                }
+                let before = crate::drivers::gpu_power_dcn_read(off);
+                if !crate::drivers::gpu_power_dcn_write(off, val) {
+                    return crate::fd::errno::EIO;
+                }
+                serial::puts("  [dcn] poke 0x");
+                serial::put_hex(u64::from(off));
+                serial::puts(" was 0x");
+                serial::put_hex(u64::from(before.unwrap_or(0)));
+                serial::puts(" now 0x");
+                serial::put_hex(u64::from(crate::drivers::gpu_power_dcn_read(off).unwrap_or(0)));
+                serial::puts("\n");
+            }
+            Parsed::Ok(Ctl::FclkMax(mhz)) => {
+                match crate::drivers::gpu_power_smu_raw(false, akuma_amdgpu::smu14::MSG_SET_SOFT_MAX_FCLK, u32::from(mhz)) {
+                    Ok(set) => FCLK_MAX.store(set.max(1), Ordering::Release),
+                    Err(_) => return crate::fd::errno::EIO,
+                }
+            }
+            Parsed::Ok(Ctl::DcnWmRanges) => {
+                if !crate::drivers::gpu_power_upload_wm_ranges() {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::SmuMetrics) => {
+                let Some(m) = crate::drivers::gpu_power_smu_metrics() else {
+                    return crate::fd::errno::EIO;
+                };
+                *SMU_METRICS.lock() = Some(m);
+            }
+            Parsed::Ok(Ctl::DcnPipes(gate)) => {
+                if !crate::drivers::gpu_power_set_spare_pipes(gate) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::Epp(epp)) => {
+                // Checked above; `false` only if the enable write was refused.
+                if !set_epp(epp) {
+                    return crate::fd::errno::EIO;
+                }
+                serial::puts("  [power] cppc on, epp=");
+                serial::put_dec(u64::from(epp));
+                serial::puts("\n");
+            }
+            Parsed::Ok(Ctl::Aspm(mode)) => {
+                let n = crate::pci::set_aspm(mode);
+                serial::puts("  [power] aspm=");
+                serial::puts(mode.name());
+                serial::puts(": ");
+                serial::put_dec(u64::from(n));
+                serial::puts(" link(s)\n");
+            }
+            Parsed::Ok(Ctl::NvmeApstMs(ms)) => {
+                // Validated above; the controller can still refuse the command.
+                if crate::diskstat::set_apst_ms(ms).is_err() {
+                    return crate::fd::errno::EIO;
+                }
+            }
             Parsed::Invalid => {}
         }
-        applied = true;
     }
-    if applied {
-        len as u64
-    } else {
-        0
-    }
+    // Every byte is consumed, even when the write held only whitespace: busybox
+    // `printf 'a=1\nb=2\n' > /dev/power` sends a trailing newline as a write
+    // of its own, and answering that with 0 made the writer retry it forever.
+    len as u64
 }
 
 /// The `/proc/power` renderer: the battery render (or its `source=none`
@@ -378,5 +739,62 @@ pub fn render_proc(out: &mut [u8]) -> usize {
         _ => render::render(out, Source::None, None, None),
     };
     let n = n + render::render_kernel_facts(&mut out[n..], crate::input::idle_ms(), dim_pct());
-    n + render::render_backlight(&mut out[n..], user_backlight())
+    let n = n + render::render_backlight(&mut out[n..], user_backlight());
+    let n = n + render_cpu_facts(&mut out[n..]);
+    let n = n + akuma_cppc_amd64::render(&mut out[n..], cppc_report());
+    let fw = SMU_FW.load(Ordering::Acquire);
+    let gfxoff = match GFXOFF.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    };
+    let n = n + akuma_amdgpu::render(&mut out[n..], (fw != 0).then_some(fw), gfxoff);
+    let n = n + render_dcfclk_min(&mut out[n..], fw != 0);
+    let n = n + akuma_amdgpu::dcn36::render(&mut out[n..], crate::drivers::gpu_power_dcn());
+    let m = *SMU_METRICS.lock();
+    let n = n + akuma_amdgpu::metrics::render(&mut out[n..], m);
+    n + render_smu_last(&mut out[n..])
+}
+
+/// `/proc/power`'s `smu_last=<p|d> <msg> <arg> resp=<code> ret=<arg after>`, once `smu=` ran.
+fn render_smu_last(out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let last = SMU_LAST.load(Ordering::Acquire);
+    let ans = SMU_LAST_ANSWER.load(Ordering::Acquire);
+    if last == 0 && ans == 0 {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = writeln!(
+        w,
+        "smu_last={} 0x{:x} 0x{:x} resp=0x{:x} ret=0x{:08x}",
+        if last >> 63 != 0 { 'd' } else { 'p' },
+        (last >> 32) & 0xffff,
+        last & 0xffff_ffff,
+        ans >> 32,
+        ans & 0xffff_ffff,
+    );
+    pos
+}
+
+/// `/proc/power`'s `fclk_max=<MHz>|boot` and `dcfclk_min=<MHz>|boot`, while the GPU power
+/// driver is up. Early in the file: `powersaved` reads `fclk_max=` every lap, and the render
+/// buffer is 1 KiB, so the long diagnostic lines after it are what a full buffer cuts.
+fn render_dcfclk_min(out: &mut [u8], up: bool) -> usize {
+    use core::fmt::Write;
+    if !up {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = match FCLK_MAX.load(Ordering::Acquire) {
+        0 => writeln!(w, "fclk_max=boot"),
+        v => writeln!(w, "fclk_max={v}"),
+    };
+    let _ = match DCFCLK_MIN.load(Ordering::Acquire) {
+        0 => writeln!(w, "dcfclk_min=boot"),
+        v => writeln!(w, "dcfclk_min={v}"),
+    };
+    pos
 }

@@ -322,3 +322,112 @@ fn regions_real_table() {
     let t = std::fs::read(std::env::var("AKUMA_DSDT").unwrap()).unwrap();
     std::println!("ERAM={:?} EMMT={:?}", find_region(&t[36..], b"ERAM"), find_region(&t[36..], crate::ecmm::REGION));
 }
+
+#[test]
+fn cpu_facts_lines() {
+    use crate::render::{render_cpu_facts, CStates, Tuning};
+    let mut out = [0u8; 320];
+    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, deadline_bsp: true, idleio: 2, aspm: "l1" };
+    let c = CStates { io_base: 0x413, config: 0x2020_2020 };
+    let n = render_cpu_facts(&mut out, Some(123), 4567, Some((321, 9)), 89, 8, Some(c), t);
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert_eq!(
+        s,
+        "pkg_energy_uj=123\nhalted_ms=4567\nall_idle_ms=321\nall_idle_spells=9\ncpu_irqs=89\nonline_cpus=8\ncstate_io_base=0x413\ncstate_config=0x20202020\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\ndeadline_bsp=1\nidleio=2\naspm=l1\n"
+    );
+    let n = render_cpu_facts(&mut out, None, 0, None, 0, 1, None, t);
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(!s.contains("pkg_energy_uj") && !s.contains("cstate_") && !s.contains("all_idle"));
+}
+
+// ---- disk activity -------------------------------------------------------
+
+#[test]
+fn gap_buckets_edges() {
+    use crate::disk::gap_bucket;
+    assert_eq!(gap_bucket(0), 0);
+    assert_eq!(gap_bucket(9_999), 0);
+    assert_eq!(gap_bucket(10_000), 1);
+    assert_eq!(gap_bucket(999_999), 2);
+    assert_eq!(gap_bucket(1_000_000), 3);
+    assert_eq!(gap_bucket(29_999_999), 4);
+    assert_eq!(gap_bucket(30_000_000), 5);
+    assert_eq!(gap_bucket(u64::MAX), 6);
+}
+
+#[test]
+fn disk_stats_count_ops_bytes_and_gaps() {
+    use crate::disk::{Op, Stats};
+    let s = Stats::new();
+    assert_eq!(s.note(Op::Read, 4096, 1_000), None);
+    assert_eq!(s.note(Op::Write, 1024, 6_000), Some(5_000));
+    assert_eq!(s.note(Op::Flush, 0, 2_006_000), Some(2_000_000));
+    let snap = s.snapshot(2_106_000);
+    assert_eq!((snap.reads, snap.writes, snap.flushes), (1, 1, 1));
+    assert_eq!((snap.read_bytes, snap.write_bytes), (4096, 1024));
+    assert_eq!(snap.gaps, [1, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(snap.idle_us, Some(100_000));
+    assert_eq!(Stats::new().snapshot(5).idle_us, None);
+}
+
+#[test]
+fn trace_keeps_newest_in_order() {
+    use crate::disk::{Op, Trace, TRACE_LEN};
+    let mut t = Trace::new();
+    for i in 0..(TRACE_LEN as u64 + 10) {
+        t.push(i * 10, 7, Op::Write, i * 4096, 4096);
+    }
+    let seqs: std::vec::Vec<u64> = t.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs.len(), TRACE_LEN);
+    assert_eq!(seqs[0], 11);
+    assert_eq!(*seqs.last().unwrap(), TRACE_LEN as u64 + 10);
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1));
+    assert_eq!(t.iter().next().unwrap().offset_kib, 40);
+}
+
+#[test]
+fn diskstat_render_counters_power_and_trace() {
+    use crate::disk::{render, Cache, Op, Power, PowerState, Stats, Trace};
+    let s = Stats::new();
+    s.note(Op::Read, 2048, 0);
+    s.note(Op::Write, 4096, 50_000);
+    let mut t = Trace::new();
+    t.push(0, 1, Op::Read, 8192, 2048);
+    t.push(50_000, 42, Op::Write, 4096, 4096);
+    let states = [
+        PowerState { max_mw: 8000, idle_mw: Some(500), non_operational: false, entry_us: 0, exit_us: 0 },
+        PowerState { max_mw: 3, idle_mw: None, non_operational: true, entry_us: 5000, exit_us: 40000 },
+    ];
+    let power = Power { states: &states, apst_supported: true, apst: Some((100, 1)) };
+    let cache = Cache { hits: 10, misses: 2, slots_used: 5, slots_cap: 64 };
+    let mut out = [0u8; 1024];
+    let n = render(&mut out, &s.snapshot(60_000), Some(cache), Some(power), &t);
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert_eq!(
+        text,
+        "reads=1\nwrites=1\nflushes=0\nread_kib=2\nwrite_kib=4\n\
+         gap_edges_ms=10,100,1000,5000,30000,120000\ngaps=0,1,0,0,0,0,0\nidle_ms=10\n\
+         cache_hits=10\ncache_misses=2\ncache_slots=5/64\n\
+         apst_supported=1\napst_ms=100\napst_state=1\n\
+         ps0=max_mw:8000,idle_mw:500,op,entry_us:0,exit_us:0\n\
+         ps1=max_mw:3,nonop,entry_us:5000,exit_us:40000\n\
+         trace\n1 0 1 R 8 2048\n2 50000 42 W 4 4096\n"
+    );
+}
+
+#[test]
+fn diskstat_short_buffer_keeps_counters_and_newest_whole_lines() {
+    use crate::disk::{render, Op, Stats, Trace, TRACE_LINE_MAX};
+    let s = Stats::new();
+    let mut t = Trace::new();
+    for i in 0..50 {
+        t.push(i, 1, Op::Read, 0, 512);
+    }
+    let mut out = [0u8; 160 + 3 * TRACE_LINE_MAX];
+    let n = render(&mut out, &s.snapshot(0), None, None, &t);
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(text.starts_with("reads=0\n"));
+    let trace = text.split("trace\n").nth(1).unwrap();
+    assert!(trace.ends_with('\n'));
+    assert!(trace.lines().last().unwrap().starts_with("50 "), "{trace}");
+}

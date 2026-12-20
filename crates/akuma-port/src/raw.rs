@@ -11,12 +11,12 @@
 //!   device sequences are host-tested instead of being proven only by a boot —
 //!   and so a test on an x86 host never executes a real `out`.
 
-pub use imp::{inb, inl, outb, outl};
+pub use imp::{inb, inl, inw, outb, outl, outw};
 
 #[cfg(all(target_arch = "x86_64", not(test)))]
 #[allow(unsafe_code)]
 mod imp {
-    // SAFETY (all four): `in`/`out` touch no Rust-visible memory (`nomem`),
+    // SAFETY (all six): `in`/`out` touch no Rust-visible memory (`nomem`),
     // use no stack and leave the flags alone. What they *do* is talk to a
     // device, and that obligation is discharged by the callers' types: no
     // function here is reachable from outside the crate, and every caller is a
@@ -48,6 +48,24 @@ mod imp {
     }
 
     #[inline]
+    pub fn outw(port: u16, val: u16) {
+        unsafe {
+            core::arch::asm!("out dx, ax", in("dx") port, in("ax") val,
+                             options(nomem, nostack, preserves_flags));
+        }
+    }
+
+    #[inline]
+    pub fn inw(port: u16) -> u16 {
+        let val: u16;
+        unsafe {
+            core::arch::asm!("in ax, dx", out("ax") val, in("dx") port,
+                             options(nomem, nostack, preserves_flags));
+        }
+        val
+    }
+
+    #[inline]
     pub fn inl(port: u16) -> u32 {
         let val: u32;
         unsafe {
@@ -63,6 +81,10 @@ mod imp {
     pub fn outb(_port: u16, _val: u8) {}
     pub fn inb(_port: u16) -> u8 {
         0xFF
+    }
+    pub fn outw(_port: u16, _val: u16) {}
+    pub fn inw(_port: u16) -> u16 {
+        0xFFFF
     }
     pub fn outl(_port: u16, _val: u32) {}
     pub fn inl(_port: u16) -> u32 {
@@ -83,7 +105,7 @@ pub mod imp {
     pub struct Op {
         pub write: bool,
         pub port: u16,
-        /// Access width in bytes: 1 or 4.
+        /// Access width in bytes: 1, 2 or 4.
         pub width: u8,
         pub value: u32,
     }
@@ -122,7 +144,11 @@ pub mod imp {
     fn record_read(port: u16, width: u8) -> u32 {
         BUS.with(|b| {
             let mut b = b.borrow_mut();
-            let empty = if width == 1 { 0xFF } else { 0xFFFF_FFFF };
+            let empty = match width {
+                1 => 0xFF,
+                2 => 0xFFFF,
+                _ => 0xFFFF_FFFF,
+            };
             let value = b.reads.get_mut(&port).and_then(VecDeque::pop_front).unwrap_or(empty);
             b.log.push(Op { write: false, port, width, value });
             value
@@ -134,6 +160,12 @@ pub mod imp {
     }
     pub fn inb(port: u16) -> u8 {
         record_read(port, 1) as u8
+    }
+    pub fn outw(port: u16, val: u16) {
+        record_write(port, 2, u32::from(val));
+    }
+    pub fn inw(port: u16) -> u16 {
+        record_read(port, 2) as u16
     }
     pub fn outl(port: u16, val: u32) {
         record_write(port, 4, val);

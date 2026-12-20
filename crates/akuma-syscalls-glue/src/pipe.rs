@@ -444,6 +444,20 @@ pub fn pipe_can_write(id: u32) -> bool {
     with_table(|t| t.counts(id).is_some_and(|(read_count, _)| read_count > 0) && t.writable(id))
 }
 
+/// `F_GETPIPE_SZ`: the pipe's byte cap, `None` if it is gone.
+#[must_use]
+pub fn pipe_capacity(id: u32) -> Option<usize> {
+    with_table(|t| t.capacity(id))
+}
+
+/// `F_SETPIPE_SZ`, `capacity` already rounded and bounded by
+/// `akuma_syscalls_linux::flags::fcntl::pipe_size`. Wakes the pipe's waiters on success.
+pub fn pipe_set_capacity(id: u32, capacity: usize) -> Result<(), akuma_pipes::SetCapacityError> {
+    let (r, wakes) = with_table(|t| t.set_capacity(id, capacity));
+    fire(wakes);
+    r
+}
+
 /// Does this id name a live pipe?
 ///
 /// For a caller that needs to tell "gone" from "not ready" — which is the one

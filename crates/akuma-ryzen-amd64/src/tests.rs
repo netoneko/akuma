@@ -482,6 +482,35 @@ fn the_acpi_mode_switch_is_read_from_the_fadt() {
     );
 }
 
+fn with_checksum(mut f: Vec<u8>) -> Vec<u8> {
+    let sum = f.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+    f[9] = f[9].wrapping_sub(sum);
+    f
+}
+
+#[test]
+fn the_reset_register_is_read_from_the_fadt() {
+    // A typical AMD FADT: RESET_REG_SUP, system I/O 0xCF9, value 0x06 (warm reset).
+    let mut f = fadt_bytes(0x6000, 0, 244);
+    f[112..116].copy_from_slice(&(1u32 << 10).to_le_bytes());
+    f[116] = acpi::GAS_SYSTEM_IO;
+    f[117] = 8;
+    f[120..128].copy_from_slice(&0xCF9u64.to_le_bytes());
+    f[128] = 0x06;
+    let (m, r) = dsdt_machine(&with_checksum(f.clone()));
+    assert_eq!(
+        acpi::reset_reg(&m, &r),
+        Some(acpi::ResetReg { space: acpi::GAS_SYSTEM_IO, address: 0xCF9, value: 0x06 })
+    );
+    // The flag clear: the field is not to be used, whatever it holds.
+    f[112..116].copy_from_slice(&0u32.to_le_bytes());
+    let (m, r) = dsdt_machine(&with_checksum(f));
+    assert_eq!(acpi::reset_reg(&m, &r), None);
+    // A FADT too short to have the field.
+    let (m, r) = dsdt_machine(&with_checksum(fadt_bytes(0x6000, 0, 116)));
+    assert_eq!(acpi::reset_reg(&m, &r), None);
+}
+
 #[test]
 fn the_dsdt_is_found_through_the_fadt() {
     // 64-bit pointer wins; the 32-bit one is deliberately wrong.

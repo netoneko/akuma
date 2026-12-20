@@ -375,6 +375,33 @@ fn fill_user(buf_ptr: UserAddr, count: usize, mut source: impl FnMut(&mut [u8]) 
     count as u64
 }
 
+/// `read` on `/dev/dsp`: only the output tap (`akuma_oss::TAP`) has anything to
+/// read, the mixed output, in whole 48 kHz S16_LE stereo frames; any other open
+/// is `EINVAL` (there is no capture). Waits for mix like an HCI socket waits
+/// for a packet, polling each millisecond.
+#[cfg(feature = "sound")]
+fn dsp_tap_read(channel: u64, buf: UserAddr, count: usize, nonblock: bool) -> u64 {
+    let mut chunk = [0u8; 1024];
+    let want = count.min(chunk.len());
+    loop {
+        match akuma_virtio_sound::oss::tap_read(channel, &mut chunk[..want]) {
+            None => return EINVAL,
+            Some(0) => {}
+            Some(n) => {
+                return if copy_to_user(buf.get(), &chunk[..n]).is_err() { EFAULT } else { n as u64 };
+            }
+        }
+        if nonblock {
+            return EAGAIN;
+        }
+        if akuma_exec::process::should_interrupt_blocking_syscall() {
+            return EINTR;
+        }
+        let now = akuma_primitives::clock::uptime_us();
+        akuma_exec::threading::schedule_blocking(now + 1_000);
+    }
+}
+
 pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     let buf_ptr = buf_ptr.get();
     // Per-stage fixed-cost attribution (`read-profile`; ZST otherwise). Created
@@ -434,6 +461,13 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     // A device its kernel serves itself (`chardev`).
     if let Some(r) = super::chardev::read(fd_num as u32, &fd, buf_ptr, count) {
         return r;
+    }
+    if let akuma_exec::process::FileDescriptor::BtHci { handle, .. } = fd {
+        return super::bt::read(handle, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
+    }
+    #[cfg(feature = "sound")]
+    if let akuma_exec::process::FileDescriptor::DevVmix { channel, .. } = fd {
+        return dsp_tap_read(channel, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
     }
     match fd {
         akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::read(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),
@@ -1411,6 +1445,9 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
             if let Some(r) = super::chardev::write(fd_num as u32, &fd, buf_ptr, count) {
                 return r;
             }
+            if let akuma_exec::process::FileDescriptor::BtHci { handle, .. } = fd {
+                return super::bt::write(handle, UserAddr::new(buf_ptr), count);
+            }
         }
         WriteSrc::Kernel(_) if super::chardev::is_chardev(&fd) => return EINVAL,
         WriteSrc::Kernel(_) => {}
@@ -1734,6 +1771,15 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                         Ok(0) => {
                             // Pipe buffer full. If we already wrote data in
                             // previous chunks, return that rather than blocking.
+                            //
+                            // Either way the caller is about to wait for room, so re-arm
+                            // the `EPOLLET` `EPOLLOUT` edge first, as the socket send paths
+                            // do (`epoll_on_fd_write_blocked`); the short-write half of the
+                            // same rule is in the `Ok(n)` arm below
+                            // (`docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`).
+                            if total_written > 0 || nonblock {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
                             if total_written > 0 { return total_written as u64; }
                             if nonblock { return EAGAIN; }
                             if akuma_exec::process::should_interrupt_blocking_syscall() {
@@ -1745,7 +1791,19 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                             }
                             // After waking, retry pipe_write
                         }
-                        Ok(n) => break n as u64,
+                        Ok(n) => {
+                            // A **short** write is the pipe filling up. tokio reads it as
+                            // "buffer full", clears its write readiness and waits for the
+                            // next `EPOLLOUT` edge without ever trying again to see
+                            // `EAGAIN` — so the edge must be re-armed here, as the TCP
+                            // arm does. Without it codex's write of a cell request into
+                            // its code-mode host's stdin stopped mid-frame with the pipe
+                            // empty, and codex's keepalive killed the host 40 s later.
+                            if n < buf_slice.len() {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
+                            break n as u64;
+                        }
                         Err(e) => {
                             if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
                                 akuma_primitives::safe_print!(128, "[syscall] write: PipeWrite fd={} pipe_id={} EPIPE ({} bytes)\n", fd_num, pipe_id, buf_slice.len());
@@ -1767,6 +1825,10 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                 loop {
                     match super::pipe::pipe_write(tx, buf_slice) {
                         Ok(0) => {
+                            // Re-arm `EPOLLOUT` before a short write or EAGAIN: the pipe arm above.
+                            if total_written > 0 || nonblock {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
                             if total_written > 0 { return total_written as u64; }
                             if nonblock { return EAGAIN; }
                             if akuma_exec::process::should_interrupt_blocking_syscall() {
@@ -1777,7 +1839,12 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                                 akuma_exec::threading::park_indefinitely();
                             }
                         }
-                        Ok(n) => break n as u64,
+                        Ok(n) => {
+                            if n < buf_slice.len() {
+                                super::poll::epoll_on_fd_write_blocked(fd_num as u32);
+                            }
+                            break n as u64;
+                        }
                         Err(e) => {
                             if total_written > 0 { return total_written as u64; }
                             return (-i64::from(e)) as u64;
@@ -2847,6 +2914,12 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
         super::perm::check_create(&path)?;
     } else {
         super::perm::check_open(&path, flags)?;
+        // A FIFO node: its descriptor is a pipe end, not a `File`, and
+        // `O_TRUNC` must not reach it. One more lookup per open of an existing
+        // path; a filesystem without FIFOs answers it without touching disk.
+        if let Ok((mount, pin)) = akuma_vfs_glue::lookup_fifo_node(&path) {
+            return super::fifo::open(mount, &pin, flags);
+        }
     }
 
     if let Some(proc) = akuma_exec::process::current_process_shared() {
@@ -2962,6 +3035,7 @@ pub fn sys_close(fd: u32) -> u64 {
             proc.clear_nonblock(fd);
             super::chardev::close(fd, &entry);
             match entry {
+                akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
                     akuma_exec::process::remove_child_channel(child_pid);
@@ -3034,6 +3108,7 @@ pub fn sys_close_range(first: u32, last: u32, flags: u32) -> u64 {
             proc.clear_nonblock(fd);
             super::chardev::close(fd, &entry);
             match entry {
+                akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
                     akuma_exec::process::remove_child_channel(child_pid);
@@ -3262,7 +3337,8 @@ akuma_exec::process::FileDescriptor::PipeWrite(_)) => {
         // (`docs/archive/AKUMA_AMD64_4B_FOLD_BATCH3B.md` §4).
         Some(akuma_exec::process::FileDescriptor::Socket(_) |
 akuma_exec::process::FileDescriptor::UnixSocket { .. } |
-akuma_exec::process::FileDescriptor::RumpSocket { .. }) => {
+akuma_exec::process::FileDescriptor::RumpSocket { .. } |
+akuma_exec::process::FileDescriptor::BtHci { .. }) => {
             stat = Stat { st_dev: 0, st_ino: 0, st_size: 0, st_mode: 0o140777, st_nlink: 1, st_blksize: 4096, ..Default::default() };
             0
         }
@@ -3991,7 +4067,7 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
     // process actually spawn.
     use akuma_syscalls_linux::flags::fcntl::{
         F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_GETLK, F_GETOWN, F_GET_SEALS, F_SETFD,
-        F_SETFL, F_SETLK, F_SETLKW, F_SETOWN,
+        F_GETPIPE_SZ, F_SETFL, F_SETLK, F_SETLKW, F_SETOWN, F_SETPIPE_SZ,
     };
     // `arg` and this function's return are the raw 64-bit syscall registers, so
     // the two bits tested against them are widened once, here.
@@ -4074,6 +4150,23 @@ pub fn sys_fcntl(fd: u32, cmd: u32, arg: u64) -> u64 {
         // Real POSIX record locks now — `recordlock` (table: `akuma-reclock`).
         F_GETLK | F_SETLK | F_SETLKW => super::recordlock::sys_fcntl_lock(fd, cmd, arg),
         F_SETOWN | F_GETOWN => 0,
+        // Pipe capacity, either end; a named pipe's descriptors are pipe ends too. Anything
+        // else is `EBADF`, as on Linux. `F_SETPIPE_SZ` returns the size granted (whole pages).
+        F_GETPIPE_SZ | F_SETPIPE_SZ => {
+            let id = match proc.get_fd(fd) {
+                Some(akuma_exec::process::FileDescriptor::PipeRead(id) | akuma_exec::process::FileDescriptor::PipeWrite(id)) => id,
+                _ => return EBADF,
+            };
+            if cmd == F_GETPIPE_SZ {
+                return super::pipe::pipe_capacity(id).map_or(EBADF, |n| n as u64);
+            }
+            let Some(size) = akuma_syscalls_linux::flags::fcntl::pipe_size(arg) else { return EPERM };
+            match super::pipe::pipe_set_capacity(id, size) {
+                Ok(()) => size as u64,
+                Err(akuma_pipes::SetCapacityError::Busy) => EBUSY,
+                Err(akuma_pipes::SetCapacityError::NoSuchPipe) => EBADF,
+            }
+        }
         // memfd seals: the set is the file's, shared by every copy of the descriptor
         // (`KernelFile::seals`); any other file has none and answers `EINVAL`.
         F_GET_SEALS => match proc.get_fd(fd) {

@@ -32,6 +32,13 @@ pub fn init(facts: &Facts) -> bool {
 /// `reserved` as well — on a multiboot2 boot, the modules and the information
 /// block, both of which the kernel goes on reading after this returns.
 pub fn init_reserving(facts: &Facts, reserved: &[(u64, u64)]) -> bool {
+    // `fscache_mb=` beyond the cache's default quarter of the heap grows the heap
+    // by the difference, so the rest of the kernel keeps its usual three quarters
+    // (1 GiB heap + 512 MB cache = a 1.25 GiB heap). Capped at a quarter of RAM.
+    if let Some(cache) = fscache_request(facts.ram_bytes()) {
+        let base = akuma_boot_amd64::mem::heap_size_for(facts.ram_bytes());
+        akuma_boot_amd64::mem::request_heap_extra(cache.saturating_sub(base / 4));
+    }
     akuma_boot_amd64::mem::init_reserving(
         facts,
         reserved,
@@ -128,4 +135,20 @@ fn physmap_covers_its_limit(t: &mut Suite) {
         crate::paging::translate(phys_to_virt(FOUR_GIB) as usize).unwrap_or(u64::MAX),
         FOUR_GIB,
     );
+}
+
+/// The block-cache size `fscache_mb=N` asks for, in bytes, capped at a quarter
+/// of RAM; `None` without the parameter.
+#[must_use]
+pub fn fscache_request(ram_bytes: u64) -> Option<usize> {
+    let mb = akuma_params::Params::new(akuma_params::line(), "").value("fscache_mb")?.parse::<usize>().ok()?;
+    Some(core::cmp::min(mb.saturating_mul(1024 * 1024), (ram_bytes / 4) as usize))
+}
+
+/// The heap left for everything but the block cache: three quarters of this
+/// machine's default heap, which a larger `fscache_mb=` never eats into.
+#[must_use]
+pub fn non_cache_heap() -> usize {
+    let base = akuma_boot_amd64::mem::heap_size_for(akuma_boot_amd64::mem::ram_bytes() as u64);
+    base - base / 4
 }

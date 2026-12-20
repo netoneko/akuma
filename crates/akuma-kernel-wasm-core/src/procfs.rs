@@ -275,6 +275,7 @@ fn render(k: &Kernel, node: Node, out: &mut [u8; FILE_MAX]) -> usize {
                 gid: 0,
                 groups: &[],
                 processor: 0,
+                switch_ins: None,
             };
             let buf = &mut *text.buf;
             return match f {

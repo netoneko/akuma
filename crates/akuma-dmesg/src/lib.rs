@@ -1,7 +1,9 @@
 //! The kernel console history ring behind `dmesg(1)`, plus the `syslog(2)`
 //! action decode.
 //!
-//! Every byte the kernel writes to its console is also written here, so a
+//! Every byte the kernel itself writes to its console is also written here
+//! (userspace screen traffic, such as a shell's output or a full-screen
+//! program's redraws, is not: it would wrap the ring in seconds), so a
 //! diagnostic that has scrolled off — or that was printed before anything was
 //! attached to read it — can still be recovered later by a userspace `dmesg`.
 //!

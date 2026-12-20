@@ -1048,7 +1048,12 @@ pub fn unix_send_anc(fd: u32, data: &[u8], dontwait: bool, mut anc: InFlight) ->
     // No table entry (a pre-table rump sysproxy channel): raw pipe write, the
     // behaviour that path has always had.
     let Some(sock) = (sock != 0).then_some(sock) else {
-        return pipe_write_bytes(tx, data, dontwait || super::net::fd_is_nonblock(fd));
+        let r = pipe_write_bytes(tx, data, dontwait || super::net::fd_is_nonblock(fd));
+        // A short write or `EAGAIN` re-arms `EPOLLOUT`, as `sys_write`'s pipe arm does.
+        if r == EAGAIN || (r as usize) < data.len() {
+            super::poll::epoll_on_fd_write_blocked(fd);
+        }
+        return r;
     };
 
     let (ty, wr_shut) = match with_table(|t| t.get(sock).map(|s| (s.ty, s.shutdown.wr))) {
@@ -1099,10 +1104,17 @@ pub fn unix_send_anc(fd: u32, data: &[u8], dontwait: bool, mut anc: InFlight) ->
                 let fds = anc.take();
                 let creds = send_creds(sock);
                 with_table(|t| t.commit_write_creds(tx, written, plan.push_record, fds, creds));
+                // A short write is "the buffer is full" to tokio, which then waits for
+                // the next `EPOLLOUT` edge without ever seeing `EAGAIN`: re-arm it
+                // (`docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`).
+                if written < data.len() {
+                    super::poll::epoll_on_fd_write_blocked(fd);
+                }
                 return written as u64;
             }
             Err(e) if e == libc_errno::EAGAIN => {
                 if nonblock {
+                    super::poll::epoll_on_fd_write_blocked(fd);
                     return EAGAIN;
                 }
                 if akuma_exec::process::should_interrupt_blocking_syscall() {

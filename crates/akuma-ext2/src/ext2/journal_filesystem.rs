@@ -167,6 +167,10 @@ impl<B: JournalStorage> Filesystem for JournaledFilesystem<B> {
     fn lookup_socket_node(&self, path: &str) -> Result<akuma_primitives::InodePin, FsError> {
         self.inner.lookup_socket_node(path)
     }
+    fn create_fifo_node(&self, path: &str) -> Result<(), FsError> { self.mutate(|fs| fs.create_fifo_node(path)) }
+    fn lookup_fifo_node(&self, path: &str) -> Result<akuma_primitives::InodePin, FsError> {
+        self.inner.lookup_fifo_node(path)
+    }
     fn rename(&self, old: &str, new: &str) -> Result<(), FsError> { self.mutate(|fs| fs.rename(old, new)) }
     fn link(&self, old: &str, new: &str) -> Result<(), FsError> { self.mutate(|fs| fs.link(old, new)) }
     fn chmod(&self, path: &str, mode: u32) -> Result<(), FsError> { self.mutate(|fs| fs.chmod(path, mode)) }

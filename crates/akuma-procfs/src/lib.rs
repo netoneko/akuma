@@ -140,6 +140,11 @@ pub struct ProcStat<'a> {
     pub groups: &'a [u32],
     /// The core the thread last ran on (`stat` field 39, `processor`); 0 when it never ran.
     pub processor: u32,
+    /// Times the scheduler switched this thread in, where the kernel counts
+    /// them: each wake from a sleep is one, as is each resume after a
+    /// preemption. `status` prints it as `switch_ins:` — not Linux's
+    /// `voluntary_ctxt_switches`, which counts only the first kind.
+    pub switch_ins: Option<u64>,
 }
 
 impl ProcStat<'_> {
@@ -247,6 +252,9 @@ pub fn render_status(p: &ProcStat, buf: &mut [u8]) -> usize {
          CapInh:\t{CAP_EMPTY_MASK}\nCapPrm:\t{held}\nCapEff:\t{held}\n\
          CapBnd:\t{CAP_FULL_MASK}\nCapAmb:\t{CAP_EMPTY_MASK}\nNoNewPrivs:\t0\nSeccomp:\t0\n"
     );
+    if let Some(n) = p.switch_ins {
+        let _ = writeln!(w, "switch_ins:\t{n}");
+    }
     if let Some(code) = p.state.exit_code() {
         let _ = writeln!(w, "ExitCode:\t{code}");
     }

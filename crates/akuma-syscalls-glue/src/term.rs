@@ -705,6 +705,8 @@ fn dsp_ioctl(fd: u32, channel: u64, cmd: u32, arg: u64) -> u64 {
     use akuma_virtio_sound::oss as device;
     match cmd {
         oss::RESET => { device::reset(channel); 0 }
+        // Akuma's: this open takes the mixed output (the Bluetooth daemon).
+        oss::TAP => if device::tap_attach(channel) { 0 } else { EBUSY },
         oss::SYNC => {
             let _drv_bkl = super::fs::DriverBklGuard::new();
             let Some(b) = akuma_virtio_sound::hda_backend::ops() else { return ENOTTY };

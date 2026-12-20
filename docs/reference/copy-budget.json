@@ -1,5 +1,6 @@
 {
   "crates/akuma-bkl": 7,
+  "crates/akuma-bt-mtk": 1,
   "crates/akuma-build-identity": 7,
   "crates/akuma-exec": 56,
   "crates/akuma-exec-core": 1,
@@ -20,7 +21,7 @@
   "crates/akuma-runtime-tokio": 2,
   "crates/akuma-scheduler": 1,
   "crates/akuma-syscalls": 1,
-  "crates/akuma-syscalls-glue": 88,
+  "crates/akuma-syscalls-glue": 92,
   "crates/akuma-syscalls-glue-amd64": 1,
   "crates/akuma-syscalls-ipc": 2,
   "crates/akuma-tokio-kernel-aarch64": 2,
@@ -28,5 +29,5 @@
   "crates/akuma-tokio-kernel-core": 6,
   "crates/akuma-tty": 4,
   "crates/akuma-vfs": 11,
-  "crates/akuma-vfs-glue": 21
+  "crates/akuma-vfs-glue": 22
 }

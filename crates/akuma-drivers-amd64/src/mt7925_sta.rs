@@ -1311,7 +1311,7 @@ impl Station {
             akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         }
         let mut eth = [0u8; FRAME_MAX];
-        for _ in 0..akuma_net::queued::SLOTS {
+        for _ in 0..LINK.capacity() {
             let Some(n) = LINK.next_transmit(&mut eth) else { break };
             if n < 14 {
                 continue;
@@ -1466,7 +1466,9 @@ fn link_report(card: &Card, s: &LinkStats) {
     n(" tx ", s.tx);
     n(" tx failed ", s.tx_failed);
     n(" tokens held ", card.tx_in_flight());
+    n("/", u32::from(card.tx_token_limit()));
     n(" freed ", card.tx_freed);
+    n(" queues ", LINK.capacity() as u32);
     n(" rxq dropped ", LINK.rx_dropped.load(Ordering::Relaxed));
     n(" txq dropped ", LINK.tx_dropped.load(Ordering::Relaxed));
     serial::puts(" laps ");
