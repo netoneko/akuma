@@ -106,6 +106,7 @@ pub extern "C" fn main() {
     let mut last_error = None;
     let mut previous = None;
     let mut quiet = 0u32;
+    let mut busy_run = 0u32;
     loop {
         let result = snapshot().and_then(|text| {
             let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
@@ -125,10 +126,11 @@ pub extern "C" fn main() {
                 // The fabric clock ceiling, where the kernel has a GPU power driver (`fclk_max=`
                 // present: a number, or `boot` before the first write, which counts as open).
                 if let Some(cur) = fact(&text,"fclk_max") {
-                    use powersaved::policy::{fclk_max, quiet_laps, FCLK_IDLE};
+                    use powersaved::policy::{busy_laps, fclk_max, quiet_laps, FCLK_IDLE};
                     quiet = quiet_laps(quiet,busy);
+                    busy_run = busy_laps(busy_run,busy);
                     let open = cur.parse::<u64>().map_or(true, |v| v > FCLK_IDLE);
-                    let target = fclk_max(open,busy,quiet);
+                    let target = fclk_max(open,busy,busy_run,quiet);
                     if cur.parse::<u64>().ok()!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
                 }
             }
