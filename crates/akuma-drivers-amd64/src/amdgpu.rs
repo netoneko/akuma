@@ -165,7 +165,7 @@ fn clear_underflow(r: &mut Window) {
 /// sets and the saturation level (`akuma_amdgpu::dcn36::linux_watermarks`), or the boot
 /// firmware's back. Clears the underflow flag after.
 pub fn set_watermarks(linux: bool) -> bool {
-    use akuma_amdgpu::dcn36::{linux_watermarks, SEG2};
+    use akuma_amdgpu::dcn36::{linux_watermarks, with_ttu, HUBP0_DCHUBP_CNTL, SEG2};
     let mut g = MAILBOX.lock();
     let Some(mb) = g.as_mut() else { return false };
     let r = mb.regs();
@@ -180,10 +180,14 @@ pub fn set_watermarks(linux: bool) -> bool {
             for &(off, v) in &writes {
                 r.write(SEG2 + off, v);
             }
+            let cntl = r.read(SEG2 + HUBP0_DCHUBP_CNTL);
+            r.write(SEG2 + HUBP0_DCHUBP_CNTL, with_ttu(cntl, true));
             *saved = Some(boot);
-            say("watermarks: amdgpu's");
+            say("watermarks: amdgpu's, pipe 0 urgency on");
         }
         (false, Some(boot)) => {
+            let cntl = r.read(SEG2 + HUBP0_DCHUBP_CNTL);
+            r.write(SEG2 + HUBP0_DCHUBP_CNTL, with_ttu(cntl, false));
             for (&b, &(off, _)) in boot.iter().zip(&writes) {
                 r.write(SEG2 + off, b);
             }
@@ -285,14 +289,19 @@ pub fn set_spare_pipes(gate: bool) -> bool {
 
 /// `drivers::GpuPower::dcn`.
 pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
-    use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, SEG2, SPARE_PIPES};
+    use akuma_amdgpu::dcn36::{Dcn, DRAM_STATE_CNTL, HUBP0_DCHUBP_CNTL, HUBPRET0_READ_LINE, SEG2, SPARE_PIPES};
     let mut g = MAILBOX.lock();
     let r = g.as_mut()?.regs();
     let mut spare_pg = [0; 3];
     for (s, p) in spare_pg.iter_mut().zip(&SPARE_PIPES) {
         *s = r.read(SEG2 + p.pg_status);
     }
+    // A line lasts ~13 us; 4096 register reads take longer than several, so a pipe that is
+    // scanning out shows more than one value and a frozen one shows exactly one.
+    let first = r.read(SEG2 + HUBPRET0_READ_LINE);
+    let scanout_moving = (0..4096).any(|_| r.read(SEG2 + HUBPRET0_READ_LINE) != first);
     Some(Dcn {
+        scanout_moving,
         dram_state: r.read(SEG2 + DRAM_STATE_CNTL),
         hubp0: r.read(SEG2 + HUBP0_DCHUBP_CNTL),
         linux_wm: BOOT_WM.lock().is_some(),
@@ -410,6 +419,21 @@ pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
         chunk.copy_from_slice(&win.try_read::<u32>(i * 4).unwrap_or(0).to_le_bytes());
     }
     Some(Metrics::from_bytes(&b))
+}
+
+/// `drivers::GpuPower::dcn_read`: one segment-2 display register.
+pub fn dcn_read(off: u32) -> Option<u32> {
+    let mut g = MAILBOX.lock();
+    let mb = g.as_mut()?;
+    Some(mb.regs().read(akuma_amdgpu::dcn36::SEG2 + off))
+}
+
+/// `drivers::GpuPower::dcn_write`: one segment-2 display register.
+pub fn dcn_write(off: u32, val: u32) -> bool {
+    let mut g = MAILBOX.lock();
+    let Some(mb) = g.as_mut() else { return false };
+    mb.regs().write(akuma_amdgpu::dcn36::SEG2 + off, val);
+    true
 }
 
 /// `drivers::GpuPower::upload_wm_ranges`: write `akuma_amdgpu::smu14::wm_ranges_one_set` into

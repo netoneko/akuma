@@ -17,6 +17,20 @@
 //! AMD-copyright under the MIT licence (`THIRD_PARTY_NOTICES.md`). FreeBSD's
 //! `sys/dev/amdsmu/amdsmu_reg.h` (BSD-2-Clause) names the yoga7's host bridge
 //! `1022:1122` Krackan Point.
+//!
+//! The display side (`dcn36`, `metrics`, the display mailbox) takes register names, offsets
+//! and field layouts from AMD's MIT-licensed headers and sources in the same OpenBSD import:
+//! `dcn_3_6_0_offset.h`, `dcn_3_6_0_sh_mask.h`, `smu14_driver_if_v14_0_0.h`
+//! (`SmuMetrics_t`, `Watermarks_t`), `dcn35_smu.c`, `dcn35_clk_mgr.c`, `dcn35_pg_cntl.c`,
+//! `dcn35_hubbub.c` and `dcn20_hubp.c`.
+//!
+//! **No Linux code was used.** The register *values* Akuma writes to mimic Linux's display
+//! state (watermarks, saturation level, the outstanding-request limit, pipe 0's urgency) were
+//! not taken from any source. They were read off the hardware while Pop!_OS's amdgpu was
+//! driving the same panel, through its `amdgpu_regs` debugfs file
+//! (`overlays/yoga7/dcn-survey.py`), and diffed against Akuma's own dump
+//! (`overlays/yoga7/dcn-peek.py`): observing a running program, the method the project's
+//! licence rule allows.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -219,6 +233,16 @@ pub mod metrics {
 /// `dcn_3_6_0_offset.h` (MIT), all in DCN register segment 2; reads only, of control
 /// and status registers (no FIFO ports).
 pub mod dcn36 {
+    /// Segment-relative dword offsets `dcn_peek=`/`dcn_poke=` may touch: the display hub
+    /// (DCHUBBUB, from 0x4e0) through pipe 0's HUBP, HUBPREQ and HUBPRET blocks (to 0x6d0).
+    pub const PEEK_RANGE: core::ops::Range<u32> = 0x4e0..0x6d0;
+
+    /// Whether `n` dwords from `off` lie inside [`PEEK_RANGE`].
+    #[must_use]
+    pub fn peekable(off: u32, n: u32) -> bool {
+        n > 0 && off >= PEEK_RANGE.start && off.checked_add(n).is_some_and(|e| e <= PEEK_RANGE.end)
+    }
+
     /// DCN segment 2 in dwords: `regDP_AUX0_AUX_CONTROL` is `0x1f50` in segment 2,
     /// and `akuma-dcn-aux` measured it at absolute `0x5410`.
     pub const SEG2: u32 = 0x34C0;
@@ -305,7 +329,10 @@ pub mod dcn36 {
     /// mode (1920x1200, the same OTG timing the boot firmware sets), 2026-12-19; the boot
     /// firmware's are tighter (enter `0x19b`, exit `0x153`) and underflow pipe 0 once
     /// self-refresh is allowed.
-    pub const WM_SET_A: [(u32, u32); 7] = [
+    ///
+    /// The last four (user retraining, memory clock change, and the two fractional urgent
+    /// bandwidths) are 0 under the boot firmware, read from Pop 2026-12-20.
+    pub const WM_SET_A: [(u32, u32); 11] = [
         (0x04fe, 0x0157),
         (0x0500, 0x00fc),
         (0x0501, 0x0388),
@@ -313,6 +340,10 @@ pub mod dcn36 {
         (0x0503, 0x0358),
         (0x0504, 0x17e0),
         (0x0506, 0x0337),
+        (0x04ff, 0x01b7),
+        (0x0505, 0x0487),
+        (0x0507, 0x00b2),
+        (0x0508, 0x0108),
     ];
     /// Sets B, C and D follow A at this stride (amdgpu's `hubbub35_init_watermarks`
     /// copies A into them).
@@ -321,11 +352,43 @@ pub mod dcn36 {
     /// boot firmware leaves `0xffffffff`.
     pub const SAT_LEVEL: u32 = 0x04fa;
     pub const LINUX_SAT_LEVEL: u32 = 0x05a0;
-    /// How many registers [`linux_watermarks`] writes.
-    pub const WM_WRITES: usize = WM_SET_A.len() * 4 + 1;
+    /// The rest of the scanout setup that stutter needs, as Linux leaves it.
+    ///
+    /// Read off the hardware under Pop (a register dump, not source; see the crate's Sources;
+    /// same panel and mode, 1920x1200 at 60 Hz): `DCHUBBUB_ARB_DF_REQ_OUTSTAND`, and pipe 0's urgency
+    /// (`DCN_TTU_QOS_WM`, `DCN_GLOBAL_TTU_CNTL`, `DCN_SURF0_TTU_CNTL0/1`).
+    ///
+    /// With the boot firmware's `TTU_DISABLE` and stutter on, the hub lets memory into
+    /// self-refresh and never wakes it for scanout: pipe 0 freezes on one line and the panel
+    /// goes dark within seconds (`docs/archive/YOGA7_STUTTER_BLACKOUT.md`).
+    pub const SCANOUT: [(u32, u32); 5] = [
+        (0x04f9, 0x0283_fd00),
+        (0x0629, 0x050e_0000),
+        (0x062a, 0xe000_1e03),
+        (0x062b, 0x0800_04fa),
+        (0x062c, 0x0000_0279),
+    ];
+    /// `DCHUBP_CNTL`: `HUBP_TTU_DISABLE` (bit 12).
+    pub const HUBP_TTU_DISABLE: u32 = 1 << 12;
 
-    /// amdgpu's watermarks as `(offset in segment 2, value)`: set A copied into all four
-    /// sets, then the saturation level.
+    /// `DCHUBP_CNTL` with urgency on or off, never re-pulsing the underflow clear bit.
+    #[must_use]
+    pub const fn with_ttu(cntl: u32, on: bool) -> u32 {
+        let c = cntl & !HUBP_UNDERFLOW_CLEAR;
+        if on { c & !HUBP_TTU_DISABLE } else { c | HUBP_TTU_DISABLE }
+    }
+
+    /// `HUBPRET0_HUBPRET_READ_LINE_VALUE`: the line pipe 0's return path is on. It advances
+    /// every ~13 us while the pipe scans out and stands still when it has stalled.
+    pub const HUBPRET0_READ_LINE: u32 = 0x0674;
+
+    /// How many registers [`linux_watermarks`] writes.
+    pub const WM_WRITES: usize = WM_SET_A.len() * 4 + 1 + SCANOUT.len();
+
+    /// amdgpu's watermarks as `(offset in segment 2, value)`.
+    ///
+    /// Set A copied into all four sets, the saturation level, then [`SCANOUT`]. Writing them is half of `dcn_wm=linux`;
+    /// the other half is clearing `TTU_DISABLE` ([`with_ttu`]) after them.
     #[must_use]
     pub fn linux_watermarks() -> [(u32, u32); WM_WRITES] {
         let mut out = [(SAT_LEVEL, LINUX_SAT_LEVEL); WM_WRITES];
@@ -335,6 +398,11 @@ pub mod dcn36 {
                 out[i] = (off + set * WM_SET_STRIDE, v);
                 i += 1;
             }
+        }
+        i += 1; // the saturation level, already in place
+        for &w in &SCANOUT {
+            out[i] = w;
+            i += 1;
         }
         out
     }
@@ -417,6 +485,9 @@ pub mod dcn36 {
         pub linux_wm: bool,
         /// `DOMAINn_PG_STATUS` of [`SPARE_PIPES`], in that order.
         pub spare_pg: [u32; 3],
+        /// Pipe 0's return line moved across repeated reads ([`HUBPRET0_READ_LINE`]); false is
+        /// a frozen scanout, which the panel shows as black.
+        pub scanout_moving: bool,
     }
 
     /// `/proc/power`'s display lines: `stutter=0|1`, `dcn_dram_state=0x…`,
@@ -430,6 +501,7 @@ pub mod dcn36 {
         let _ = writeln!(w, "stutter={}", u8::from(self_refresh_allowed(d.dram_state)));
         let _ = writeln!(w, "dcn_dram_state=0x{:08x}", d.dram_state);
         let _ = writeln!(w, "dcn_underflow={}", u8::from(d.hubp0 & HUBP_UNDERFLOW_STATUS != 0));
+        let _ = writeln!(w, "dcn_scanout={}", if d.scanout_moving { "moving" } else { "stuck" });
         let _ = writeln!(w, "dcn_wm={}", if d.linux_wm { "linux" } else { "boot" });
         let gated = d.spare_pg.iter().filter(|&&s| pgfsm(s) == PGFSM_GATED).count();
         let _ = writeln!(w, "dcn_pipes_gated={gated}");

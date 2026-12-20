@@ -96,6 +96,11 @@ pub enum Ctl {
     /// `fclk_max=<MHz>` — the fabric clock's soft ceiling (`akuma_amdgpu::smu14::
     /// MSG_SET_SOFT_MAX_FCLK`); `powersaved` lowers it while the CPUs are idle.
     FclkMax(u16),
+    /// `dcn_peek=<hex off>:<hex count>` — log display registers (segment 2 dword offsets, the
+    /// range `akuma_amdgpu::dcn36::PEEK_RANGE`) to the kernel console.
+    DcnPeek { off: u32, n: u32 },
+    /// `dcn_poke=<hex off>:<hex value>` — write one display register in that range.
+    DcnPoke { off: u32, val: u32 },
 }
 
 /// The value of `aspm=`.
@@ -176,6 +181,19 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"smu" => parse_smu(value).map_or(Parsed::Invalid, Parsed::Ok),
         b"smu_metrics" if value == b"1" => Parsed::Ok(Ctl::SmuMetrics),
         b"dcn_wm_ranges" if value == b"1" => Parsed::Ok(Ctl::DcnWmRanges),
+        b"dcn_peek" | b"dcn_poke" => {
+            let mut it = value.split(|&c| c == b':');
+            let pair = (|| {
+                let a = parse_hex32(it.next()?)?;
+                let b = parse_hex32(it.next()?)?;
+                it.next().is_none().then_some((a, b))
+            })();
+            match (key, pair) {
+                (b"dcn_peek", Some((off, n))) => Parsed::Ok(Ctl::DcnPeek { off, n }),
+                (_, Some((off, val))) => Parsed::Ok(Ctl::DcnPoke { off, val }),
+                _ => Parsed::Invalid,
+            }
+        }
         b"fclk_max" => match parse_u16(value) {
             Some(mhz) if mhz > 0 => Parsed::Ok(Ctl::FclkMax(mhz)),
             _ => Parsed::Invalid,
@@ -354,6 +372,10 @@ mod tests {
         assert_eq!(parse(b"dcn_wm_ranges=0"), Parsed::Invalid);
         assert_eq!(parse(b"fclk_max=400"), Parsed::Ok(Ctl::FclkMax(400)));
         assert_eq!(parse(b"fclk_max=0"), Parsed::Invalid);
+        assert_eq!(parse(b"dcn_peek=5f3:10"), Parsed::Ok(Ctl::DcnPeek { off: 0x5f3, n: 0x10 }));
+        assert_eq!(parse(b"dcn_poke=62a:deadbeef"), Parsed::Ok(Ctl::DcnPoke { off: 0x62a, val: 0xdead_beef }));
+        assert_eq!(parse(b"dcn_poke=62a"), Parsed::Invalid);
+        assert_eq!(parse(b"dcn_peek=1:2:3"), Parsed::Invalid);
     }
 
     fn dim(line: &str) -> Option<u8> {

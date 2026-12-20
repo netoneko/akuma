@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1798
-- **Docs contributing at least one fix:** 549
+- **Total distinct fixes counted:** 1799
+- **Docs contributing at least one fix:** 550
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
 | VFS & Filesystem | 157 | 8.7% | 52 |
-| Boot & Drivers | 164 | 9.1% | 35 |
+| Boot & Drivers | 165 | 9.2% | 36 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
 | Misc / Cross-cutting | 102 | 5.7% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1798** | **100.0%** | **549** |
+| **Total** | **1799** | **100.0%** | **550** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2241,7 +2241,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (164 fixes, 35 docs)
+## Boot & Drivers (165 fixes, 36 docs)
+
+### docs/archive/YOGA7_STUTTER_BLACKOUT.md
+- With display stutter on, the yoga7's panel went dark (pipe 0 frozen on one line, no underflow flagged) because the boot firmware scans out with `HUBP_TTU_DISABLE` set, so the hub never woke DRAM from self-refresh for scanout; `dcn_wm=linux` now writes pipe 0's urgency registers (values read off the hardware under Pop, no Linux code) and clears `TTU_DISABLE`, and `/proc/power` reports `dcn_scanout=moving|stuck`.
 
 ### docs/archive/KERNEL_STACK_FRAMES.md
 - The amd64 KVM VM task's direct-call chain (`vm_task -> machine::run -> serve -> Relay::poll -> shuttle`) needed 33.5 KiB on a 32 KiB kernel stack with no guard page, so a service guest's relay could write over the heap; the VM task, its vCPU workers and both wifi daemons now run on 128 KiB large stacks (`spawn_daemon_on_large`), and `scripts/check_stack_frames.py` holds every frame of 2 KiB or more to a budget

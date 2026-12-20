@@ -78,6 +78,8 @@ pub fn register() {
         smu_raw: amdgpu::smu_raw,
         smu_metrics: amdgpu::smu_metrics,
         upload_wm_ranges: amdgpu::upload_wm_ranges,
+        dcn_read: amdgpu::dcn_read,
+        dcn_write: amdgpu::dcn_write,
         dcn: amdgpu::dcn,
     });
     #[cfg(feature = "ec")]

@@ -473,6 +473,10 @@ closed after 2 s quiet. Under it: cpu x1 2.02 s, cpu x4 7.10 s at **6.3 W** sock
 18.8 W uncapped), mem x1 3.42 s (it did not widen inside a 3 s job), mem x4 5.60 s at 1200;
 closed again 6 s after. Short jobs pay the 300 ms opening dwell.
 
+**The dark panel with stutter on is fixed** (`YOGA7_STUTTER_BLACKOUT.md`): pipe 0 ran without urgency
+(`TTU_DISABLE`), so with self-refresh allowed its scanout froze. With the fix, unplugged at idle the
+battery read **5.0-5.1 W** (package 2.72 W, FCLK/MEMCLK 400/400, backlight 30 %, the panel lit).
+
 An unexplained reset (2026-12-20 14:11): during the first run of this sweep (ascending from 400,
 4 x cpu at the 400 cap, an `smu_metrics=1` mid-run), the machine reset to Pop; reset reason
 `0x00200800` (bit 21 new; Akuma's own reboots are `0x00080800`, the 0xCF9 write; no watchdog,

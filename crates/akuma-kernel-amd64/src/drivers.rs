@@ -97,6 +97,9 @@ pub struct GpuPower {
     pub smu_metrics: fn() -> Option<akuma_amdgpu::metrics::Metrics>,
     /// Upload the display watermark-ranges table; false when the firmware refused it.
     pub upload_wm_ranges: fn() -> bool,
+    /// Read / write one segment-2 display register (`dcn36::PEEK_RANGE` checked by the caller).
+    pub dcn_read: fn(u32) -> Option<u32>,
+    pub dcn_write: fn(u32, u32) -> bool,
     /// The display registers `/proc/power` reports; `None` without the register window.
     pub dcn: fn() -> Option<akuma_amdgpu::dcn36::Dcn>,
 }
@@ -141,6 +144,16 @@ pub fn gpu_power_smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> 
 /// The power firmware's metrics; `None` without a driver.
 pub fn gpu_power_smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
     GPU_POWER.get().and_then(|d| (d.smu_metrics)())
+}
+
+/// Read a display register; `None` without a driver.
+pub fn gpu_power_dcn_read(off: u32) -> Option<u32> {
+    GPU_POWER.get().and_then(|d| (d.dcn_read)(off))
+}
+
+/// Write a display register; false without a driver.
+pub fn gpu_power_dcn_write(off: u32, val: u32) -> bool {
+    GPU_POWER.get().is_some_and(|d| (d.dcn_write)(off, val))
 }
 
 /// Upload the display watermark ranges; false without a driver.

@@ -126,16 +126,16 @@ fn self_refresh_bit_matches_both_captures() {
 #[test]
 fn dcn_render() {
     use super::dcn36::{render, Dcn};
-    let mut out = [0u8; 128];
+    let mut out = [0u8; 160];
     assert_eq!(render(&mut out, None), 0);
     let spare_pg = [0x8000_0000, 0x1000_0000, 0x8000_0000];
-    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000, linux_wm: false, spare_pg }));
-    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\ndcn_wm=boot\ndcn_pipes_gated=2\n");
+    let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1002, hubp0: 0x1000_0000, linux_wm: false, spare_pg, scanout_moving: true }));
+    assert_eq!(&out[..n], b"stutter=0\ndcn_dram_state=0x20001002\ndcn_underflow=1\ndcn_scanout=moving\ndcn_wm=boot\ndcn_pipes_gated=2\n");
 }
 
 #[test]
 fn linux_watermarks_cover_four_sets_and_stay_in_the_arbiter() {
-    use super::dcn36::{linux_watermarks, SAT_LEVEL, WM_SET_A, WM_WRITES};
+    use super::dcn36::{linux_watermarks, SAT_LEVEL, SCANOUT, WM_SET_A, WM_WRITES};
     let w = linux_watermarks();
     assert_eq!(w.len(), WM_WRITES);
     // Self-refresh enter in sets A..D: 0x501, 0x50c, 0x517, 0x522 (dcn_3_6_0_offset.h).
@@ -144,10 +144,11 @@ fn linux_watermarks_cover_four_sets_and_stay_in_the_arbiter() {
     }
     // FCLK P-state change in set D is 0x527.
     assert!(w.contains(&(0x527, 0x337)));
-    assert_eq!(w[WM_WRITES - 1], (SAT_LEVEL, 0x5a0));
-    // Every write is an arbiter register, between SAT_LEVEL and set D's last.
-    assert!(w.iter().all(|&(o, _)| (0x4fa..=0x527).contains(&o)));
-    assert_eq!(WM_SET_A.len() * 4 + 1, WM_WRITES);
+    assert_eq!(w[WM_SET_A.len() * 4], (SAT_LEVEL, 0x5a0));
+    // The watermark writes are arbiter registers, between SAT_LEVEL and set D's last.
+    let wm = &w[..=WM_SET_A.len() * 4];
+    assert!(wm.iter().all(|&(o, _)| (0x4fa..=0x529).contains(&o)));
+    assert_eq!(WM_SET_A.len() * 4 + 1 + SCANOUT.len(), WM_WRITES);
 }
 
 #[test]
@@ -232,4 +233,36 @@ fn wm_ranges_one_set_layout() {
     // Everything else zero.
     let nonzero = t.iter().filter(|&&b| b != 0).count();
     assert_eq!(nonzero, 8);
+}
+
+#[test]
+fn dcn_peek_range() {
+    use super::dcn36::peekable;
+    assert!(peekable(0x4e0, 1));
+    assert!(peekable(0x5f3, 16));
+    assert!(peekable(0x6cf, 1));
+    assert!(!peekable(0x6cf, 2));
+    assert!(!peekable(0x4df, 1));
+    assert!(!peekable(0x5f3, 0));
+    assert!(!peekable(u32::MAX, 2));
+}
+
+#[test]
+fn linux_watermarks_carry_the_scanout_contract() {
+    use super::dcn36::*;
+    let w = linux_watermarks();
+    assert_eq!(w.len(), WM_WRITES);
+    // Every set has the memory-clock-change guard; the urgency writes come last.
+    for set in 0..4 {
+        assert!(w.contains(&(0x0505 + set * WM_SET_STRIDE, 0x0487)));
+    }
+    assert!(w.contains(&(SAT_LEVEL, LINUX_SAT_LEVEL)));
+    assert_eq!(&w[WM_WRITES - SCANOUT.len()..], &SCANOUT);
+    // No offset written twice.
+    for (i, a) in w.iter().enumerate() {
+        assert!(w[i + 1..].iter().all(|b| b.0 != a.0), "0x{:x} twice", a.0);
+    }
+    // TTU toggling never sets the underflow clear bit.
+    assert_eq!(with_ttu(0x801f_1002, true), 0x001f_0002);
+    assert_eq!(with_ttu(0x001f_0002, false), 0x001f_1002);
 }

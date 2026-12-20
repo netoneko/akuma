@@ -568,14 +568,14 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
-            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_)) if SMU_FW.load(Ordering::Acquire) != 0 => {}
+            Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
             Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
-                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_))
+                | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. })
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
             }
@@ -624,6 +624,40 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                     Ok(set) => DCFCLK_MIN.store(set.max(1), Ordering::Release),
                     Err(_) => return crate::fd::errno::EIO,
                 }
+            }
+            Parsed::Ok(Ctl::DcnPeek { off, n }) => {
+                if !akuma_amdgpu::dcn36::peekable(off, n) {
+                    return crate::fd::errno::EINVAL;
+                }
+                for base in (off..off + n).step_by(4) {
+                    serial::puts("  [dcn] 0x");
+                    serial::put_hex(u64::from(base));
+                    serial::puts(":");
+                    for r in base..(base + 4).min(off + n) {
+                        serial::puts(" ");
+                        match crate::drivers::gpu_power_dcn_read(r) {
+                            Some(v) => serial::put_hex(u64::from(v)),
+                            None => serial::puts("-"),
+                        }
+                    }
+                    serial::puts("\n");
+                }
+            }
+            Parsed::Ok(Ctl::DcnPoke { off, val }) => {
+                if !akuma_amdgpu::dcn36::peekable(off, 1) {
+                    return crate::fd::errno::EINVAL;
+                }
+                let before = crate::drivers::gpu_power_dcn_read(off);
+                if !crate::drivers::gpu_power_dcn_write(off, val) {
+                    return crate::fd::errno::EIO;
+                }
+                serial::puts("  [dcn] poke 0x");
+                serial::put_hex(u64::from(off));
+                serial::puts(" was 0x");
+                serial::put_hex(u64::from(before.unwrap_or(0)));
+                serial::puts(" now 0x");
+                serial::put_hex(u64::from(crate::drivers::gpu_power_dcn_read(off).unwrap_or(0)));
+                serial::puts("\n");
             }
             Parsed::Ok(Ctl::FclkMax(mhz)) => {
                 match crate::drivers::gpu_power_smu_raw(false, akuma_amdgpu::smu14::MSG_SET_SOFT_MAX_FCLK, u32::from(mhz)) {
