@@ -447,6 +447,38 @@ consecutive busy laps (300 ms) or at once at >= 50 %. Second 10-minute idle: **p
 (RAPL), socket 2.70 W, FCLK 400 in 20 of 20 samples**, no underflow; under 4x `dd` the ceiling is
 open within 1 s (FCLK 1752 MHz at 3 s) and closed again 4 s after.
 
+### The fabric ladder (2026-12-20)
+
+Why the open ceiling cost so much under load: left alone, the firmware jumps to its top fabric
+levels (1300-1800 MHz) for any load, and that buys nothing below memory saturation. A fixed `dd`
+workload at each ceiling, `powersaved` stopped (4M blocks stay in cache, 64M blocks stream DRAM):
+
+| ceiling -> FCLK / MEMCLK | cpu x1 | cpu x4 | mem x1 | mem x4 | socket, cpu x4 |
+|---|---|---|---|---|---|
+| 2000 -> 1300-1800 / ~950 | 2.49 s | 6.23 s | 2.67 s | 5.39 s | 18.8 W |
+| 1600 -> 1340-1600 / ~990 | 2.20 s | 6.34 s | 2.53 s | 5.47 s | 19.6 W |
+| 1200 -> 1200 / 1000 | 2.10 s | 6.42 s | 2.62 s | 5.60 s | 20.7 W |
+| 800 or 600 -> 1000 / 800 | 2.87 s | 6.07-6.70 s | 2.72-3.09 s | 5.88 s | 10.8-11.6 W |
+| 400 -> 400 / 400 | 2.21 s | 10.33 s | 5.34 s | 10.27 s | 17.1 W |
+
+The firmware's levels: 400, 1000 (anything from 600 to 1000 asked), 1200, ..., 2000. At 1000 MHz
+4-core work is as fast at ~8 W less; 1200 matches no ceiling within 4 % everywhere; 400 nearly
+doubles multi-core and memory times. DRAM traffic at 1000 MHz: 9 GB/s for 4-core compute, 17-20
+GB/s memory-bound.
+
+**`powersaved` now runs a ladder** (`policy::Fabric`): 400 idle; 1000 on sustained CPU load (3
+laps >= 8 % or one >= 50 %); 1200 when DRAM traffic (the firmware's counter, sampled with
+`smu_metrics=1` only while open) stays >= 14 GB/s for 3 laps, back to 1000 below 8 GB/s for 2 s;
+closed after 2 s quiet. Under it: cpu x1 2.02 s, cpu x4 7.10 s at **6.3 W** socket (vs 6.23 s at
+18.8 W uncapped), mem x1 3.42 s (it did not widen inside a 3 s job), mem x4 5.60 s at 1200;
+closed again 6 s after. Short jobs pay the 300 ms opening dwell.
+
+An unexplained reset (2026-12-20 14:11): during the first run of this sweep (ascending from 400,
+4 x cpu at the 400 cap, an `smu_metrics=1` mid-run), the machine reset to Pop; reset reason
+`0x00200800` (bit 21 new; Akuma's own reboots are `0x00080800`, the 0xCF9 write; no watchdog,
+sync-flood or thermal bit), no panic in the last flushed log. The full sweep, 400 included, then
+ran clean. Not reproduced.
+
 Leads from Sol's research brief (OpenBSD amdgpu, FreeBSD amdsmu; no GPL read) are in the session
 scratch report: the display mailbox's message set (`dcn35_smu.c`), `AllowZstatesEntry` masks, and
 that full display IPS needs DMCUB firmware.

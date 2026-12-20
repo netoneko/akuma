@@ -30,15 +30,23 @@ pub fn choose(idle_ms: u64, battery_pct: u64, busy_fraction: f64) -> Knobs {
         }
     }
 }
-/// The fabric clock ceiling while the CPUs work, MHz: the yoga7's top FCLK level.
-pub const FCLK_OPEN: u64 = 2000;
-/// The ceiling while they idle: the lowest level, where Linux idles (socket 5.7 -> 2.7 W).
+/// The fabric clock ceiling while the CPUs idle, MHz: the lowest level, where Linux idles
+/// (yoga7 socket 5.7 -> 2.7 W).
 pub const FCLK_IDLE: u64 = 400;
-/// Aggregate busy (percent of all online CPUs) that opens the ceiling: about two-thirds of one
-/// core of eight, so single-threaded work counts. Idle measures ~2.6 %.
+/// The ceiling under CPU load: the firmware's second level (MEMCLK 800).
+///
+/// Swept on the yoga7 (docs/archive/POWER_EXPERIMENT_YOGA7.md § The fabric ladder): 4-core work
+/// runs as fast as with no ceiling (6.1-6.7 s vs 6.2 s) at about 8 W less socket power, and
+/// memory-bound work about 9 % slower. Asked for 600 or 800, the firmware picks 1000 too.
+pub const FCLK_LOAD: u64 = 1000;
+/// The ceiling under heavy memory traffic: matches no ceiling within 4 % on every workload.
+pub const FCLK_WIDE: u64 = 1200;
+/// Aggregate busy (percent of all online CPUs) counted as load: about two-thirds of one core of
+/// eight, so single-threaded work counts. Idle measures ~2.6 %.
 pub const FCLK_OPEN_AT_PCT: u64 = 8;
-/// Busy at or above this opens the ceiling on a single lap; below it, only
-/// [`FCLK_OPEN_AFTER_LAPS`] consecutive laps at [`FCLK_OPEN_AT_PCT`] do. A lone 100 ms lap
+/// Busy at or above this opens the ceiling on a single lap.
+///
+/// Below it, only [`FCLK_OPEN_AFTER_LAPS`] consecutive laps at [`FCLK_OPEN_AT_PCT`] do. A lone 100 ms lap
 /// over 8 % is a burst (one fork, one log flush), and opening for it cost ~4 s at the top
 /// clock every ~10 s on the yoga7 (0.4 W of a 3.2 W package).
 pub const FCLK_OPEN_NOW_PCT: u64 = 50;
@@ -48,35 +56,62 @@ pub const FCLK_OPEN_AFTER_LAPS: u32 = 3;
 pub const FCLK_CLOSE_BELOW_PCT: u64 = 5;
 /// ... after this many consecutive quiet laps (2 s at the trial policy's 100 ms period).
 pub const FCLK_CLOSE_AFTER_LAPS: u32 = 20;
+/// DRAM traffic (reads + writes, MB/s) that widens the ceiling to [`FCLK_WIDE`].
+///
+/// The firmware's counter, after [`FCLK_OPEN_AFTER_LAPS`] laps at [`FCLK_LOAD`]. At 1000 MHz memory-bound
+/// work moved 17-20 GB/s and 4-core compute work 9 GB/s.
+pub const DRAM_WIDEN_MBS: u64 = 14_000;
+/// Below this for [`FCLK_CLOSE_AFTER_LAPS`] laps the ceiling narrows back to [`FCLK_LOAD`].
+pub const DRAM_NARROW_MBS: u64 = 8_000;
 
-/// The fabric clock ceiling for this lap: open (`FCLK_OPEN`) under sustained CPU load, closed
-/// (`FCLK_IDLE`) once the CPUs have stayed quiet. A band (open at 8 %, quiet below 5 %) and two
-/// dwells (`busy_laps` to open, `quiet_laps` to close, both counted by the caller) keep bursts
-/// from flapping it; heavy load (50 %) opens it at once.
-#[must_use]
-pub fn fclk_max(open: bool, busy_fraction: f64, busy_laps: u32, quiet_laps: u32) -> u64 {
-    let busy_pct = if busy_fraction.is_finite() { (busy_fraction * 100.0) as u64 } else { 100 };
-    if busy_pct >= FCLK_OPEN_NOW_PCT || (busy_pct >= FCLK_OPEN_AT_PCT && busy_laps >= FCLK_OPEN_AFTER_LAPS) {
-        return FCLK_OPEN;
-    }
-    if open && (busy_pct >= FCLK_CLOSE_BELOW_PCT || quiet_laps < FCLK_CLOSE_AFTER_LAPS) {
-        return FCLK_OPEN;
-    }
-    FCLK_IDLE
+/// The fabric clock ceiling as a three-step ladder, one [`Fabric::step`] per lap.
+///
+/// Idle -> [`FCLK_IDLE`]; sustained CPU load -> [`FCLK_LOAD`]; heavy DRAM traffic on top ->
+/// [`FCLK_WIDE`]. Every move up and down has a band and a dwell, so bursts do not flap it. The
+/// firmware left alone jumps to its top level for any load, which costs power and buys nothing
+/// below memory saturation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fabric {
+    busy_laps: u32,
+    quiet_laps: u32,
+    hot_laps: u32,
+    cool_laps: u32,
 }
 
-/// Count of consecutive laps at or above [`FCLK_OPEN_AT_PCT`], for [`fclk_max`].
-#[must_use]
-pub fn busy_laps(previous: u32, busy_fraction: f64) -> u32 {
-    let busy = !busy_fraction.is_finite() || busy_fraction * 100.0 >= FCLK_OPEN_AT_PCT as f64;
-    if busy { previous.saturating_add(1) } else { 0 }
+impl Fabric {
+    /// The ceiling for this lap, from the one in force (`current`, MHz; `None` = never set,
+    /// treated as open), the aggregate busy fraction, and the DRAM traffic in MB/s when it was
+    /// sampled (only while the ceiling is above [`FCLK_IDLE`]).
+    pub fn step(&mut self, current: Option<u64>, busy_fraction: f64, dram_mbs: Option<u64>) -> u64 {
+        let busy_pct = if busy_fraction.is_finite() { (busy_fraction * 100.0) as u64 } else { 100 };
+        self.busy_laps = if busy_pct >= FCLK_OPEN_AT_PCT { self.busy_laps.saturating_add(1) } else { 0 };
+        self.quiet_laps = if busy_pct < FCLK_CLOSE_BELOW_PCT { self.quiet_laps.saturating_add(1) } else { 0 };
+        let dram = dram_mbs.unwrap_or(0);
+        self.hot_laps = if dram >= DRAM_WIDEN_MBS { self.hot_laps.saturating_add(1) } else { 0 };
+        self.cool_laps = if dram < DRAM_NARROW_MBS { self.cool_laps.saturating_add(1) } else { 0 };
+
+        let open = current.is_none_or(|c| c > FCLK_IDLE);
+        let wide = current.is_none_or(|c| c > FCLK_LOAD);
+        let loaded = busy_pct >= FCLK_OPEN_NOW_PCT || self.busy_laps >= FCLK_OPEN_AFTER_LAPS;
+        let stays_open = open && (busy_pct >= FCLK_CLOSE_BELOW_PCT || self.quiet_laps < FCLK_CLOSE_AFTER_LAPS);
+        if !loaded && !stays_open {
+            return FCLK_IDLE;
+        }
+        // Memory: only measured while open; widen on sustained traffic, narrow when it fades.
+        if self.hot_laps >= FCLK_OPEN_AFTER_LAPS || (wide && self.cool_laps < FCLK_CLOSE_AFTER_LAPS) {
+            FCLK_WIDE
+        } else {
+            FCLK_LOAD
+        }
+    }
 }
 
-/// Count of consecutive laps below [`FCLK_CLOSE_BELOW_PCT`], for [`fclk_max`].
+/// `dram_mbs:R/W` out of `/proc/power`'s `smu_metrics=` line: reads plus writes, MB/s.
 #[must_use]
-pub fn quiet_laps(previous: u32, busy_fraction: f64) -> u32 {
-    let quiet = busy_fraction.is_finite() && busy_fraction * 100.0 < FCLK_CLOSE_BELOW_PCT as f64;
-    if quiet { previous.saturating_add(1) } else { 0 }
+pub fn dram_mbs(metrics_line: &str) -> Option<u64> {
+    let v = metrics_line.split(' ').find_map(|f| f.strip_prefix("dram_mbs:"))?;
+    let (r, w) = v.split_once('/')?;
+    Some(r.parse::<u64>().ok()?.saturating_add(w.parse::<u64>().ok()?))
 }
 
 #[cfg(test)]
@@ -96,29 +131,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fclk_opens_at_once_and_closes_after_quiet() {
-        // Idle at boot (ceiling never set = treated as open): closes only after the dwell.
-        assert_eq!(fclk_max(true, 0.026, 0, 0), FCLK_OPEN);
-        assert_eq!(fclk_max(true, 0.026, 0, FCLK_CLOSE_AFTER_LAPS), FCLK_IDLE);
-        // A lone burst lap does not open it; sustained load does; heavy load at once.
-        assert_eq!(fclk_max(false, 0.10, 1, 0), FCLK_IDLE);
-        assert_eq!(fclk_max(false, 0.10, FCLK_OPEN_AFTER_LAPS, 0), FCLK_OPEN);
-        assert_eq!(fclk_max(false, 0.60, 1, 0), FCLK_OPEN);
-        assert_eq!(fclk_max(false, f64::NAN, 1, 0), FCLK_OPEN);
-        // Inside the band it holds whatever it was.
-        assert_eq!(fclk_max(false, 0.06, 0, 100), FCLK_IDLE);
-        assert_eq!(fclk_max(true, 0.06, 0, 100), FCLK_OPEN);
-        // The open counter.
-        assert_eq!(busy_laps(busy_laps(0, 0.10), 0.10), 2);
-        assert_eq!(busy_laps(5, 0.02), 0);
-        // The dwell counter.
-        let mut q = 0;
-        for _ in 0..FCLK_CLOSE_AFTER_LAPS {
-            q = quiet_laps(q, 0.02);
+    fn run(f: &mut Fabric, cur: &mut Option<u64>, laps: u32, busy: f64, dram: u64) -> u64 {
+        for _ in 0..laps {
+            let sample = cur.is_none_or(|c| c > FCLK_IDLE).then_some(dram);
+            *cur = Some(f.step(*cur, busy, sample));
         }
-        assert_eq!(q, FCLK_CLOSE_AFTER_LAPS);
-        assert_eq!(quiet_laps(q, 0.06), 0);
-        assert_eq!(quiet_laps(q, f64::NAN), 0);
+        cur.unwrap()
+    }
+
+    #[test]
+    fn fabric_ladder() {
+        let (mut f, mut c) = (Fabric::default(), None);
+        // Boot (never set) idles closed only after the quiet dwell.
+        assert_eq!(run(&mut f, &mut c, 1, 0.026, 0), FCLK_WIDE);
+        assert_eq!(run(&mut f, &mut c, FCLK_CLOSE_AFTER_LAPS, 0.026, 0), FCLK_IDLE);
+        // A lone burst lap does not open it; sustained load opens to the load level only.
+        assert_eq!(run(&mut f, &mut c, 1, 0.10, 0), FCLK_IDLE);
+        assert_eq!(run(&mut f, &mut c, 1, 0.02, 0), FCLK_IDLE);
+        assert_eq!(run(&mut f, &mut c, FCLK_OPEN_AFTER_LAPS, 0.10, 0), FCLK_LOAD);
+        // Heavy memory traffic widens after the dwell, then narrows when it fades.
+        assert_eq!(run(&mut f, &mut c, 2, 0.30, 16_000), FCLK_LOAD);
+        assert_eq!(run(&mut f, &mut c, 1, 0.30, 16_000), FCLK_WIDE);
+        assert_eq!(run(&mut f, &mut c, 5, 0.30, 10_000), FCLK_WIDE);
+        assert_eq!(run(&mut f, &mut c, FCLK_CLOSE_AFTER_LAPS, 0.30, 5_000), FCLK_LOAD);
+        // Quiet closes it.
+        assert_eq!(run(&mut f, &mut c, FCLK_CLOSE_AFTER_LAPS, 0.02, 0), FCLK_IDLE);
+        // Heavy CPU load opens at once; garbage busy counts as load.
+        assert_eq!(run(&mut f, &mut c, 1, 0.60, 0), FCLK_LOAD);
+        let (mut g, mut d) = (Fabric::default(), Some(FCLK_IDLE));
+        assert_eq!(run(&mut g, &mut d, 1, f64::NAN, 0), FCLK_LOAD);
+    }
+
+    #[test]
+    fn dram_from_metrics() {
+        let line = "fclk:400 socclk:600 memclk:400 gfxclk:0 socket_mw:2716 gfx_mw:0 cores_mw:113 dram_mbs:7235/3873";
+        assert_eq!(dram_mbs(line), Some(11_108));
+        assert_eq!(dram_mbs("fclk:400"), None);
+        assert_eq!(dram_mbs("dram_mbs:x/1"), None);
     }
 }

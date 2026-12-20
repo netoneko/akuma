@@ -105,8 +105,7 @@ pub extern "C" fn main() {
     print(&format!("[powersaved] rev {} watching idle\n", libakuma::GIT_REV));
     let mut last_error = None;
     let mut previous = None;
-    let mut quiet = 0u32;
-    let mut busy_run = 0u32;
+    let mut fabric = powersaved::policy::Fabric::default();
     loop {
         let result = snapshot().and_then(|text| {
             let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
@@ -126,12 +125,13 @@ pub extern "C" fn main() {
                 // The fabric clock ceiling, where the kernel has a GPU power driver (`fclk_max=`
                 // present: a number, or `boot` before the first write, which counts as open).
                 if let Some(cur) = fact(&text,"fclk_max") {
-                    use powersaved::policy::{busy_laps, fclk_max, quiet_laps, FCLK_IDLE};
-                    quiet = quiet_laps(quiet,busy);
-                    busy_run = busy_laps(busy_run,busy);
-                    let open = cur.parse::<u64>().map_or(true, |v| v > FCLK_IDLE);
-                    let target = fclk_max(open,busy,busy_run,quiet);
-                    if cur.parse::<u64>().ok()!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
+                    let cur = cur.parse::<u64>().ok();
+                    let dram = fact(&text,"smu_metrics").and_then(powersaved::policy::dram_mbs);
+                    let target = fabric.step(cur,busy,dram);
+                    if cur!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
+                    // Sample DRAM traffic for the next lap while the ceiling is open (one SMU
+                    // message; the copy lands in /proc/power's `smu_metrics=`).
+                    if target > powersaved::policy::FCLK_IDLE { write_control("smu_metrics=1\n")?; }
                 }
             }
             if let Some(target) = step(current, idle_ms, &cfg.stages, cfg.base_pct) {
