@@ -437,6 +437,16 @@ start of the day), no underflow; under `dd` the ceiling opens within a lap and c
 The screen stayed normal with the floor and stutter on (user, 2026-12-19). Not yet measured:
 interactive performance with the ceiling closing between bursts, and a long unattended A/B.
 
+**Deployed fresh, 2026-12-20 (kernel `a9699788`, entry 14, untouched after boot, on AC).** The
+ceiling engages by itself; the floor reads back as 960 MHz (the firmware's clamp) and still
+suffices. First 10-minute idle: package 3.16 W, FCLK averaging 1015 MHz although the ceiling read
+closed in 18 of 20 samples. At 2 s grain the cause showed: a periodic burst pushed one 100 ms lap
+over 8 % about every 10 s, which opened the ceiling, and the 2 s close dwell plus the firmware's
+ramp-down held the fabric high for ~4 s each time. `powersaved` `d189c6fd` opens it only after 3
+consecutive busy laps (300 ms) or at once at >= 50 %. Second 10-minute idle: **package 2.70 W
+(RAPL), socket 2.70 W, FCLK 400 in 20 of 20 samples**, no underflow; under 4x `dd` the ceiling is
+open within 1 s (FCLK 1752 MHz at 3 s) and closed again 4 s after.
+
 Leads from Sol's research brief (OpenBSD amdgpu, FreeBSD amdsmu; no GPL read) are in the session
 scratch report: the display mailbox's message set (`dcn35_smu.c`), `AllowZstatesEntry` masks, and
 that full display IPS needs DMCUB firmware.
