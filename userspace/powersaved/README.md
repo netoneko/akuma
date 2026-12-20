@@ -34,6 +34,54 @@ to other workloads or boots is unvalidated. See EXPERIMENT_LOG.md for actual err
 `KnobSetting` arrays in diagnostic output are ordered: deadline_bsp, idlesleep,
 netpark_ms, pumppark_ms, idleio, idlemwait, dim, backlight, online_cpus, nvme_apst_ms.
 
+## How the policy works
+
+One lap per period (100 ms with `policy=trial`, 1 s otherwise): read `/proc/power`, decide, and write
+to `/dev/power` only the settings that changed.
+
+```
+  /proc/power
+     |  idle_ms  halted_ms  online_cpus  percent  dim  fclk_max  smu_metrics (dram_mbs)
+     v
+  busy = 1 - (halted time since last lap) / (elapsed x online CPUs)
+     |
+     +--> policy::choose(idle_ms, percent, busy) -----------> deadline_bsp= idlesleep=
+     |       input in the last 10 s (2 s at <= 20 % battery)      netpark_ms= pumppark_ms=
+     |       or busy > 50 %          -> deadline_bsp=0
+     |       otherwise (waiting)     -> deadline_bsp=1
+     |
+     +--> policy::Fabric::step(fclk_max, busy, dram_mbs) --> fclk_max=   (and smu_metrics=1
+     |       the fabric clock ladder, below                               while above 400)
+     |
+     +--> step(idle_ms, stages) ----------------------------> dim=
+             the idle dim staircase (policy=trial holds 100)
+```
+
+The fabric clock ladder (`policy::Fabric`), where the kernel has a GPU power driver (`fclk_max=` in
+`/proc/power`). Left alone, the firmware runs the fabric at its top level for any load; on the yoga7
+the 1000 MHz level runs 4-core work as fast at a third of the socket power.
+
+```
+                 busy >= 8 % for 3 laps (300 ms), or >= 50 % in one lap
+      +-----------+ ------------------------------------------> +-----------+
+      |  400 MHz  |                                              | 1000 MHz  |
+      |   idle    | <------------------------------------------ |   load    |
+      +-----------+          busy < 5 % for 20 laps (2 s)        +-----------+
+            ^                                                      |       ^
+            |                          DRAM >= 14 GB/s for 3 laps  |       | DRAM < 8 GB/s
+            |                                                      v       | for 20 laps
+            |          busy < 5 % for 20 laps (2 s)              +-----------+
+            +----------------------------------------------------- | 1200 MHz  |
+                                                                   |  memory   |
+                                                                   +-----------+
+```
+
+DRAM traffic is the firmware's own counter (`smu_metrics=1`, reads + writes), sampled only while the
+ceiling is above 400, so an idle machine sends the firmware nothing. The ceiling only takes effect
+with display stutter on and the display clock floor sent, which herd's `display-power` oneshot does
+at boot on the yoga7 (`dcn_wm=linux` with pipe 0 urgency, `stutter=1`, `dcfclk_min=200`); the
+numbers are in `docs/archive/POWER_EXPERIMENT_YOGA7.md` § The fabric ladder.
+
 `powersaved policy=trial` enables the experimental policy. Both states keep pump=10,
 netpark=10, idlesleep=0 and dim=100. Recent input or aggregate CPU busy above 50% uses
 unrestricted deadline_bsp=0; waiting uses deadline_bsp=1. Waiting begins after 10 s of

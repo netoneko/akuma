@@ -16,6 +16,34 @@ with compile bursts (`cargo build` on the box) between long waits for remote inf
 is also the experimenter: it reads its own measurements and changes the power policy, under the
 rules in § Guardrails.
 
+## Timeline of the optimizations
+
+Idle at the herdr console, backlight 30 %, entry 14 (8 threads), unless noted. Battery from the EC
+(`power_mw`), package from RAPL; hours are 70 Wh divided by the battery figure. Each row is the change
+on top of the rows above it that were kept. Details in the sections below.
+
+| When | Change | Kernel | Battery | Package | Verdict |
+|---|---|---|---|---|---|
+| 12-18 | first reading, every knob off | `ad2f5c19` | 10.4 W (6.7 h) | 6.0 W | ~14 700 interrupts/s |
+| 12-18 | `deadline_bsp=1`: only the boot CPU keeps the timer deadline | `fe384f0e` | 9.92 W | 5.72 W | **kept**: interrupts -82 % |
+| 12-18 | `idlesleep`, `netpark_ms`, `pumppark_ms` | `fe384f0e` | 9.89 W | 5.71 W | no measurable gain |
+| 12-18 | `idlemwait=1` | `fe384f0e` | 40 W | 30 W | broken: MWAIT returns at once |
+| 12-18 | `idleio=1..3`, the C-state entry ports | `d498d42f` | 9.93 W | 5.70 W | no change |
+| 12-18 | `aspm=l1` on the internal PCIe links | `a0aab9c6` | +0.22-0.44 W | -0.15 W | worse: keep the firmware's |
+| 12-19 | NVMe APST at 100 ms, on at boot | `b7ecff6a` | -0.25-0.44 W | 5.76 W | **kept** (near the noise) |
+| 12-19 | GFXOFF through the SMU | `c5b8778a` | 9.9-10.0 W | 5.73 W | no effect: no engine to gate |
+| 12-19 | CPPC, EPP 255 / 128 / 0 | `95978e75` | 10.6 / 11.0 / 15.1 W | 5.7 / 6.4 / 9.4 W | legacy P-states are better |
+| 12-19 | display stutter, boot watermarks | `6e55a016` | 9.32 W | 5.7 W | -0.6 W, but underflow |
+| 12-19 | stutter on amdgpu's watermarks (`dcn_wm=linux`) | `49f406b5` | 9.23 W (7.6 h) | 5.75 W | panel went dark: not default |
+| 12-19 | spare display pipes gated, raw SMU messages | `9d33b449` | -- | 5.7 W | no gain |
+| 12-19 | **the SMU metrics table**: FCLK/MEMCLK pinned at 2000/1000 MHz at idle (Linux: 400/400) | `c4ea2ac9` | -- | -- | the cause found |
+| 12-19 | fabric ceiling 400 MHz at idle (`fclk_max=`), with stutter and the display clock floor | `80442844` | ~5.4 W | 2.99 W | **kept**, socket 5.7 -> 2.7 W |
+| 12-20 | ceiling opens only on sustained load (300 ms) | `d189c6fd` | (on AC) | 3.16 -> 2.70 W | **kept**: bursts held it open |
+| 12-20 | three-step ladder, 400 / 1000 / 1200 MHz | `cc191586` | (on AC) | 2.70 W idle | **kept**: 4-core load 6.3 W socket vs 18.8 W |
+| 12-20 | pipe 0 urgency (`TTU_DISABLE` cleared): stutter without a dark panel | `c71afcbc` | **5.0-5.1 W (13.9 h)** | 2.72 W | **kept**, the panel lit |
+
+Pop!_OS on the same machine idles at 3.85-5.5 W at the battery with a 0.9 W package.
+
 ## Where it started
 
 Measured on battery, 2026-12-18, kernel `4bb0f6a5`, all 12 threads, Bluetooth on, herdr with four idle
@@ -389,7 +417,7 @@ Pipe 0's sticky underflow flag set.
 
 **9.23 W was the lowest battery reading at this point** (~7.6 h from 70 Wh; see § The fabric clock for 5.4 W). It is not the default:
 the user saw the screen dark during the final stutter-on window (around 15:29 UTC) with the backlight
-reported on and no underflow. Whether stutter blanks the panel is open.
+reported on and no underflow. (Resolved 2026-12-20: pipe 0 had no urgency, `YOGA7_STUTTER_BLACKOUT.md`.)
 
 The package floor is still 5.7 W under every setting tried; Pop's is 0.9 W. Open leads inside the die:
 the spare display pipes left powered, and the display idle states (IPS/Z-states) that DMCUB firmware
