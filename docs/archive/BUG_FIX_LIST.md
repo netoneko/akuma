@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1799
-- **Docs contributing at least one fix:** 550
+- **Total distinct fixes counted:** 1804
+- **Docs contributing at least one fix:** 555
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 287 | 16.0% | 58 |
+| Syscall / ABI Compatibility Audits | 288 | 16.0% | 59 |
 | Memory & Virtual Memory | 207 | 11.5% | 75 |
-| Scheduler & Process Management | 165 | 9.2% | 58 |
+| Scheduler & Process Management | 165 | 9.1% | 58 |
 | SMP & Locking | 144 | 8.0% | 63 |
-| Networking | 128 | 7.1% | 46 |
-| Userspace Apps & Libraries | 66 | 3.7% | 26 |
+| Networking | 129 | 7.2% | 47 |
+| Userspace Apps & Libraries | 67 | 3.7% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.4% | 15 |
 | SSH | 56 | 3.1% | 23 |
 | VFS & Filesystem | 157 | 8.7% | 52 |
-| Boot & Drivers | 165 | 9.2% | 36 |
+| Boot & Drivers | 167 | 9.3% | 38 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
 | Misc / Cross-cutting | 102 | 5.7% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1799** | **100.0%** | **550** |
+| **Total** | **1804** | **100.0%** | **555** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (287 fixes, 58 docs)
+## Syscall / ABI Compatibility Audits (288 fixes, 59 docs)
+
+### docs/archive/AKUMA_NAMED_PIPES.md
+- `mkfifo` answered `Function not implemented`: Akuma had no `mknod`/`mknodat` at all; glue gained `sys_mknodat` (FIFO, regular file and socket nodes; device nodes `EPERM`) and opening a FIFO node, sessions built on the pipe code.
 
 ### docs/archive/PYTHON_PIP_XATTR_ENOSYS.md
 - amd64 answered the xattr syscalls 188-199 with `ENOSYS`, which `shutil.copystat` does not tolerate, so `pip install` failed building markupsafe (`copytree` of `.egg-info`); they now answer `EOPNOTSUPP` like a filesystem without xattrs
@@ -1353,7 +1356,10 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (128 fixes, 46 docs)
+## Networking (129 fixes, 47 docs)
+
+### docs/archive/WIFI_QUEUE_SIZES.md
+- yoga7 downloads fell from ~700 to ~250 KiB/s with `frame TX ring full`: the 16-frame queues between the MT7925 driver and the stack and its 64 TX tokens were too small for one TCP window; now 128 of 256 frames and 256 tokens (`wifiq=`, `wifitx=`).
 
 ### docs/archive/WIFI_RX_STALL.md
 - Connected MT7925 receive silence with continuing TX had no recovery deadline; a tested 30-second watchdog now records source 5 and retained rings and starts normal rejoin.
@@ -1577,7 +1583,10 @@ aren't recorded anywhere else.)
 - Closing a listener leaked both pipes of every queued, never-accepted connection (about 200 pipes per Firefox run).
 - Sockets kept alive only by descriptors queued unread on their own receive queues were never freed; a socket's teardown now discards its unread descriptors and a garbage collector frees unreachable cycles.
 
-## Userspace Apps & Libraries (66 fixes, 26 docs)
+## Userspace Apps & Libraries (67 fixes, 27 docs)
+
+### docs/archive/POWER_EXPERIMENT_YOGA7.md
+- `powersaved`'s fabric ceiling opened for a single 100 ms burst lap, holding the yoga7's fabric clock high ~40 % of idle time (package 3.16 W instead of 2.70 W); it now opens only on sustained load (`policy::Fabric`).
 
 ### docs/archive/AKUMA_YOGA7_POWER_WIFI_USERSPACE_REVIEW.md
 (The review's proposals, landed on `yoga7-power-wifi`, merged 2026-12-01 as `94563890`. Host-tested; not yet checked on the yoga's panel.)
@@ -2241,7 +2250,13 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (165 fixes, 36 docs)
+## Boot & Drivers (167 fixes, 38 docs)
+
+### docs/archive/PCI_CONFIG_WORD_WRITE.md
+- amd64 PCI config 16-bit writes were a dword read-modify-write through `0xCFC`, so writing Link Control (`aspm=`), Command or PMCSR wrote back the neighbouring half and cleared its write-1-to-clear status bits; `akuma_port::PciConfigPorts::{read_word, write_word}` now write the word alone.
+
+### docs/archive/YOGA7_SLOW_REBOOT_USB_FLUSH.md
+- yoga7 `reboot -f` froze the box ~55 s with Bluetooth up: `usb_flush` sent SYNCHRONIZE CACHE to a USB disk that did not exist because the xHCI driver took its initial `block_len` as "a disk is there"; `Xhci::disk()` now requires a slot and a READ CAPACITY answer.
 
 ### docs/archive/YOGA7_STUTTER_BLACKOUT.md
 - With display stutter on, the yoga7's panel went dark (pipe 0 frozen on one line, no underflow flagged) because the boot firmware scans out with `HUBP_TTU_DISABLE` set, so the hub never woke DRAM from self-refresh for scanout; `dcn_wm=linux` now writes pipe 0's urgency registers (values read off the hardware under Pop, no Linux code) and clears `TTU_DISABLE`, and `/proc/power` reports `dcn_scanout=moving|stuck`.
@@ -3004,6 +3019,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-20 (closing `post-hanukkah-cleanup`: Bluetooth, named pipes, the yoga7 power experiment and its fabric clock, the display stutter blackout). Counted above: AKUMA_NAMED_PIPES (Syscall / ABI, 1), PCI_CONFIG_WORD_WRITE and YOGA7_SLOW_REBOOT_USB_FLUSH (Boot & Drivers, 1 each), YOGA7_STUTTER_BLACKOUT (Boot & Drivers, 1), WIFI_QUEUE_SIZES (Networking, 1), POWER_EXPERIMENT_YOGA7 (Userspace Apps, 1: powersaved's burst-held fabric ceiling). No counted fix: AKUMA_BLUETOOTH is a feature (its open items are open), PCIE_IDLE_RESEARCH is research, POWER_EXPERIMENT_SOL_BRIEF is an agent brief, and POWER_EXPERIMENT_YOGA7's other findings are measurements (`idlemwait` stays broken, the 14:11 reset is unexplained). Uncounted, commit message only: the ssh client's idle pump woke ~870 times a second (`42fc7e1c`, described in `389bd0cd`) and klogd rewrote and synced its ring copy every 2 s whether or not anything was logged, so the NVMe drive never idled (`4ea51eeb`).
 
 Also scanned 2026-12-12 (`smoltcp-0.14`, merged to `main`). No counted fix: SMOLTCP_0_14_UPGRADE is a dependency upgrade (smoltcp 0.12.0 to 0.14.0); the TCP and DHCP fixes it brings are upstream's, and the faster transmit it measured on yoga7 is a consequence of them, not an Akuma fix.
 
