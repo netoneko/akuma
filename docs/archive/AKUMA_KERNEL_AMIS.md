@@ -38,9 +38,9 @@ No AWS resources were created in this session.
 | Instance profile and boot plan | Confirmed | Instance-type API response and repository boot entry points |
 | OpenTofu stack validation | Passed offline | Provider schema and mocked AMI and instance plan |
 | KVM check | Passed outside the charge, 2026-12-21 01:05 UTC: an Akuma guest (`01b5078c`, 2 vCPUs, 1 GiB) booted under the yoga7's hypervisor, answered ssh and resolved DNS; a kernel swap and restart came back | [KVM on the yoga7](#kvm-on-the-yoga7-operator-note) |
-| Firmware boot of the raw image in QEMU | Pending | Disk checksum and three serial markers |
-| First EC2 GRUB, Akuma and init output | Pending | Snapshot, AMI and instance IDs, console transcript and UTC stamps |
-| Fresh-launch repeat | Pending | New instance ID with the same markers |
+| Firmware boot of the raw image in QEMU | Passed on Akuma, repeated inside an Akuma `box` | OVMF on QEMU q35, 512 MiB, two vCPUs, NVMe, no NIC, all three serial markers |
+| First EC2 GRUB, Akuma and init output | Passed | `i-049a4657954a0a992` on `t3.nano`, AMI `ami-0cd448b13882e6484`, console timestamp 01:27:39 UTC |
+| Fresh-launch repeat | Passed | `i-0ece9006b55c5769c`, same AMI and all three markers, console timestamp 01:31:15 UTC |
 | Persistent NVMe root | Pending | Mount source and a file surviving reboot |
 | ENA port, DHCP and packet I/O | Pending | Driver revision, PCI/DMA logs and traffic result |
 | IMDSv2 launch key and user data | Pending | Key acceptance/rejection and benign script marker |
@@ -102,6 +102,63 @@ Checked: `uname -a` in the guest `Akuma akuma-kvm 6.6.6-akuma-0.0.10 01b5078c`, 
 it back with the same host key; ssh from the host (`localhost:2223`) and from the LAN both ran
 commands. Reference: `docs/reference/subsystems/kvm.md` § VMs as services; runbook
 `docs/runbooks/kvm-linux-guest.md`.
+
+## AMD64 UEFI disk and EC2 trial · 2026-12-21 UTC
+
+Resumed at 01:11:01 UTC on battery at 63.510 Wh. The operator's PVH KVM
+check remains outside these measurements. Built the amd64 kernel with
+`headless,no-tests` in 59.8 s using the host Rust 1.101.0 nightly. Produced
+an exact 1 GiB GPT disk with GRUB 2.16, the kernel and a 16 MiB ext2 RAM root.
+Verified both GPT headers. The disk is `target/akuma-ami/akuma-amd64.raw`.
+
+```text
+76cb70584402dc3cec91f294364e7e0e7b031dd8017cd0fec2f7713407ec18f5
+```
+
+At 01:16 UTC the host QEMU/TCG run printed `AKUMA_AMI_GRUB`, the Akuma
+Multiboot2 banner and `[elf] loaded from a real ELF image`. At 01:17 UTC
+the same disk passed the firmware check again inside the `akuma-ami-ovmf`
+box. The guest had 512 MiB, NVMe and no NIC in both runs. The box transcript
+is `target/akuma-ami/tools/ami/serial.log`.
+
+The operator confirmed AWS account `110577990099` for this trial. The lab
+uses `us-east-1a` and Terraform repo commit `948c668`. The account's
+interactive EC2 Serial Console is disabled.
+The first AWS test uses `GetConsoleOutput` and leaves the account setting in
+place. OpenTofu validated the five-resource plan. A mocked EBS upload verified
+24 nonzero 512 KiB blocks with checksums and their original indexes, including
+both GPT copies. AWS rejected the real upload at `ebs:StartSnapshot` for
+`akuma-stack`. The fallback uses a temporary Amazon Linux helper and a separate
+encrypted 1 GiB volume.
+
+The helper received the 3.9 MiB gzip-compressed disk using SCP from an Akuma
+box. It matched the target EBS volume ID to the NVMe serial, wrote the disk,
+flushed the write and verified the full SHA-256 against the block device.
+The helper's SSH host key fingerprint came from its EC2 console output. The
+volume was detached before creating encrypted snapshot `snap-0c0cf4b5b299547f0`.
+
+The snapshot completed at 01:26:46 UTC. The trial registered private UEFI AMI
+`ami-0cd448b13882e6484` and launched `i-049a4657954a0a992` as an isolated
+`t3.nano`. EC2 reported UEFI, ENA enabled in the instance configuration,
+IMDS disabled and no public IP. The third console query returned all three
+markers. The first successful capture had an EC2 timestamp of 01:27:39 UTC,
+16m 38s after the first sample of the resumed trial. Akuma reported 469 MiB
+of RAM and mounted ext2 from the GRUB module. It discovered ENA `1d0f:ec20`
+at `00:05.0`, left it unbound and started the loopback stack. `/bin/hello`
+printed its marker and exited. The capture is
+`target/akuma-ami/i-049a4657954a0a992-console.log`. The temporary Linux
+helper, its data volume and security group were removed.
+
+The fresh launch `i-0ece9006b55c5769c` used the same AMI and printed all three
+markers. Its console timestamp was 01:31:15 UTC, 20m 14s after the trial
+resumed. The capture is `target/akuma-ami/i-0ece9006b55c5769c-console.log`.
+At 01:31:26 UTC the gauge read 59.830 Wh, a drop of 3.680 Wh over the resumed
+trial through this sample. Direct SSH is pending ENA, DHCP and the writable
+root plus IMDSv2 key bootstrap described in the proposal.
+
+Both Akuma test instances were terminated after console capture. OpenTofu
+state retains the private AMI and the lab VPC, subnet and security group.
+Keep the encrypted source snapshot for subsequent launches.
 
 ## Recording the rest of the charge
 

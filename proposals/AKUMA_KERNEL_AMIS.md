@@ -40,6 +40,13 @@ use the serial markers to score boot. [ENA requirements](https://docs.aws.amazon
 
 ## First disk and local gate
 
+The disk packer is [build-amd64.sh](../scripts/ami/build-amd64.sh). It takes the
+kernel, the `hello.elf` from the `akuma-kernel-amd64` build-script output, and a
+new raw image path. It needs GNU GRUB's x86_64 EFI tools, `mke2fs`, `mkfs.vfat`,
+`mtools` and `sfdisk`. [boot-amd64.py](../scripts/ami/boot-amd64.py) checks for
+the three markers and saves the combined serial and QEMU log. On Akuma, run
+QEMU inside a dedicated `box` with the tools and image available in its root.
+
 1. Build with `cargo build -p akuma --target x86_64-unknown-none --release
    --no-default-features --features headless,no-tests`. Use a Linux build host
    with the pinned Rust toolchain, x86_64 EFI GRUB utilities, GPT and FAT tools,
@@ -92,7 +99,7 @@ there survives reboot. Akuma can fall back to RAM on an NVMe mount failure.
 
 ## Publish and test on EC2
 
-1. Preflight the sandbox credentials, Region and AZ offering, serial-console
+1. Preflight the lab credentials, Region and AZ offering, serial-console
    access, EBS encryption/KMS permissions, snapshot permissions, and private AMI
    registration rules. Check console capture permissions before building.
 2. Upload the locally verified raw disk with the EBS direct APIs. Start a fresh
@@ -101,7 +108,7 @@ there survives reboot. Akuma can fall back to RAM on an NVMe mount failure.
    token, retry transient failures, and count distinct uploaded block indexes
    for `CompleteSnapshot`. Wait for the snapshot to reach `completed` and
    record its ID and upload/wait times. This avoids an OS-aware image import
-   and a helper instance. If EBS direct writes are unavailable, a sandbox
+   and a helper instance. If EBS direct writes are unavailable, a disposable
    Linux helper can write the raw disk to a dedicated data volume and
    snapshot it after flushing writes. Confirm the volume ID before writing and
    keep the image and volume sizes equal.
@@ -149,6 +156,15 @@ there survives reboot. Akuma can fall back to RAM on an NVMe mount failure.
   and rejects an unrelated one. Verify clean first-boot state and SSH host
   key provisioning before sharing an image.
   [Amazon's FreeBSD ENA driver](https://github.com/amzn/amzn-drivers/tree/master/kernel/fbsd/ena).
+- **SSH lab.** The serial AMI confirmed PCI `1d0f:ec20` on `t3.nano`. Bind that
+  function in [amd64 NIC initialization](../crates/akuma-kernel-amd64/src/net.rs)
+  and expose a device through [akuma-net-nic](../crates/akuma-net-nic/).
+  Enable the SSH profile after DHCP and persistent NVMe root pass. Boot with
+  `init=/bin/herd`, provision per-instance SSH host keys on the writable root,
+  and require IMDSv2 for the Ed25519 launch key. Give the SSH profile a separate
+  security group with port 22 allowed from a test client in the VPC. Capture
+  serial evidence of ENA attach, DHCP and key installation alongside the
+  successful SSH command and rejected unrelated key.
 - **User-data bootstrap.** The multi-kernel ecosystem demo already has a
   limited cloud-init-style path. Its herd-managed
   [`eco-bootstrap`](../overlays/ecosystem-demo/guest/sbin/eco-bootstrap)
