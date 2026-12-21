@@ -407,3 +407,46 @@ The helper instance was terminated and the volumes deleted; the labs
 were left running. Battery read 73% at session end. Next step: rebuild
 both AMIs from the `fold-regpreserve` kernel and replace the two
 instances, then re-verify `apk update` end to end.
+
+### Fixed AMI rollout and verification
+
+**2026-12-21 14:20 UTC** — repackaged both images from the
+`fold-regpreserve` kernels built at 14:11. QEMU UEFI rehearsals reached
+`[SSHD] Listening on 0.0.0.0:22` with `smp: 2 cpus online`. A fresh
+helper uploaded the disks; volume SHA-256s matched the pack logs.
+Snapshots `snap-012099247f2fa5d01` (Denver) and
+`snap-0f55e3fd3bdeb3377` (Taoxi) replaced the labs through OpenTofu at
+14:31 UTC (4 added, 2 changed, 4 destroyed): Denver
+`ami-066b8264be516d9bc` on `i-03ea4570430d1dbb5`
+(44.193.25.172), Taoxi `ami-09e62574ab9cf61f7` on
+`i-08269a7936b5ea635` (32.197.194.126).
+
+**2026-12-21 14:36:55 UTC** — root SSH succeeded on both. The first
+attempt failed on SSH host-key rotation: replacement guests generate
+new host keys, so the stale `known_hosts` entries had to be purged
+before reconnecting. The shell SEGV is gone: `uname -n`, `ls /bin`,
+`ps`, and `uname -a` all work through PATH lookup and report `denver`
+and `taoxichuan` on 6.6.6-akuma-0.0.10.
+
+Package management remains blocked by two deeper tokio-kernel bugs:
+
+1. **Cumulative RX stall.** The first large HTTPS transfer per boot
+   succeeds: `apk update` against a main-only repository completed on
+   both guests ("OK: 5647 distinct packages available") via the EC2
+   resolver. The next transfer stalls silently mid-flight — the
+   community index fetch, then every `apk add` (index refetch plus
+   package downloads). Earlier Akuma-lab pulls moved 3 MiB over the
+   same ENA driver on the non-tokio kernel, so the stall is specific to
+   the tokio build's networking path.
+
+2. **Stalled tasks ignore SIGKILL and spin.** The stalled
+   `{apk.static} apk add curl` stayed alive after `kill -9`, kept
+   burning CPU (8s and climbing, no progress), and held
+   `/lib/apk/db/lock`, so later `apk` runs fail with "Unable to lock
+   database: temporary error". Deleting the lock file does not help
+   while the holder lives. Guests accumulate an unkillable process per
+   stalled fetch; the console shows each orphaned session reaped as
+   `victim_state=3` only when its SSH client disconnects.
+
+Both labs are reachable and shell-usable; package installation waits on
+a kernel cycle for the RX stall and the unkillable-spin behavior.
