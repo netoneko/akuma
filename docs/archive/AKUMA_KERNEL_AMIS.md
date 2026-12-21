@@ -318,3 +318,26 @@ The current lab AMI is `ami-077d1bf2dcdf7a7d0` and the input snapshot is
 `target/akuma-ami/i-0ac6ff6a5ca14706e-console.log`,
 `target/akuma-ami/ena-rx-ssh.log` and
 `target/akuma-ami/ena-rx-first-ssh-time`.
+
+### Two-vCPU EC2 boot and lab DNS
+
+Repacked the verified release kernel byte-for-byte with GRUB arguments
+`nofb smp=2 root=/dev/nvme0n1p2 init=/bin/ami-init`. OpenTofu replaced
+the lab with `i-07ac7166bbaa619f4` (AMI `ami-067989c8040ad889a`,
+snapshot `snap-05744aaa3e9d5d63c`). The EBS SHA-256 was
+`1576ae01baf01f283585500158814bcd82bbbdb3770d1dbd4237a43468d28e46`.
+
+- **2026-12-21 13:32:55 UTC** — first root SSH command on the SMP image.
+  ENA initialized and DHCP leased `10.74.0.134/24`. Workstation battery
+  was 85% (59.580 Wh, discharging).
+- **2026-12-21 13:33:42 UTC** — root SSH succeeded through
+  `lab.akuma.sh`, resolving to `44.196.56.80`. The guest reported
+  processors 0 and 1. The lab's OpenTofu state manages the Route 53 record.
+
+The separate `ami` Cargo profile built a 3,811,544-byte ELF versus
+27,843,984 bytes for the live default-feature kernel. It mounted the NVMe
+ext2 root, started two CPUs and reached the SSH bind under QEMU UEFI with
+`-cpu max,phys-bits=36`. At QEMU's default width the firmware assigned
+the NVMe BAR at 512 GiB, outside the shared device PML4 slot, and a task
+faulted on a doorbell write. The EC2 BAR was below 4 GiB. The lean build's
+EC2 network path has yet to be exercised.
