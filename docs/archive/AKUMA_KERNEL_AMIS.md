@@ -450,3 +450,35 @@ Package management remains blocked by two deeper tokio-kernel bugs:
 
 Both labs are reachable and shell-usable; package installation waits on
 a kernel cycle for the RX stall and the unkillable-spin behavior.
+
+### What needs fixing next
+
+Two kernel changes gate full lab usability, both in the tokio build
+only:
+
+1. **RX stall after the first large transfer.** Small traffic (SSH,
+   DNS, keepalives) keeps flowing after the stall, so it is not a dead
+   NIC. The signature — first multi-hundred-KiB fetch OK, every later
+   one wedged mid-flight — points at the socket wait path: the waker
+   list `wake_all()` drains, so a waiter must re-register every lap,
+   and a wake landing during a poll lap is lost (the same lost-wake
+   family as `EPOLLET_REARM_KOT_WEDGE` and
+   `EPOLL_MULTI_POLLER_PIPE_FLAKE`), or at the ENA completion queue
+   wrap. The non-tokio kernel moved 3 MiB through the same
+   `akuma-net-ena` driver, so the driver core is suspect number two.
+   Needs an instrumented EC2 cycle: kernel-side counters on RX
+   completions, waker registrations and park/wake pairs around the
+   second fetch. `scripts/probes/tokio_net_stall_probe.py` reproduces
+   on demand.
+
+2. **SIGKILL ignored by a spinning task.** The stalled apk.static
+   survives `kill -9` and burns CPU while holding
+   `/lib/apk/db/lock`. Signal delivery must reach (or a bounded poll
+   lap must preempt) tasks looping in the syscall path; the
+   `victim_state=3` reaps only fire when the SSH client disconnects.
+
+Interim mitigations landed: `curl` is baked into staged AMI roots
+(stage-ssh-root.sh) so future images ship a usable TLS client without
+guest-side fetches, and guests keep a main-only repository file
+(`repositories.full` holds both). Neither unblocks arbitrary
+`apk add`; both reduce the blast radius until the kernel fixes land.

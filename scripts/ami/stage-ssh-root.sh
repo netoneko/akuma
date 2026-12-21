@@ -217,7 +217,7 @@ if [ "$(id -u)" -ne 0 ]; then
     apk_usermode=--usermode
 fi
 "$apk_tool" --root "$dest" --arch x86_64 --initdb --no-cache --no-scripts $apk_usermode \
-    add alpine-keys apk-tools-static ca-certificates-bundle musl
+    add alpine-keys apk-tools-static ca-certificates-bundle musl curl
 ln -s /sbin/apk.static "$dest/bin/apk"
 
 # ---------------------------------------------------------------- the key
