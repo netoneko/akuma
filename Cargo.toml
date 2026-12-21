@@ -500,6 +500,10 @@ vm-guest = ["akuma-kernel-amd64/default", "console", "smoltcp"]
 # for a USB root). For a machine reached over ssh whose serial line is a log: init's stdin is
 # EOF, and herd's `console = true` services fail with `ENODEV`.
 server = ["akuma-kernel-amd64/default", "akuma-drivers-amd64/storage"]
+# EC2 amd64 AMI: NVMe/EBS for the ext2 root, ENA from the machine half,
+# smoltcp for DHCP and SSH, the Linux ABI, and serial boot diagnostics.
+# Build with --no-default-features to omit desktop drivers and the boot suite.
+ami = ["nvme", "smoltcp", "linux-compat", "no-tests"]
 # The interactive console (`crates/akuma-kernel-amd64/Cargo.toml` says what it covers). In `default` and `headless`.
 console = ["akuma-kernel-amd64/console"]
 ring0-preempt = ["akuma-kernel-amd64/ring0-preempt", "akuma-kernel-tests-amd64/ring0-preempt"]
