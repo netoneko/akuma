@@ -3,9 +3,15 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: [NVME_ROOT_TREE=DIR] $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
+    echo "usage: [NVME_ROOT_TREE=DIR] [AKUMA_AMI_SMP_CPUS=N] $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
     exit 2
 fi
+
+smp_cpus=${AKUMA_AMI_SMP_CPUS:-}
+case "$smp_cpus" in
+    '') ;;
+    *[!0-9]*|0*) echo "AKUMA_AMI_SMP_CPUS must be a positive integer" >&2; exit 2 ;;
+esac
 
 kernel=$1
 init=$2
@@ -39,6 +45,11 @@ if [ -n "${NVME_ROOT_TREE:-}" ]; then
     mke2fs -q -F -t ext2 -d "$NVME_ROOT_TREE" "$work/nvme-root.img"
     config="$work/nvme.grub.cfg"
     sed 's|init=/bin/hello|root=/dev/nvme0n1p2 init=/bin/ami-init|' "$here/akuma-amd64.grub.cfg" > "$config"
+fi
+
+if [ -n "$smp_cpus" ]; then
+    sed "s/ nosmp / smp=$smp_cpus /" "$config" > "$work/smp.grub.cfg"
+    config="$work/smp.grub.cfg"
 fi
 
 set -- -O x86_64-efi -o "$work/BOOTX64.EFI" \
