@@ -252,12 +252,6 @@ fn tsc_delay_us(us: u64) {
 }
 
 #[cfg(feature = "smp")]
-/// Copy the trampoline to its page (`akuma_boot_amd64::ap`). Returns false if it does not fit below the mailbox.
-fn install_trampoline() -> bool {
-    ap::install_trampoline_once()
-}
-
-#[cfg(feature = "smp")]
 /// The APIC ids of every enabled CPU the firmware tables list, or `None`.
 fn madt_cpus(cpus: &mut [u8; 32]) -> Option<usize> {
     use akuma_ryzen_amd64::acpi;
@@ -279,10 +273,31 @@ pub fn start_secondaries(cap: usize) -> usize {
         akuma_primitives::safe_print!(64, "  smp: no MADT - single core\n");
         return 0;
     };
+    start_from_ids(cap, &ids[..n], ap::install_trampoline_once)
+}
+
+#[cfg(feature = "smp")]
+pub(crate) fn start_multiboot_secondaries(
+    cap: usize,
+    madt: Option<&akuma_ryzen_amd64::acpi::Madt>,
+    facts: &akuma_machine_facts::Facts,
+    reserved: &[(u64, u64)],
+) -> usize {
+    let Some(madt) = madt else {
+        akuma_primitives::safe_print!(64, "  smp: no MADT - single core\n");
+        return 0;
+    };
+    start_from_ids(cap, madt.cpus(), || {
+        ap::TrampolinePage::claim(facts, reserved).is_some_and(ap::TrampolinePage::install)
+    })
+}
+
+#[cfg(feature = "smp")]
+fn start_from_ids(cap: usize, ids: &[u8], install: impl FnOnce() -> bool) -> usize {
     let bsp_id = akuma_lapic_amd64::apic_id();
-    let ap_ids: Vec<u32> = ids[..n].iter().map(|&i| u32::from(i)).filter(|&i| i != bsp_id).collect();
+    let ap_ids: Vec<u32> = ids.iter().map(|&i| u32::from(i)).filter(|&i| i != bsp_id).collect();
     if ap_ids.is_empty() || cap <= 1 {
-        akuma_primitives::safe_print!(64, "  smp: {} cpu in the MADT, cap {} - single core\n", n, cap);
+        akuma_primitives::safe_print!(64, "  smp: {} cpu in the MADT, cap {} - single core\n", ids.len(), cap);
         return 0;
     }
     let root = ap::ap_boot_root(akuma_boot_amd64::paging::active_root());
@@ -290,7 +305,7 @@ pub fn start_secondaries(cap: usize) -> usize {
         akuma_primitives::safe_print!(96, "  smp: [FAIL] AP boot root above 4 GiB\n");
         return 0;
     }
-    if !install_trampoline() {
+    if !install() {
         akuma_primitives::safe_print!(96, "  smp: [FAIL] trampoline does not fit its page\n");
         return 0;
     }

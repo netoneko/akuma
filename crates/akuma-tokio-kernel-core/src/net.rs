@@ -149,14 +149,18 @@ pub fn net_init<M: NetMachine>() -> bool {
         safe_print!(96, "  net: stack init failed -- no virtio-net device\n");
         return false;
     }
+    start_dhcp::<M>()
+}
+
+/// Pump a freshly initialized DHCP interface until a lease arrives or time runs out.
+pub fn start_dhcp<M: NetMachine>() -> bool {
     NET_UP.store(true, Ordering::Release);
     safe_print!(96, "  net: smoltcp stack up, DHCP requested\n");
     let deadline = M::uptime_us() + 10_000_000;
     while M::uptime_us() < deadline {
         netpoll::<M>();
         if akuma_net::smoltcp_net::is_dhcp_configured() {
-            let ip = akuma_net::smoltcp_net::static_ipv4().addr;
-            safe_print!(96, "  net: DHCP configured, {}.{}.{}.{}\n", ip[0], ip[1], ip[2], ip[3]);
+            safe_print!(64, "  net: DHCP configured\n");
             return true;
         }
         M::wait_lap();

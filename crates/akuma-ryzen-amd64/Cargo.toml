@@ -18,3 +18,4 @@ workspace = true
 # nothing to vendor.
 [dependencies]
 akuma-machine-facts = { path = "../akuma-machine-facts" }
+akuma-multiboot2 = { path = "../akuma-multiboot2" }

@@ -43,3 +43,6 @@ pub mod window;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(feature = "amd64-hw", target_arch = "x86_64", target_os = "none"))]
+pub mod amd64;

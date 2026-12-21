@@ -238,7 +238,7 @@ akuma-net-rtl8169 = { path = "../akuma-net-rtl8169" }
 # PCI configuration-space parsing — the header, BAR decode and capability list,
 # host-tested against config space read off the bare-metal reference machine.
 # `src/pci.rs` is the `0xCF8`/`0xCFC` mechanism half; this is the parsing.
-akuma-pci = { path = "../akuma-pci" }
+akuma-pci = { path = "../akuma-pci", features = ["amd64-hw"] }
 # Legacy port I/O as typed devices (COM1, CMOS, 8259, 8254, i8042, PCI config,
 # reset control, debugcon): the only crate that executes `in`/`out`.
 akuma-port = { path = "../akuma-port" }

@@ -341,3 +341,69 @@ ext2 root, started two CPUs and reached the SSH bind under QEMU UEFI with
 the NVMe BAR at 512 GiB, outside the shared device PML4 slot, and a task
 faulted on a doorbell write. The EC2 BAR was below 4 GiB. The lean build's
 EC2 network path has yet to be exercised.
+
+### Tokio AMIs and packaged APK
+
+The amd64 Tokio kernel's opt-in `ami` feature adds the Multiboot2 entry
+and uses the shared PCI, NVMe and ENA drivers. Denver and Taoxichuan
+forward the feature. The QEMU UEFI rehearsal used `smp=2`, mounted
+`/dev/nvme0n1p2`, and reached `sshd` on port 22 in both images.
+The Tokio images start the ELF `/bin/sshd` directly with a baked key.
+
+On the existing Akuma lab, APK 2.14.14 fetched both signed Alpine v3.22
+indexes and found `curl` over SSH at 13:59 UTC. That test used the
+operator's `1.1.1.1` setting. A separate query from the guest to
+`169.254.169.253` also resolved the Alpine mirror. New staged roots
+include static APK, signing keys, musl, the CA bundle, and the EC2 resolver.
+
+### Denver and Taoxi labs, shell SEGV postmortem
+
+Built `denver-ami-final.raw` and `taoxichuan-ami-final.raw` (6.9 MiB
+gzipped each) from the amd64 Tokio kernel with the `ami` feature. Both
+passed the QEMU UEFI rehearsal with `smp=2`, mounted
+`/dev/nvme0n1p2`, and reached `sshd` on port 22. A helper instance
+uploaded the disks; snapshots `snap-020f3a4090b7cbb96` (Denver) and
+`snap-0cecd263be14cc3ad` (Taoxi) fed the OpenTofu lab. The apply
+created `ami-0abebbba65daea2dd` and `ami-0c30df4cc17c49111`, instances
+`i-0ae4e28114a832514` and `i-05898f0b65437ce6a`, and Route 53 records
+`denver.lab.akuma.sh` (184.198.187.225) and `taoxi.lab.akuma.sh`
+(98.81.70.24). Both consoles showed `nic: ENA up`, a DHCP lease, and
+SSH authentication through the DNS names by 14:07 UTC.
+
+Three issues surfaced before the session's budget ran out.
+
+1. **Shell SEGV on PATH-lookup exec (blocker, unfixed in the field).**
+   Builtins and absolute-path binaries worked (`echo TOKIO_READY`,
+   `/bin/apk --version` printed `apk-tools 2.14.14`), but any command
+   requiring PATH lookup (`uname -n`) died with `remote process
+   terminated by signal SEGV`. The QEMU exec-probe reproduced it with
+   `init=/bin/sh`: ring 3 PageFault, `cr2=0x0`, code 6, exit 139 from
+   `/bin/sh`. This matches the known Tokio bug that clobbers syscall
+   argument registers during command lookup. The existing
+   `fold-regpreserve` fix is now part of the amd64 `ami` feature set
+   (`crates/akuma-tokio-kernel-amd64/Cargo.toml`); the patched kernels
+   rebuilt in 1m 01s, but were never repackaged or redeployed. Both
+   live labs still run the SEGV-affected image.
+
+2. **`apk update` stalled and left a stale lock (unverified).** On both
+   guests the fetch printed both `APKINDEX.tar.gz` lines, then the SSH
+   session went silent ("no data received for 15s over 3 keepalive
+   probes"). A reconnect attempt hit `Unable to lock database:
+   temporary error` from the killed session's lock. The "OK: N
+   distinct packages" confirmation was never reached, so package
+   installs remain unverified on these labs.
+
+3. **QEMU rehearsal divergences (non-blockers).** The AMI probe kernel
+   found no ENA device and stayed on loopback-only SmolNet, while EC2
+   brought ENA up; the lean build's NVMe BAR landed at 512 GiB under
+   QEMU's default width and faulted a task on a doorbell write (EC2
+   assigns it below 4 GiB); GRUB printed a cosmetic `no suitable video
+   mode found`.
+
+With tokens nearly exhausted, the prepared replacement rollout (helper
+instance plus the `denver-refresh-volume` and
+`taoxichuan-refresh-volume` disks) was torn down instead of applied.
+The helper instance was terminated and the volumes deleted; the labs
+were left running. Battery read 73% at session end. Next step: rebuild
+both AMIs from the `fold-regpreserve` kernel and replace the two
+instances, then re-verify `apk update` end to end.

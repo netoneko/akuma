@@ -19,6 +19,7 @@
 #   /bin/paws              Akuma's small shell (sshd's emergency fallback)
 #   /bin/ssh + /bin/ssh-keygen   the client (optional; also sshd's ssh-keygen)
 #   /bin/busybox + /bin/sh + applets   shell and the tools /sbin/instance-key needs
+#   /bin/apk             apk-tools-static, Alpine signing keys, CA bundle and musl
 #   /sbin/instance-key     IMDSv2/v1 launch-key installer (from overlays/aws)
 #   /etc/herd/enabled/sshd.conf, instance-key.conf   (from overlays/aws)
 #   /etc/sshd/sshd.conf    shell = /bin/sh
@@ -38,6 +39,8 @@
 #   USERSPACE_BIN  directory with prebuilt herd/sshd/paws/ssh
 #                  (default: built from userspace/ for x86_64-unknown-none)
 #   SKIP_BUILD=1   never invoke cargo; require prebuilt binaries
+#   APK            host apk executable (default: apk)
+#   APK_KEYS_DIR   trusted Alpine keys (default: /etc/apk/keys)
 #
 # Options:
 #   --download-busybox  fetch the pinned busybox 1.35.0 musl binary (mkdisk's
@@ -54,7 +57,7 @@ release=$repo/userspace/target/x86_64-unknown-none/release
 download_busybox=false
 build_disk=""
 
-usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -197,7 +200,25 @@ cp "$here/../../overlays/aws/rootfs/etc/herd/enabled/instance-key.conf" "$dest/e
 cp "$here/../../overlays/aws/rootfs/sbin/instance-key" "$dest/sbin/instance-key"
 chmod 755 "$dest/sbin/instance-key"
 
-printf 'shell = /bin/sh\n' > "$dest/etc/sshd/sshd.conf"
+printf 'shell = /bin/sh\nport = 22\n' > "$dest/etc/sshd/sshd.conf"
+
+# Bootstrap a package database with the official Alpine signing keys.
+apk_tool=${APK:-apk}
+apk_keys=${APK_KEYS_DIR:-/etc/apk/keys}
+mkdir -p "$dest/etc/apk/keys"
+cp "$apk_keys"/*.rsa.pub "$dest/etc/apk/keys/"
+printf '%s\n' \
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main \
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/community > "$dest/etc/apk/repositories"
+# AmazonProvidedDNS's VPC-independent IPv4 address.
+printf 'nameserver 169.254.169.253\n' > "$dest/etc/resolv.conf"
+apk_usermode=
+if [ "$(id -u)" -ne 0 ]; then
+    apk_usermode=--usermode
+fi
+"$apk_tool" --root "$dest" --arch x86_64 --initdb --no-cache --no-scripts $apk_usermode \
+    add alpine-keys apk-tools-static ca-certificates-bundle musl
+ln -s /sbin/apk.static "$dest/bin/apk"
 
 # ---------------------------------------------------------------- the key
 

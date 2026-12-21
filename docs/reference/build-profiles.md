@@ -257,6 +257,23 @@ left out takes its probe with it and the class reads as absent.
 | **server** (reached over ssh) | `... --no-default-features --features server` | `headless` without the interactive console (the `console` feature) and without the keyboard drivers: storage only (`storage`: `nvme`, `xhci`). The serial line carries the kernel log and init's stdout/stderr, and nothing reads it: no console pump task, no USB keyboard enumeration, init's stdin is EOF, and 301's `SPAWN_FLAG_CONSOLE` (herd's `console = true`) is `ENODEV`. For a machine whose console is ssh. |
 | **ami** (EC2 amd64) | `cargo build -p akuma --target x86_64-unknown-none --release --no-default-features --features ami` | NVMe/EBS with an ext2 root, ENA and smoltcp for DHCP and userspace SSH, Linux ABI, and serial boot logs. The profile omits the boot suite, interactive console, desktop drivers and extra syscall families. |
 | **no-tests** | `--features no-tests` (combines with `headless` or `server`) | Drops the boot suite (`akuma-kernel-tests-amd64` is not linked). |
+
+### Denver and Taoxichuan on EC2
+
+Build either binary for the amd64 AMI with its opt-in `ami` feature:
+
+```sh
+cargo build -p denver -p taoxichuan --target x86_64-unknown-none --release --features ami
+```
+
+The feature reaches the amd64 Tokio kernel, which handles GRUB Multiboot2,
+NVMe/EBS and ENA. Both binaries use their existing startup builders. Stage
+the same SSH root tree as Akuma, then pass the chosen kernel binary to
+`scripts/ami/build-amd64.sh` with `AKUMA_AMI_INIT=/bin/sshd`. The Tokio
+AMIs run the SSH server as PID 1, using the baked authorized key. The
+root includes static APK, Alpine repository keys, musl, and a CA bundle. Set `AKUMA_AMI_SMP_CPUS=2` to request two CPUs. PVH guests
+still use virtio-mmio.
+
 | **vfat** | `--features vfat` (combines with any of the above; **on for ryzen**) | `mount -t vfat` (`/dev/nvme0n1pN` through the NVMe driver's auxiliary window, `/dev/vdX` whole disk) so the EFI System Partition can be edited from Akuma. Links `akuma-vfat`; without it `mount -t vfat` is `ENODEV`. amd64 only (the AArch64 kernel does not have it). [`vfat.md`](subsystems/vfat.md) |
 | **power-stats** | `--features power-stats` (combines with any of the above; **on for yoga7**) | Power-experiment instrumentation: `/proc/diskstat` (NVMe request counters, gap histogram, the drive's power states and a 256-entry request trace) and `/proc/power`'s `all_idle_ms`/`all_idle_spells`. Off, the file does not exist and neither the disk forwarders nor the idle halt pay for it. `nvme_apst_ms=` works either way. amd64 only. [`POWER_EXPERIMENT_YOGA7.md`](../archive/POWER_EXPERIMENT_YOGA7.md) |
 | **yoga7** | `--features no-tests,yoga7` (over the default drivers) | The Yoga 7's whole image in one name: `sound`, `vfat`, `ext4`, `linux-tid`, `bluetooth`, `power-stats`. `overlays/yoga7/build.sh` builds it; `scripts/premerge_build.sh --only yoga7` checks it. amd64 only. |
