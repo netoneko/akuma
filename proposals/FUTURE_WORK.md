@@ -205,6 +205,19 @@ why that is safe today (`docs/reference/subsystems/syscalls/aio.md` keeps it apa
 | U1 | **Implement io_uring.** Setup that allocates the SQ/CQ rings and SQE array and maps them into the caller (`IORING_OFF_SQ_RING`/`CQ_RING`/`SQES` through `mmap` on the ring fd, `IORING_FEAT_SINGLE_MMAP`); `enter` that consumes SQEs and, with `IORING_ENTER_GETEVENTS`, waits for `min_complete` CQEs through the `akuma-net-yarn` wait loop; a first opcode set of `NOP`, `READ`/`WRITE`, `READV`/`WRITEV`, `FSYNC`, `POLL_ADD`/`POLL_REMOVE`, `TIMEOUT`, `ACCEPT`, `CONNECT`, `RECV`/`SEND`, `CLOSE`, `OPENAT`, `STATX`, with `-EINVAL` CQEs for the rest and `IORING_REGISTER_PROBE` saying so honestly | programs that require io_uring fail outright (Firecracker's `Async` block engine, `tokio-uring`/`glommio`-style runtimes, `fio --ioengine=io_uring`), and batching is the cheapest way to cut syscall-per-I/O cost on the NVMe paths | the family-crate model (`akuma-syscalls-uring`: ring index arithmetic, SQE/CQE wire structs in `akuma-syscalls-linux` admitted through `akuma-pod`, opcode decode, the completion-order decision; host-tested) wired in both kernels; a probe in `userspace/probes/` run against real Linux too (the `epoll_suite.py --linux` pattern); `fio` with `io_uring` completing on the yoga7's NVMe. Sources: the `io_uring(7)`, `io_uring_setup(2)`, `io_uring_enter(2)` man pages; check liburing's licence per file before opening any of it, and read no Linux source |
 | U2 | Linked SQEs (`IOSQE_IO_LINK`), `IOSQE_ASYNC`, registered buffers/files, `SQPOLL` | the second tier runtimes use once the first works | after U1, by what a measured consumer actually sends |
 
+### Runaway orphans from agent tool calls (added 2026-12-21)
+
+On the yoga7 (2026-12-21) the battery read 22-27 W against ~5 W idle. The cause was a pipeline goose had started in a
+repo checkout, `grep -rn "ami-init" . | grep -v '^./target/' | grep -v Binary | head -20`. The filter runs after the
+recursive `grep` has read all of `target/`. goose gave up on the command and killed its shell, but the four processes
+kept running, reparented to herd (pid 1), with the `grep` at 100 % of a core for 10+ minutes. Nothing reported it.
+It was found only by sampling per-thread CPU by hand (`/proc/*/task/*/stat`), and `kill` cleared it (battery 27 -> 8 W).
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| O1 | **Why did the pipeline outlive the shell?** On Linux an agent's timeout kills the tool's process group (or the shell's session), and `head` closing makes the writers die of `SIGPIPE`. Check which of these goose does on Akuma, and whether the amd64 kernel delivers `kill(-pgid)`, `setsid`/`setpgid` and `SIGPIPE` on a closed pipe as Linux does (glue's `kill` decodes `pid < -1` in `crates/akuma-syscalls-glue/src/signal.rs`; the amd64 kernel's path is unchecked) | every timed-out agent command can leave work burning a core, on battery and unseen | a probe in `userspace/probes/` run on Akuma and real Linux: spawn `sh -c 'yes \| cat \| head -1; sleep 100'` in a new group, kill the group, and assert that no member survives; the same with `strace -f goose` on Linux for which signal it sends |
+| O2 | **Make runaways visible.** No tool on Akuma shows per-process CPU over an interval (busybox `top` shows threads at 0 %), and herd does not report the orphans it inherits | the power gauge was the only symptom | `top`'s `%CPU` correct on Akuma (per-task utime deltas from `/proc/<pid>/stat`); herd logs a reparented child that runs over N s of CPU, or `/proc/power`/powersaved names the top CPU consumer when the package power stays high |
+
 ### Wasm kernel, parked (`docs/reference/subsystems/wasm.md` § Not done)
 
 Merged 2026-11-28 as a proof of concept (`akuma-kernel-wasm`, `akuma-kernel-wasm-core`, on unkernel's kwemu); work is paused. The list in the reference doc is the specification; the items that cut across other crates:
