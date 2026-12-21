@@ -41,7 +41,7 @@ No AWS resources were created in this session.
 | Firmware boot of the raw image in QEMU | Passed on Akuma, repeated inside an Akuma `box` | OVMF on QEMU q35, 512 MiB, two vCPUs, NVMe, no NIC, all three serial markers |
 | First EC2 GRUB, Akuma and init output | Passed | `i-049a4657954a0a992` on `t3.nano`, AMI `ami-0cd448b13882e6484`, console timestamp 01:27:39 UTC |
 | Fresh-launch repeat | Passed | `i-0ece9006b55c5769c`, same AMI and all three markers, console timestamp 01:31:15 UTC |
-| Persistent NVMe root | Pending | Mount source and a file surviving reboot |
+| Persistent NVMe root | Passed | Nitro EBS root `/dev/nvme0n1p2`, sentinel written and read on `i-02e6355f8a7ec3392` across stop/start |
 | ENA port, DHCP and packet I/O | Pending | Driver revision, PCI/DMA logs and traffic result |
 | IMDSv2 launch key and user data | Pending | Key acceptance/rejection and benign script marker |
 | Second kernel via the same builder | Pending | Second manifest, image checksum and boot transcript |
@@ -179,6 +179,17 @@ and `AKUMA_NVME_PERSISTED` respectively. Both mounted `/dev/nvme0n1p2`.
 The logs are under `target/akuma-ami/tools/ami/nvme-low/`. The pristine
 Cloud test disk is `target/akuma-ami/akuma-nvme-v3.raw`, SHA-256
 `425dae437cb1d49ce16fb17f2eb5b46cb7d990afb28d672e2a647c638990142b`.
+
+In `us-east-1a`, the helper verified the full disk hash on the upload
+volume. Its security group had exactly one TCP/22 ingress rule for the
+workstation's dynamically resolved IPv4 `/32`. The helper and its upload
+resources were removed. Snapshot `snap-06d090099f36eea22` backed private
+AMI `ami-022940e734ac00547`. On `t3.nano`, Akuma initialized the Nitro
+EBS controller, mounted `/dev/nvme0n1p2` and printed `AKUMA_NVME_WRITTEN`.
+After stop/start on the same root volume, it mounted the partition again
+and printed `AKUMA_NVME_PERSISTED`. The guest had no inbound rules. Logs
+are in `target/akuma-ami/nvme-ec2/first.log` and `second.log`. The next SSH
+dependency is ENA attach and DHCP.
 
 ## Recording the rest of the charge
 

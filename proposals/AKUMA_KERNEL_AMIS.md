@@ -94,6 +94,12 @@ root. During the persistent-root test, add an ext2 GPT partition and pass
 partition. Start with one EBS disk so the controller and namespace assumptions
 are simple. Give the EBS root a distinct init marker and verify a file written
 there survives reboot. Akuma can fall back to RAM on an NVMe mount failure.
+For the rehearsal, pass `NVME_ROOT_TREE` to the packer with a static BusyBox
+at `bin/busybox` and [the persistence probe](../scripts/ami/nvme-persistence-init)
+installed executable at `bin/ami-init`. Use a disposable writable copy for the
+two QEMU boots. With OVMF on q35, `-cpu max,phys-bits=39` keeps the NVMe BAR
+inside Akuma's shared device window, matching the relevant property of the
+EC2 BAR placement observed in the first boot.
 [Nitro device interfaces](https://docs.aws.amazon.com/whitepapers/latest/security-design-of-aws-nitro-system/the-components-of-the-nitro-system.html),
 [Akuma NVMe driver](../crates/akuma-drivers-amd64/src/nvme.rs).
 
