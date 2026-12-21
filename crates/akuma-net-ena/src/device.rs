@@ -461,7 +461,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
         admin::write_submission(
             aq,
             slot,
-            Submission {
+            &Submission {
                 command_id: self.command_id,
                 opcode,
                 flags: (if phase { admin::FLAG_PHASE } else { 0 }) | flags,

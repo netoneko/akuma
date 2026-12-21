@@ -13,22 +13,14 @@
 //!   array and invents bus addresses — so the whole bring-up and datapath
 //!   protocol runs host-side, no hardware required.
 
-
 /// One device-visible memory region.
 ///
-/// (Regions are compile-time sized; `is_empty` would be a constant `false`,
-/// so the `len_without_is_empty` shape is deliberate.)
-#[allow(clippy::len_without_is_empty)]
-/// Regions are compile-time sized, so `is_empty` would be a constant
-/// `false` — the trait's `len`-without-`is_empty` shape is deliberate.
-#[allow(clippy::len_without_is_empty)]
-pub trait DmaMem {
-
 /// Implementations must guarantee the region is contiguous in bus space,
 /// aligned to at least 8 bytes, and zero-initialised. `phys()` is the bus
 /// address the device writes descriptors into; `get32`/`set32` are the CPU
 /// side of the same bytes, little-endian, at byte offsets that the driver
 /// keeps 4-byte aligned.
+///
 /// Regions are compile-time sized, so `is_empty` would be a constant
 /// `false` — the trait's `len`-without-`is_empty` shape is deliberate.
 #[allow(clippy::len_without_is_empty)]

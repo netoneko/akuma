@@ -486,7 +486,7 @@ mod tests {
         write_submission(
             &mut m,
             0,
-            Submission {
+            &Submission {
                 command_id: 0x123,
                 opcode: opcode::GET_FEATURE,
                 flags: FLAG_PHASE,
