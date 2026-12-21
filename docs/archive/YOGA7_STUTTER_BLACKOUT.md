@@ -52,6 +52,9 @@ Only urgency was copied: Linux's other per-pipe deadline registers (prefetch, vb
 delivery) are computed for its tiled, compressed surface and were not applied. A different
 mode or surface (another panel, an external display) needs its own values.
 
+With urgency on, the bars still blinked on 2026-12-21 when the display-clock floor came back at
+400 MHz instead of 960: `YOGA7_STUTTER_DCFCLK_FLICKER.md`.
+
 ## Background
 
 `POWER_EXPERIMENT_YOGA7.md` § The fabric clock and § The fabric ladder; Sol's research brief
