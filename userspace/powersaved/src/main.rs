@@ -92,7 +92,13 @@ fn config() -> Result<Config, String> {
     for a in args.into_iter().filter(|a| !a.starts_with("stage=")) {
         apply_arg(&mut cfg, a)?;
     }
-    if cfg.trial { cfg.stages.clear(); cfg.base_pct = 100; cfg.period_ms = cfg.period_ms.min(100); }
+    // `policy=trial` holds the panel at 100 % of the user's level unless `stage=` asks for a
+    // staircase: the power experiment measured at one luminance, everyday use dims.
+    if cfg.trial {
+        if stages.is_empty() { cfg.stages.clear(); }
+        cfg.base_pct = 100;
+        cfg.period_ms = cfg.period_ms.min(100);
+    }
     Ok(cfg)
 }
 
