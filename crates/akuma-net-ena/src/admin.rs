@@ -227,9 +227,10 @@ impl CreateSq {
 
 /// CREATE_CQ payload, submission words 4-7.
 ///
-/// Layout (`ena_admin_aq_create_cq_cmd`, bytes 16-30): byte 16 cq_caps_1
-/// (bit 5 interrupt-mode), byte 17 cq_caps_2 (`entry_size_words[4:0]`), word 5
-/// `cq_depth:16|msix_vector:16`, words 6-7 the ring base.
+/// Layout (`ena_admin_aq_create_cq_cmd`, bytes 16-31): word 4 = byte 16
+/// cq_caps_1 (bit 5 interrupt-mode), byte 17 cq_caps_2
+/// (`entry_size_words[4:0]`, 32-bit words), bytes 18-19 `cq_depth` (power
+/// of 2); word 5 = `msix_vector` in full; words 6-7 the ring base.
 pub struct CreateCq {
     pub interrupt_mode: bool,
     /// Entry size in 32-bit words. Valid values per the spec: 4 or 8.
@@ -246,12 +247,14 @@ impl CreateCq {
         let mut p = [0u32; 11];
         // Entry word 4, bytes 16-19: byte 16 cq_caps_1 (interrupt-mode bit 5),
         // byte 17 cq_caps_2 (entry_size_words [4:0] shifted 8), bytes 18-19
-        // reserved.
+        // cq_depth.
         p[0] = ((self.interrupt_mode as u32) << 5)
-            | (((self.entry_size_words & 0x1f) as u32) << 8);
-        // Entry word 5, bytes 20-23: cq_depth:16 | msix_vector[15:0]:16.
-        p[1] = self.depth as u32 | ((self.msix_vector & 0xffff) << 16);
-        // Entry word 6/7: cq_ba.
+            | (((self.entry_size_words & 0x1f) as u32) << 8)
+            | ((self.depth as u32) << 16);
+        // Entry word 5, bytes 20-23: the whole msix vector (0 for polling).
+        p[1] = self.msix_vector;
+        // Entry word 6/7: cq_ba (`ena_common_mem_addr`: u32 low, u16 high,
+        // u16 MBZ).
         p[2] = self.base_addr as u32;
         p[3] = ((self.base_addr >> 32) & 0xffff) as u32;
         p
@@ -533,10 +536,23 @@ mod tests {
             base_addr: 0xaaaa_0000_bbbb,
         };
         let w = cq.words();
-        assert_eq!(w[0], 4 << 8); // entry size 4 words, interrupt mode off
-        assert_eq!(w[1], 128);
+        // Header layout: word 4 = cq_caps_1 | cq_caps_2 << 8 | cq_depth << 16,
+        // word 5 = the whole msix vector, words 6-7 = cq_ba (lo, hi16).
+        assert_eq!(w[0], (4 << 8) | (128 << 16)); // entry size + depth
+        assert_eq!(w[1], 0); // msix vector, polling
         assert_eq!(w[2], 0x0000_bbbb);
         assert_eq!(w[3], 0xaaaa);
+        // Interrupt mode sets cq_caps_1 bit 5 and carries a full 32-bit msix.
+        let int = CreateCq {
+            interrupt_mode: true,
+            entry_size_words: 4,
+            depth: 128,
+            msix_vector: 0x1234_5678,
+            base_addr: 0,
+        };
+        let w = int.words();
+        assert_eq!(w[0], (1 << 5) | (4 << 8) | (128 << 16));
+        assert_eq!(w[1], 0x1234_5678);
     }
 
     #[test]

@@ -233,9 +233,14 @@ impl Inner {
     }
 
     fn handle_create_cq(&mut self, slot: usize) {
-        let entry_words = (self.aq[slot * 16 + 4] >> 8) & 0x1f;
-        let w5 = self.aq[slot * 16 + 5];
-        let depth = w5 & 0xffff;
+        // Real layout (ena_admin_aq_create_cq_cmd): word 4 = byte 16
+        // cq_caps_1 (interrupt-mode bit 5), byte 17 cq_caps_2 (entry size in
+        // 32-bit words, bits 12:8), bytes 18-19 cq_depth; word 5 = msix.
+        let w4 = self.aq[slot * 16 + 4];
+        let entry_words = (w4 >> 8) & 0x1f;
+        let depth = (w4 >> 16) & 0xffff;
+        let interrupt_mode = (w4 >> 5) & 1;
+        let msix = self.aq[slot * 16 + 5];
         let base = u64::from(self.aq[slot * 16 + 6])
             | (u64::from(self.aq[slot * 16 + 7] & 0xffff) << 32);
         let expected = match self.next_cq_idx {
@@ -243,7 +248,16 @@ impl Inner {
             1 => RX_CQ_BASE,
             _ => 0,
         };
-        if entry_words != 4 || depth as usize != DEPTH || base != expected {
+        // Like the EC2 firmware: IO CQs must be interrupt-mode with a
+        // non-zero MSIX vector (vector 0 belongs to the AENQ/admin), and the
+        // depth a power of two.
+        if entry_words != 4
+            || depth as usize != DEPTH
+            || interrupt_mode != 1
+            || msix == 0
+            || !depth.is_power_of_two()
+            || base != expected
+        {
             self.complete_oldest([0; 14], admin::status::ILLEGAL_PARAMETER);
             return;
         }

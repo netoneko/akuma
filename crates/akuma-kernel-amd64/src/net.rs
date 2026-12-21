@@ -396,6 +396,14 @@ pub fn init_ena(regs: akuma_primitives::mmio::MmioWindow, static_v4: StaticIpv4)
                 serial::put_hexn(u64::from(ext), 4);
                 serial::puts("]");
             }
+            serial::puts("\n  nic:  ena diag ver/caps/sts: ");
+            for (i, w) in e.diag.iter().enumerate() {
+                if i == 4 {
+                    serial::puts("\n  nic:  ena diag attrs/maxq/fail: ");
+                }
+                serial::put_hexn(u64::from(*w), 8);
+                serial::puts(" ");
+            }
             serial::puts("; loopback only\n");
             return init_loopback_only();
         }

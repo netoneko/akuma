@@ -173,6 +173,9 @@ pub struct Device<R: Regs, M: Mems> {
     link_up: bool,
     /// The device asked for a reset (AENQ fatal / DEV_STS fatal bit seen).
     fatal: bool,
+    /// The response words of the most recent admin completion, kept for
+    /// `bring_up_with_diag`'s failure report.
+    last_acq: [u32; 14],
 }
 
 /// Index of a total count in a ring of `depth`.
@@ -186,6 +189,34 @@ const fn phase_of(total: u16, depth: usize) -> bool {
     crate::phase_of(total, depth)
 }
 
+/// Raw evidence from a failed bring-up, for a boot log: the registers read
+/// up front plus the completion responses of the identity, the queue-limit,
+/// and the failing command.
+#[derive(Clone, Copy)]
+pub struct BringUpDiag {
+    pub version: u32,
+    pub caps: u32,
+    pub dev_sts: u32,
+    pub attrs_resp: [u32; 8],
+    pub maxq_resp: [u32; 8],
+    pub fail_resp: [u32; 8],
+}
+
+impl BringUpDiag {
+    /// A blank diag; `bring_up_with_diag` fills it as it climbs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            version: 0,
+            caps: 0,
+            dev_sts: 0,
+            attrs_resp: [0; 8],
+            maxq_resp: [0; 8],
+            fail_resp: [0; 8],
+        }
+    }
+}
+
 impl<R: Regs, M: Mems> Device<R, M> {
     /// Bring the device up, per the first-milestone sequence: reset, admin
     /// queue, AENQ, identity, queue limits, one CQ+SQ pair per direction,
@@ -196,6 +227,21 @@ impl<R: Regs, M: Mems> Device<R, M> {
     /// the failing step left it and must not be used — a fresh [`Device`]
     /// (which re-resets) is the only sane retry.
     pub fn bring_up(mut regs: R, mut mems: M) -> Result<Self, Error> {
+        let mut diag = BringUpDiag::new();
+        Self::bring_up_with_diag(regs, mems, &mut diag)
+    }
+
+    /// [`bring_up`] with a [`BringUpDiag`] the caller can print on failure.
+    ///
+    /// # Errors
+    /// Same as [`bring_up`]; `diag` carries raw register reads and the
+    /// completion responses of the identity, queue-limit, and failing
+    /// commands.
+    pub fn bring_up_with_diag(
+        mut regs: R,
+        mut mems: M,
+        diag: &mut BringUpDiag,
+    ) -> Result<Self, Error> {
         // 1. Is anything there?
         let version = regs.r32(regs::VERSION);
         let controller_version = regs.r32(regs::CONTROLLER_VERSION);
@@ -205,6 +251,8 @@ impl<R: Regs, M: Mems> Device<R, M> {
 
         // 2. Capabilities: DMA width and the two timeouts.
         let caps = regs.r32(regs::CAPS);
+        diag.version = version;
+        diag.caps = caps;
         let dma_width = {
             let w = regs::dma_address_width(caps);
             if w == 0 {
@@ -312,6 +360,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
             aenq_configured: false,
             link_up: true,
             fatal: false,
+            last_acq: [0; 14],
             mems,
         };
         dev.regs.w32(regs::AENQ_HEAD_DB, AENQ_DEPTH as u32);
@@ -319,6 +368,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
         // 7. Who are we? MAC + MTU + the feature bitmap.
         let attr_entry = dev.get_feature(admin::feature::DEVICE_ATTRIBUTES)?;
         let attr = admin::DeviceAttr::parse(&attr_entry);
+        diag.attrs_resp.copy_from_slice(&attr_entry.response[0..8]);
         if attr.mac_addr == [0; 6] || attr.mac_addr == [0xff; 6] {
             return Err(Error::ImplausibleMac(attr.mac_addr));
         }
@@ -330,14 +380,13 @@ impl<R: Regs, M: Mems> Device<R, M> {
 
         // 8. Queue limits. MAX_QUEUES_EXT first (more fields), MAX_QUEUES_NUM
         //    as the legacy fallback — same descriptor layout.
-        let max_q = match dev.get_feature(admin::feature::MAX_QUEUES_EXT) {
-            Ok(e) => admin::MaxQueues::parse(&e),
-            Err(Error::AdminStatus { .. }) => {
-                let e = dev.get_feature(admin::feature::MAX_QUEUES_NUM)?;
-                admin::MaxQueues::parse(&e)
-            }
+        let maxq_entry = match dev.get_feature(admin::feature::MAX_QUEUES_EXT) {
+            Ok(e) => e,
+            Err(Error::AdminStatus { .. }) => dev.get_feature(admin::feature::MAX_QUEUES_NUM)?,
             Err(e) => return Err(e),
         };
+        diag.maxq_resp.copy_from_slice(&maxq_entry.response[0..8]);
+        let max_q = admin::MaxQueues::parse(&maxq_entry);
         if max_q.max_sq_num == 0 || max_q.max_sq_depth < MIN_IO_DEPTH as u32 {
             return Err(Error::NoQueues);
         }
@@ -366,11 +415,21 @@ impl<R: Regs, M: Mems> Device<R, M> {
         };
         dev.aenq_configured = aenq_configured;
 
-        // 10. CQs (polling: no interrupt mode), then SQs against them.
+        // 10. CQs, then SQs against them. A failure here snapshots the
+        //     failing completion's response words and DEV_STS into the diag
+        //     before returning.
         let tx_cq_base = dev.mems.tx_cq().phys();
-        let tx_cq = dev.create_cq(tx_depth, tx_cq_base)?;
+        let tx_cq = dev.create_cq(tx_depth, tx_cq_base).map_err(|e| {
+            diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
+            diag.dev_sts = dev.regs.r32(regs::DEV_STS);
+            e
+        })?;
         let rx_cq_base = dev.mems.rx_cq().phys();
-        let rx_cq = dev.create_cq(rx_depth, rx_cq_base)?;
+        let rx_cq = dev.create_cq(rx_depth, rx_cq_base).map_err(|e| {
+            diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
+            diag.dev_sts = dev.regs.r32(regs::DEV_STS);
+            e
+        })?;
         dev.tx_cq_idx = tx_cq.cq_idx;
         dev.rx_cq_idx = rx_cq.cq_idx;
         dev.tx_cq_db_off = tx_cq.cq_head_db_offset;
@@ -493,6 +552,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
                 }
                 self.acq_head = self.acq_head.wrapping_add(1);
                 self.command_id = (self.command_id + 1) % ADMIN_Q_DEPTH as u16;
+                self.last_acq = entry.response;
                 if entry.status != admin::status::SUCCESS {
                     return Err(Error::AdminStatus {
                         opcode,
@@ -538,11 +598,17 @@ impl<R: Regs, M: Mems> Device<R, M> {
     }
 
     fn create_cq(&mut self, depth: usize, base: u64) -> Result<admin::CreatedCq, Error> {
+        // Interrupt-mode bit set unconditionally, as ena_com does: EC2 ENA
+        // firmware rejects polling-mode IO CQs with UNKNOWN_ERROR. A polling
+        // driver simply never writes the unmask register, so no interrupt
+        // fires; completions are DMA'd to the ring regardless. The vector
+        // mirrors FreeBSD's ENA_IO_IRQ_IDX(0) — vector 0 is the admin/AENQ
+        // vector, IO queues start at 1.
         let cmd = CreateCq {
-            interrupt_mode: false,
+            interrupt_mode: true,
             entry_size_words: 4,
             depth: depth as u16,
-            msix_vector: 0,
+            msix_vector: 1,
             base_addr: base,
         };
         // words()[0] (the cq_caps word) sits at entry word 4 — the inline0

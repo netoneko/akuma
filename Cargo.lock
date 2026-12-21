@@ -546,6 +546,7 @@ dependencies = [
  "akuma-boot",
  "akuma-boot-amd64",
  "akuma-cmos-rtc",
+ "akuma-comconsole",
  "akuma-config",
  "akuma-cow",
  "akuma-cppc-amd64",

@@ -39,7 +39,7 @@ pub mod regs;
 #[cfg(feature = "model")]
 pub mod model;
 
-pub use device::{Device, Error, ProbeInfo, Regs, TxError};
+pub use device::{BringUpDiag, Device, Error, ProbeInfo, Regs, TxError};
 pub use mem::{DmaMem, Mems};
 
 /// Cursor for ENA rings whose entries carry a phase bit.

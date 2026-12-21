@@ -114,6 +114,7 @@ pub fn kmain_mb2(info: akuma_primitives::addr::PhysAddr, before_main: fn()) -> !
     // port access (see `serial::PRESENT`), skipping it would mean no serial
     // output at all on a machine that does have one.
     serial::init();
+    akuma_comconsole::init(); // the ENA glue's register trace emits through it
     // The shared-crate print hook, for the same reason `kmain` sets it before
     // its memory bring-up: `mem::init` reports through `safe_print!`, and on
     // this path the sink it wants is serial's framebuffer mirror.
