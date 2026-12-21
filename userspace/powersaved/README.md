@@ -54,7 +54,7 @@ to `/dev/power` only the settings that changed.
      |       the fabric clock ladder, below                               while above 400)
      |
      +--> step(idle_ms, stages) ----------------------------> dim=
-             the idle dim staircase (policy=trial holds 100)
+             the idle dim staircase (policy=trial holds 100 unless stage= is given)
 ```
 
 The fabric clock ladder (`policy::Fabric`), where the kernel has a GPU power driver (`fclk_max=` in
@@ -83,7 +83,8 @@ at boot on the yoga7 (`dcn_wm=linux` with pipe 0 urgency, `stutter=1`, `dcfclk_m
 numbers are in `docs/archive/POWER_EXPERIMENT_YOGA7.md` § The fabric ladder.
 
 `powersaved policy=trial` enables the experimental policy. Both states keep pump=10,
-netpark=10, idlesleep=0 and dim=100. Recent input or aggregate CPU busy above 50% uses
+netpark=10, idlesleep=0 and dim=100 (with `stage=ms:pct` arguments, policy=trial dims on
+that staircase instead; the yoga7's service passes the default one). Recent input or aggregate CPU busy above 50% uses
 unrestricted deadline_bsp=0; waiting uses deadline_bsp=1. Waiting begins after 10 s of
 input inactivity, or 2 s at battery<=20%. Sampling is capped at 100 ms. Other modes
 retain the original dim staircase. No service files are installed or changed.
