@@ -29,9 +29,8 @@ pub const TX_COMP_REQ: u32 = 1 << 28;
 // --- tx descriptor word 1 (meta_ctrl) ---
 pub const TX_REQ_ID_LO_SHIFT: u32 = 22; // req_id[9:0]
 pub const TX_REQ_ID_LO_MASK: u32 = 0x3ff << 22;
-/// Ask the controller NOT to append the 802.3 FCS. The stack hands over
-/// complete frames without FCS, and an appended 4-byte CRC would be read back
-/// on the peer as part of the frame — so this driver always sets it.
+/// Ask the controller NOT to append the 802.3 FCS: the stack hands over
+/// complete frames without FCS, so this driver always sets it.
 pub const TX_ETHERNET_FCS_DIS: u32 = 1 << 15;
 
 // --- rx descriptor word 0 (bytes 0-3) ---

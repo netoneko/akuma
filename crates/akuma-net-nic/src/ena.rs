@@ -78,9 +78,48 @@ static TX_BUFS: DmaArray<u8, TX_BUF_WORDS, A64> = DmaArray::new();
 /// untouched so a corrected re-probe can retry. One NIC owns them, ever.
 static ENA_CLAIMED: AtomicBool = AtomicBool::new(false);
 
-/// MMIO on the mapped register BAR.
+/// MMIO on the mapped register BAR. When [`ENA_TRACE`] is on, every driver
+/// write to a named control register goes to serial so a failed bring-up can
+/// be replayed from the console log.
 struct EnaRegs {
     win: MmioWindow,
+}
+
+/// Trace register writes to serial. On for lab debugging; flip off once the
+/// driver is proven on hardware.
+const ENA_TRACE: bool = true;
+
+/// Offset -> short name for the trace lines.
+fn reg_name(off: u32) -> &'static str {
+    match off {
+        0x0 => "VERSION",
+        0x8 => "CAPS",
+        0x10 => "AQ_BASE_LO",
+        0x14 => "AQ_BASE_HI",
+        0x18 => "AQ_CAPS",
+        0x20 => "ACQ_BASE_LO",
+        0x24 => "ACQ_BASE_HI",
+        0x28 => "ACQ_CAPS",
+        0x2c => "AQ_DB",
+        0x30 => "ACQ_TAIL",
+        0x34 => "AENQ_CAPS",
+        0x38 => "AENQ_BASE_LO",
+        0x3c => "AENQ_BASE_HI",
+        0x40 => "AENQ_HEAD_DB",
+        0x44 => "AENQ_TAIL",
+        0x54 => "DEV_CTL",
+        0x58 => "DEV_STS",
+        _ => "?",
+    }
+}
+
+/// One trace line per driver register write: `ena w DEV_CTL=0x00000003`.
+fn serial_trace_w32(off: u32, val: u32) {
+    akuma_comconsole::puts("  ena w ");
+    akuma_comconsole::puts(reg_name(off));
+    akuma_comconsole::puts("=0x");
+    akuma_comconsole::put_hex(u64::from(val));
+    akuma_comconsole::puts("\n");
 }
 
 impl akuma_net_ena::Regs for EnaRegs {
@@ -89,6 +128,9 @@ impl akuma_net_ena::Regs for EnaRegs {
     }
 
     fn w32(&mut self, off: u32, val: u32) {
+        if ENA_TRACE {
+            serial_trace_w32(off, val);
+        }
         self.win.write::<u32>(off as usize, val);
     }
 
@@ -296,6 +338,22 @@ pub struct EnaDevice {
     tx_scratch: [u8; BUF_LEN],
 }
 
+/// Why bring-up failed: a short phrase plus, for admin status errors, the
+/// opcode we sent, the device's status, and its extended status word.
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeFail {
+    pub why: &'static str,
+    /// `(opcode, status, extended_status)` when the device answered a
+    /// command with a non-zero admin status.
+    pub admin: Option<(u8, u8, u16)>,
+}
+
+impl ProbeFail {
+    fn plain(why: &'static str) -> Self {
+        Self { why, admin: None }
+    }
+}
+
 impl EnaDevice {
     /// Probe and bring the device up on the mapped register BAR.
     ///
@@ -304,31 +362,50 @@ impl EnaDevice {
     /// bytes. Called once: the ring statics serve one device.
     ///
     /// # Errors
-    /// A short static string naming why the device did not come up.
-    pub fn probe(win: MmioWindow) -> Result<Self, &'static str> {
+    /// A [`ProbeFail`] naming why the device did not come up.
+    pub fn probe(win: MmioWindow) -> Result<Self, ProbeFail> {
         assert!(win.len() >= 0x100, "ena register window shorter than the register file");
         let dev = EnaDriver::bring_up(EnaRegs { win }, EnaMems::new()).map_err(|e| match e {
-            akuma_net_ena::Error::NoDevice => "registers read zero (no device)",
-            akuma_net_ena::Error::NotReady => "device not READY (reset not permitted)",
-            akuma_net_ena::Error::ResetTimeout => "reset timed out (device wedged)",
-            akuma_net_ena::Error::AdminTimeout => "admin command timed out",
-            akuma_net_ena::Error::AdminStatus(s) => match s {
-                1 => "admin: resource allocation failure",
-                2 => "admin: bad opcode",
-                3 => "admin: unsupported opcode",
-                4 => "admin: malformed request",
-                5 => "admin: illegal parameter",
-                6 => "admin: unknown error",
-                7 => "admin: resource busy",
-                _ => "admin: unknown status",
+            akuma_net_ena::Error::NoDevice => ProbeFail::plain("registers read zero (no device)"),
+            akuma_net_ena::Error::NotReady => {
+                ProbeFail::plain("device not READY (reset not permitted)")
+            }
+            akuma_net_ena::Error::ResetTimeout => {
+                ProbeFail::plain("reset timed out (device wedged)")
+            }
+            akuma_net_ena::Error::AdminTimeout => ProbeFail::plain("admin command timed out"),
+            akuma_net_ena::Error::AdminStatus { opcode, status, ext } => ProbeFail {
+                why: match status {
+                    1 => "admin: resource allocation failure",
+                    2 => "admin: bad opcode",
+                    3 => "admin: unsupported opcode",
+                    4 => "admin: malformed request",
+                    5 => "admin: illegal parameter",
+                    6 => "admin: unknown error",
+                    7 => "admin: resource busy",
+                    _ => "admin: unknown status",
+                },
+                admin: Some((opcode, status, ext)),
             },
-            akuma_net_ena::Error::AdminMismatch => "admin completion mismatched our command",
-            akuma_net_ena::Error::ImplausibleMac(_) => "implausible MAC — device not answering",
-            akuma_net_ena::Error::DmaExceeded { .. } => "DMA region exceeds device address width",
-            akuma_net_ena::Error::NoQueues => "device reports no IO queues",
-            akuma_net_ena::Error::DepthExceeded => "ring deeper than the device supports",
-            akuma_net_ena::Error::Fatal => "device reported a fatal error during bring-up",
-            akuma_net_ena::Error::InvalidRxReqId(_) => "rx completion with a foreign request id",
+            akuma_net_ena::Error::AdminMismatch => {
+                ProbeFail::plain("admin completion mismatched our command")
+            }
+            akuma_net_ena::Error::ImplausibleMac(_) => {
+                ProbeFail::plain("implausible MAC — device not answering")
+            }
+            akuma_net_ena::Error::DmaExceeded { .. } => {
+                ProbeFail::plain("DMA region exceeds device address width")
+            }
+            akuma_net_ena::Error::NoQueues => ProbeFail::plain("device reports no IO queues"),
+            akuma_net_ena::Error::DepthExceeded => {
+                ProbeFail::plain("ring deeper than the device supports")
+            }
+            akuma_net_ena::Error::Fatal => {
+                ProbeFail::plain("device reported a fatal error during bring-up")
+            }
+            akuma_net_ena::Error::InvalidRxReqId(_) => {
+                ProbeFail::plain("rx completion with a foreign request id")
+            }
         })?;
         assert!(
             !ENA_CLAIMED.swap(true, Ordering::AcqRel),

@@ -950,6 +950,7 @@ dependencies = [
 name = "akuma-net-nic"
 version = "0.1.0"
 dependencies = [
+ "akuma-comconsole",
  "akuma-cpu",
  "akuma-dma",
  "akuma-net-ena",

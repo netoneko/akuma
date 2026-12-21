@@ -113,11 +113,9 @@ pub const DEV_STS_FATAL_ERROR: u32 = 0x20;
 pub const DEV_STS_QUIESCENT_STATE_IN_PROGRESS: u32 = 0x40;
 pub const DEV_STS_QUIESCENT_STATE_ACHIEVED: u32 = 0x80;
 
-/// Reset reasons, `enum ena_regs_reset_reason_types`. The driver only ever
-/// raises `NORMAL` (bring-up) and the two we can name honestly: an invalid RX
-/// request id and an invalid TX request id — the spec asks the driver to tell
-/// the device *why* it reset it, and these three are the ones this code can
-/// observe itself.
+/// Reset reasons, `enum ena_regs_reset_reason_types`: NORMAL for bring-up,
+/// plus the invalid request ids the datapath can observe itself. The spec
+/// asks the driver to tell the device *why* it reset it.
 pub const RESET_REASON_NORMAL: u32 = 0;
 pub const RESET_REASON_INV_RX_REQ_ID: u32 = 4;
 pub const RESET_REASON_INV_TX_REQ_ID: u32 = 5;

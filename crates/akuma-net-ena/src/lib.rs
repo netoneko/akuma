@@ -90,10 +90,9 @@ pub const fn idx_of(total: u16, depth: usize) -> u16 {
     total & (depth as u16 - 1)
 }
 
-/// Phase of a total count in a ring of `depth`: the first pass over the ring
-/// carries phase **true** (the device initialises every ring's phase to 1),
-/// flipping on every wrap. The AENQ is the exception — its head starts at
-/// `depth` (see `device::Device::poll_aenq`).
+/// Phase of a total count in a ring of `depth`: the first pass carries
+/// phase **true** (the device initialises every ring's phase to 1), flipping
+/// on every wrap. The AENQ is the exception — see `poll_aenq`.
 #[must_use]
 pub const fn phase_of(total: u16, depth: usize) -> bool {
     (total >> (depth as u32).trailing_zeros()) & 1 == 0

@@ -75,7 +75,9 @@ impl ExternalDevice {
     /// # Errors
     /// A short static string naming why the device did not come up.
     #[cfg(feature = "ena")]
-    pub fn probe_ena(win: akuma_primitives::mmio::MmioWindow) -> Result<Self, &'static str> {
+    pub fn probe_ena(
+        win: akuma_primitives::mmio::MmioWindow,
+    ) -> Result<Self, crate::ena::ProbeFail> {
         crate::ena::EnaDevice::probe(win).map(Self::Ena)
     }
 

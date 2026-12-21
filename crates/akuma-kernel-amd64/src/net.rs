@@ -385,8 +385,18 @@ pub fn init_ena(regs: akuma_primitives::mmio::MmioWindow, static_v4: StaticIpv4)
         Ok(d) => d,
         Err(e) => {
             serial::puts("  nic:  ENA bring-up failed (");
-            serial::puts(e);
-            serial::puts("); loopback only\n");
+            serial::puts(e.why);
+            serial::puts(")");
+            if let Some((op, st, ext)) = e.admin {
+                serial::puts(" [opcode=");
+                serial::put_hexn(u64::from(op), 2);
+                serial::puts(" status=");
+                serial::put_hexn(u64::from(st), 2);
+                serial::puts(" ext=");
+                serial::put_hexn(u64::from(ext), 4);
+                serial::puts("]");
+            }
+            serial::puts("; loopback only\n");
             return init_loopback_only();
         }
     };

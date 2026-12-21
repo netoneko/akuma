@@ -73,7 +73,12 @@ pub enum Error {
     /// An admin command got no completion inside its timeout.
     AdminTimeout,
     /// The device answered an admin command with a non-zero status.
-    AdminStatus(u8),
+    /// Carries the opcode we sent and the device's extended status word.
+    AdminStatus {
+        opcode: u8,
+        status: u8,
+        ext: u16,
+    },
     /// A completion carried a command id this driver never sent.
     AdminMismatch,
     /// The MAC the device reports is implausible — it is not answering us.
@@ -327,7 +332,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
         //    as the legacy fallback — same descriptor layout.
         let max_q = match dev.get_feature(admin::feature::MAX_QUEUES_EXT) {
             Ok(e) => admin::MaxQueues::parse(&e),
-            Err(Error::AdminStatus(_)) => {
+            Err(Error::AdminStatus { .. }) => {
                 let e = dev.get_feature(admin::feature::MAX_QUEUES_NUM)?;
                 admin::MaxQueues::parse(&e)
             }
@@ -489,7 +494,11 @@ impl<R: Regs, M: Mems> Device<R, M> {
                 self.acq_head = self.acq_head.wrapping_add(1);
                 self.command_id = (self.command_id + 1) % ADMIN_Q_DEPTH as u16;
                 if entry.status != admin::status::SUCCESS {
-                    return Err(Error::AdminStatus(entry.status));
+                    return Err(Error::AdminStatus {
+                        opcode,
+                        status: entry.status,
+                        ext: entry.extended_status,
+                    });
                 }
                 return Ok(entry);
             }
@@ -660,6 +669,9 @@ impl<R: Regs, M: Mems> Device<R, M> {
     // -----------------------------------------------------------------------
 
     /// Write the receive descriptor for buffer slot `i` (full slot length).
+    /// The descriptor write itself cannot fail; the signature keeps `Result`
+    /// so a future refill that must allocate an error path already has one.
+    #[allow(clippy::unnecessary_wraps)]
     fn post_rx_desc(&mut self, slot: usize) -> Result<(), Error> {
         let desc = crate::datapath::rx_desc(
             self.rx_buf_len as u16,
