@@ -37,7 +37,7 @@ No AWS resources were created in this session.
 | --- | --- | --- |
 | Instance profile and boot plan | Confirmed | Instance-type API response and repository boot entry points |
 | OpenTofu stack validation | Passed offline | Provider schema and mocked AMI and instance plan |
-| KVM check | Passed outside the charge, 2026-12-21 03:05 UTC+2: an Akuma guest (`01b5078c`, 2 vCPUs, 1 GiB) booted under the yoga7's hypervisor, answered ssh and resolved DNS; a kernel swap and restart came back | [KVM on the yoga7](#kvm-on-the-yoga7-operator-note) |
+| KVM check | Passed outside the charge, 2026-12-21 01:05 UTC: an Akuma guest (`01b5078c`, 2 vCPUs, 1 GiB) booted under the yoga7's hypervisor, answered ssh and resolved DNS; a kernel swap and restart came back | [KVM on the yoga7](#kvm-on-the-yoga7-operator-note) |
 | Firmware boot of the raw image in QEMU | Pending | Disk checksum and three serial markers |
 | First EC2 GRUB, Akuma and init output | Pending | Snapshot, AMI and instance IDs, console transcript and UTC stamps |
 | Fresh-launch repeat | Pending | New instance ID with the same markers |
