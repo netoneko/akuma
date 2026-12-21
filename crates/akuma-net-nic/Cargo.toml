@@ -15,6 +15,10 @@ rump = ["dep:akuma-rump"]
 # Off by default; the driver logic is `akuma-net-rtl8169`, this feature adds the
 # MMIO/DMA glue and the `smoltcp::phy::Device` shim.
 rtl8169 = ["smoltcp", "dep:akuma-net-rtl8169"]
+# The Amazon ENA as an `ExternalDevice` variant — amd64 on EC2 Nitro. Off by
+# default; the driver logic is `akuma-net-ena`, this feature adds the MMIO/DMA
+# glue and the `smoltcp::phy::Device` shim.
+ena = ["smoltcp", "dep:akuma-net-ena"]
 
 [lints]
 workspace = true
@@ -28,6 +32,7 @@ akuma-dma = { path = "../akuma-dma" }
 akuma-cpu = { path = "../akuma-cpu" }
 akuma-rump = { path = "../akuma-rump", optional = true }
 akuma-net-rtl8169 = { path = "../akuma-net-rtl8169", optional = true }
+akuma-net-ena = { path = "../akuma-net-ena", optional = true }
 spinning_top = "0.3"
 # The virtio-net driver (`akuma_virtio::net::NetRaw`) and the MMIO probe.
 akuma-virtio = { path = "../akuma-virtio" }

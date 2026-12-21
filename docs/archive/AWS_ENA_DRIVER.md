@@ -6,12 +6,18 @@ metal host and uses virtio-net; it does not exercise an EC2 ENA device. This
 document records the decision to implement a small native Rust ENA driver for
 Akuma. It is a plan, not a claim that the driver or direct EC2 boot works.
 
-## Status (2026-11-17)
+## Status (2026-12-21)
 
-`crates/akuma-net-ena` contains initial register, capability and ring-phase
-primitives with host tests. It does not yet initialize an ENA device or send
-packets and is not connected to the kernel. Direct-EC2 image staging and the
-QEMU metadata/SSH test are described in [`overlays/aws/README.md`](../../overlays/aws/README.md).
+`crates/akuma-net-ena` is the full driver: register map, admin queue
+protocol, AENQ, SQ/CQ creation and a polled TX/RX datapath over
+caller-supplied register/DMA traits, host-tested against a simulated device
+(the crate's `model` feature — the same pattern as `akuma-net-rtl8169`).
+`crates/akuma-net-nic` (behind `ena`) adds the kernel glue — MMIO on the
+register BAR, `.bss` DMA statics, the `ExternalDevice` integration — and
+`akuma-kernel-amd64`'s `net.rs` dispatches vendor `1d0f` to it, DHCP on. Not
+yet run against an actual EC2 ENA function; bring-up markers to watch for:
+`[ENA]`, `ENA up, mac`. Direct-EC2 image staging and the QEMU metadata/SSH
+test are described in [`overlays/aws/README.md`](../../overlays/aws/README.md).
 The QEMU test uses virtio-net; it is not an ENA or EC2 boot test.
 
 ## Decision

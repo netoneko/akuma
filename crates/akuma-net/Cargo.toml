@@ -34,6 +34,8 @@ smoltcp = ["dep:smoltcp", "dep:log", "dep:akuma-virtio", "akuma-net-nic/smoltcp"
 rump = ["dep:akuma-rump", "akuma-net-nic/rump"]
 # The Realtek RTL8169/8168 `ExternalDevice` variant — amd64 bare metal.
 rtl8169 = ["akuma-net-nic/rtl8169"]
+# The Amazon ENA `ExternalDevice` variant — amd64 on EC2 Nitro.
+ena = ["akuma-net-nic/ena"]
 
 [lints]
 workspace = true

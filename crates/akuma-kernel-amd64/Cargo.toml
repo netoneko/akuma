@@ -416,7 +416,7 @@ akuma-tty = { path = "../akuma-tty" }
 akuma-exec-core = { path = "../akuma-exec-core" }
 # The networking stack: smoltcp, the AF_INET socket table and DNS. Used
 # unmodified; `src/net.rs` supplies the twelve `NetRuntime` hooks.
-akuma-net = { path = "../akuma-net", features = ["rtl8169"] }
+akuma-net = { path = "../akuma-net", features = ["rtl8169", "ena"] }
 # The SNTP wire protocol + boot-time retry loop (`src/clock.rs`, 2026-09-05) —
 # pure, host-tested, `#![no_std]`, zero dependencies. Extracted out of
 # `akuma-syscalls-time` specifically so this target could reach it without also

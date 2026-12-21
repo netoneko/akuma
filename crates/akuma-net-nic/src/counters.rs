@@ -131,8 +131,9 @@ pub fn link_state() -> Option<(bool, u16, bool)> {
     Some((raw & 1 != 0, speed, raw & 0x8 != 0))
 }
 
-/// Record a PHY reading. Called by the driver glue that owns the chip.
-#[cfg(feature = "rtl8169")]
+/// Record a link reading. Called by the driver glue that owns the wire —
+/// the RTL8169 samples its PHY; the ENA's EC2 link is always 0/unknown.
+#[cfg(any(feature = "rtl8169", feature = "ena"))]
 pub(crate) fn set_link_state(up: bool, speed_mbit: u16, full_duplex: bool) {
     let speed_bits: u8 = match speed_mbit {
         10 => 1,

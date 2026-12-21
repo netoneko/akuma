@@ -32,6 +32,9 @@ pub enum ExternalDevice {
     /// The Realtek RTL8169/8168 (`amd64` bare metal).
     #[cfg(feature = "rtl8169")]
     Rtl8169(crate::rtl8169::Rtl8169Device),
+    /// The Amazon ENA (`amd64` on EC2 Nitro).
+    #[cfg(feature = "ena")]
+    Ena(crate::ena::EnaDevice),
     /// A link whose driver runs elsewhere and meets the stack at a pair of
     /// frame queues (`queued`): the amd64 wifi station.
     Queued(crate::queued::QueuedDevice),
@@ -57,6 +60,7 @@ impl ExternalDevice {
     pub fn probe_rtl8169(win: akuma_primitives::mmio::MmioWindow) -> Result<Self, &'static str> {
         crate::rtl8169::Rtl8169Device::probe(win)
             .map(Self::Rtl8169)
+
             .map_err(|e| match e {
                 akuma_net_rtl8169::Error::ResetTimeout => "reset timed out (chip wedged or absent)",
                 akuma_net_rtl8169::Error::RingMisaligned { .. } => "descriptor ring misaligned",
@@ -66,6 +70,15 @@ impl ExternalDevice {
             })
     }
 
+    /// Probe and bring up the Amazon ENA on register window `win`.
+    ///
+    /// # Errors
+    /// A short static string naming why the device did not come up.
+    #[cfg(feature = "ena")]
+    pub fn probe_ena(win: akuma_primitives::mmio::MmioWindow) -> Result<Self, &'static str> {
+        crate::ena::EnaDevice::probe(win).map(Self::Ena)
+    }
+
     /// The station MAC, or all-zero when there is no wire.
     #[must_use]
     pub fn mac_address(&self) -> [u8; 6] {
@@ -73,6 +86,8 @@ impl ExternalDevice {
             Self::Virtio(d) => d.mac_address(),
             #[cfg(feature = "rtl8169")]
             Self::Rtl8169(d) => d.mac_address(),
+            #[cfg(feature = "ena")]
+            Self::Ena(d) => d.mac_address(),
             Self::Queued(d) => d.mac_address(),
             Self::Absent => [0; 6],
             #[cfg(test)]
@@ -96,6 +111,8 @@ impl ExternalDevice {
             Self::Virtio(d) => d.capabilities(),
             #[cfg(feature = "rtl8169")]
             Self::Rtl8169(d) => d.capabilities(),
+            #[cfg(feature = "ena")]
+            Self::Ena(d) => d.capabilities(),
             Self::Queued(d) => d.capabilities(),
             Self::Absent => {
                 let mut caps = DeviceCapabilities::default();
@@ -114,6 +131,8 @@ impl ExternalDevice {
             Self::Virtio(d) => d.take_rx_frame(),
             #[cfg(feature = "rtl8169")]
             Self::Rtl8169(d) => d.take_rx_frame(scratch),
+            #[cfg(feature = "ena")]
+            Self::Ena(d) => d.take_rx_frame(scratch),
             Self::Queued(d) => d.take_rx_frame(scratch),
             Self::Absent => None,
             #[cfg(test)]
@@ -131,6 +150,8 @@ impl ExternalDevice {
             Self::Virtio(d) => d.emit_frame(len, fill, divert),
             #[cfg(feature = "rtl8169")]
             Self::Rtl8169(d) => d.emit_frame(len, fill, divert),
+            #[cfg(feature = "ena")]
+            Self::Ena(d) => d.emit_frame(len, fill, divert),
             Self::Queued(d) => d.emit_frame(len, fill, divert),
             Self::Absent => {
                 let end = len.min(LOOPBACK_FRAME_BUF);
