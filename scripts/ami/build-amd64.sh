@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
+    echo "usage: [NVME_ROOT_TREE=DIR] $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
     exit 2
 fi
 
@@ -32,9 +32,18 @@ chmod 755 "$work/root/bin/hello"
 truncate -s 16M "$work/root.img"
 mke2fs -q -F -t ext2 -d "$work/root" "$work/root.img"
 
+config="$here/akuma-amd64.grub.cfg"
+if [ -n "${NVME_ROOT_TREE:-}" ]; then
+    test -x "$NVME_ROOT_TREE/bin/ami-init"
+    truncate -s 64M "$work/nvme-root.img"
+    mke2fs -q -F -t ext2 -d "$NVME_ROOT_TREE" "$work/nvme-root.img"
+    config="$work/nvme.grub.cfg"
+    sed 's|init=/bin/hello|root=/dev/nvme0n1p2 init=/bin/ami-init|' "$here/akuma-amd64.grub.cfg" > "$config"
+fi
+
 set -- -O x86_64-efi -o "$work/BOOTX64.EFI" \
     --modules="part_gpt fat search search_fs_file serial terminal multiboot2" \
-    "boot/grub/grub.cfg=$here/akuma-amd64.grub.cfg"
+    "boot/grub/grub.cfg=$config"
 if [ -n "${GRUB_MODULE_DIR:-}" ]; then
     set -- -d "$GRUB_MODULE_DIR" "$@"
 fi
@@ -49,9 +58,16 @@ mcopy -i "$work/esp.img" "$work/root.img" ::/EFI/akuma/root.img
 
 # Size the disk before writing GPT so the backup table is at the EBS end.
 truncate -s 1G "$work/disk.raw"
-printf 'label: gpt\nstart=2048, size=131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=AKUMAESP\n' |
-    sfdisk "$work/disk.raw"
+{
+    printf 'label: gpt\nstart=2048, size=131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=AKUMAESP\n'
+    if [ -n "${NVME_ROOT_TREE:-}" ]; then
+        printf 'start=133120, size=131072, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=AKUMAROOT\n'
+    fi
+} | sfdisk "$work/disk.raw"
 dd if="$work/esp.img" of="$work/disk.raw" bs=1M seek=1 conv=notrunc status=none
+if [ -n "${NVME_ROOT_TREE:-}" ]; then
+    dd if="$work/nvme-root.img" of="$work/disk.raw" bs=1M seek=65 conv=notrunc status=none
+fi
 sfdisk --verify "$work/disk.raw"
 
 # Link the completed image in place. A concurrent build cannot overwrite it.

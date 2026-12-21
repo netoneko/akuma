@@ -160,6 +160,26 @@ Both Akuma test instances were terminated after console capture. OpenTofu
 state retains the private AMI and the lab VPC, subnet and security group.
 Keep the encrypted source snapshot for subsequent launches.
 
+## NVMe root rehearsal · 2026-12-21 UTC
+
+The image builder now accepts an opt-in ext2 root tree for GPT partition 2.
+The test init writes and syncs a sentinel on the first boot and prints a
+different marker when it reads that sentinel on a fresh boot. The RAM-root
+image remains the EC2 serial baseline.
+
+In the Akuma box, OVMF originally assigned QEMU's NVMe BAR0 at 512 GiB.
+Akuma mounted ext2, then faulted inside `Nvme::submit` on a userspace-backed
+filesystem read. The fault address `0xffff810000001008` is in PML4 slot
+258, outside the kernel device slot shared with user address spaces. Lowering
+the QEMU CPU physical-address width to 39 bits placed BAR0 at 32 GiB and
+allowed init to write and sync the sentinel. The earlier EC2 console reported
+the real Nitro EBS BAR0 at `0x80404000`, within the shared device window.
+Two boots of the same writable QEMU disk then printed `AKUMA_NVME_WRITTEN`
+and `AKUMA_NVME_PERSISTED` respectively. Both mounted `/dev/nvme0n1p2`.
+The logs are under `target/akuma-ami/tools/ami/nvme-low/`. The pristine
+Cloud test disk is `target/akuma-ami/akuma-nvme-v3.raw`, SHA-256
+`425dae437cb1d49ce16fb17f2eb5b46cb7d990afb28d672e2a647c638990142b`.
+
 ## Recording the rest of the charge
 
 At the start and end of each attempt, log UTC, monotonic elapsed time,

@@ -162,7 +162,9 @@ there survives reboot. Akuma can fall back to RAM on an NVMe mount failure.
   Enable the SSH profile after DHCP and persistent NVMe root pass. Boot with
   `init=/bin/herd`, provision per-instance SSH host keys on the writable root,
   and require IMDSv2 for the Ed25519 launch key. Give the SSH profile a separate
-  security group with port 22 allowed from a test client in the VPC. Capture
+  security group with port 22 allowed from a test client in the VPC. If the
+  test uses a public connection, resolve the workstation's current egress IPv4
+  at launch and restrict port 22 to that `/32`. Capture
   serial evidence of ENA attach, DHCP and key installation alongside the
   successful SSH command and rejected unrelated key.
 - **User-data bootstrap.** The multi-kernel ecosystem demo already has a
