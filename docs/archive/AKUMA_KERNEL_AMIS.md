@@ -42,7 +42,7 @@ No AWS resources were created in this session.
 | First EC2 GRUB, Akuma and init output | Passed | `i-049a4657954a0a992` on `t3.nano`, AMI `ami-0cd448b13882e6484`, console timestamp 01:27:39 UTC |
 | Fresh-launch repeat | Passed | `i-0ece9006b55c5769c`, same AMI and all three markers, console timestamp 01:31:15 UTC |
 | Persistent NVMe root | Passed | Nitro EBS root `/dev/nvme0n1p2`, sentinel written and read on `i-02e6355f8a7ec3392` across stop/start |
-| ENA port, DHCP and packet I/O | Pending | Driver revision, PCI/DMA logs and traffic result |
+| ENA port, DHCP and packet I/O | Passed | t3.nano DHCP lease and root SSH command at [13:19:13 UTC](#first-successful-ec2-ssh) |
 | IMDSv2 launch key and user data | Pending | Key acceptance/rejection and benign script marker |
 | Second kernel via the same builder | Pending | Second manifest, image checksum and boot transcript |
 
@@ -256,3 +256,65 @@ Charge-2 state when the charge ended, for the resume:
   `ssh -i target/akuma-ami/ssh/lab-key root@<public-ip>`.
 
 ## Recording the rest of the charge
+
+## Charge 3 · 2026-12-21 UTC (ENA extended queue limits)
+
+Started from `84148e28` on the Akuma workstation, discharging at 99%
+(69.250 Wh at 12:50 UTC). Fixed the MAX_QUEUES_EXT version and layout,
+including separate TX/RX SQ and CQ limits. All 32 ENA host tests passed,
+including packet I/O across wraparound on asymmetric model rings. The
+release x86_64 kernel built locally and the UEFI disk packed with the
+existing SSH root tree.
+
+| UTC | Battery energy | Evidence |
+| --- | ---: | --- |
+| 12:52:44 | 68.220 Wh | Release build completed and disk packing underway. |
+| 12:53:12 | 68.060 Wh | Transfer helper running in us-east-1a. |
+| 12:56:15 | 67.380 Wh | Helper had the complete gzip. The SSH command timed out, so the disk write and verification ran over a fresh connection. |
+| 12:59:01 | 66.980 Wh | Snapshot completed, the helper, transfer volume and security group were removed, and lab redeployment started. |
+
+Disk SHA-256
+`1b9ce71aca82cb0ab482551ea9794da38aba2b936e348e293ac4066b89079a93`
+matched on the helper's EBS device. Snapshot `snap-07eae65e78fc4a987`
+is the input to the OpenTofu lab in us-east-1a. The old instance's
+CREATE_CQ rejection is captured in
+`target/akuma-ami/ena-ext-baseline-console.log`.
+
+
+The first replacement, `i-05ca5be2573287814` from
+`ami-069789d789a1f1a3d`, still returned status 6 for CREATE_CQ with
+DEV_STS READY. Its console is
+`target/akuma-ami/i-05ca5be2573287814-console.log`. Rechecking the actual
+queue command structs identified a second offset error: both CREATE commands
+start at byte 4. The old writer put both at byte 16. The next image includes
+that correction and the reference driver's eight-byte TX completion stride.
+
+The second replacement, `i-06f19afe31f71d5fa` from
+`ami-0a8519e7eaf6264a4`, initialized ENA and posted the RX ring. Its
+first RX completion stopped the driver with `InvalidRxReqId(0)`, after
+which DHCP could not settle. The first expected request ID was 0, so the
+shared error path pointed to the BUFFER-bit check. The reference driver
+uses the request ID and packet boundary flags for base completions. The
+driver now accepts complete frames with BUFFER clear and still rejects
+an unexpected request ID.
+
+Snapshot `snap-0e13332ec7f928ecb` came from the disk with SHA-256
+`cc930aac00500126a435a2d51e6617079c69bf0206c5cce862e6d7b31fac6c72`.
+The console artifact is
+`target/akuma-ami/i-06f19afe31f71d5fa-console.log`.
+
+### First successful EC2 SSH
+
+**2026-12-21 13:19:13 UTC** — the local workstation received
+`AKUMA_ENA_SSH_OK` from a command executed as root over SSH on
+`i-0ac6ff6a5ca14706e` (t3.nano, us-east-1a, public IP `3.236.91.68`).
+The host was at 89% battery
+(62.350 Wh, AC flag 0,
+monotonic uptime 1894.94 s).
+
+The current lab AMI is `ami-077d1bf2dcdf7a7d0` and the input snapshot is
+`snap-03df78f6e7a24b2cc`. The disk SHA-256
+`99eec5f2c02b1dfc6ef9f5b76db309dfa951c5d835280803f9449967f8ac9e4c` matched on the EBS volume. Evidence is in
+`target/akuma-ami/i-0ac6ff6a5ca14706e-console.log`,
+`target/akuma-ami/ena-rx-ssh.log` and
+`target/akuma-ami/ena-rx-first-ssh-time`.

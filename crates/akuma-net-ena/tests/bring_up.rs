@@ -38,6 +38,26 @@ fn bring_up_reads_identity_and_configures_the_queue_pair() {
 }
 
 #[test]
+fn extended_queue_limits_cap_sq_and_cq_depths_per_direction() {
+    let model = Model::new(MAC);
+    model.enable_extended_queues();
+    let mut dev = Device::bring_up(model.regs(), model.mems()).expect("extended queue bring-up");
+    let info = dev.probe_info();
+    assert_eq!(info.tx_depth, 32);
+    assert_eq!(info.rx_depth, 16);
+
+    let frame = [0x5a; 64];
+    let mut received = [0; 2048];
+    for _ in 0..65 {
+        dev.transmit(&frame).expect("transmit");
+        assert_eq!(dev.reclaim_tx(), 1);
+        assert!(model.deliver_frame(&frame));
+        assert_eq!(dev.poll_rx(&mut received), Ok(Some(frame.len())));
+        assert_eq!(received[..frame.len()], frame);
+    }
+}
+
+#[test]
 fn a_frame_transmitted_is_captured_by_the_device() {
     let (model, mut dev) = bring_up();
     let frame: Vec<u8> = (0..64u8).collect();

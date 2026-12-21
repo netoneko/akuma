@@ -92,46 +92,27 @@ pub const COMPLETION_POLICY_DESC: u8 = 0;
 // Submission entries
 // ---------------------------------------------------------------------------
 
-/// The five fixed header words every submission shares.
-///
-/// Written as words, not bytes, because the header is word-aligned by
-/// construction: `command_id/opcode/flags`, the 12-byte control buffer
-/// (`length`, `mem_addr_low`, `mem_addr_high:16|reserved:16`), then the first
-/// inline payload word.
+/// Common four-byte header for all admin submissions.
 pub struct Submission {
     pub command_id: u16,
     pub opcode: u8,
     pub flags: u32,
-    /// Control buffer length (0 = no control buffer).
-    pub ctrl_len: u32,
-    /// Control buffer bus address (0 = no control buffer).
-    pub ctrl_addr: u64,
-    /// The first inline payload word (the get/set-feature descriptor).
-    pub inline0: u32,
 }
 
-/// Write the fixed header into `mem` at entry `slot`, then `payload` into
-/// the inline words (word 5 onward; `sub.inline0` takes word 4). The phase
-/// bit (`flags[0]`) is the caller's — only it knows the ring's phase.
+/// Write the common header and the command-specific body, clearing unused words.
 pub fn write_submission(
     mem: &mut dyn DmaMem,
     slot: usize,
     sub: &Submission,
-    payload: &[u32],
+    body: &[u32],
 ) {
     let base = slot * ENTRY_BYTES;
     let w0 = u32::from(sub.command_id)
         | u32::from(sub.opcode) << 16
         | ((sub.flags & 0xff) << 24);
     mem.set32(base, w0);
-    // Control buffer: length + ena_common_mem_addr {low u32, high u16, rsvd u16}.
-    mem.set32(base + 4, sub.ctrl_len);
-    mem.set32(base + 8, sub.ctrl_addr as u32);
-    mem.set32(base + 12, ((sub.ctrl_addr >> 32) & 0xffff) as u32);
-    // Inline payload: word 4 from `inline0`, words 5..15 from `payload`.
-    mem.set32(base + 16, sub.inline0);
-    for (i, word) in payload.iter().enumerate().take(11) {
-        mem.set32(base + 20 + i * 4, *word);
+    for i in 0..ENTRY_WORDS - 1 {
+        mem.set32(base + 4 + i * 4, body.get(i).copied().unwrap_or(0));
     }
 }
 
@@ -187,12 +168,12 @@ pub const fn feature_common(flags: u32, feature_id: u8, feature_version: u8) -> 
     (flags & 0xff) | ((feature_id as u32) << 8) | ((feature_version as u32) << 16)
 }
 
-/// CREATE_SQ payload, submission words 4-11.
+/// CREATE_SQ payload, submission words 1-6.
 ///
-/// Layout (`ena_admin_aq_create_sq_cmd`, bytes 16-36 of the entry):
-/// byte 16 direction<<5, byte 18 placement[3:0]|completion[6:4], byte 19
-/// contiguous bit 0, word 5 `cq_idx:16|sq_depth:16`, words 6-7 the ring base
-/// (`ena_common_mem_addr`), words 8-9 the head-writeback address (unset here:
+/// Layout (`ena_admin_aq_create_sq_cmd`, bytes 4-24 of the entry):
+/// byte 4 direction<<5, byte 6 placement[3:0]|completion[6:4], byte 7
+/// contiguous bit 0, word 2 `cq_idx:16|sq_depth:16`, words 3-4 the ring base
+/// (`ena_common_mem_addr`), words 5-6 the head-writeback address (unset here:
 /// completion policy is per-descriptor, so the device never writes one).
 pub struct CreateSq {
     pub direction: u8,
@@ -205,35 +186,35 @@ pub struct CreateSq {
 }
 
 impl CreateSq {
-    /// Words 4-7 of the entry (bytes 16-31); the rest stay zero.
+    /// Words 1-4 of the entry (bytes 4-19); the rest stay zero.
     #[must_use]
     pub const fn words(&self) -> [u32; 11] {
         let mut p = [0u32; 11];
-        // Entry word 4, bytes 16-19: byte 16 sq_identity (direction << 5),
-        // byte 17 reserved, byte 18 sq_caps_2 (placement [3:0] | completion
-        // [6:4] shifted 16), byte 19 sq_caps_3 (contiguous bit 0, shifted 24).
+        // Entry word 1, bytes 4-7: byte 4 sq_identity (direction << 5),
+        // byte 5 reserved, byte 6 sq_caps_2 (placement [3:0] | completion
+        // [6:4] shifted 16), byte 7 sq_caps_3 (contiguous bit 0, shifted 24).
         p[0] = (self.direction as u32) << 5
             | ((self.placement as u32 & 0xf) << 16)
             | ((self.completion_policy as u32 & 0x7) << 20)
             | ((self.contiguous as u32) << 24);
-        // Entry word 5, bytes 20-23: cq_idx:16 | sq_depth:16.
+        // Entry word 2, bytes 8-11: cq_idx:16 | sq_depth:16.
         p[1] = self.cq_idx as u32 | ((self.depth as u32) << 16);
-        // Entry word 6/7: sq_ba (ena_common_mem_addr: low u32, high u16).
+        // Entry word 3/4: sq_ba (ena_common_mem_addr: low u32, high u16).
         p[2] = self.base_addr as u32;
         p[3] = ((self.base_addr >> 32) & 0xffff) as u32;
         p
     }
 }
 
-/// CREATE_CQ payload, submission words 4-7.
+/// CREATE_CQ payload, submission words 1-4.
 ///
-/// Layout (`ena_admin_aq_create_cq_cmd`, bytes 16-31): word 4 = byte 16
-/// cq_caps_1 (bit 5 interrupt-mode), byte 17 cq_caps_2
-/// (`entry_size_words[4:0]`, 32-bit words), bytes 18-19 `cq_depth` (power
-/// of 2); word 5 = `msix_vector` in full; words 6-7 the ring base.
+/// Layout (`ena_admin_aq_create_cq_cmd`, bytes 4-19): word 1 = byte 4
+/// cq_caps_1 (bit 5 interrupt-mode), byte 5 cq_caps_2
+/// (`entry_size_words[4:0]`, 32-bit words), bytes 6-7 `cq_depth` (power
+/// of 2); word 2 = `msix_vector` in full; words 3-4 the ring base.
 pub struct CreateCq {
     pub interrupt_mode: bool,
-    /// Entry size in 32-bit words. Valid values per the spec: 4 or 8.
+    /// Entry size in 32-bit words (2 for TX and 4 for base RX completions).
     pub entry_size_words: u8,
     pub depth: u16,
     pub msix_vector: u32,
@@ -241,19 +222,19 @@ pub struct CreateCq {
 }
 
 impl CreateCq {
-    /// Words 4-7 of the entry (bytes 16-31); the rest stay zero.
+    /// Words 1-4 of the entry (bytes 4-19); the rest stay zero.
     #[must_use]
     pub const fn words(&self) -> [u32; 11] {
         let mut p = [0u32; 11];
-        // Entry word 4, bytes 16-19: byte 16 cq_caps_1 (interrupt-mode bit 5),
-        // byte 17 cq_caps_2 (entry_size_words [4:0] shifted 8), bytes 18-19
+        // Entry word 1, bytes 4-7: byte 4 cq_caps_1 (interrupt-mode bit 5),
+        // byte 5 cq_caps_2 (entry_size_words [4:0] shifted 8), bytes 6-7
         // cq_depth.
         p[0] = ((self.interrupt_mode as u32) << 5)
             | (((self.entry_size_words & 0x1f) as u32) << 8)
             | ((self.depth as u32) << 16);
-        // Entry word 5, bytes 20-23: the whole msix vector (0 for polling).
+        // Entry word 2, bytes 8-11: the whole msix vector (0 for polling).
         p[1] = self.msix_vector;
-        // Entry word 6/7: cq_ba (`ena_common_mem_addr`: u32 low, u16 high,
+        // Entry word 3/4: cq_ba (`ena_common_mem_addr`: u32 low, u16 high,
         // u16 MBZ).
         p[2] = self.base_addr as u32;
         p[3] = ((self.base_addr >> 32) & 0xffff) as u32;
@@ -261,7 +242,7 @@ impl CreateCq {
     }
 }
 
-/// DESTROY_SQ payload: word 4 = `sq_idx:16`.
+/// DESTROY_SQ payload: word 1 = `sq_idx:16`.
 #[must_use]
 pub const fn destroy_sq_words(sq_idx: u16) -> [u32; 11] {
     let mut p = [0u32; 11];
@@ -269,7 +250,7 @@ pub const fn destroy_sq_words(sq_idx: u16) -> [u32; 11] {
     p
 }
 
-/// DESTROY_CQ payload: word 4 = `cq_idx:16`.
+/// DESTROY_CQ payload: word 1 = `cq_idx:16`.
 #[must_use]
 pub const fn destroy_cq_words(cq_idx: u16) -> [u32; 11] {
     let mut p = [0u32; 11];
@@ -329,7 +310,7 @@ impl DeviceAttr {
     }
 }
 
-/// MAX_QUEUES_NUM / MAX_QUEUES_EXT fields: `ena_admin_queue_feature_desc`.
+/// MAX_QUEUES_NUM fields: `ena_admin_queue_feature_desc`.
 #[derive(Clone, Copy, Debug)]
 pub struct MaxQueues {
     pub max_sq_num: u32,
@@ -353,6 +334,39 @@ impl MaxQueues {
             max_packet_tx_descs: (entry.response[7] & 0xffff) as u16,
             max_packet_rx_descs: (entry.response[7] >> 16) as u16,
         }
+    }
+}
+
+pub const MAX_QUEUES_EXT_VERSION: u8 = 1;
+
+/// Limits for host-backed queues, with one SQ and one CQ per direction.
+pub(crate) struct IoQueueLimits {
+    pub count: u32,
+    pub tx_depth: u32,
+    pub rx_depth: u32,
+}
+
+impl IoQueueLimits {
+    pub fn legacy(entry: &AcqEntry) -> Self {
+        let queues = MaxQueues::parse(entry);
+        let depth = queues.max_sq_depth.min(queues.max_cq_depth);
+        Self {
+            count: queues.max_sq_num.min(queues.max_cq_num),
+            tx_depth: depth,
+            rx_depth: depth,
+        }
+    }
+
+    pub fn extended(entry: &AcqEntry) -> Option<Self> {
+        let words = &entry.response;
+        if words[0] as u8 != MAX_QUEUES_EXT_VERSION {
+            return None;
+        }
+        Some(Self {
+            count: words[1].min(words[2]).min(words[3]).min(words[4]),
+            tx_depth: words[5].min(words[6]),
+            rx_depth: words[7].min(words[8]),
+        })
     }
 }
 
@@ -493,11 +507,8 @@ mod tests {
                 command_id: 0x123,
                 opcode: opcode::GET_FEATURE,
                 flags: FLAG_PHASE,
-                ctrl_len: 0,
-                ctrl_addr: 0,
-                inline0: feature_common(FEATURE_SELECT_CURRENT, feature::DEVICE_ATTRIBUTES, 0),
             },
-            &[],
+            &[0, 0, 0, feature_common(FEATURE_SELECT_CURRENT, feature::DEVICE_ATTRIBUTES, 0)],
         );
         let base = 0;
         // command_id 0x123 | opcode 8 << 16 | phase bit in flags byte
@@ -518,9 +529,9 @@ mod tests {
             base_addr: 0x1234_5678_9abc,
         };
         let w = sq.words();
-        // Entry word 4 bytes: [dir<<5][0][placement<<16][contiguous<<24]
+        // Entry word 1 bytes: [dir<<5][0][placement<<16][contiguous<<24]
         assert_eq!(w[0], 2 << 5 | 1 << 16 | 1 << 24);
-        // Entry word 5: cq_idx:16 | depth:16.
+        // Entry word 2: cq_idx:16 | depth:16.
         assert_eq!(w[1], 1 | 128 << 16);
         assert_eq!(w[2], 0x5678_9abc);
         assert_eq!(w[3], 0x1234);
@@ -536,8 +547,20 @@ mod tests {
             base_addr: 0xaaaa_0000_bbbb,
         };
         let w = cq.words();
-        // Header layout: word 4 = cq_caps_1 | cq_caps_2 << 8 | cq_depth << 16,
-        // word 5 = the whole msix vector, words 6-7 = cq_ba (lo, hi16).
+        let mut mem = EntryMem([u32::MAX; ENTRY_WORDS]);
+        write_submission(
+            &mut mem,
+            0,
+            &Submission { command_id: 0, opcode: opcode::CREATE_CQ, flags: FLAG_PHASE },
+            &w,
+        );
+        assert_eq!(mem.get32(4), w[0]);
+        assert_eq!(mem.get32(8), w[1]);
+        assert_eq!(mem.get32(12), w[2]);
+        assert_eq!(mem.get32(16), w[3]);
+        assert_eq!(mem.get32(60), 0);
+        // Header layout: word 1 = cq_caps_1 | cq_caps_2 << 8 | cq_depth << 16,
+        // word 2 = the whole msix vector, words 3-4 = cq_ba (lo, hi16).
         assert_eq!(w[0], (4 << 8) | (128 << 16)); // entry size + depth
         assert_eq!(w[1], 0); // msix vector, polling
         assert_eq!(w[2], 0x0000_bbbb);

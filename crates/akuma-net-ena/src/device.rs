@@ -378,20 +378,33 @@ impl<R: Regs, M: Mems> Device<R, M> {
         dev.device_version = attr.device_version;
         dev.dma_width = dma_width;
 
-        // 8. Queue limits. MAX_QUEUES_EXT first (more fields), MAX_QUEUES_NUM
-        //    as the legacy fallback — same descriptor layout.
-        let maxq_entry = match dev.get_feature(admin::feature::MAX_QUEUES_EXT) {
-            Ok(e) => e,
-            Err(Error::AdminStatus { .. }) => dev.get_feature(admin::feature::MAX_QUEUES_NUM)?,
-            Err(e) => return Err(e),
+        // 8. Queue limits. Use the advertised extended format when supported.
+        let extended = if attr.supported_features & (1 << admin::feature::MAX_QUEUES_EXT) != 0 {
+            match dev.get_feature_version(admin::feature::MAX_QUEUES_EXT, admin::MAX_QUEUES_EXT_VERSION) {
+                Ok(entry) => admin::IoQueueLimits::extended(&entry).map(|limits| (entry, limits)),
+                Err(Error::AdminStatus { .. }) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let (maxq_entry, limits) = match extended {
+            Some(result) => result,
+            None => {
+                let entry = dev.get_feature(admin::feature::MAX_QUEUES_NUM)?;
+                let limits = admin::IoQueueLimits::legacy(&entry);
+                (entry, limits)
+            }
         };
         diag.maxq_resp.copy_from_slice(&maxq_entry.response[0..8]);
-        let max_q = admin::MaxQueues::parse(&maxq_entry);
-        if max_q.max_sq_num == 0 || max_q.max_sq_depth < MIN_IO_DEPTH as u32 {
+        if limits.count == 0 {
             return Err(Error::NoQueues);
         }
-        let tx_depth = dev.mems.tx_depth().min(max_q.max_sq_depth as usize);
-        let rx_depth = dev.mems.rx_depth().min(max_q.max_cq_depth as usize);
+        let tx_depth = dev.mems.tx_depth().min(limits.tx_depth as usize);
+        let rx_depth = dev.mems.rx_depth().min(limits.rx_depth as usize);
+        // The DMA rings and CREATE_CQ require power-of-two depths.
+        let tx_depth = tx_depth.checked_ilog2().map_or(0, |log| 1 << log);
+        let rx_depth = rx_depth.checked_ilog2().map_or(0, |log| 1 << log);
         if tx_depth < MIN_IO_DEPTH || rx_depth < MIN_IO_DEPTH {
             return Err(Error::DepthExceeded);
         }
@@ -419,13 +432,13 @@ impl<R: Regs, M: Mems> Device<R, M> {
         //     failing completion's response words and DEV_STS into the diag
         //     before returning.
         let tx_cq_base = dev.mems.tx_cq().phys();
-        let tx_cq = dev.create_cq(tx_depth, tx_cq_base).map_err(|e| {
+        let tx_cq = dev.create_cq(tx_depth, tx_cq_base, 2).map_err(|e| {
             diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
             diag.dev_sts = dev.regs.r32(regs::DEV_STS);
             e
         })?;
         let rx_cq_base = dev.mems.rx_cq().phys();
-        let rx_cq = dev.create_cq(rx_depth, rx_cq_base).map_err(|e| {
+        let rx_cq = dev.create_cq(rx_depth, rx_cq_base, 4).map_err(|e| {
             diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
             diag.dev_sts = dev.regs.r32(regs::DEV_STS);
             e
@@ -450,7 +463,9 @@ impl<R: Regs, M: Mems> Device<R, M> {
         }
         dev.rx_tail = rx_depth as u16;
         dev.regs.w32(dev.rx_db_off, u32::from(dev.rx_tail));
-        dev.regs.w32(dev.rx_cq_db_off, 0);
+        if dev.rx_cq_db_off != 0 {
+            dev.regs.w32(dev.rx_cq_db_off, 0);
+        }
 
         Ok(dev)
     }
@@ -513,11 +528,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
     fn admin_command(
         &mut self,
         opcode: u8,
-        flags: u32,
-        ctrl_len: u32,
-        ctrl_addr: u64,
-        inline0: u32,
-        payload: &[u32],
+        body: &[u32],
     ) -> Result<AcqEntry, Error> {
         let phase = phase_of(self.aq_tail, ADMIN_Q_DEPTH);
         let slot = usize::from(idx_of(self.aq_tail, ADMIN_Q_DEPTH));
@@ -528,12 +539,9 @@ impl<R: Regs, M: Mems> Device<R, M> {
             &Submission {
                 command_id: self.command_id,
                 opcode,
-                flags: (if phase { admin::FLAG_PHASE } else { 0 }) | flags,
-                ctrl_len,
-                ctrl_addr,
-                inline0,
+                flags: if phase { admin::FLAG_PHASE } else { 0 },
             },
-            payload,
+            body,
         );
         aq.flush(slot * ENTRY_BYTES, ENTRY_BYTES);
         self.aq_tail = self.aq_tail.wrapping_add(1);
@@ -576,52 +584,38 @@ impl<R: Regs, M: Mems> Device<R, M> {
     }
 
     fn get_feature(&mut self, feature_id: u8) -> Result<AcqEntry, Error> {
+        self.get_feature_version(feature_id, 0)
+    }
+
+    fn get_feature_version(&mut self, feature_id: u8, version: u8) -> Result<AcqEntry, Error> {
         self.admin_command(
             admin::opcode::GET_FEATURE,
-            0,
-            0,
-            0,
-            admin::feature_common(admin::FEATURE_SELECT_CURRENT, feature_id, 0),
-            &[],
+            &[0, 0, 0, admin::feature_common(admin::FEATURE_SELECT_CURRENT, feature_id, version)],
         )
     }
 
     fn set_feature(&mut self, feature_id: u8, payload: &[u32]) -> Result<AcqEntry, Error> {
-        self.admin_command(
-            admin::opcode::SET_FEATURE,
-            0,
-            0,
-            0,
-            admin::feature_common(admin::FEATURE_SELECT_CURRENT, feature_id, 0),
-            payload,
-        )
+        // Feature commands reserve words 1–3 for the optional control buffer.
+        let mut body = [0; admin::ENTRY_WORDS - 1];
+        body[3] = admin::feature_common(admin::FEATURE_SELECT_CURRENT, feature_id, 0);
+        body[4..4 + payload.len()].copy_from_slice(payload);
+        self.admin_command(admin::opcode::SET_FEATURE, &body)
     }
 
-    fn create_cq(&mut self, depth: usize, base: u64) -> Result<admin::CreatedCq, Error> {
-        // Interrupt-mode bit set unconditionally, as ena_com does: EC2 ENA
-        // firmware rejects polling-mode IO CQs with UNKNOWN_ERROR. A polling
+    fn create_cq(&mut self, depth: usize, base: u64, entry_size_words: u8) -> Result<admin::CreatedCq, Error> {
+        // Interrupt-mode bit set unconditionally, as ena_com does. A polling
         // driver simply never writes the unmask register, so no interrupt
         // fires; completions are DMA'd to the ring regardless. The vector
         // mirrors FreeBSD's ENA_IO_IRQ_IDX(0) — vector 0 is the admin/AENQ
         // vector, IO queues start at 1.
         let cmd = CreateCq {
             interrupt_mode: true,
-            entry_size_words: 4,
+            entry_size_words,
             depth: depth as u16,
             msix_vector: 1,
             base_addr: base,
         };
-        // words()[0] (the cq_caps word) sits at entry word 4 — the inline0
-        // slot of write_submission; the rest follow at word 5.
-        let words = cmd.words();
-        let e = self.admin_command(
-            admin::opcode::CREATE_CQ,
-            0,
-            0,
-            0,
-            words[0],
-            &words[1..],
-        )?;
+        let e = self.admin_command(admin::opcode::CREATE_CQ, &cmd.words())?;
         Ok(admin::CreatedCq::parse(&e))
     }
 
@@ -641,16 +635,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
             depth: depth as u16,
             base_addr: base,
         };
-        // words()[0] (sq_identity/sq_caps) at entry word 4; see create_cq.
-        let words = cmd.words();
-        let e = self.admin_command(
-            admin::opcode::CREATE_SQ,
-            0,
-            0,
-            0,
-            words[0],
-            &words[1..],
-        )?;
+        let e = self.admin_command(admin::opcode::CREATE_SQ, &cmd.words())?;
         Ok(admin::CreatedSq::parse(&e))
     }
 
@@ -725,7 +710,9 @@ impl<R: Regs, M: Mems> Device<R, M> {
             reclaimed += 1;
         }
         if reclaimed > 0 {
-            self.regs.w32(self.tx_cq_db_off, u32::from(self.tx_cq_head));
+            if self.tx_cq_db_off != 0 {
+                self.regs.w32(self.tx_cq_db_off, u32::from(self.tx_cq_head));
+            }
         }
         reclaimed
     }
@@ -773,13 +760,17 @@ impl<R: Regs, M: Mems> Device<R, M> {
             return Ok(None);
         };
         // The completion must name the buffer we posted at this slot.
-        if !c.buffer || c.req_id != slot {
+        if c.req_id != slot {
             self.fatal = true;
             return Err(Error::InvalidRxReqId(c.req_id));
         }
         let start = c.offset as usize;
         let end = start + c.length as usize;
-        let delivered = if end <= self.rx_buf_len
+        // A base CQE can report a valid packet with BUFFER clear. Only
+        // deliver whole frames since this driver does not assemble fragments.
+        let delivered = if c.first
+            && c.last
+            && end <= self.rx_buf_len
             && c.length > 0
             && out.len() >= c.length as usize
         {
@@ -793,7 +784,9 @@ impl<R: Regs, M: Mems> Device<R, M> {
         };
         // Advance the completion ring, ring its head doorbell...
         self.rx_cq_head = self.rx_cq_head.wrapping_add(1);
-        self.regs.w32(self.rx_cq_db_off, u32::from(self.rx_cq_head));
+        if self.rx_cq_db_off != 0 {
+            self.regs.w32(self.rx_cq_db_off, u32::from(self.rx_cq_head));
+        }
         // ...and re-post this slot's descriptor (buffers cycle one slot at a
         // time), then ring the SQ doorbell.
         self.post_rx_desc(usize::from(slot))?;

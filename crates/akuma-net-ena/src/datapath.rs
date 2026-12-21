@@ -117,7 +117,7 @@ pub struct TxComp {
 impl TxComp {
     /// Read the completion at `slot`, if its phase bit matches `phase`.
     pub fn read(mem: &dyn crate::mem::DmaMem, slot: usize, phase: bool) -> Option<Self> {
-        let base = slot * DESC_BYTES;
+        let base = slot * 8;
         let w0 = mem.get32(base);
         if w0 & TXC_PHASE != u32::from(phase) << 24 {
             return None;

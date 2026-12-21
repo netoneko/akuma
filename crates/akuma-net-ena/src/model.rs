@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use crate::admin;
-use crate::datapath::{self, RXC_BUFFER, RXC_FIRST, RXC_LAST};
+use crate::datapath::{self, RXC_FIRST, RXC_LAST};
 use crate::mem::{DmaMem, Mems};
 use crate::regs as r;
 
@@ -63,6 +63,7 @@ struct Inner {
     tx_bufs: [u8; DEPTH * BUF_LEN],
     // --- device-side state ---
     mac: [u8; 6],
+    extended_queues: bool,
     /// Ignore AQ_DB writes: admin commands never complete (timeout path).
     fail_admin: bool,
     /// Deliver RX completions with a corrupted request id.
@@ -81,6 +82,7 @@ struct Inner {
     rx_cons: u16,
     /// Device-side produce cursor on the RX CQ.
     rx_cq_tail: u16,
+    cq_depths: [usize; 2],
     next_cq_idx: u16,
     next_sq_idx: u16,
     /// Frames the device "transmitted", in order, for tests to assert on.
@@ -113,6 +115,7 @@ impl Inner {
             rx_bufs: [0; DEPTH * BUF_LEN],
             tx_bufs: [0; DEPTH * BUF_LEN],
             mac,
+            extended_queues: false,
             fail_admin: false,
             corrupt_rx_req_id: false,
             hold_tx: false,
@@ -123,6 +126,7 @@ impl Inner {
             tx_cq_tail: 0,
             rx_cons: 0,
             rx_cq_tail: 0,
+            cq_depths: [DEPTH; 2],
             next_cq_idx: 0,
             next_sq_idx: 0,
             captured_tx: Vec::new(),
@@ -189,6 +193,9 @@ impl Inner {
                 resp[2] = (1 << admin::feature::DEVICE_ATTRIBUTES)
                     | (1 << admin::feature::MAX_QUEUES_NUM)
                     | (1 << admin::feature::AENQ_CONFIG);
+                if self.extended_queues {
+                    resp[2] |= 1 << admin::feature::MAX_QUEUES_EXT;
+                }
                 resp[3] = 0; // capabilities
                 resp[4] = 48; // phys_addr_width
                 resp[5] = 48; // virt_addr_width
@@ -217,8 +224,16 @@ impl Inner {
                 resp[7] = 32 | (16 << 16); // tx/rx descs per packet
                 self.complete_oldest(resp, admin::status::SUCCESS);
             }
-            // MAX_QUEUES_EXT and everything else: unsupported, exercising the
-            // legacy fallback.
+            admin::feature::MAX_QUEUES_EXT if self.extended_queues => {
+                let version = (self.aq[slot * 16 + 4] >> 16) as u8;
+                if version != 1 {
+                    self.complete_oldest([0; 14], admin::status::UNSUPPORTED_OPCODE);
+                    return;
+                }
+                let mut resp = [0; 14];
+                resp[..9].copy_from_slice(&[1, 8, 8, 8, 8, 64, 48, 16, 128]);
+                self.complete_oldest(resp, admin::status::SUCCESS);
+            }
             _ => self.complete_oldest([0; 14], admin::status::UNSUPPORTED_OPCODE),
         }
     }
@@ -233,26 +248,27 @@ impl Inner {
     }
 
     fn handle_create_cq(&mut self, slot: usize) {
-        // Real layout (ena_admin_aq_create_cq_cmd): word 4 = byte 16
-        // cq_caps_1 (interrupt-mode bit 5), byte 17 cq_caps_2 (entry size in
-        // 32-bit words, bits 12:8), bytes 18-19 cq_depth; word 5 = msix.
-        let w4 = self.aq[slot * 16 + 4];
-        let entry_words = (w4 >> 8) & 0x1f;
-        let depth = (w4 >> 16) & 0xffff;
-        let interrupt_mode = (w4 >> 5) & 1;
-        let msix = self.aq[slot * 16 + 5];
-        let base = u64::from(self.aq[slot * 16 + 6])
-            | (u64::from(self.aq[slot * 16 + 7] & 0xffff) << 32);
+        // Real layout (ena_admin_aq_create_cq_cmd): word 1 = byte 4
+        // cq_caps_1 (interrupt-mode bit 5), byte 5 cq_caps_2 (entry size in
+        // 32-bit words, bits 12:8), bytes 6-7 cq_depth; word 2 = msix.
+        let caps = self.aq[slot * 16 + 1];
+        let entry_words = (caps >> 8) & 0x1f;
+        let depth = (caps >> 16) & 0xffff;
+        let interrupt_mode = (caps >> 5) & 1;
+        let msix = self.aq[slot * 16 + 2];
+        let base = u64::from(self.aq[slot * 16 + 3])
+            | (u64::from(self.aq[slot * 16 + 4] & 0xffff) << 32);
         let expected = match self.next_cq_idx {
             0 => TX_CQ_BASE,
             1 => RX_CQ_BASE,
             _ => 0,
         };
-        // Like the EC2 firmware: IO CQs must be interrupt-mode with a
+        // The model expects IO CQs in interrupt mode with a
         // non-zero MSIX vector (vector 0 belongs to the AENQ/admin), and the
         // depth a power of two.
-        if entry_words != 4
-            || depth as usize != DEPTH
+        let expected_words = if self.next_cq_idx == 0 { 2 } else { 4 };
+        if entry_words != expected_words
+            || depth as usize > DEPTH
             || interrupt_mode != 1
             || msix == 0
             || !depth.is_power_of_two()
@@ -264,22 +280,23 @@ impl Inner {
         let mut resp = [0u32; 14];
         resp[0] = u32::from(self.next_cq_idx) | (depth << 16);
         resp[2] = TX_CQ_DB_OFF + 4 * u32::from(self.next_cq_idx);
+        self.cq_depths[usize::from(self.next_cq_idx)] = depth as usize;
         self.next_cq_idx += 1;
         self.complete_oldest(resp, admin::status::SUCCESS);
     }
 
     fn handle_create_sq(&mut self, slot: usize) {
-        let w4 = self.aq[slot * 16 + 4];
-        let direction = ((w4 >> 5) & 0x7) as u8;
-        // sq_caps_2 is byte 18 (word 4 bits 16-23): placement [19:16],
-        // completion policy [22:20]. sq_caps_3 is byte 19 (bit 24).
-        let placement = (w4 >> 16) & 0xf;
-        let contiguous = (w4 >> 24) & 1;
-        let w5 = self.aq[slot * 16 + 5];
-        let cq_idx = w5 & 0xffff;
-        let depth = (w5 >> 16) & 0xffff;
-        let base = u64::from(self.aq[slot * 16 + 6])
-            | (u64::from(self.aq[slot * 16 + 7] & 0xffff) << 32);
+        let caps = self.aq[slot * 16 + 1];
+        let direction = ((caps >> 5) & 0x7) as u8;
+        // sq_caps_2 is byte 6 (word 1 bits 16-23): placement [19:16],
+        // completion policy [22:20]. sq_caps_3 is byte 7 (bit 24).
+        let placement = (caps >> 16) & 0xf;
+        let contiguous = (caps >> 24) & 1;
+        let queue = self.aq[slot * 16 + 2];
+        let cq_idx = queue & 0xffff;
+        let depth = (queue >> 16) & 0xffff;
+        let base = u64::from(self.aq[slot * 16 + 3])
+            | (u64::from(self.aq[slot * 16 + 4] & 0xffff) << 32);
         let expected = match direction {
             admin::SQ_DIRECTION_TX => TX_SQ_BASE,
             admin::SQ_DIRECTION_RX => RX_SQ_BASE,
@@ -288,7 +305,7 @@ impl Inner {
         if expected == 0
             || placement != u32::from(admin::PLACEMENT_HOST)
             || contiguous != 1
-            || depth as usize != DEPTH
+            || self.cq_depths.get(cq_idx as usize) != Some(&(depth as usize))
             || base != expected
             || (direction == admin::SQ_DIRECTION_TX && cq_idx != 0)
             || (direction == admin::SQ_DIRECTION_RX && cq_idx != 1)
@@ -311,14 +328,15 @@ impl Inner {
     /// phase bit, captures the frame from the DMA buffer, posts a completion.
     /// `submitted` is the doorbell value — the driver's total tail.
     fn handle_tx_db(&mut self, submitted: u16) {
+        let depth = self.cq_depths[0];
         if self.hold_tx {
             return;
         }
         while self.tx_cons < submitted {
-            let slot = usize::from(self.tx_cons % DEPTH as u16);
+            let slot = usize::from(self.tx_cons % depth as u16);
             let base = slot * 4;
             let w0 = self.tx_sq[base];
-            let phase = crate::phase_of(self.tx_cons, DEPTH);
+            let phase = crate::phase_of(self.tx_cons, depth);
             if w0 & datapath::TX_PHASE != u32::from(phase) << 24 {
                 break; // nothing posted in this pass
             }
@@ -335,16 +353,16 @@ impl Inner {
                 break; // malformed for this driver's narrow datapath
             }
             let buf_slot = (addr - TX_BUFS_BASE) as usize / BUF_LEN;
-            if addr < TX_BUFS_BASE || buf_slot >= DEPTH || buf_slot != req_id as usize {
+            if addr < TX_BUFS_BASE || buf_slot >= depth || buf_slot != req_id as usize {
                 break; // frame pointed somewhere it should not
             }
             self.captured_tx.push(
                 self.tx_bufs[buf_slot * BUF_LEN..buf_slot * BUF_LEN + length].to_vec(),
             );
             // Completion: req_id:16 | status:8 | flags(phase):8.
-            let cq_slot = usize::from(self.tx_cq_tail % DEPTH as u16);
-            let cq_phase = crate::phase_of(self.tx_cq_tail, DEPTH);
-            self.tx_cq[cq_slot * 4] =
+            let cq_slot = usize::from(self.tx_cq_tail % depth as u16);
+            let cq_phase = crate::phase_of(self.tx_cq_tail, depth);
+            self.tx_cq[cq_slot * 2] =
                 req_id | (u32::from(cq_phase) << 24);
             self.tx_cq_tail += 1;
             self.tx_cons += 1;
@@ -354,13 +372,14 @@ impl Inner {
     /// The device posts one received frame: reads the RX descriptor at its
     /// consume cursor, DMAs the frame into that buffer, writes the CQE.
     fn deliver_frame(&mut self, frame: &[u8]) -> bool {
+        let depth = self.cq_depths[1];
         if frame.len() > BUF_LEN || frame.is_empty() {
             return false;
         }
-        let slot = usize::from(self.rx_cons % DEPTH as u16);
+        let slot = usize::from(self.rx_cons % depth as u16);
         let base = slot * 4;
         let w0 = self.rx_sq[base];
-        let phase = crate::phase_of(self.rx_cons, DEPTH);
+        let phase = crate::phase_of(self.rx_cons, depth);
         // ctrl is byte 2 of the descriptor = word 0 bits 16-23.
         if (w0 >> 16) & u32::from(datapath::RX_PHASE) != u32::from(phase) {
             return false; // driver has not (re)posted this slot
@@ -372,17 +391,17 @@ impl Inner {
             return false;
         }
         let buf_slot = (addr - RX_BUFS_BASE) as usize / BUF_LEN;
-        if buf_slot >= DEPTH || buf_slot != req_id as usize {
+        if buf_slot >= depth || buf_slot != req_id as usize {
             return false;
         }
         self.rx_bufs[buf_slot * BUF_LEN..buf_slot * BUF_LEN + frame.len()]
             .copy_from_slice(frame);
-        // CQE: status = phase | first | last | buffer; length | req_id<<16.
-        let cq_slot = usize::from(self.rx_cq_tail % DEPTH as u16);
-        let cq_phase = crate::phase_of(self.rx_cq_tail, DEPTH);
+        // CQE: status = phase | first | last; length | req_id<<16.
+        let cq_slot = usize::from(self.rx_cq_tail % depth as u16);
+        let cq_phase = crate::phase_of(self.rx_cq_tail, depth);
         let req = if self.corrupt_rx_req_id { req_id ^ 0x1 } else { req_id };
         self.rx_cq[cq_slot * 4] =
-            (u32::from(cq_phase) << 24) | RXC_FIRST | RXC_LAST | RXC_BUFFER;
+            (u32::from(cq_phase) << 24) | RXC_FIRST | RXC_LAST;
         self.rx_cq[cq_slot * 4 + 1] =
             u32::from(frame.len() as u16) | (req << 16);
         self.rx_cq_tail += 1;
@@ -690,6 +709,10 @@ impl Model {
     #[allow(clippy::large_stack_frames)]
     pub fn new(mac: [u8; 6]) -> Self {
         Self(Rc::new(RefCell::new(Inner::new(mac))))
+    }
+
+    pub fn enable_extended_queues(&self) {
+        self.0.borrow_mut().extended_queues = true;
     }
 
     #[must_use]
