@@ -208,3 +208,51 @@ artifact. Record code and config changes between attempts. Preserve the last
 known-good artifacts and capture the current logs before the host's normal
 low-battery shutdown threshold. Record the last completed gate and remaining
 energy when the charge ends.
+
+## Charge 2 · 2026-12-21 UTC (ENA port · first real-device contact)
+
+Session start 03:25 UTC at repository revision `db00f8bb` on the Akuma host,
+AC already disconnected; no gauge sample was taken at the start and the
+automated transfer rounds ran without sampling, so only the closing samples
+below exist. Work done: ENA port committed (`04c29e1d`, `db00f8bb`), kernel
+rebuilt with ENA + default features, sshd root tree staged with the lab key
+`target/akuma-ami/ssh/lab-key`, six disk-pack/transfer/snapshot cycles via a
+t3.micro helper (11.7 MB gzip over ssh stdin, sha256 verified on the block
+device each time), `tofu apply` with the new snapshot each round. The first
+real t3.nano ENA contact came back: PCI dispatch, reset, admin programming
+and five admin commands succeeded; CREATE_CQ was rejected UNKNOWN_ERROR.
+Two header-layout bugs were found against the vendored amzn-drivers headers
+(`/tmp/ena_ref/`): the CREATE_CQ descriptor (fixed in `ffbb0fd6`, with a
+layout test) and the MAX_QUEUES_EXT response parsed with the MAX_QUEUES_NUM
+layout (open, prime suspect: both IO depths collapsed to 8). Full write-up:
+[AWS ENA_EC2_ISSUES](AWS_ENA_EC2_ISSUES.md).
+
+| UTC | Elapsed | Battery energy | Gauge power | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| 05:31:13 | 2:06:13 | 4.900 Wh | 14.350 W | 7% discharging; sixth round of the helper transfer flow, `ffbb0fd6` kernel packed (`d645a1d7…`). |
+| ~05:32:40 | ~2:07:33 | 4.080 Wh | 17.131 W | 6%; transfer SGs 2-7 deleted from `us-east-1` (all orphan helpers already terminated). |
+| 05:33:53 | 2:08:53 | 3.760 Wh | 13.935 W | 5%, gauge 16 min. Charge ends here; the host is being plugged in. |
+
+Charge-2 state when the charge ended, for the resume:
+
+- Last completed gate: still **ENA port, DHCP and packet I/O → Pending**;
+  first-contact evidence is in the issues document (five admin commands OK,
+  CREATE_CQ UNKNOWN, DEV_STS stayed READY).
+- Live in `us-east-1`: lab instance `i-02261b1e315e2d4f7` (t3.nano, public
+  3.239.80.205, AMI `ami-04a5e93abcd74b424` ← snapshot
+  `snap-0726fb0d27a25be2d`, disk sha256 `d645a1d7b53475d4d98f04760dea36d6
+42d6af75edb0b9c32555d0d37c18a059`) — terminate it or reuse it after the
+  next kernel fix; earlier round snapshots `snap-02c5d84c2324f7df3`,
+  `snap-01a309a7c47c4d0bc`, `snap-02990ebd5158b256b`,
+  `snap-064a7843089400e5a`, `snap-0ec6381b52e090f03` (superseded, deletable);
+  no transfer SGs remain. OpenTofu state pins the live instance and lab VPC.
+- Resume recipe: fix the MAX_QUEUES_EXT parse in
+  `crates/akuma-net-ena/src/admin.rs` (or skip EXT for MAX_QUEUES_NUM),
+  `cargo test -p akuma-net-ena --target x86_64-unknown-linux-musl`, rebuild
+  `cargo build -p akuma --target x86_64-unknown-none --release --features
+  no-tests`, repack via `scripts/ami/stage-ssh-root.sh --build-disk …`,
+  helper flow per `AWS_ENA_EC2_ISSUES.md` §7, snapshot, `tofu apply`, read
+  the serial console for `ENA up, mac`, then
+  `ssh -i target/akuma-ami/ssh/lab-key root@<public-ip>`.
+
+## Recording the rest of the charge
