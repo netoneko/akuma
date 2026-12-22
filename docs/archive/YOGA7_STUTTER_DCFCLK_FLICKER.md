@@ -1,7 +1,7 @@
 # yoga7: herdr's bars blink with display stutter on (2026-12-21/22)
 
-**Status: open.** Stutter is off by default again; the underflow readout that hid the evidence is
-fixed. Machine: Lenovo Yoga 7 (Krackan Point, DCN 3.6), everyday entry 0 (all 12 threads, `bt`),
+**Status: open (cosmetic).** Stutter is off by default, which costs no measured power (§ Stutter is
+not needed). The underflow readout that hid the evidence is fixed. Machine: Lenovo Yoga 7 (Krackan Point, DCN 3.6), everyday entry 0 (all 12 threads, `bt`),
 herd's `display-power` and `powersaved policy=trial`, kernel `01b5078c` (which has the pipe-0
 urgency fix from `YOGA7_STUTTER_BLACKOUT.md`).
 
@@ -23,7 +23,24 @@ survives. The panel does not go dark and the scanout keeps moving (`dcn_scanout=
 
 So it is stutter itself, not the fabric clock, the fabric switches or the display-clock floor.
 The first theory (written up on 2026-12-21: the floor came back as 400 MHz instead of the clean
-runs' 960) was wrong; the floor stays at 960 in `display-power` because the clean runs had it.
+runs' 960) was wrong.
+
+## Stutter is not needed for the power saving (2026-12-22)
+
+The interim fix shipped `dcfclk_min=960` with stutter off, and the battery read **9.97 W**: FCLK /
+MEMCLK 2000/1000, socket 6.1 W, while powersaved asked for a 400 ceiling. The user pointed out that
+stutter off had idled near 5 W before. The start of this session had recorded exactly that
+(`stutter=0`, floor 400, FCLK 937, socket 4.26 W). Live, with stutter still off, `dcfclk_min=200`
+put FCLK/MEMCLK at 400/400 and the socket at **2.73 W**.
+
+So **the display-clock floor is the power knob, and stutter is not one**. A 960 floor pins the
+fabric at the top. `POWER_EXPERIMENT_YOGA7.md` § The fabric clock lists stutter as step 1 of three;
+stutter off with the floor at 200 reaches the same clocks, so that step is unnecessary. In the
+earlier runs the floor "read back as 960" while FCLK sat at 400. That reading is either the
+firmware's answer and not the floor it applies, or it depended on state not recorded; it is
+unexplained. `display-power` now sends `dcn_wm=linux` and `dcfclk_min=200`, with no stutter. The
+flicker is cosmetic only: stutter's own saving (the earlier battery-side A/B, about 0.6 W at the
+top clocks) is not measured at 400/400.
 
 ## The underflow readout was blind
 

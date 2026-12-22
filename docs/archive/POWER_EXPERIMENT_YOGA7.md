@@ -436,7 +436,8 @@ Without a graphics driver the firmware runs FCLK at its top level whenever it is
 load it does scale (1714-1873 MHz under `dd`). What brings it down, found by bisecting raw messages
 (`smu=p|d:<msg>:<arg>`):
 
-1. Display stutter on (`dcn_wm=linux`, `stutter=1`).
+1. Display stutter on (`dcn_wm=linux`, `stutter=1`). **Correction 2026-12-22:** not needed. With stutter off,
+   steps 2-3 alone reach FCLK/MEMCLK 400/400 (socket 2.73 W); `YOGA7_STUTTER_DCFCLK_FLICKER.md`.
 2. A display-clock floor message: display mailbox `SetHardMinDcfclkByFreq` (`dcfclk_min=200`). On a
    fresh boot the firmware clamps it to 960 MHz and nothing moves, but without it step 3 is
    accepted and ignored.
