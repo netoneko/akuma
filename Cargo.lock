@@ -546,6 +546,7 @@ dependencies = [
  "akuma-boot",
  "akuma-boot-amd64",
  "akuma-cmos-rtc",
+ "akuma-comconsole",
  "akuma-config",
  "akuma-cow",
  "akuma-cppc-amd64",
@@ -942,13 +943,18 @@ dependencies = [
 [[package]]
 name = "akuma-net-ena"
 version = "0.1.0"
+dependencies = [
+ "akuma-net-ena",
+]
 
 [[package]]
 name = "akuma-net-nic"
 version = "0.1.0"
 dependencies = [
+ "akuma-comconsole",
  "akuma-cpu",
  "akuma-dma",
+ "akuma-net-ena",
  "akuma-net-rtl8169",
  "akuma-primitives",
  "akuma-rump",
@@ -982,6 +988,14 @@ version = "0.1.0"
 [[package]]
 name = "akuma-nvme"
 version = "0.1.0"
+dependencies = [
+ "akuma-dma",
+ "akuma-not-even-once",
+ "akuma-pci",
+ "akuma-power",
+ "akuma-primitives",
+ "spinning_top 0.3.0",
+]
 
 [[package]]
 name = "akuma-oss"
@@ -1009,6 +1023,12 @@ dependencies = [
 [[package]]
 name = "akuma-pci"
 version = "0.1.0"
+dependencies = [
+ "akuma-boot-amd64",
+ "akuma-port",
+ "akuma-primitives",
+ "spinning_top 0.3.0",
+]
 
 [[package]]
 name = "akuma-percpu-gdt-amd64"
@@ -1136,6 +1156,7 @@ name = "akuma-ryzen-amd64"
 version = "0.1.0"
 dependencies = [
  "akuma-machine-facts",
+ "akuma-multiboot2",
 ]
 
 [[package]]
@@ -1470,6 +1491,7 @@ version = "0.1.0"
 dependencies = [
  "akuma-alloc",
  "akuma-boot-amd64",
+ "akuma-cmos-rtc",
  "akuma-comconsole",
  "akuma-cow",
  "akuma-cpu",
@@ -1489,8 +1511,10 @@ dependencies = [
  "akuma-mmap",
  "akuma-mmu",
  "akuma-net",
+ "akuma-nvme",
  "akuma-pagetable",
  "akuma-params",
+ "akuma-pci",
  "akuma-percpu-gdt-amd64",
  "akuma-phys",
  "akuma-pmm",

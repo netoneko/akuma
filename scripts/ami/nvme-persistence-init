@@ -1,0 +1,11 @@
+#!/bin/busybox sh
+set -eu
+if [ -f /ami-persistence ]; then
+    read -r marker < /ami-persistence
+    [ "$marker" = akuma-nvme-v1 ]
+    echo AKUMA_NVME_PERSISTED
+else
+    printf '%s\n' akuma-nvme-v1 > /ami-persistence
+    /bin/busybox sync
+    echo AKUMA_NVME_WRITTEN
+fi

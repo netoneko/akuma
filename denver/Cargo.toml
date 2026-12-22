@@ -12,6 +12,7 @@ workspace = true
 akuma-jvm-kernel = { path = "../crates/akuma-jvm-kernel", features = ["no-tests"] }
 
 [features]
+ami = ["akuma-jvm-kernel/ami", "shell"]
 # Report the running CPU in Denver by default on both architectures.
 default = ["getcpu"]
 # Experimental until the Denver box acceptance probe passes.

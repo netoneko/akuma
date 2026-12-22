@@ -365,3 +365,6 @@ pub fn raw_bars(cfg: &[u8]) -> Option<[u32; 6]> {
     }
     Some(out)
 }
+
+#[cfg(all(feature = "amd64-hw", target_arch = "x86_64", target_os = "none"))]
+pub mod amd64;
