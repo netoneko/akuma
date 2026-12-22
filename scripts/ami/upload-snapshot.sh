@@ -4,7 +4,8 @@
 #   scripts/ami/upload-snapshot.sh RAW KEY SUBNET SG [NAME]
 #
 # RAW     the raw disk image; its size, rounded up to GiB, sizes the volume
-# KEY     an ed25519 private key; its public half goes to the helper as user data
+# KEY     an ed25519 private key; its public half (KEY.pub, else ssh-keygen -y) goes to the
+#         helper as user data
 # SUBNET  a subnet with a route to an internet gateway (its AZ is the snapshot's)
 # SG      a security group that admits TCP/22 from this machine
 # NAME    tag for the helper, the volume and the snapshot (default akuma-ami-upload)
@@ -24,7 +25,7 @@
 # before the helper is terminated, and the helper is terminated on any exit.
 set -eu
 
-[ "$#" -ge 4 ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -ge 4 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 raw=$1 key=$2 subnet=$3 sg=$4 name=${5:-akuma-ami-upload}
 region=${AWS_REGION:-us-east-1}
 helper_type=${HELPER_TYPE:-t3.micro}
@@ -51,7 +52,11 @@ fi
 bytes=$(wc -c < "$raw" | tr -d ' ')
 gib=$(( (bytes + 1073741823) / 1073741824 ))
 want=$(sha256sum "$raw" | cut -d ' ' -f1)
-pub=$(ssh-keygen -y -f "$key")
+if [ -s "$key.pub" ]; then
+    pub=$(cat "$key.pub")
+else
+    pub=$(ssh-keygen -y -f "$key")
+fi
 echo "disk $raw: $bytes bytes, ${gib} GiB volume, sha256 $want" >&2
 
 ami=$($aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
