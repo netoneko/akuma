@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1804
-- **Docs contributing at least one fix:** 555
+- **Total distinct fixes counted:** 1818
+- **Docs contributing at least one fix:** 558
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 288 | 16.0% | 59 |
-| Memory & Virtual Memory | 207 | 11.5% | 75 |
+| Syscall / ABI Compatibility Audits | 288 | 15.8% | 59 |
+| Memory & Virtual Memory | 207 | 11.4% | 75 |
 | Scheduler & Process Management | 165 | 9.1% | 58 |
-| SMP & Locking | 144 | 8.0% | 63 |
-| Networking | 129 | 7.2% | 47 |
+| SMP & Locking | 144 | 7.9% | 63 |
+| Networking | 133 | 7.3% | 48 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.4% | 15 |
+| Toolchain & Self-Hosting | 97 | 5.3% | 15 |
 | SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 157 | 8.7% | 52 |
-| Boot & Drivers | 167 | 9.3% | 38 |
+| VFS & Filesystem | 157 | 8.6% | 52 |
+| Boot & Drivers | 177 | 9.7% | 40 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
-| Misc / Cross-cutting | 102 | 5.7% | 30 |
+| Misc / Cross-cutting | 102 | 5.6% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.5% | 16 |
-| **Total** | **1804** | **100.0%** | **555** |
+| **Total** | **1818** | **100.0%** | **558** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1356,7 +1356,7 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (129 fixes, 47 docs)
+## Networking (133 fixes, 48 docs)
 
 ### docs/archive/WIFI_QUEUE_SIZES.md
 - yoga7 downloads fell from ~700 to ~250 KiB/s with `frame TX ring full`: the 16-frame queues between the MT7925 driver and the stack and its 64 TX tokens were too small for one TCP window; now 128 of 256 frames and 256 tokens (`wifiq=`, `wifitx=`).
@@ -1582,6 +1582,12 @@ aren't recorded anywhere else.)
 - A writable `O_TMPFILE` answered `EINVAL`, so callers did not fall back; it is now `EOPNOTSUPP`, Linux's answer for a filesystem without tmpfile.
 - Closing a listener leaked both pipes of every queued, never-accepted connection (about 200 pipes per Firefox run).
 - Sockets kept alive only by descriptors queued unread on their own receive queues were never freed; a socket's teardown now discards its unread descriptors and a garbage collector frees unreachable cycles.
+
+### docs/archive/AWS_ENA_EC2_ISSUES.md
+- ENA CREATE_CQ descriptor layout: the command wrote its fields at the wrong offsets and EC2 rejected it with status 6; fixed against the queue command structs.
+- MAX_QUEUES_EXT was parsed with the MAX_QUEUES_NUM layout (wrong version and fields, no separate TX/RX SQ/CQ limits); fixed, with asymmetric-ring host tests.
+- `akuma-comconsole` gated `puts` on its own `PRESENT` flag, which only its `init()` set, so glue trace output was silently dropped; both boot paths now init it beside the kernel's serial.
+- Base RX completions with BUFFER clear were rejected as `InvalidRxReqId(0)` and DHCP never settled; whole frames are accepted, unexpected request ids still rejected.
 
 ## Userspace Apps & Libraries (67 fixes, 27 docs)
 
@@ -2250,7 +2256,7 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (167 fixes, 38 docs)
+## Boot & Drivers (177 fixes, 40 docs)
 
 ### docs/archive/PCI_CONFIG_WORD_WRITE.md
 - amd64 PCI config 16-bit writes were a dword read-modify-write through `0xCFC`, so writing Link Control (`aspm=`), Command or PMCSR wrote back the neighbouring half and cleared its write-1-to-clear status bits; `akuma_port::PciConfigPorts::{read_word, write_word}` now write the word alone.
@@ -2496,6 +2502,20 @@ aren't recorded anywhere else.)
 
 ### docs/archive/AKUMA_YOGA7_MORE_IMPROVEMENTS.md
 - The yoga7 reported no battery or AC state (`/proc/power` `source=none`), so herdr's power entry never showed; the battery is now read from the EC's memory-mapped mirror page (`akuma_power::ecmm`).
+
+### docs/archive/AKUMA_KERNEL_AMIS.md
+- Both ENA CREATE queue commands start at byte 4; the writer put them at byte 16 (the second offset error after CREATE_CQ), and the TX completion stride is eight bytes.
+- Tokio AMI shell: every PATH-lookup exec died with SIGSEGV (`cr2=0`) because the `ami` feature lacked `fold-regpreserve`; it is now part of `ami`.
+- ENA register-write tracing ran synchronously to COM1 inside the network critical section on every doorbell; it now stops when device init finishes.
+- Tokio socket waits ran 64 pump-and-park laps before re-sampling readiness and the interruption hook always returned false; one lap per readiness check, Akuma's blocking-syscall interruption check.
+- ENA TX reclaim required completion slot == request id, so out-of-order completion set the fatal flag (`[ena] rx stopped: Fatal`); reclaim now validates the id against the outstanding set across wrap.
+- The ENA glue's `Ok(Some(0))` (dropped frame) arm came after `Ok(Some(len))` and never matched; dropped frames reached smoltcp as empty frames.
+- Staged EC2 roots had no `/tmp`.
+- amd64 kernel heap: a flat 512 MiB request on every machine under 8 GiB took 538 of 979 MiB on a 1 GiB instance, and `cargo build -j2` lost both rustc jobs to SIGSEGV; the request is now a quarter of RAM below 2 GiB (`akuma_mem_policy::amd64_heap_request`).
+
+### docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md
+- `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
+- `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
 ## Signals & Exceptions (51 fixes, 21 docs)
 
@@ -3019,6 +3039,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-23 (merging `deploy-to-aws` and `yoga7-stutter-dcfclk`: the EC2 AMIs, ENA, Denver and Taoxichuan on two vCPUs, the yoga7 display clock). Counted above: AWS_ENA_EC2_ISSUES (Networking, 4), AKUMA_KERNEL_AMIS (Boot & Drivers, 8), YOGA7_STUTTER_DCFCLK_FLICKER (Boot & Drivers, 2). No counted fix: OPENCODE_ISSUES (a diagnosis of the missing io_uring family; its workarounds are on-box, not code), QEMU_ON_AKUMA (a run log; the `TMPDIR` change is a workaround), AWS_ENA_DRIVER (a status update), and YOGA7_STUTTER_BLACKOUT and POWER_EXPERIMENT_YOGA7 (measurements added). Uncounted, commit message only: `ee18889d` (ENA `write_submission` call sites fixed after a by-ref change, in code no kernel linked yet).
 
 Also scanned 2026-12-20 (closing `post-hanukkah-cleanup`: Bluetooth, named pipes, the yoga7 power experiment and its fabric clock, the display stutter blackout). Counted above: AKUMA_NAMED_PIPES (Syscall / ABI, 1), PCI_CONFIG_WORD_WRITE and YOGA7_SLOW_REBOOT_USB_FLUSH (Boot & Drivers, 1 each), YOGA7_STUTTER_BLACKOUT (Boot & Drivers, 1), WIFI_QUEUE_SIZES (Networking, 1), POWER_EXPERIMENT_YOGA7 (Userspace Apps, 1: powersaved's burst-held fabric ceiling). No counted fix: AKUMA_BLUETOOTH is a feature (its open items are open), PCIE_IDLE_RESEARCH is research, POWER_EXPERIMENT_SOL_BRIEF is an agent brief, and POWER_EXPERIMENT_YOGA7's other findings are measurements (`idlemwait` stays broken, the 14:11 reset is unexplained). Uncounted, commit message only: the ssh client's idle pump woke ~870 times a second (`42fc7e1c`, described in `389bd0cd`) and klogd rewrote and synced its ring copy every 2 s whether or not anything was logged, so the NVMe drive never idled (`4ea51eeb`).
 
