@@ -18,10 +18,12 @@
 #   AKUMA_AMI_SMP_CPUS   default 2
 #   DENVER_FEATURES      default ami + the JVM set below
 #   HELLO_ELF            the ESP fallback's /bin/hello, default the staged busybox
+#   AMI_TOOLS_ENV        a file sourced (in a subshell) before each pack, for a host whose
+#                        grub-mkstandalone/mtools/sfdisk live outside PATH; never before cargo
 #   BUSYBOX, USERSPACE_BIN, SKIP_BUILD, APK, APK_KEYS_DIR   passed to stage-ssh-root.sh
 set -eu
 
-[ "$#" -eq 1 ] || { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -eq 1 ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=$1
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH='' cd -- "$here/../.." && pwd)
@@ -46,9 +48,11 @@ hello=${HELLO_ELF:-$out/root/bin/busybox}
 
 for k in denver taoxichuan; do
     echo "== pack $k"
-    NVME_ROOT_TREE="$out/root" AKUMA_AMI_INIT=/bin/sshd \
-        AKUMA_AMI_SMP_CPUS="${AKUMA_AMI_SMP_CPUS:-2}" AKUMA_AMI_DISK_MIB="${AKUMA_AMI_DISK_MIB:-4096}" \
-        "$here/build-amd64.sh" "$out/$k.elf" "$hello" "$out/$k.raw" > "$out/$k-pack.log" 2>&1 ||
-        { tail -20 "$out/$k-pack.log" >&2; exit 1; }
+    (
+        if [ -n "${AMI_TOOLS_ENV:-}" ]; then . "$AMI_TOOLS_ENV"; fi
+        NVME_ROOT_TREE="$out/root" AKUMA_AMI_INIT=/bin/sshd \
+            AKUMA_AMI_SMP_CPUS="${AKUMA_AMI_SMP_CPUS:-2}" AKUMA_AMI_DISK_MIB="${AKUMA_AMI_DISK_MIB:-4096}" \
+            "$here/build-amd64.sh" "$out/$k.elf" "$hello" "$out/$k.raw"
+    ) > "$out/$k-pack.log" 2>&1 || { tail -20 "$out/$k-pack.log" >&2; exit 1; }
 done
 (cd "$out" && sha256sum denver.elf taoxichuan.elf denver.raw taoxichuan.raw > SHA256SUMS && cat SHA256SUMS)
