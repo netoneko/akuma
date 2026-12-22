@@ -559,7 +559,9 @@ fn overlaps(a: Window, b: Window) -> bool {
 }
 
 /// Open partition `number` as the host's **auxiliary** window (the EFI System Partition, for a
-/// `vfat` mount). A third window beside the root's and the guest's, validated by the same GPT
+/// `vfat` mount).
+///
+/// A third window beside the root's and the guest's, validated by the same GPT
 /// code, and refused when it is the root partition or overlaps the root's or the guest's: a
 /// FAT driver must never be pointed at the disk's ext2 root. One at a time.
 /// Requires an initialized controller. Returns its size in bytes.
@@ -725,9 +727,10 @@ pub fn power_states(out: &mut [akuma_power::disk::PowerState; crate::power::MAX_
 /// after an idle spell waits this long.
 const APST_MAX_EXIT_US: u32 = 100_000;
 
-/// Turn the drive's autonomous power state transitions on (to its deepest
-/// non-operational state within [`APST_MAX_EXIT_US`], after `idle_ms` of no
-/// commands) or off (`idle_ms == 0`). Returns the state APST ends in, `None`
+/// Turn the drive's autonomous power state transitions on or off.
+///
+/// On means its deepest non-operational state within [`APST_MAX_EXIT_US`], after `idle_ms` of no
+/// commands; off is `idle_ms == 0`. Returns the state APST ends in, `None`
 /// when turned off. Not saved across a power cycle.
 pub fn set_apst(idle_ms: u32) -> Result<Option<u8>, &'static str> {
     let mut g = NVME.lock();

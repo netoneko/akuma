@@ -704,11 +704,11 @@ pub fn exec_strs<M: Proc>(path: String, mut argv_s: Vec<String>, env_s: &[String
         let argv_bytes: Vec<Vec<u8>> = argv_s.iter().map(|a| a.clone().into_bytes()).collect();
         akuma_syscalls_glue::execve::commit(p, &effective, &argv_bytes);
     }
-    if owner != cur {
-        if let Some(lp) = akuma_exec::process::lookup_process_shared(slot_pid(owner)) {
-            let argv_bytes: Vec<Vec<u8>> = argv_s.iter().map(|a| a.clone().into_bytes()).collect();
-            akuma_syscalls_glue::execve::commit(lp, &effective, &argv_bytes);
-        }
+    if owner != cur
+        && let Some(lp) = akuma_exec::process::lookup_process_shared(slot_pid(owner))
+    {
+        let argv_bytes: Vec<Vec<u8>> = argv_s.iter().map(|a| a.clone().into_bytes()).collect();
+        akuma_syscalls_glue::execve::commit(lp, &effective, &argv_bytes);
     }
     // The registered Process's shared root view goes stale with the old image. The space
     // belongs to the group's leader slot, which is `cur` unless a thread called.

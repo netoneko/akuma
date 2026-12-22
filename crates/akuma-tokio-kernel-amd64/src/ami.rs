@@ -37,7 +37,7 @@ fn spin_us(us: u64) {
     }
 }
 
-pub(crate) fn disk_root(root: Option<&str>) -> Option<Arc<dyn Filesystem>> {
+pub fn disk_root(root: Option<&str>) -> Option<Arc<dyn Filesystem>> {
     let Some(part) = root
         .and_then(|path| path.strip_prefix("/dev/nvme0n1p"))
         .and_then(|number| number.parse::<u32>().ok())
@@ -66,7 +66,7 @@ pub(crate) fn disk_root(root: Option<&str>) -> Option<Arc<dyn Filesystem>> {
     Some(Arc::new(fs))
 }
 
-pub(crate) fn net_init() -> bool {
+pub fn net_init() -> bool {
     let mut ena = None;
     pci::for_each(|device| {
         if ena.is_none() && device.header.is_ethernet() && device.header.vendor_id == 0x1d0f {
@@ -115,7 +115,7 @@ impl akuma_cmos_rtc::Cmos for Cmos {
     }
 }
 
-pub(crate) fn seed_clock() {
+pub fn seed_clock() {
     if let Some(seconds) = akuma_cmos_rtc::read(&mut Cmos)
         .ok()
         .and_then(|time| akuma_cmos_rtc::unix_seconds(&time))

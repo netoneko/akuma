@@ -48,6 +48,7 @@ const RX_CQ_DB_OFF: u32 = 0x94;
 // delay_us accumulates here, so tests can watch virtual time move.
 const VIRT_TIME_OFF: u32 = 0x9c;
 
+#[allow(clippy::struct_excessive_bools)] // a device model: each bool is one register-visible state bit
 struct Inner {
     // --- register file: offsets 0x00..0xa0 ---
     regs: [u32; 0xa0 / 4],
