@@ -16,6 +16,7 @@
   "crates/akuma-kvm-amd64": 5,
   "crates/akuma-locks-rw": 12,
   "crates/akuma-mmap": 3,
+  "crates/akuma-net-ena": 4,
   "crates/akuma-net-unix": 6,
   "crates/akuma-primitives": 1,
   "crates/akuma-runtime-tokio": 2,
