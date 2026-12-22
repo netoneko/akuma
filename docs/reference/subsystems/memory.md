@@ -339,6 +339,18 @@ with IRQs masked, so there is no verdict to print.
   in-process, else `panic!`.
 - **`mark_pmm_ready()`** flips from talc-only to page-backed growth after PMM init.
 
+### amd64 heap size
+
+The amd64 kernels (main and Tokio) reserve their heap up front, off the top of the PMM's
+range. The request is `akuma_mem_policy::amd64_heap_request`, reached through
+`akuma_boot_amd64::mem::heap_size_for`: **1 GiB at ≥ 8 GiB of RAM, 512 MiB at ≥ 2 GiB, and a
+quarter of RAM below that** (whole MiB). The boot log's `heap:` line shows the size taken. If the
+request does not fit any region, `compute_heap_size` (1/8 of RAM, clamped to 64-256 MiB) is
+the retry. Rule: no machine under 2 GiB hands the kernel more than a quarter of its RAM. The
+old flat 512 MiB took 538 of 979 MiB on a 1 GiB EC2 instance, and two parallel `rustc` jobs
+then died of SIGSEGV for want of user frames
+([`AKUMA_KERNEL_AMIS.md`](../../archive/AKUMA_KERNEL_AMIS.md) § "Two vCPUs on t3a.micro").
+
 ## CoW fork
 
 - **Share path** (`fork_process`, `COW_FORK_ENABLED`): `cow_share_range` →

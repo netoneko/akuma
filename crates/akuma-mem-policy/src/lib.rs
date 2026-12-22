@@ -116,6 +116,27 @@ pub fn compute_heap_size(ram_size: usize, code_and_stack: usize, manual_override
     }
 }
 
+/// The amd64 kernels' heap *request* for a machine reporting `usable_ram` bytes.
+///
+/// `large` (1 GiB) at ≥ `large_threshold` (8 GiB); `flat` (512 MiB) while that is at most a
+/// quarter of RAM (≥ 2 GiB); below that **a quarter of RAM**, whole MiB. Until 2026-12-23 every
+/// machine under 8 GiB asked for the flat 512 MiB, and on a 1 GiB EC2 `t3a.micro` it fit, so the
+/// kernel kept 538 MiB of 979 and two parallel `rustc` jobs ran out of user frames
+/// (`docs/archive/AKUMA_KERNEL_AMIS.md`). A quarter still covers what the 512 MiB raise was for
+/// (apk's unevicted whole-file caches) on a machine big enough to install packages. A request,
+/// like the rest: `akuma-boot-amd64` falls back to [`compute_heap_size`] when it does not fit.
+#[must_use]
+pub const fn amd64_heap_request(usable_ram: u64, flat: usize, large: usize, large_threshold: u64) -> usize {
+    const MIB: u64 = 1024 * 1024;
+    if usable_ram >= large_threshold {
+        large
+    } else if usable_ram >= 4 * flat as u64 {
+        flat
+    } else {
+        (usable_ram / 4 / MIB * MIB) as usize
+    }
+}
+
 /// Decide a user thread/process stack size for a given RAM size.
 ///
 /// Extracted from `akuma-config::compute_user_stack_size` (AArch64-only until now; amd64 never
@@ -388,5 +409,37 @@ mod tests {
     #[test]
     fn java_min_is_unset_not_a_guess() {
         assert!(JAVA_MIN.is_none());
+    }
+}
+
+#[cfg(test)]
+mod amd64_heap_tests {
+    use super::amd64_heap_request;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    fn req(ram: u64) -> u64 {
+        amd64_heap_request(ram, 512 * MIB as usize, GIB as usize, 8 * GIB) as u64
+    }
+
+    #[test]
+    fn steps() {
+        assert_eq!(req(16 * GIB), GIB);
+        assert_eq!(req(8 * GIB), GIB);
+        assert_eq!(req(8 * GIB - 1), 512 * MIB);
+        assert_eq!(req(2 * GIB), 512 * MIB);
+        // t3a.micro: 980 MiB usable -> 245 MiB, not 512 of 980.
+        assert_eq!(req(980 * MIB), 245 * MIB);
+        // t3.nano: 469 MiB usable -> 117 MiB; the flat request did not even fit.
+        assert_eq!(req(469 * MIB), 117 * MIB);
+    }
+
+    #[test]
+    fn below_two_gib_never_more_than_a_quarter() {
+        let mut ram = 64 * MIB;
+        while ram < 2 * GIB {
+            let h = req(ram);
+            assert!(h <= ram / 4 && h % MIB == 0, "ram={ram} heap={h}");
+            ram += 7 * MIB;
+        }
     }
 }

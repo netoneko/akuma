@@ -628,3 +628,66 @@ The boot and driver evidence came from EC2 console output. The payload
 markers were read from herd's service logs over authenticated SSH.
 The temporary instances, AMIs, snapshots, upload volume, and EC2
 launch key pair were removed after verification.
+
+### Two vCPUs on t3a.micro, Java and Cargo on Denver (2026-12-23)
+
+**Labs found down.** At 23:50 UTC on 2026-12-22 us-east-1 had no instances and the `lab`,
+`denver` and `taoxi` records were gone, while the AMIs, snapshots, VPC and the OpenTofu state
+(still naming the old instances) remained.
+
+**The two-vCPU stall did not reproduce on `t3a.micro`.** The old Denver and Taoxi AMIs
+(`ami-09d8f94843135bddd`, `ami-0cc887ab375175cce`, kernel `f1b18537`, `smp=2`) were launched by
+hand as `t3a.micro` (AMD, 2 vCPUs, 1 GiB) with unlimited credits. Both reported
+`smp: 2 cpus online` and passed every step of `smoke.sh`: three 5 MiB downloads over SSH, two
+`apk update`s, `apk add curl` and three 2 MiB HTTPS fetches. A third canary of the Denver AMI
+in **standard** credit mode also passed, with one SSH session timing out. CloudWatch showed the
+earlier `t3.nano` labs starting with a CPU credit balance near zero, and a T3 in standard mode
+earns no launch credits. Credit throttling together with BKL spinning is therefore a candidate
+for the `t3.nano` stall, but it is unproven: the passing standard-mode run differed in RAM
+(1 GiB against 512 MiB), baseline (10% against 5% per vCPU) and CPU vendor. The cause is open.
+The labs now run `t3a.micro`, the cheapest x86 type with 1 GiB, with unlimited credits and
+without the `cpu_options` one-vCPU limit.
+
+**New images.** `scripts/ami/build-tokio-amis.sh` built both disks at 4 GiB (`AKUMA_AMI_DISK_MIB`)
+from one staged root, with `smp=2` and `init=/bin/sshd`. Denver carries the JVM gate's feature set
+on top of `ami`, minus `trace-err`. The kernels and userspace came from ryzen: the yoga's Akuma
+has Alpine's stable rustc and no `x86_64-unknown-none` target. The disks were packed on the yoga
+with `target/akuma-ami/tools`. `scripts/ami/upload-snapshot.sh` wrote them through a helper, and
+the SHA-256 re-read from each EBS volume matched:
+
+| Variant | Raw disk SHA-256 | Snapshot | AMI | Instance |
+| --- | --- | --- | --- | --- |
+| Denver | `8a27161e3242abf58c35ae809b71125b9579815e2366c925c26e395cd2f6535d` | `snap-0837ebaaf2baacf40` | `ami-03cc69ef28bebb6ab` | `i-0dc1d41af2ba6133e` |
+| Taoxichuan | `2fd34944a7f9a9741cf3dcbaae7f08a6fb20fa8100f2b43d5c9af2c9c878837a` | `snap-0d5d3fa1678f00e1b` | `ami-0ee0c0b29cab5c28f` | `i-0cc013dd6bc645f34` |
+
+The OpenTofu apply was targeted at the Tokio resources (`-target=aws_instance.tokio
+-target=aws_route53_record.tokio`), so the stale Akuma lab entry was not recreated. Both guests
+passed the smoke test again through `denver.lab.akuma.sh` and `taoxi.lab.akuma.sh`, uploads
+included, with a 3.9 GiB root.
+
+**Java and Cargo on Denver.** `apk add openjdk21-jdk cargo rust` installed 65 packages
+(about 870 MB) in about 7 minutes. `javac` and `java` ran a two-thread pool:
+`HELLO_FROM_JAVA cpus=2 threads_done=2` in 7 s. `cargo new` plus `cargo build --release` took 16 s
+(rustc 1.87.0). A crate depending on `rand`, `serde` (derive) and `serde_json` fetched its
+dependencies from crates.io and built with `-j1` in 3m28s. **With `-j2` both large `rustc`
+jobs (`syn`, `zerocopy`) died of SIGSEGV.** The boot log said why: every amd64 machine under 8 GiB
+asked for a flat 512 MiB kernel heap, and on 979 MiB that left 441 MiB of frames to userspace. The
+request is now a quarter of RAM below 2 GiB (`akuma_mem_policy::amd64_heap_request`): 245 MiB here,
+with 708 MiB of frames free at boot. The kernels were replaced in place through `/boot/akuma`,
+after which `-j2` built the same tree and ran it (`HELLO_FROM_DEPS {"cpus":2,…}`) in 4m33s. That
+is slower than `-j1`: two `rustc` processes contend on these kernels rather than overlap.
+
+**Also found.**
+
+- The ENA glue's `Ok(Some(0))` arm came after `Ok(Some(len))` and never matched, so a dropped
+  (fragmented or oversized) frame reached smoltcp as an empty frame. The drop arm now comes first.
+- Staged roots had no `/tmp`.
+- SSH transfers between the operator's network and us-east-1 run at about 60 KB/s in both
+  directions on both kernels, while HTTPS from the in-region Alpine CDN runs at about 3 MB/s. The
+  likely limit is a small TCP or SSH channel window over a long round trip. Open.
+- `reboot(2)` returns ENOSYS on the Tokio kernels, and they ignore EC2's soft reboot. EC2 forces
+  a reset about 4 minutes after `reboot-instances`. Open.
+- At SMP=2 under QEMU, Denver prints `[BKL] cpu N stuck: owner cpu M` after `all programs
+  done`. Open.
+
+Procedure: [`runbooks/deploy-tokio-kernels-to-ec2.md`](../runbooks/deploy-tokio-kernels-to-ec2.md).

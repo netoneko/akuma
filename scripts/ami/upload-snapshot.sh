@@ -4,7 +4,8 @@
 #   scripts/ami/upload-snapshot.sh RAW KEY SUBNET SG [NAME]
 #
 # RAW     the raw disk image; its size, rounded up to GiB, sizes the volume
-# KEY     an ed25519 private key; its public half goes to the helper as user data
+# KEY     an ed25519 private key; its public half (KEY.pub, else ssh-keygen -y) goes to the
+#         helper as user data
 # SUBNET  a subnet with a route to an internet gateway (its AZ is the snapshot's)
 # SG      a security group that admits TCP/22 from this machine
 # NAME    tag for the helper, the volume and the snapshot (default akuma-ami-upload)
@@ -17,6 +18,8 @@
 # Environment:
 #   AWS_REGION     default us-east-1 (the CLI's own default region is not used)
 #   HELPER_TYPE    default t3.micro
+#   HELPER_AMI     default the newest Amazon Linux 2023 x86_64 image
+#   RAW_SHA256     the disk's SHA-256 if already known (e.g. from build-tokio-amis.sh's SHA256SUMS)
 #   AMI_SSH        the ssh command; default OpenSSH with a throwaway known_hosts.
 #                  On Akuma, whose /bin/ssh is the minimal client, use AMI_SSH="ssh -y".
 #
@@ -24,7 +27,7 @@
 # before the helper is terminated, and the helper is terminated on any exit.
 set -eu
 
-[ "$#" -ge 4 ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -ge 4 ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 raw=$1 key=$2 subnet=$3 sg=$4 name=${5:-akuma-ami-upload}
 region=${AWS_REGION:-us-east-1}
 helper_type=${HELPER_TYPE:-t3.micro}
@@ -50,12 +53,18 @@ fi
 
 bytes=$(wc -c < "$raw" | tr -d ' ')
 gib=$(( (bytes + 1073741823) / 1073741824 ))
-want=$(sha256sum "$raw" | cut -d ' ' -f1)
-pub=$(ssh-keygen -y -f "$key")
+want=${RAW_SHA256:-$(sha256sum "$raw" | cut -d ' ' -f1)}
+if [ -s "$key.pub" ]; then
+    pub=$(cat "$key.pub")
+else
+    pub=$(ssh-keygen -y -f "$key")
+fi
 echo "disk $raw: $bytes bytes, ${gib} GiB volume, sha256 $want" >&2
 
-ami=$($aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
-    --query Parameter.Value --output text)
+# describe-images, not the SSM public parameter: the lab's IAM user has no ssm:GetParameter.
+ami=${HELPER_AMI:-$($aws ec2 describe-images --owners amazon \
+    --filters 'Name=name,Values=al2023-ami-2023.*-kernel-*-x86_64' Name=state,Values=available \
+    --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)}
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$pub" > "$work/user-data"
 instance=$($aws ec2 run-instances --image-id "$ami" --instance-type "$helper_type" \
     --subnet-id "$subnet" --security-group-ids "$sg" --associate-public-ip-address \
@@ -84,7 +93,8 @@ done
 dev=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$(echo "$vol" | tr -d -)
 ssh_helper "test -b $dev"
 gzip -1c "$raw" | ssh_helper "gunzip -c | sudo dd of=$dev bs=4M conv=fsync status=none"
-got=$(ssh_helper "sudo head -c $bytes $dev | sha256sum" | cut -d ' ' -f1)
+# The last 64-hex word: Akuma's client prints "[ssh] connecting ..." on stdout first.
+got=$(ssh_helper "sudo head -c $bytes $dev | sha256sum" | grep -oE '[0-9a-f]{64}' | tail -n 1)
 [ "$got" = "$want" ] || { echo "sha256 mismatch on the volume: $got" >&2; exit 1; }
 echo "volume sha256 matches" >&2
 
