@@ -52,8 +52,9 @@ Only urgency was copied: Linux's other per-pipe deadline registers (prefetch, vb
 delivery) are computed for its tiled, compressed surface and were not applied. A different
 mode or surface (another panel, an external display) needs its own values.
 
-With urgency on, the bars still blinked on 2026-12-21 when the display-clock floor came back at
-400 MHz instead of 960: `YOGA7_STUTTER_DCFCLK_FLICKER.md`.
+With urgency on, herdr's bars still blink under stutter (2026-12-21/22, open), and the
+`dcn_underflow=` readout used here could not show an underflow (the clear bit was held at 1):
+`YOGA7_STUTTER_DCFCLK_FLICKER.md`.
 
 ## Background
 

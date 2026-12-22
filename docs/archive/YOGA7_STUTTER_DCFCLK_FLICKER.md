@@ -1,65 +1,71 @@
-# yoga7: herdr's bars blink with display stutter on (2026-12-21)
+# yoga7: herdr's bars blink with display stutter on (2026-12-21/22)
 
-**Status: candidate fix staged, not yet verified on metal.** Machine: Lenovo Yoga 7 (Krackan
-Point, DCN 3.6), everyday entry 0 (all 12 threads, `bt`), herd's `display-power` and `powersaved
-policy=trial` enabled, kernel `01b5078c`. Follows `YOGA7_STUTTER_BLACKOUT.md`, whose fix (pipe 0
-urgency) is in this kernel.
+**Status: open.** Stutter is off by default again; the underflow readout that hid the evidence is
+fixed. Machine: Lenovo Yoga 7 (Krackan Point, DCN 3.6), everyday entry 0 (all 12 threads, `bt`),
+herd's `display-power` and `powersaved policy=trial`, kernel `01b5078c` (which has the pipe-0
+urgency fix from `YOGA7_STUTTER_BLACKOUT.md`).
 
 ## Symptom
 
-With `stutter=1`, herdr's top bar blinks, and the vertical pane borders blink too, row by row, so
-they look striped; the screen flickers generally. Seen by the user at the panel. `stutter=0`
-(written by hand to `/dev/power`) stops it. The panel does not go dark and the scanout keeps
-moving (`dcn_scanout=moving`), unlike the blackout.
+With `stutter=1`, herdr's top bar blinks, and the vertical pane borders lose whole segments and
+blink row-band by row-band (a "stripe pattern"). The screen flickers generally. Text mostly
+survives. The panel does not go dark and the scanout keeps moving (`dcn_scanout=moving`).
+`stutter=0` brings a clean picture back at once (user, at the panel, 2026-12-22).
 
-## What differs from the clean runs
+## What was ruled out (2026-12-22, live, the user watching)
 
-Every run where the screen stayed clean with stutter on (`POWER_EXPERIMENT_YOGA7.md` § The fabric
-clock, `YOGA7_STUTTER_BLACKOUT.md` § Verified, entry 14) recorded the display-clock floor
-reading back as **960 MHz**: the firmware rounds `SetHardMinDcfclkByFreq(200)` to a level of its
-own, and the docs called that "the firmware's clamp".
+| Change, stutter on | Result |
+|---|---|
+| Display-clock floor 960 MHz instead of the 400 this boot got (`dcfclk_min=960`) | still flickers |
+| Fabric ceiling open, FCLK 2000 (`powersaved` stopped, `fclk_max=2000`) | still flickers |
+| DCFCLK deep sleep forbidden (`DRAM_STATE_CNTL` `0x20021000`) | still flickers |
+| Linux's `HUBP_UNBOUNDED_REQ_MODE` (pipe 0 `DCHUBP_CNTL` bit 10) set | "less", then "worse"; reverted |
 
-On this boot the same message got back **400** (`smu d:0x7 arg 0xc8 -> ok 0x190`). It went
-out after powersaved's first lap had already sent a fabric ceiling (`smu p:0x1e arg 0x4b0`, 1200
-MHz), so the level the firmware rounds to depends on the fabric state when the message lands, and
-herd starts `display-power` and `powersave` together.
+So it is stutter itself, not the fabric clock, the fabric switches or the display-clock floor.
+The first theory (written up on 2026-12-21: the floor came back as 400 MHz instead of the clean
+runs' 960) was wrong; the floor stays at 960 in `display-power` because the clean runs had it.
 
-The candidate cause, then, is a display hub clock (DCFCLK) of 400 MHz, under half of what the
-copied watermarks were validated at. The arbiter's self-refresh and urgency watermarks are
-amdgpu's values for this panel mode, read off the hardware under Pop. The per-pipe deadline
-registers (prefetch, vblank, nominal delivery) are still the boot firmware's. With the hub at
-400 MHz, pipe 0 may not refill fast enough after DRAM leaves self-refresh, and a line that misses
-its data shows as a dropout. Bright, wide content (the bar, the borders) shows that most.
+## The underflow readout was blind
 
-**Not measured:** `dcn_underflow` while it blinked. The flag is sticky but cleared by every
-`stutter=` write, and the user's `stutter=0` cleared it before anyone read it. The user declined a
-live A/B on 2026-12-21 (the box was in use).
+`/proc/power`'s `dcn_underflow=` read 0 throughout, which first looked like "no underflow". Two
+bugs:
 
-## Candidate fix
+- `HUBP_UNDERFLOW_STATUS` is bits 28-30 (`0x70000000` in `dcn_3_6_0_sh_mask.h`); Akuma tested only
+  bit 28.
+- `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` (bit 31) as 1 and never back to 0. Pipe 0 read
+  `0x800e0000`, with the clear still set, which holds the status at 0. Under Pop it reads
+  `0x000e0400`.
 
-- `/etc/yoga7/display-power` asks for `dcfclk_min=960` instead of 200: the floor every clean run
-  and every recorded number had (FCLK 400 / socket 2.70 W were measured with the floor at 960), so
-  it costs nothing against the documented power.
-- `powersaved` prints `[powersaved] display underflow: stutter=… fclk_max=… dcfclk_min=…` once
-  each time `dcn_underflow` rises, so the next blink is in the log with its clocks.
+With the clear released by hand (`dcn_poke=5f3:000e0000`), the status read `0x3` once after
+the deep-sleep experiment, then stayed 0 for 20 s of 1 s samples while the panel was flickering.
+So underflow happens, but not on every blink. Fixed: the clear is now a pulse (1, then 0) and
+the whole three-bit field counts (`akuma_amdgpu::dcn36::HUBP_UNDERFLOW_STATUS`, test
+`underflow_is_the_three_bit_field_not_the_clear_bit`).
 
-## To verify on metal
+## Leads
 
-Live, no reboot, with someone watching herdr:
+What the pipe still runs on from the boot firmware, while Linux's arbiter watermarks and urgency
+assume Linux's own setup:
 
-```sh
-echo dcfclk_min=960 > /dev/power      # /proc/power should read dcfclk_min=960
-echo stutter=1 > /dev/power           # clears dcn_underflow
-# watch herdr for a few minutes, with some typing and the 10 s status refresh
-grep -E 'stutter|dcfclk_min|fclk_max|dcn_underflow|dcn_scanout|smu_metrics' /proc/power
-```
+- **DET/compressed-buffer split** (`DCHUBBUB_DET0..3_CTRL`, `DCHUBBUB_COMPBUF_CTRL`, segment 2
+  `0x4ba..0x4be`). Never compared with Pop: it lies below `dcn36::PEEK_RANGE` (`0x4e0..`). With the
+  three spare pipes powered, the firmware may have given pipe 0 a quarter of the DET, which is
+  much less buffer than the self-refresh watermarks assume. Linux's unbounded-request bit belongs
+  to its own DET/compbuf allocation, which would explain why setting it alone made things worse.
+- **Pipe 0's request and deadline registers** (`DCHUBP_REQ_SIZE_CONFIG` `0x5f1`, `PREFETCH_SETTINGS`,
+  `VBLANK_PARAMETERS_*`, `NOM_PARAMETERS_*`, `PER_LINE_DELIVERY*`, `0x643..0x65a`). In range, but
+  left alone in the blackout fix as Linux computes them for a tiled, compressed surface.
+- **`DCHUBBUB_ARB_DF_REQ_OUTSTAND`** at Linux's `0x0283fd00` against the firmware's `0x00040100`:
+  Linux's outstanding-request limit applied to the firmware's request shape.
 
-Then the A side, to confirm the cause: `dcfclk_min=200`. If the firmware answers 400 the blinking
-should return, with `dcn_underflow=1`. If 960 still blinks, the floor was not the cause, and the
-next suspects are the fabric switches the ladder makes (400 <-> 1000 <-> 1200; pin `fclk_max=400`
-with powersaved stopped to separate them) and the per-pipe deadlines.
+**Next step:** one Pop boot to dump `0x4b0..0x6d0` (extend `PEEK_RANGE` down to `0x4b0` so
+Akuma's side can be read too), then diff the DET/compbuf and pipe-0 request registers.
+`overlays/yoga7/dcn-peek.py` and `dcn-survey.py --range` already print in matching formats. Then
+A/B one register group at a time with stutter on and someone at the panel. Now that the readout is
+fixed, `dcn_underflow=` and powersaved's `[powersaved] display underflow:` line can be trusted.
 
 ## Background
 
 `YOGA7_STUTTER_BLACKOUT.md` (the dark panel, pipe 0 urgency), `POWER_EXPERIMENT_YOGA7.md` § The
-fabric clock and § The fabric ladder.
+fabric clock and § The fabric ladder. Register names and fields: AMD's MIT `dcn_3_6_0_offset.h` /
+`dcn_3_6_0_sh_mask.h` in OpenBSD's import (`THIRD_PARTY_NOTICES.md`).

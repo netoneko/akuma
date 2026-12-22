@@ -2,11 +2,10 @@
 # display-clock floor are what let powersaved's fabric-clock ceiling (fclk_max=) take the
 # fabric and memory clocks down; without the floor message the ceiling is accepted and ignored.
 #
-# The floor is asked for at 960 MHz, not 200: the firmware rounds the request to a level of its
-# own, and that level depends on the fabric state when the message lands. Sent after powersaved
-# had already set a ceiling, 200 came back as 400, and at a 400 MHz display hub clock stutter
-# blinks herdr's top bar and pane borders (docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md). 960 is
-# what every clean stutter run and every recorded number (FCLK 400, socket 2.70 W) had.
+# Stutter is OFF by default (2026-12-22): with it on, herdr's bars and pane borders lose whole
+# segments and blink, whatever the fabric clock (400 or 2000) and display-clock floor (400 or
+# 960), with no underflow most of the time (docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md).
+# Costs the fabric-clock saving (socket ~2.7 -> ~5.7 W at idle). To try it again, live:
+#   echo stutter=1 > /dev/power        (back: echo stutter=0 > /dev/power)
 dcn_wm=linux
-stutter=1
 dcfclk_min=960

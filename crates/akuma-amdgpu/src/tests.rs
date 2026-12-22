@@ -134,6 +134,21 @@ fn dcn_render() {
 }
 
 #[test]
+fn underflow_is_the_three_bit_field_not_the_clear_bit() {
+    use super::dcn36::{render, Dcn};
+    let spare_pg = [0; 3];
+    let line = |hubp0| {
+        let mut out = [0u8; 160];
+        let n = render(&mut out, Some(Dcn { dram_state: 0x2000_1000, hubp0, linux_wm: true, spare_pg, scanout_moving: true }));
+        core::str::from_utf8(&out[..n]).unwrap().contains("dcn_underflow=1")
+    };
+    // The yoga7 read 0x300e0000 once the clear bit was released: bits 28 and 29.
+    assert!(line(0x300e_0000));
+    assert!(line(0x2000_0000));
+    assert!(!line(0x800e_0000));
+}
+
+#[test]
 fn linux_watermarks_cover_four_sets_and_stay_in_the_arbiter() {
     use super::dcn36::{linux_watermarks, SAT_LEVEL, SCANOUT, WM_SET_A, WM_WRITES};
     let w = linux_watermarks();
