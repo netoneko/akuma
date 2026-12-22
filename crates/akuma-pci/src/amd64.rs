@@ -27,6 +27,7 @@ static REGISTRY: Spinlock<Registry> =
     Spinlock::new(Registry { devices: [None; MAX_DEVICES], count: 0, scanned: false });
 
 /// Read a config-space dword. `offset` is aligned down to 4 bytes.
+#[must_use]
 pub fn read_u32(addr: Address, offset: u8) -> u32 {
     PCI_CONFIG.read_dword(addr.config_address(offset))
 }
@@ -45,8 +46,9 @@ fn read_config_space(addr: Address, out: &mut [u8; 256]) {
     }
 }
 
-/// Brute-force every `(bus, device, function)` and record the functions that
-/// answer. Legacy `0xCF8` config reaches all 256 buses, so no bridge walk is
+/// Brute-force every `(bus, device, function)` and record the functions that answer.
+///
+/// Legacy `0xCF8` config reaches all 256 buses, so no bridge walk is
 /// needed; a full sweep is ~64 K port reads, tens of milliseconds once at boot.
 ///
 /// BAR *sizes* are not probed here — that writes to a device's config space,

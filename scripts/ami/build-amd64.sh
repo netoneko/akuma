@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: [NVME_ROOT_TREE=DIR] [AKUMA_AMI_SMP_CPUS=N] [AKUMA_AMI_INIT=/PATH] $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
+    echo "usage: [NVME_ROOT_TREE=DIR] [AKUMA_AMI_SMP_CPUS=N] [AKUMA_AMI_INIT=/PATH] [AKUMA_AMI_DISK_MIB=N] $0 KERNEL HELLO_ELF OUTPUT_RAW" >&2
     exit 2
 fi
 
@@ -12,6 +12,13 @@ case "$smp_cpus" in
     '') ;;
     *[!0-9]*|0*) echo "AKUMA_AMI_SMP_CPUS must be a positive integer" >&2; exit 2 ;;
 esac
+
+disk_mib=${AKUMA_AMI_DISK_MIB:-1024}
+case "$disk_mib" in
+    ''|*[!0-9]*|0*) echo "AKUMA_AMI_DISK_MIB must be a positive integer" >&2; exit 2 ;;
+esac
+# The ESP (1 MiB offset + 64 MiB) and the backup GPT leave nothing below this.
+[ "$disk_mib" -ge 128 ] || { echo "AKUMA_AMI_DISK_MIB must be at least 128" >&2; exit 2; }
 
 ami_init=${AKUMA_AMI_INIT:-}
 case "$ami_init" in
@@ -47,7 +54,6 @@ truncate -s 16M "$work/root.img"
 mke2fs -q -F -t ext2 -d "$work/root" "$work/root.img"
 
 config="$here/akuma-amd64.grub.cfg"
-disk_mib=1024
 esp_start_mib=1
 esp_mib=64
 root_start_mib=$((esp_start_mib + esp_mib))

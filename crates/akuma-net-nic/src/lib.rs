@@ -66,8 +66,8 @@ pub mod rump_tap;
 #[cfg(feature = "rtl8169")]
 pub mod rtl8169;
 
-/// The Amazon ENA glue — MMIO + DMA behind the `ena` feature, for EC2 Nitro
-/// instances. Same split as `rtl8169`: the logic lives in `akuma-net-ena`.
+// The Amazon ENA glue — MMIO + DMA behind the `ena` feature, for EC2 Nitro
+// instances. Same split as `rtl8169`: the logic lives in `akuma-net-ena`.
 #[cfg(feature = "ena")]
 pub mod ena;
 

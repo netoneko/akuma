@@ -205,6 +205,12 @@ pub struct BringUpDiag {
     pub fail_resp: [u32; 8],
 }
 
+impl Default for BringUpDiag {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BringUpDiag {
     /// A blank diag; `bring_up_with_diag` fills it as it climbs.
     #[must_use]
@@ -229,7 +235,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
     /// Every step is fallible; see [`Error`]. On error the device is left as
     /// the failing step left it and must not be used — a fresh [`Device`]
     /// (which re-resets) is the only sane retry.
-    pub fn bring_up(mut regs: R, mut mems: M) -> Result<Self, Error> {
+    pub fn bring_up(regs: R, mems: M) -> Result<Self, Error> {
         let mut diag = BringUpDiag::new();
         Self::bring_up_with_diag(regs, mems, &mut diag)
     }
@@ -393,13 +399,12 @@ impl<R: Regs, M: Mems> Device<R, M> {
         } else {
             None
         };
-        let (maxq_entry, limits) = match extended {
-            Some(result) => result,
-            None => {
-                let entry = dev.get_feature(admin::feature::MAX_QUEUES_NUM)?;
-                let limits = admin::IoQueueLimits::legacy(&entry);
-                (entry, limits)
-            }
+        let (maxq_entry, limits) = if let Some(result) = extended {
+            result
+        } else {
+            let entry = dev.get_feature(admin::feature::MAX_QUEUES_NUM)?;
+            let limits = admin::IoQueueLimits::legacy(&entry);
+            (entry, limits)
         };
         diag.maxq_resp.copy_from_slice(&maxq_entry.response[0..8]);
         if limits.count == 0 {
@@ -437,16 +442,14 @@ impl<R: Regs, M: Mems> Device<R, M> {
         //     failing completion's response words and DEV_STS into the diag
         //     before returning.
         let tx_cq_base = dev.mems.tx_cq().phys();
-        let tx_cq = dev.create_cq(tx_depth, tx_cq_base, 2).map_err(|e| {
+        let tx_cq = dev.create_cq(tx_depth, tx_cq_base, 2).inspect_err(|_| {
             diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
             diag.dev_sts = dev.regs.r32(regs::DEV_STS);
-            e
         })?;
         let rx_cq_base = dev.mems.rx_cq().phys();
-        let rx_cq = dev.create_cq(rx_depth, rx_cq_base, 4).map_err(|e| {
+        let rx_cq = dev.create_cq(rx_depth, rx_cq_base, 4).inspect_err(|_| {
             diag.fail_resp.copy_from_slice(&dev.last_acq[0..8]);
             diag.dev_sts = dev.regs.r32(regs::DEV_STS);
-            e
         })?;
         dev.tx_cq_idx = tx_cq.cq_idx;
         dev.rx_cq_idx = rx_cq.cq_idx;
@@ -725,10 +728,8 @@ impl<R: Regs, M: Mems> Device<R, M> {
             self.tx_cq_head = self.tx_cq_head.wrapping_add(1);
             reclaimed += 1;
         }
-        if reclaimed > 0 {
-            if self.tx_cq_db_off != 0 {
-                self.regs.w32(self.tx_cq_db_off, u32::from(self.tx_cq_head));
-            }
+        if reclaimed > 0 && self.tx_cq_db_off != 0 {
+            self.regs.w32(self.tx_cq_db_off, u32::from(self.tx_cq_head));
         }
         reclaimed
     }

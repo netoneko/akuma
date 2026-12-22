@@ -158,7 +158,8 @@ busybox=$(realpath "$busybox")
 # ---------------------------------------------------------------- the tree
 
 [ ! -e "$dest" ] || { echo "error: destination already exists: $dest" >&2; exit 1; }
-mkdir -p "$dest/bin" "$dest/sbin" "$dest/etc/herd/enabled" "$dest/etc/sshd"
+mkdir -p "$dest/bin" "$dest/sbin" "$dest/etc/herd/enabled" "$dest/etc/sshd" "$dest/tmp" "$dest/root"
+chmod 1777 "$dest/tmp"
 dest=$(realpath "$dest")
 
 HERD=$(require_bin herd)

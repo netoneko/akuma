@@ -222,11 +222,9 @@ impl<const N: usize> DmaMem for BufRegion<N> {
     }
 
     fn set32(&mut self, off: usize, v: u32) {
-        let [a, b, c, d] = v.to_le_bytes();
-        self.arr.set(off, a);
-        self.arr.set(off + 1, b);
-        self.arr.set(off + 2, c);
-        self.arr.set(off + 3, d);
+        for (i, byte) in v.to_le_bytes().into_iter().enumerate() {
+            self.arr.set(off + i, byte);
+        }
     }
 
     fn read_bytes(&self, off: usize, dst: &mut [u8]) {
@@ -485,15 +483,16 @@ impl EnaDevice {
         }
 
         match self.dev.poll_rx(scratch) {
-            Ok(Some(len)) => {
-                C.rx_frames_received.fetch_add(1, Ordering::Relaxed);
-                Some(crate::device::RxFrame::Scratch(&scratch[..len]))
-            }
+            // Before the `len` arm, which would otherwise take it.
             Ok(Some(0)) => {
                 // A frame arrived that no scratch could hold: dropped, but
                 // the ring keeps moving. The stack's own counters see
                 // nothing, by design — this is a device-shaped drop.
                 None
+            }
+            Ok(Some(len)) => {
+                C.rx_frames_received.fetch_add(1, Ordering::Relaxed);
+                Some(crate::device::RxFrame::Scratch(&scratch[..len]))
             }
             Ok(None) => None,
             Err(e) => {

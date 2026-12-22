@@ -277,7 +277,7 @@ pub fn start_secondaries(cap: usize) -> usize {
 }
 
 #[cfg(feature = "smp")]
-pub(crate) fn start_multiboot_secondaries(
+pub fn start_multiboot_secondaries(
     cap: usize,
     madt: Option<&akuma_ryzen_amd64::acpi::Madt>,
     facts: &akuma_machine_facts::Facts,

@@ -143,6 +143,7 @@ pub fn loopback_init<M: NetMachine>() {
 /// The wait pumps the NIC, so the guest has its address before init asks for
 /// a port. `false` when there is no device or DHCP went unanswered (the stack stays up,
 /// unaddressed).
+#[must_use]
 pub fn net_init<M: NetMachine>() -> bool {
     if akuma_net::init(runtime::<M>(), true).is_err() {
         safe_print!(96, "  net: stack init failed -- no virtio-net device\n");
@@ -152,6 +153,7 @@ pub fn net_init<M: NetMachine>() -> bool {
 }
 
 /// Pump a freshly initialized DHCP interface until a lease arrives or time runs out.
+#[must_use]
 pub fn start_dhcp<M: NetMachine>() -> bool {
     NET_UP.store(true, Ordering::Release);
     safe_print!(96, "  net: smoltcp stack up, DHCP requested\n");
