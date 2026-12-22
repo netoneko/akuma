@@ -1,11 +1,9 @@
 # Direct EC2 bootstrap
 
-This overlay targets a future direct-boot EC2 image, separate from the
-Firecracker-on-AWS host overlay. The kernel must start `/bin/herd` as init;
-herd runs `sshd` and the `instance-key` service. The service fetches the
+This overlay configures direct-boot EC2 images. The boot path hands off to
+`/bin/herd`, which runs `sshd` and the `instance-key` service. The service fetches the
 Ed25519 launch key from instance metadata and installs it for sshd. sshd reads
-the key file on login, so the services need no ordering. This is a metadata
-bootstrap, not an implementation of cloud-init user-data.
+the key file on login, so the services need no ordering.
 
 Run `python3 -m unittest discover -s overlays/aws/tests -v` for local IMDSv2
 tests. For a different test server, set `METADATA_URL` to `http://HOST:PORT`,
@@ -62,5 +60,25 @@ copyright/license notices and corresponding source or other required materials
 for every installed package and the supplied base image. In particular, Alpine's
 apk-tools is GPL-2.0-only; the package database alone does not satisfy its terms.
 
-An AMI builder must turn the staged tree into a bootable image and select herd
-as init. ENA and direct EC2 boot remain under development.
+For a bootable amd64 image, use the [AMI packer](../../scripts/ami/build-amd64.sh)
+with a staged SSH root and a kernel with the `ami` feature.
+
+## Verify and run EC2 shell user data
+
+The AMI staging script can enable a herd oneshot with a digest pinned inside
+the image. Stage with `ALLOW_NO_KEY=1` for a launch-key-only test. Supply the
+SHA-256 of the exact user-data file when staging.
+
+```sh
+digest=$(sha256sum user-data.sh | cut -d ' ' -f1)
+ALLOW_NO_KEY=1 USER_DATA_SHA256="$digest" scripts/ami/stage-ssh-root.sh /path/to/staged-root
+```
+
+Build the disk with that staged root and launch with an EC2 Ed25519 key pair,
+`--metadata-options HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1`,
+and `--user-data file://user-data.sh`. The oneshot fetches the payload with an
+IMDSv2 token, checks the digest from `/etc/akuma/user-data.sha256`, and runs a
+matching payload as root once per boot. A changed payload is refused. Read
+`herd log user-data` and `herd log instance-key` for their results. The staging
+option is off by default.
+[EC2 instance metadata and user data](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html).

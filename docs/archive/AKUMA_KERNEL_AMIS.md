@@ -43,8 +43,8 @@ No AWS resources were created in this session.
 | Fresh-launch repeat | Passed | `i-0ece9006b55c5769c`, same AMI and all three markers, console timestamp 01:31:15 UTC |
 | Persistent NVMe root | Passed | Nitro EBS root `/dev/nvme0n1p2`, sentinel written and read on `i-02e6355f8a7ec3392` across stop/start |
 | ENA port, DHCP and packet I/O | Passed | t3.nano DHCP lease and root SSH command at [13:19:13 UTC](#first-successful-ec2-ssh) |
-| IMDSv2 launch key and user data | Pending | Key acceptance/rejection and benign script marker |
-| Second kernel via the same builder | Pending | Second manifest, image checksum and boot transcript |
+| IMDSv2 launch key and user data | Passed | Live token enforcement, key acceptance and rejection, verified payload execution and mismatch refusal, plus [stop/start verification](#imdsv2-and-verified-user-data-acceptance) |
+| Second kernel via the same builder | Passed | Denver and Taoxichuan booted on EC2 from separately checksummed disks built by the same amd64 packer. See [the network and storage retest](#ec2-network-and-storage-retest). |
 
 The driver plan uses Amazon's FreeBSD ENA code as the porting source.
 The ecosystem demo's herd-managed `eco-bootstrap` supplies the existing
@@ -482,3 +482,149 @@ Interim mitigations landed: `curl` is baked into staged AMI roots
 guest-side fetches, and guests keep a main-only repository file
 (`repositories.full` holds both). Neither unblocks arbitrary
 `apk add`; both reduce the blast radius until the kernel fixes land.
+
+### Socket waits, ENA serial tracing, and kernel updates
+
+OpenSSH authenticated and ran a short command on the three EC2 labs.
+With the original images, simultaneous 3 MiB SSH downloads on Akuma,
+Denver, and Taoxi each moved about 2 MiB in the first 25 seconds. Denver's
+console showed live RX/TX doorbell writes printed to COM1, alongside the
+successful command exit. The ENA trace ran synchronously inside the
+network critical section, so it now stops when device initialization
+finishes. All three kernels share the ENA driver and smoltcp.
+
+Tokio's socket waits now recheck readiness after a single scheduler wait
+and use Akuma's blocking-syscall interruption check. The previous wait
+performed 64 pump-and-park iterations before sampling readiness again
+and the interruption hook always returned false. These changes address
+slow responsiveness and cancellation in socket waits. Repeated fetches
+and package installation on EC2 are the acceptance checks for the
+reported cumulative stall.
+
+Persistent amd64 images now allocate 958 MiB to the ext2 root on the
+same 1 GiB disk. GRUB in those images checks that root for
+`/boot/akuma` and uses the kernel on the EFI partition when the
+override file is absent. A QEMU image with Denver on the EFI partition
+and Taoxichuan at `/boot/akuma` booted Taoxichuan and started sshd.
+
+To update an instance booted from the new image, stream the matching
+ELF to a temporary file over SSH, compare its SHA-256 with the local
+file, then rename it to `/boot/akuma` and reboot. The current Akuma
+sshd accepts exec requests, so `ssh ... 'cat > /boot/akuma.next'`
+can carry the file over the same connection. Older images load only
+the EFI copy and require a one-time bootloader update. The larger
+partition applies when building an image. An existing 64 MiB root
+needs its partition and ext2 filesystem grown separately.
+
+### EC2 network and storage retest
+
+Both variants booted with the expanded root and reported 934.2 MiB
+available. Their two-vCPU canaries still stalled during multi-megabyte
+SSH transfers or package installation. Denver and Taoxichuan both
+reported exit status 137 after killing a task blocked in socket
+accept. The stalls also affected SSH banner delivery from a Linux
+client in the same VPC, so the public route and the workstation's
+native SSH client cannot account for all of the failures.
+
+With the same Denver AMI and one EC2 vCPU, three independent 3 MiB HTTP
+downloads from a private Linux host reached 100%. With one vCPU,
+Denver and Taoxichuan both fetched the main and community package
+indexes, ran `apk update` again, and installed and ran curl 8.14.1.
+The one-vCPU setting is the tested mitigation. The specific cause of
+the two-vCPU stall remains open.
+
+| Variant | Verified raw disk SHA-256 | EC2 snapshot |
+| --- | --- | --- |
+| Denver | `15e9567b7d30f4a447e59ec75b6676ff7de8c3db9bf6a0ea5125c91a87152d46` | `snap-0ef95bea8b97326e6` |
+| Taoxichuan | `23a8cdc091e91747de1a7c0a4bf4a630e5e356aa3e0a3037a4d1d6d561505c28` | `snap-09be71d1b94786bf2` |
+
+A separate snapshot of the Akuma lab root was grown on a Linux helper.
+After a filesystem check and boot, Akuma reported 833.9 MiB available
+on the grown root. Certbot installation stalled after starting to
+install its dependencies. The live Akuma root and DNS were left alone
+during that rehearsal.
+
+OpenTofu replaced the two Tokio lab instances and updated their DNS
+records. Denver is `i-03d5c686a04565b0a` on `ami-09d8f94843135bddd`.
+Taoxi is `i-057b9a2d285309c6a` on `ami-0cc887ab375175cce`. Both use a
+`t3.nano` with one exposed thread per core. Rollback snapshots of the
+previous live roots are `snap-08480568addc60b29` (Denver) and
+`snap-049f608b9e7dff975` (Taoxi).
+
+The upload helper, temporary test instances, temporary AMIs, staging
+volumes, and test security group were removed. Akuma's original root
+backup is `snap-075457fdf180d47c7`. The grown copy is
+`snap-09f219c14f03818fe`. A direct SSH check confirmed the live Akuma
+root still has 64 MiB and is full.
+
+At 19:05 UTC both public lab names resolved to the replacement guests.
+Both authenticated over SSH, reported 934.2 MiB available, returned
+status 137 for the blocked-socket kill, passed two `apk update`
+commands, and installed curl 8.14.1. Each then downloaded the
+2,097,467-byte Alpine community index three times over HTTPS in a
+single SSH session. The shared networking tests passed on
+`x86_64-unknown-linux-musl` (123 tests). The three local AWS overlay
+tests also passed. The following trial covered live EC2 IMDSv2 key and
+verified user-data checks.
+
+### IMDSv2 and verified user-data acceptance
+
+The test image started with zero authorized SSH keys and no SSH host key.
+It booted the standard amd64 Akuma kernel, passed control to herd, and
+enabled the AWS overlay's launch-key service and the opt-in user-data
+service. The latter checked the exact EC2 payload against a SHA-256
+digest stored in the root image and ran the matching script once per
+boot. It fetched the payload through the official IMDSv2 token and
+user-data endpoints. The fixtures incremented a counter on the EBS
+root or printed a distinct marker if the mismatched payload ever ran.
+[EC2 metadata and user-data retrieval](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html).
+
+The initial image booted through OVMF in QEMU and its uploaded disk
+matched SHA-256
+`c0ce88799d9d8ca93f592675cb75b03ff3589c631fd21d73cb7f81f4e897625b`.
+On EC2, `i-03240098079a7de4b` accepted the new Ed25519 launch key,
+rejected the unrelated key, returned HTTP 401 for tokenless metadata,
+and wrote counter 1. Its restart and the first mismatch instance
+`i-0b56eff468a8c3ef1` hit an ENA datapath failure before SSH could
+complete. The console showed `[ena] rx stopped: Fatal` after TX
+completion reclamation had set the fatal flag.
+
+The old ENA code required the transmit completion slot and request ID
+to match. The driver now validates that the ID names an outstanding
+request, keeps a buffer in flight until that ID completes, and keeps
+backpressure on that buffer across queue wrap. Unknown or duplicate
+completions remain fatal and report the offending ID. The simulator
+exercised an out-of-order completion across a full ring and a duplicate
+completion. Amazon's driver also reclaims TX buffers by the returned
+request ID.
+[Amazon ENA Linux driver](https://raw.githubusercontent.com/amzn/amzn-drivers/master/kernel/linux/ena/ena_netdev.c).
+
+The corrected image used kernel SHA-256
+`3dabbabc38f89647755f61318fa414a875dcd8f964beb8d01479db7e9cc8bd93`
+at `/boot/akuma`. The ext2 filesystem passed `e2fsck -fn`. The raw EBS
+disk SHA-256 was
+`179ceaaaf0a18f89d8d4a4beab988c78ed3a7a74eb453e3c97bbd3e36eaacf7a`.
+Its snapshot was `snap-03a7d3a7234bea36f` and its private AMI was
+`ami-023f7fe172e79651d`. Both canaries booted UEFI on `t3.nano`
+with one vCPU, IMDSv2 required, and a metadata response hop limit of one.
+
+| Live check | Result |
+| --- | --- |
+| IMDSv2 launch key on both instances | Allowed the imported Ed25519 launch key, rejected the unrelated key, and returned HTTP 401 without a token. Each guest installed one authorized key. The SSH host fingerprints differed. |
+| Matching payload on `i-065a0b418a4347c15` | Verified the image-pinned digest, returned status 0, and wrote boot count 1. |
+| Changed payload on `i-0c4a93fee8f853230` | Logged a digest mismatch and refused execution. The execution marker was absent. |
+| Stop/start of the matching instance | SSH verified the same host key at the new IP. The EBS sentinel survived, the key count stayed at one, and the user-data counter advanced from 1 to 2. |
+
+The overlay's five local tests and 125 shared networking tests passed.
+Akuma, Denver, and Taoxichuan all built with the corrected ENA driver.
+
+The changed-payload canary then fetched both Alpine indexes and installed
+all 67 packages required by `apk add certbot`. `certbot --version`
+returned `certbot 4.0.0`. The expanded Akuma root had 837.9 MiB free
+after the install. This test used an isolated root. The original
+`lab.akuma.sh` instance still has its 64 MiB root.
+
+The boot and driver evidence came from EC2 console output. The payload
+markers were read from herd's service logs over authenticated SSH.
+The temporary instances, AMIs, snapshots, upload volume, and EC2
+launch key pair were removed after verification.

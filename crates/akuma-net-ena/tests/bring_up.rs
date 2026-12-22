@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use akuma_net_ena::device::{Device, Error, TxError};
+use akuma_net_ena::mem::{DmaMem, Mems};
 use akuma_net_ena::model::Model;
 
 const MAC: [u8; 6] = [0x06, 0x11, 0x22, 0x33, 0x44, 0x55];
@@ -121,6 +122,41 @@ fn the_ring_backpresses_instead_of_overwriting() {
     }
     assert_eq!(sent, 64);
     assert_eq!(dev.transmit(&[0; 60]), Err(TxError::Full));
+}
+
+#[test]
+fn tx_completions_can_arrive_out_of_order() {
+    let (model, mut dev) = bring_up();
+    let mut mems = model.mems();
+    model.hold_tx(true);
+    for _ in 0..64 {
+        dev.transmit(&[0; 60]).unwrap();
+    }
+
+    // Request 1 completes before request 0. Both CQEs are in their first phase.
+    mems.tx_cq().set32(0, (1 << 24) | 1);
+    assert_eq!(dev.reclaim_tx(), 1);
+    assert!(!dev.fatal());
+    assert_eq!(dev.transmit(&[1; 60]), Err(TxError::Full));
+
+    mems.tx_cq().set32(8, 1 << 24);
+    assert_eq!(dev.reclaim_tx(), 1);
+    dev.transmit(&[1; 60]).unwrap();
+    dev.transmit(&[2; 60]).unwrap();
+    assert_eq!(dev.transmit(&[3; 60]), Err(TxError::Full));
+}
+
+#[test]
+fn duplicate_tx_completion_stops_the_datapath() {
+    let (model, mut dev) = bring_up();
+    let mut mems = model.mems();
+    model.hold_tx(true);
+    dev.transmit(&[0; 60]).unwrap();
+    mems.tx_cq().set32(0, 1 << 24);
+    mems.tx_cq().set32(8, 1 << 24);
+    assert_eq!(dev.reclaim_tx(), 1);
+    assert_eq!(dev.invalid_tx_req_id(), Some(0));
+    assert_eq!(dev.transmit(&[1; 60]), Err(TxError::Fatal));
 }
 
 #[test]

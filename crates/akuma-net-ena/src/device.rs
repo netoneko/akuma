@@ -54,6 +54,7 @@ const ADMIN_Q_DEPTH: usize = 32;
 const AENQ_DEPTH: usize = 16;
 /// Smallest IO ring depth this driver will bring up.
 const MIN_IO_DEPTH: usize = 8;
+const MAX_TX_DEPTH: usize = 512;
 /// AENQ groups the driver subscribes to: link state, errors, keep-alive.
 const AENQ_ENABLED_MASK: u32 = (1u32 << admin::aenq_group::LINK_CHANGE)
     | (1u32 << admin::aenq_group::FATAL_ERROR)
@@ -155,6 +156,8 @@ pub struct Device<R: Regs, M: Mems> {
     rx_cq_db_off: u32,
     tx_tail: u16,
     tx_cq_head: u16,
+    tx_in_flight: [bool; MAX_TX_DEPTH],
+    invalid_tx_req_id: Option<u16>,
     rx_tail: u16,
     rx_cq_head: u16,
     // --- rx buffer geometry ---
@@ -348,6 +351,8 @@ impl<R: Regs, M: Mems> Device<R, M> {
             rx_cq_db_off: 0,
             tx_tail: 0,
             tx_cq_head: 0,
+            tx_in_flight: [false; MAX_TX_DEPTH],
+            invalid_tx_req_id: None,
             rx_tail: 0,
             rx_cq_head: 0,
             rx_buf_len: mems.rx_buf_len(),
@@ -400,7 +405,7 @@ impl<R: Regs, M: Mems> Device<R, M> {
         if limits.count == 0 {
             return Err(Error::NoQueues);
         }
-        let tx_depth = dev.mems.tx_depth().min(limits.tx_depth as usize);
+        let tx_depth = dev.mems.tx_depth().min(limits.tx_depth as usize).min(MAX_TX_DEPTH);
         let rx_depth = dev.mems.rx_depth().min(limits.rx_depth as usize);
         // The DMA rings and CREATE_CQ require power-of-two depths.
         let tx_depth = tx_depth.checked_ilog2().map_or(0, |log| 1 << log);
@@ -492,6 +497,12 @@ impl<R: Regs, M: Mems> Device<R, M> {
     #[must_use]
     pub const fn fatal(&self) -> bool {
         self.fatal
+    }
+
+    /// The duplicate or unknown TX completion that stopped the datapath.
+    #[must_use]
+    pub const fn invalid_tx_req_id(&self) -> Option<u16> {
+        self.invalid_tx_req_id
     }
 
     /// [`ProbeInfo`] for the bring-up log.
@@ -654,12 +665,17 @@ impl<R: Regs, M: Mems> Device<R, M> {
             return Err(TxError::Fatal);
         }
         self.reclaim_tx();
-        let inflight = self.tx_tail.wrapping_sub(self.tx_cq_head);
-        if inflight as usize == self.tx_depth {
-            return Err(TxError::Full);
+        if self.fatal {
+            return Err(TxError::Fatal);
         }
         let slot = idx_of(self.tx_tail, self.tx_depth);
         let slot_us = usize::from(slot);
+        // The buffer and SQ slot share an index. If that specific buffer
+        // is still in flight across a wrap, leave it untouched even if a
+        // different request has already completed.
+        if self.tx_in_flight[slot_us] {
+            return Err(TxError::Full);
+        }
         let buf_len = self.tx_buf_len;
         if frame.is_empty() || frame.len() > buf_len {
             return Err(TxError::BadLength);
@@ -682,18 +698,15 @@ impl<R: Regs, M: Mems> Device<R, M> {
             sq.set32(base + i * 4, *w);
         }
         sq.flush(base, DESC_BYTES);
+        self.tx_in_flight[slot_us] = true;
         self.tx_tail = self.tx_tail.wrapping_add(1);
         self.regs.w32(self.tx_db_off, u32::from(self.tx_tail));
         Ok(())
     }
 
     /// Reclaim transmit completions; returns how many frames the device
-    /// accepted. A completion whose req_id does not name the oldest in-flight
-    /// slot is ring corruption → the device is marked fatal.
-    ///
-    /// # Errors
-    /// [`Error::InvalidRxReqId`]-shaped corruption is reported as
-    /// [`Error::Fatal`] for tx: the caller re-brings-up.
+    /// accepted. Completion order can differ from submission order. Free
+    /// the buffer named by the CQE and stop on an unknown or duplicate ID.
     pub fn reclaim_tx(&mut self) -> usize {
         let mut reclaimed = 0;
         loop {
@@ -702,10 +715,13 @@ impl<R: Regs, M: Mems> Device<R, M> {
             let Some(c) = TxComp::read(self.mems.tx_cq(), usize::from(slot), phase) else {
                 break;
             };
-            if c.req_id != slot {
+            let id = usize::from(c.req_id);
+            if id >= self.tx_depth || !self.tx_in_flight[id] {
+                self.invalid_tx_req_id = Some(c.req_id);
                 self.fatal = true;
                 break;
             }
+            self.tx_in_flight[id] = false;
             self.tx_cq_head = self.tx_cq_head.wrapping_add(1);
             reclaimed += 1;
         }

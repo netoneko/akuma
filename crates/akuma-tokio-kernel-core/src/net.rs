@@ -39,7 +39,6 @@ impl<M: NetMachine> akuma_net::wait_hooks::Machine for Wait<M> {
     fn halt() { M::wait_lap(); }
     fn deadline() -> akuma_net::wait_hooks::Deadline { akuma_net::wait_hooks::Deadline::Pump }
     fn pump() { netpoll::<M>(); }
-    fn relax_laps() -> usize { 64 }
     fn can_park() -> bool { M::can_park() }
 }
 
@@ -122,7 +121,7 @@ pub fn runtime<M: NetMachine>() -> NetRuntime {
         current_box_id: || 0,
         #[cfg(feature = "containers")]
         current_box_id: || akuma_exec::process::current_process_shared().map_or(0, |p| p.box_id),
-        is_current_interrupted: || false,
+        is_current_interrupted: akuma_exec::process::should_interrupt_blocking_syscall,
         rng_fill: M::rng_fill,
         current_thread_id: || 0,
         // No parked core to ring: loopback frames ride the next poll lap.

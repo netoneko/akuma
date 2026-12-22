@@ -184,9 +184,11 @@ EC2 BAR placement observed in the first boot.
   so keep its verification semantics and supply the expected digest or
   verification key through a trusted image configuration. Add an opt-in
   test with a harmless shell payload, a serial marker after execution, and
-  explicit reboot behavior. Test this after ENA and IMDSv2 work. The current
-  direct AWS overlay covers SSH launch-key provisioning. [EC2 user-data
-  retrieval](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html),
+  explicit reboot behavior. The direct AWS overlay can pin the digest in the
+  AMI root using `USER_DATA_SHA256` when staging the image and run the
+  verified payload once per boot.
+  [Direct EC2 bootstrap](../overlays/aws/README.md).
+  [EC2 user-data retrieval](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html),
   [AWS metadata categories](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html).
 - **Reusable contract.** Make the disk packer consume a kernel-specific
   manifest with architecture, EFI loader or loader recipe, kernel and optional

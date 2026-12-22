@@ -78,16 +78,11 @@ static TX_BUFS: DmaArray<u8, TX_BUF_WORDS, A64> = DmaArray::new();
 /// untouched so a corrected re-probe can retry. One NIC owns them, ever.
 static ENA_CLAIMED: AtomicBool = AtomicBool::new(false);
 
-/// MMIO on the mapped register BAR. When [`ENA_TRACE`] is on, every driver
-/// write to a named control register goes to serial so a failed bring-up can
-/// be replayed from the console log.
+/// MMIO on the mapped register BAR. Register writes go to serial during
+/// bring-up so a failed probe can be replayed from the console log.
 struct EnaRegs {
     win: MmioWindow,
 }
-
-/// Trace register writes to serial. On for lab debugging; flip off once the
-/// driver is proven on hardware.
-const ENA_TRACE: bool = true;
 
 /// Offset -> short name for the trace lines.
 fn reg_name(off: u32) -> &'static str {
@@ -128,7 +123,9 @@ impl akuma_net_ena::Regs for EnaRegs {
     }
 
     fn w32(&mut self, off: u32, val: u32) {
-        if ENA_TRACE {
+        // Data-path doorbells run under the network lock. A synchronous
+        // serial write for each packet can stall the stack under load.
+        if !ENA_CLAIMED.load(Ordering::Relaxed) {
             serial_trace_w32(off, val);
         }
         self.win.write::<u32>(off as usize, val);
@@ -503,7 +500,8 @@ impl EnaDevice {
                 // Ring corruption or a device-reported fatal: the datapath is
                 // shut until a re-probe. Say so once per state change.
                 C.rx_kicks.fetch_add(1, Ordering::Relaxed);
-                crate::safe_print!(96, "[ena] rx stopped: {:?}\n", e);
+                crate::safe_print!(128, "[ena] rx stopped: {:?}, invalid TX request: {:?}\n",
+                    e, self.dev.invalid_tx_req_id());
                 None
             }
         }
@@ -520,6 +518,10 @@ impl EnaDevice {
         if divert(&self.tx_scratch[..len]) {
             return res;
         }
+        if self.dev.fatal() {
+            C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
+            return res;
+        }
         match self.dev.transmit(&self.tx_scratch[..len]) {
             Ok(()) => {
                 C.tx_frames_sent.fetch_add(1, Ordering::Relaxed);
@@ -530,7 +532,8 @@ impl EnaDevice {
             }
             Err(e) => {
                 C.tx_drop_count.fetch_add(1, Ordering::Relaxed);
-                crate::safe_print!(96, "[ena] tx refused: {:?}\n", e);
+                crate::safe_print!(128, "[ena] tx refused: {:?}, invalid TX request: {:?}\n",
+                    e, self.dev.invalid_tx_req_id());
             }
         }
         res

@@ -41,6 +41,7 @@
 #   SKIP_BUILD=1   never invoke cargo; require prebuilt binaries
 #   APK            host apk executable (default: apk)
 #   APK_KEYS_DIR   trusted Alpine keys (default: /etc/apk/keys)
+#   USER_DATA_SHA256  enable verified EC2 user data with this pinned SHA-256
 #
 # Options:
 #   --download-busybox  fetch the pinned busybox 1.35.0 musl binary (mkdisk's
@@ -50,6 +51,17 @@
 #                       NVME_ROOT_TREE pointed at DEST (needs grub-mkstandalone,
 #                       mtools, sfdisk, mke2fs — absent on this host by default)
 set -eu
+
+user_data_digest=${USER_DATA_SHA256:-}
+if [ -n "$user_data_digest" ]; then
+    case "$user_data_digest" in
+        *[!0-9a-f]*) echo "USER_DATA_SHA256 must be a lowercase SHA-256 digest" >&2; exit 2 ;;
+    esac
+    [ "${#user_data_digest}" = 64 ] || {
+        echo "USER_DATA_SHA256 must be a lowercase SHA-256 digest" >&2
+        exit 2
+    }
+fi
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH='' cd -- "$here/../.." && pwd)
@@ -173,7 +185,7 @@ if applets=$("$busybox" --list 2>/dev/null); then
 else
     # Fall back to the applets /sbin/instance-key and a login session need.
     for applet in sh cat cut tr head tail wc grep awk dirname mkdir chmod mv rm sleep \
-        sync ls cp uname wget; do
+        sync ls cp uname wget mktemp sha256sum; do
         ln "$dest/bin/busybox" "$dest/bin/$applet"
     done
 fi
@@ -199,6 +211,14 @@ cp "$here/../../overlays/aws/rootfs/etc/herd/enabled/sshd.conf" "$dest/etc/herd/
 cp "$here/../../overlays/aws/rootfs/etc/herd/enabled/instance-key.conf" "$dest/etc/herd/enabled/instance-key.conf"
 cp "$here/../../overlays/aws/rootfs/sbin/instance-key" "$dest/sbin/instance-key"
 chmod 755 "$dest/sbin/instance-key"
+if [ -n "$user_data_digest" ]; then
+    aws_opt_in="$repo/overlays/aws/opt-in"
+    mkdir -p "$dest/etc/akuma"
+    printf '%s\n' "$user_data_digest" > "$dest/etc/akuma/user-data.sha256"
+    cp "$aws_opt_in/user-data.conf" "$dest/etc/herd/enabled/user-data.conf"
+    cp "$aws_opt_in/verified-user-data" "$dest/sbin/verified-user-data"
+    chmod 755 "$dest/sbin/verified-user-data"
+fi
 
 printf 'shell = /bin/sh\nport = 22\n' > "$dest/etc/sshd/sshd.conf"
 
