@@ -18,12 +18,15 @@
 #   AKUMA_AMI_SMP_CPUS   default 2
 #   DENVER_FEATURES      default ami + the JVM set below
 #   HELLO_ELF            the ESP fallback's /bin/hello, default the staged busybox
+#   KERNELS_DIR          take denver.elf and taoxichuan.elf from here instead of building them
+#                        (a host without the pinned nightly; build them elsewhere with the
+#                        same features)
 #   AMI_TOOLS_ENV        a file sourced (in a subshell) before each pack, for a host whose
 #                        grub-mkstandalone/mtools/sfdisk live outside PATH; never before cargo
 #   BUSYBOX, USERSPACE_BIN, SKIP_BUILD, APK, APK_KEYS_DIR   passed to stage-ssh-root.sh
 set -eu
 
-[ "$#" -eq 1 ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -eq 1 ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=$1
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH='' cd -- "$here/../.." && pwd)
@@ -35,12 +38,17 @@ out=$(CDPATH='' cd -- "$out" && pwd)
 tdir=${CARGO_TARGET_DIR:-$repo/target}
 
 cd "$repo"
-echo "== denver ($denver_features)"
-cargo build -p denver --target "$target" --release --features "$denver_features"
-cp "$tdir/$target/release/denver" "$out/denver.elf"
-echo "== taoxichuan (ami)"
-cargo build -p taoxichuan --target "$target" --release --features ami
-cp "$tdir/$target/release/taoxichuan" "$out/taoxichuan.elf"
+if [ -n "${KERNELS_DIR:-}" ]; then
+    echo "== kernels from $KERNELS_DIR"
+    cp "$KERNELS_DIR/denver.elf" "$KERNELS_DIR/taoxichuan.elf" "$out/"
+else
+    echo "== denver ($denver_features)"
+    cargo build -p denver --target "$target" --release --features "$denver_features"
+    cp "$tdir/$target/release/denver" "$out/denver.elf"
+    echo "== taoxichuan (ami)"
+    cargo build -p taoxichuan --target "$target" --release --features ami
+    cp "$tdir/$target/release/taoxichuan" "$out/taoxichuan.elf"
+fi
 
 echo "== root"
 "$here/stage-ssh-root.sh" "$out/root"
