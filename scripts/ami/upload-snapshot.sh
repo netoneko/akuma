@@ -93,7 +93,8 @@ done
 dev=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$(echo "$vol" | tr -d -)
 ssh_helper "test -b $dev"
 gzip -1c "$raw" | ssh_helper "gunzip -c | sudo dd of=$dev bs=4M conv=fsync status=none"
-got=$(ssh_helper "sudo head -c $bytes $dev | sha256sum" | cut -d ' ' -f1)
+# The last 64-hex word: Akuma's client prints "[ssh] connecting ..." on stdout first.
+got=$(ssh_helper "sudo head -c $bytes $dev | sha256sum" | grep -oE '[0-9a-f]{64}' | tail -n 1)
 [ "$got" = "$want" ] || { echo "sha256 mismatch on the volume: $got" >&2; exit 1; }
 echo "volume sha256 matches" >&2
 
