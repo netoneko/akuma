@@ -53,6 +53,8 @@ mod console;
 mod faultsig;
 mod exec_twin;
 mod lazy;
+#[cfg(feature = "ami")]
+mod ami;
 mod net;
 use akuma_primitives::addr::PhysAddr;
 #[cfg(feature = "trace-err")]
@@ -135,14 +137,6 @@ fn capture_cmdline(start_info_pa: u64) {
     if r.is_err() {
         console::puts("  [params] the command line was not kept whole (too long, unreadable or not UTF-8): mw.* parameters are absent\n");
     }
-}
-
-/// The value of one `token=` on the command line, copied into `buf`.
-fn cmdline_token<'a>(start_info_pa: u64, prefix: &str, buf: &'a mut [u8]) -> Option<&'a str> {
-    let mut scratch = [0u8; 512];
-    let si = akuma_ryzen_amd64::StartInfo::parse(&Physmap, start_info_pa)?;
-    let line = si.cmdline(&Physmap, &mut scratch)?;
-    akuma_tokio_kernel_core::cmdline::token_into(line, prefix, buf)
 }
 
 // ---------------------------------------------------------------------------
@@ -2022,6 +2016,7 @@ fn spawn(p: &Prog, image: &[u8], text: akuma_primitives::TextPin) -> ! {
 #[allow(clippy::struct_excessive_bools)] // one switch per builder method, not a state machine
 pub struct Kernel {
     start_info: u64,
+    multiboot2: bool,
     identity: Identity,
     #[cfg(feature = "console")]
     console: bool,
@@ -2042,6 +2037,7 @@ impl Kernel {
     pub const fn new(start_info: u64, name: &'static str) -> Self {
         Self {
             start_info,
+            multiboot2: false,
             identity: Identity { name, nodename: name, art: "" },
             #[cfg(feature = "console")]
             console: false,
@@ -2055,6 +2051,16 @@ impl Kernel {
             #[cfg(feature = "middleware")]
             middleware: None,
         }
+    }
+
+    /// Construct the same kernel personality from the GRUB handoff.
+    pub fn new_multiboot2(start_info: u64, name: &'static str) -> Self {
+        if !cfg!(feature = "ami") {
+            boot_multiboot2();
+        }
+        let mut kernel = Self::new(start_info, name);
+        kernel.multiboot2 = true;
+        kernel
     }
 
     /// The name on the console and in the banner, when it differs from the package name
@@ -2153,7 +2159,7 @@ fn boot(k: &Kernel) -> ! {
     console::puts("/amd64 -- long mode reached\n");
     console::puts("  uart: ");
     console::puts(if console::present() { "present\n" } else { "absent (reads report no data)\n" });
-    console::puts("  hvm_start_info @ 0x");
+    console::puts(if k.multiboot2 { "  multiboot2 info @ 0x" } else { "  hvm_start_info @ 0x" });
     console::put_hex(hvm_start_info);
     console::puts("\n");
 
@@ -2176,20 +2182,48 @@ fn boot(k: &Kernel) -> ! {
     // interrupts are masked, one core, no thread of execution to race.
     akuma_cpu::ctlreg::set_cr0_wp();
 
-    // The machine's own description of itself.
-    // The command line is parsed per-token below (init=, initargs=) straight
-    // off the start info; a full copy exists only if a stage needs to grep it.
     let mut cmdline_buf = [0u8; 512];
-    let _cmdline = cmdline(hvm_start_info, &mut cmdline_buf);
-    // The line, whole and read-only from here on; then the middleware's `init` hook reads its `mw.*` words from it.
-    capture_cmdline(hvm_start_info);
+    let mut reserved = [(0, 0); 2];
+    let (machine, provenance, line) = if k.multiboot2 {
+        let Ok(boot) = akuma_boot_amd64::mb2::take() else {
+            console::puts("  [FATAL] invalid Multiboot2 information block\n");
+            halt();
+        };
+        if boot.phys_span().0 != k.start_info {
+            console::puts("  [FATAL] Multiboot2 handoff address mismatch\n");
+            halt();
+        }
+        let info = boot.info();
+        reserved[0] = boot.phys_span();
+        reserved[1] = info.modules().fold((u64::MAX, 0), |(lo, hi), module| {
+            (lo.min(u64::from(module.start)), hi.max(u64::from(module.end)))
+        });
+        if reserved[1].1 == 0 {
+            reserved[1] = (0, 0);
+        }
+        let line = info.cmdline();
+        let _ = akuma_params::capture(|buf| {
+            let dst = buf.get_mut(..line.len()).ok_or(akuma_params::Failure::TooLong)?;
+            dst.copy_from_slice(line.as_bytes());
+            Ok(line.len())
+        });
+        (
+            akuma_ryzen_amd64::machine_from_multiboot2(&Physmap, &info),
+            akuma_machine_facts::Provenance::Multiboot2,
+            line,
+        )
+    } else {
+        capture_cmdline(hvm_start_info);
+        let mut describe_buf = [0u8; 512];
+        let Ok(machine) = akuma_ryzen_amd64::describe(&Physmap, hvm_start_info, &mut describe_buf) else {
+            console::puts("  [FATAL] no hvm_start_info magic at the PVH handoff address\n");
+            halt();
+        };
+        (machine, akuma_machine_facts::Provenance::Pvh, cmdline(hvm_start_info, &mut cmdline_buf))
+    };
+    let token = |prefix| line.split_ascii_whitespace().find_map(|word| word.strip_prefix(prefix));
     #[cfg(feature = "middleware")]
     akuma_middleware::init();
-    let mut describe_buf = [0u8; 512];
-    let Ok(machine) = akuma_ryzen_amd64::describe(&Physmap, hvm_start_info, &mut describe_buf) else {
-        console::puts("  [FATAL] no hvm_start_info magic at the PVH handoff address\n");
-        halt();
-    };
     akuma_primitives::safe_print!(
         160,
         "  machine: {} MiB RAM, {} memmap entries, {} virtio-mmio slot(s)\n",
@@ -2200,13 +2234,13 @@ fn boot(k: &Kernel) -> ! {
 
     // Heap then PMM. The no-op reapers are the honest hooks for a kernel with
     // no processes, no page cache and no retired list (each is a `|| 0`).
-    let facts = machine.facts(akuma_machine_facts::Provenance::Pvh);
-    if !mem::init(&facts, cfg!(feature = "pmm-forensics"), akuma_pmm::PmmHooks {
+    let facts = machine.facts(provenance);
+    if !mem::init_reserving(&facts, &reserved, cfg!(feature = "pmm-forensics"), akuma_pmm::PmmHooks {
         heap_reclaim: || 0,
         drain_retired: akuma_exec::process::reclaim::drain_retired_under_pressure,
         evict_clean_file_pages: |_| 0,
         shrink_page_cache: |_| 0,
-    }) {
+    }, 0) {
         console::puts("\n  memory bring-up FAILED\n");
         halt();
     }
@@ -2221,6 +2255,10 @@ fn boot(k: &Kernel) -> ! {
     // `lapic_init`, whose own TSC measurement is the fallback when there is
     // no PIT (KVM, `microvm`).
     net::calibrate();
+    #[cfg(feature = "ami")]
+    if k.multiboot2 {
+        ami::seed_clock();
+    }
     // Session pc, slice 1: the exec/threading runtime twin. Registered here,
     // not earlier: the clock must be calibrated before it is anyone's clock,
     // and PMM/heap must be up before the first allocation behind registration. Nothing shared runs
@@ -2241,7 +2279,17 @@ fn boot(k: &Kernel) -> ! {
     // (what `akuma-syscalls-glue`'s arms resolve through), and `ROOT_FS` holds
     // a `'static` borrow of the same `Arc` for the arms still served here. Two
     // instances would be two block caches and two locks over one disk.
+    #[cfg(feature = "ami")]
+    if k.multiboot2 {
+        akuma_pci::amd64::scan();
+    }
     let root = k.root.map(|make| make());
+    #[cfg(feature = "ami")]
+    let root = root.or_else(|| {
+        (k.multiboot2 && k.disk)
+            .then(|| ami::disk_root(token("root=")))
+            .flatten()
+    });
     #[cfg(feature = "disk")]
     let root = root.or_else(|| if k.disk && virtio { disk_root() } else { None });
     let Some(fs) = root else {
@@ -2254,7 +2302,14 @@ fn boot(k: &Kernel) -> ! {
     // guest with no NIC or no lease still boots; sshd will bind and simply
     // never answer, which is a legible failure, not a hang. Unwired: loopback only.
     #[cfg(feature = "net")]
-    let nic = k.net && virtio && net::net_init();
+    let nic = k.net && if k.multiboot2 {
+        #[cfg(feature = "ami")]
+        { ami::net_init() }
+        #[cfg(not(feature = "ami"))]
+        { false }
+    } else {
+        virtio && net::net_init()
+    };
     #[cfg(not(feature = "net"))]
     let nic = false;
     if !nic {
@@ -2263,12 +2318,16 @@ fn boot(k: &Kernel) -> ! {
 
     // `smp=N` starts N-1 application processors; absent or 1 keeps one core.
     #[cfg(feature = "smp")]
-    if k.smp {
-        let smp_cap = cmdline_token(hvm_start_info, "smp=", &mut [0u8; 8])
+    if k.smp && !line.split_ascii_whitespace().any(|word| word == "nosmp") {
+        let smp_cap = token("smp=")
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(1);
         if smp_cap > 1 {
-            smp::start_secondaries(smp_cap);
+            if k.multiboot2 {
+                smp::start_multiboot_secondaries(smp_cap, machine.madt.as_ref(), &facts, &reserved);
+            } else {
+                smp::start_secondaries(smp_cap);
+            }
             akuma_primitives::safe_print!(64, "  smp: {} of {} requested\n", smp::online_cpus(), smp_cap);
         }
     }
@@ -2293,10 +2352,10 @@ fn boot(k: &Kernel) -> ! {
     // / gettimeofday keep their stage-4 answers. This is *written new*
     // (guest-cmdline policy): the metal's anchors are RTC/NTP mechanisms
     // (`akuma-cmos-rtc`, `akuma-sntp`), neither reachable under this guest.
-    if let Some(n) = cmdline_token(hvm_start_info, "mmdbg=", &mut [0u8; 8]).and_then(|v| v.parse::<u32>().ok()) {
+    if let Some(n) = token("mmdbg=").and_then(|v| v.parse::<u32>().ok()) {
         MMDBG_V.store(n, core::sync::atomic::Ordering::Relaxed);
     }
-    if let Some(e) = cmdline_token(hvm_start_info, "epoch=", &mut [0u8; 32]) {
+    if let Some(e) = token("epoch=") {
         match e.parse::<u64>() {
             Ok(secs) => {
                 let at = net::uptime_us();
@@ -2312,13 +2371,11 @@ fn boot(k: &Kernel) -> ! {
         }
     }
 
-    let mut init_buf = [0u8; 512];
-    let cmdline_str = cmdline(hvm_start_info, &mut init_buf);
-    if cmdline_token(hvm_start_info, "init=", &mut [0u8; 128]).is_none() {
+    if token("init=").is_none() {
         console::puts("  init: no init= on the command line -- nothing to spawn\n");
         halt();
     }
-    parse_init(cmdline_str);
+    parse_init(line);
     run_init();
 }
 

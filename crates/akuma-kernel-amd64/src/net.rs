@@ -375,6 +375,60 @@ pub fn init_rtl8169(regs: akuma_primitives::mmio::MmioWindow, static_v4: StaticI
     report_init(akuma_net::init_with_external(net_runtime(), true, device, Some(static_v4)))
 }
 
+/// Bring the stack up on the Amazon ENA at the mapped register BAR `regs`
+/// (from `pci::map_bar_window`), with `static_v4` as the pre-DHCP address.
+/// DHCP on — on EC2 the VPC's DHCP server answers with the instance's private
+/// address. Falls back to loopback-only if the device does not come up.
+/// Called once, from `init_bare_metal` (the EC2 direct-boot path).
+pub fn init_ena(regs: akuma_primitives::mmio::MmioWindow, static_v4: StaticIpv4) -> bool {
+    let device = match akuma_net::ExternalDevice::probe_ena(regs) {
+        Ok(d) => d,
+        Err(e) => {
+            serial::puts("  nic:  ENA bring-up failed (");
+            serial::puts(e.why);
+            serial::puts(")");
+            if let Some((op, st, ext)) = e.admin {
+                serial::puts(" [opcode=");
+                serial::put_hexn(u64::from(op), 2);
+                serial::puts(" status=");
+                serial::put_hexn(u64::from(st), 2);
+                serial::puts(" ext=");
+                serial::put_hexn(u64::from(ext), 4);
+                serial::puts("]");
+            }
+            serial::puts("\n  nic:  ena diag ver/caps/sts: ");
+            for (i, w) in e.diag.iter().enumerate() {
+                if i == 4 {
+                    serial::puts("\n  nic:  ena diag attrs/maxq/fail: ");
+                }
+                serial::put_hexn(u64::from(*w), 8);
+                serial::puts(" ");
+            }
+            serial::puts("; loopback only\n");
+            return init_loopback_only();
+        }
+    };
+    serial::puts("  nic:  ENA up, mac ");
+    for (i, b) in device.mac_address().iter().enumerate() {
+        if i > 0 {
+            serial::puts(":");
+        }
+        serial::put_hexn(u64::from(*b), 2);
+    }
+    serial::puts(", dma layout:\n");
+    for (name, va, pa) in akuma_net::smoltcp_net::EnaDevice::dma_layout() {
+        serial::puts("  nic:    ");
+        serial::puts(name);
+        serial::puts(" va=0x");
+        serial::put_hex(va as u64);
+        serial::puts(" pa=0x");
+        serial::put_hex(pa);
+        serial::puts("\n");
+    }
+    ENA_UP.store(true, core::sync::atomic::Ordering::Relaxed);
+    report_init(akuma_net::init_with_external(net_runtime(), true, device, Some(static_v4)))
+}
+
 /// Resolvers tried after the interface's own, by `akuma_net::dns::resolve_ipv4`:
 /// Cloudflare, then Google — the two a `-netdev user` slirp NATs straight through
 /// and a household router almost never blocks. This is the policy half of what
@@ -707,6 +761,10 @@ static PROBE_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool
 /// worth dumping.
 static RTL8169_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// Whether the ENA came up, so [`enable_probe`] knows there is a DMA layout
+/// worth dumping alongside the RTL8169's.
+static ENA_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Turn the probe on. Not a separate task **on purpose** — see
 /// [`netpoll_daemon`].
 ///
@@ -719,6 +777,17 @@ static RTL8169_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// output they explain.
 pub fn enable_probe() {
     PROBE_ON.store(true, core::sync::atomic::Ordering::Relaxed);
+    if ENA_UP.load(core::sync::atomic::Ordering::Relaxed) {
+        for (name, va, pa) in akuma_net::smoltcp_net::EnaDevice::dma_layout() {
+            serial::puts("  nic:  ");
+            serial::puts(name);
+            serial::puts(" va=0x");
+            serial::put_hex(va as u64);
+            serial::puts(" pa=0x");
+            serial::put_hex(pa);
+            serial::puts("\n");
+        }
+    }
     if RTL8169_UP.load(core::sync::atomic::Ordering::Relaxed) {
         // Where the chip has been told to write, against where we read. A wrong
         // translation here is invisible until it is catastrophic: the chip
@@ -1035,6 +1104,12 @@ pub fn init_bare_metal(cmdline: &str) -> bool {
     if dev.header.vendor_id == 0x10ec {
         serial::puts(" [RTL8169]\n");
         return init_rtl8169(regs, static_v4);
+    }
+    // Amazon's ENA: every EC2 Nitro instance's network function (t3.nano is
+    // `1d0f:ec20`). The register file lives in the first memory BAR.
+    if dev.header.vendor_id == 0x1d0f {
+        serial::puts(" [ENA]\n");
+        return init_ena(regs, static_v4);
     }
 
     // Not a chip we drive. Read IDR0 to show the mapping works, then loopback.

@@ -95,7 +95,7 @@ akuma-hid = { path = "../akuma-hid", optional = true }
 akuma-ieee80211 = { path = "../akuma-ieee80211", optional = true }
 akuma-i2c-hid = { path = "../akuma-i2c-hid", optional = true }
 akuma-multiboot2 = { path = "../akuma-multiboot2", optional = true }
-akuma-nvme = { path = "../akuma-nvme", optional = true }
+akuma-nvme = { path = "../akuma-nvme", features = ["amd64-hw"], optional = true }
 akuma-port = { path = "../akuma-port", optional = true }
 akuma-power = { path = "../akuma-power", optional = true }
 akuma-selftest = { path = "../akuma-selftest", optional = true }

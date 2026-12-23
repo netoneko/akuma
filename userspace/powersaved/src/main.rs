@@ -112,11 +112,21 @@ pub extern "C" fn main() {
     let mut last_error = None;
     let mut previous = None;
     let mut fabric = powersaved::policy::Fabric::default();
+    // Pipe 0's sticky underflow flag (`dcn_underflow=`), last lap: logged once when it rises,
+    // with the clocks it rose under, so a display that blinks under stutter shows in the log.
+    let mut underflow = false;
     loop {
         let result = snapshot().and_then(|text| {
             let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
             let idle_ms = value("idle_ms").ok_or_else(|| String::from("missing idle_ms"))?;
             let current = value("dim").ok_or_else(|| String::from("missing dim"))? as u8;
+            let uf = fact(&text,"dcn_underflow")==Some("1");
+            if uf && !underflow {
+                let f = |key| fact(&text,key).unwrap_or("-");
+                print(&format!("[powersaved] display underflow: stutter={} fclk_max={} dcfclk_min={}\n",
+                    f("stutter"),f("fclk_max"),f("dcfclk_min")));
+            }
+            underflow = uf;
             if cfg.trial {
                 let now = libakuma::uptime();
                 let halted = value("halted_ms").ok_or_else(|| String::from("missing halted_ms"))?;

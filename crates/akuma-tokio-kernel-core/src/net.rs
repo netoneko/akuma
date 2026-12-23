@@ -39,7 +39,6 @@ impl<M: NetMachine> akuma_net::wait_hooks::Machine for Wait<M> {
     fn halt() { M::wait_lap(); }
     fn deadline() -> akuma_net::wait_hooks::Deadline { akuma_net::wait_hooks::Deadline::Pump }
     fn pump() { netpoll::<M>(); }
-    fn relax_laps() -> usize { 64 }
     fn can_park() -> bool { M::can_park() }
 }
 
@@ -122,7 +121,7 @@ pub fn runtime<M: NetMachine>() -> NetRuntime {
         current_box_id: || 0,
         #[cfg(feature = "containers")]
         current_box_id: || akuma_exec::process::current_process_shared().map_or(0, |p| p.box_id),
-        is_current_interrupted: || false,
+        is_current_interrupted: akuma_exec::process::should_interrupt_blocking_syscall,
         rng_fill: M::rng_fill,
         current_thread_id: || 0,
         // No parked core to ring: loopback frames ride the next poll lap.
@@ -144,19 +143,25 @@ pub fn loopback_init<M: NetMachine>() {
 /// The wait pumps the NIC, so the guest has its address before init asks for
 /// a port. `false` when there is no device or DHCP went unanswered (the stack stays up,
 /// unaddressed).
+#[must_use]
 pub fn net_init<M: NetMachine>() -> bool {
     if akuma_net::init(runtime::<M>(), true).is_err() {
         safe_print!(96, "  net: stack init failed -- no virtio-net device\n");
         return false;
     }
+    start_dhcp::<M>()
+}
+
+/// Pump a freshly initialized DHCP interface until a lease arrives or time runs out.
+#[must_use]
+pub fn start_dhcp<M: NetMachine>() -> bool {
     NET_UP.store(true, Ordering::Release);
     safe_print!(96, "  net: smoltcp stack up, DHCP requested\n");
     let deadline = M::uptime_us() + 10_000_000;
     while M::uptime_us() < deadline {
         netpoll::<M>();
         if akuma_net::smoltcp_net::is_dhcp_configured() {
-            let ip = akuma_net::smoltcp_net::static_ipv4().addr;
-            safe_print!(96, "  net: DHCP configured, {}.{}.{}.{}\n", ip[0], ip[1], ip[2], ip[3]);
+            safe_print!(64, "  net: DHCP configured\n");
             return true;
         }
         M::wait_lap();

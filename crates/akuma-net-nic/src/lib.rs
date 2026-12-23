@@ -66,6 +66,11 @@ pub mod rump_tap;
 #[cfg(feature = "rtl8169")]
 pub mod rtl8169;
 
+// The Amazon ENA glue — MMIO + DMA behind the `ena` feature, for EC2 Nitro
+// instances. Same split as `rtl8169`: the logic lives in `akuma-net-ena`.
+#[cfg(feature = "ena")]
+pub mod ena;
+
 #[cfg(feature = "smoltcp")]
 pub use device::{VirtioSmoltcpDevice, VirtioRxToken, VirtioTxToken, RX_BUFFER_LEN};
 #[cfg(feature = "smoltcp")]
@@ -75,6 +80,8 @@ pub use loopback::{
 };
 #[cfg(feature = "rtl8169")]
 pub use rtl8169::Rtl8169Device;
+#[cfg(feature = "ena")]
+pub use ena::EnaDevice;
 pub use irq::{bind as nic_bind, nic_irq_ack, nic_irq_count, nic_slot, NIC_SLOT_NONE};
 pub use nic::{Nic, NetDev};
 pub use counters::{canaries_intact, counter_block_addr, isr_history, link_state,

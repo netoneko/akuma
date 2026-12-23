@@ -51,6 +51,8 @@ use akuma_net_nic::nicstat;
 use akuma_net_nic::nic::Nic;
 #[cfg(feature = "rtl8169")]
 pub use akuma_net_nic::Rtl8169Device;
+#[cfg(feature = "ena")]
+pub use akuma_net_nic::EnaDevice;
 pub use akuma_net_nic::{VirtioSmoltcpDevice, LoopbackAwareDevice, ExternalDevice,
     LoopbackAwareRxToken, LoopbackAwareTxToken, VirtioRxToken, VirtioTxToken,
     RX_BUFFER_LEN, loopback_drop_count, martian_drop_count, nic_irq_ack, nic_irq_count, nic_slot,

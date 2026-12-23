@@ -10,6 +10,7 @@ description = "Taoxichuan: the kernel the minimal-self-hosting experiment built 
 workspace = true
 
 [features]
+ami = ["akuma-tokio-kernel/ami", "shell"]
 # Compile the shared crates' boot self-tests out (the pinned build command uses it).
 no-tests = ["akuma-tokio-kernel/no-tests"]
 # Name every syscall that answers a negative errno on the console (`[err] nr=N -E`).

@@ -159,6 +159,8 @@ fn clear_underflow(r: &mut Window) {
     use akuma_amdgpu::dcn36::{HUBP0_DCHUBP_CNTL, HUBP_UNDERFLOW_CLEAR, SEG2};
     let v = r.read(SEG2 + HUBP0_DCHUBP_CNTL);
     r.write(SEG2 + HUBP0_DCHUBP_CNTL, v | HUBP_UNDERFLOW_CLEAR);
+    // A pulse: left at 1 the clear holds the status at 0 and every later underflow is hidden.
+    r.write(SEG2 + HUBP0_DCHUBP_CNTL, v & !HUBP_UNDERFLOW_CLEAR);
 }
 
 /// `drivers::GpuPower::set_watermarks`: amdgpu's watermarks for this panel mode into all four

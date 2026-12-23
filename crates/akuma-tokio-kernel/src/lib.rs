@@ -24,6 +24,9 @@
 #[cfg(all(feature = "large-virtual-reservations", target_arch = "aarch64", target_os = "none"))]
 compile_error!("large virtual reservations are not yet implemented on aarch64");
 
+#[cfg(all(feature = "ami", target_arch = "aarch64", target_os = "none"))]
+compile_error!("the Tokio EC2 AMI feature requires x86_64");
+
 #[cfg(all(feature = "containers", target_arch = "aarch64", target_os = "none"))]
 compile_error!("Tokio box integration is not yet implemented on aarch64");
 
@@ -41,7 +44,7 @@ pub use akuma_tokio_kernel_aarch64::{Kernel, secondary_start};
 /// (`CARGO_PKG_NAME` is `uname -n`; the release is Akuma's, the workspace version).
 ///
 /// On amd64 it expands to the two symbols the boot trampoline calls: `kmain` (the PVH entry) and
-/// `kmain_mb2` (multiboot2, which says it is not supported and halts). On aarch64 it expands to
+/// `kmain_mb2` (Multiboot2, enabled by the `ami` feature). On aarch64 it expands to
 /// `rust_start`, which `_boot` (`akuma-boot-aarch64`) calls with the device tree's address.
 #[cfg(target_arch = "x86_64")]
 #[macro_export]
@@ -53,8 +56,8 @@ macro_rules! entry {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn kmain_mb2(_info: u64) -> ! {
-            $crate::boot_multiboot2()
+        pub extern "C" fn kmain_mb2(info: u64) -> ! {
+            $main($crate::Kernel::new_multiboot2(info, env!("CARGO_PKG_NAME")))
         }
     };
 }

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Run an EC2 shell payload once per boot, after checking the image's pinned digest.
+set -eu
+
+metadata=${METADATA_URL:-http://169.254.169.254}
+digest_file=${USER_DATA_DIGEST_FILE:-/etc/akuma/user-data.sha256}
+say() { echo "[verified-user-data] $*"; }
+
+expected=$(cat "$digest_file")
+case "$expected" in
+    ''|*[!0-9a-f]*) say 'invalid image digest'; exit 1 ;;
+esac
+[ "${#expected}" = 64 ] || { say 'invalid image digest'; exit 1; }
+
+umask 077
+work_dir=${TMPDIR:-/run}
+mkdir -p "$work_dir"
+payload=$(mktemp "$work_dir/akuma-user-data.XXXXXX")
+trap 'rm -f "$payload"' EXIT
+trap 'exit 1' HUP INT TERM
+
+tries=0
+while ! token=$(curl -fsS --max-time 3 -X PUT \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+    "$metadata/latest/api/token" 2>/dev/null) || [ -z "$token" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 30 ]; then
+        say 'could not obtain an IMDSv2 token'
+        exit 1
+    fi
+    sleep 1
+done
+
+if ! curl -fsS --max-time 10 --max-filesize 16384 \
+    -H "X-aws-ec2-metadata-token: $token" \
+    "$metadata/latest/user-data" -o "$payload"; then
+    say 'could not fetch user data'
+    exit 1
+fi
+unset token
+
+actual=$(sha256sum "$payload")
+if [ "${actual%% *}" != "$expected" ]; then
+    say 'refused user data: digest mismatch'
+    exit 1
+fi
+
+say 'user-data digest verified'
+status=0
+/bin/sh "$payload" || status=$?
+say "user data exited with status $status"
+exit "$status"

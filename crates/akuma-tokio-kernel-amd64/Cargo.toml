@@ -12,6 +12,9 @@ links = "akuma_tokio_kernel_amd64"
 workspace = true
 
 [features]
+# GRUB/Multiboot2 and the PCI devices used by EC2 Nitro.
+ami = ["console", "disk", "net", "no-tests", "fold-regpreserve", "akuma-net/ena", "dep:akuma-pci", "dep:akuma-nvme", "dep:akuma-cmos-rtc"]
+
 # `uname -r` as `6.6.6-akuma-<version>` (glue's `linux-compat`).
 linux-compat = ["akuma-syscalls-glue/linux-compat"]
 # Compile the boot self-tests out, here and in the shared crates that carry them (glue's and
@@ -89,6 +92,9 @@ smp = []
 # the physmap, kernel page tables, heap + PMM bring-up. One crate where
 # `crates/akuma-kernel-amd64/src` used to be the only home of all four.
 akuma-boot-amd64 = { path = "../akuma-boot-amd64" }
+akuma-pci = { path = "../akuma-pci", features = ["amd64-hw"], optional = true }
+akuma-cmos-rtc = { path = "../akuma-cmos-rtc", optional = true }
+akuma-nvme = { path = "../akuma-nvme", features = ["amd64-hw"], optional = true }
 akuma-pagetable = { path = "../akuma-pagetable" }
 akuma-phys = { path = "../akuma-phys" }
 # Per-core GDT/TSS statics and lgdt/ltr, behind an API that cannot name another core's slot.

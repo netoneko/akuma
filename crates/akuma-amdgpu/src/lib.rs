@@ -301,8 +301,12 @@ pub mod dcn36 {
     /// writes value 0 and enable = !allow.
     pub const SR_FORCE_VALUE: u32 = 1 << 0;
     pub const SR_FORCE_ENABLE: u32 = 1 << 1;
-    /// `DCHUBP_CNTL`: `HUBP_UNDERFLOW_STATUS` (bit 28), sticky until `_CLEAR` (bit 31).
-    pub const HUBP_UNDERFLOW_STATUS: u32 = 1 << 28;
+    /// `DCHUBP_CNTL`: `HUBP_UNDERFLOW_STATUS` (bits 28-30, `dcn_3_6_0_sh_mask.h`).
+    ///
+    /// Sticky until `_CLEAR` (bit 31) is written 1 **and then 0**: a clear bit left at 1 holds the
+    /// status at 0, which is how `dcn_underflow=0` read while the yoga7's panel blinked
+    /// (`docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md`).
+    pub const HUBP_UNDERFLOW_STATUS: u32 = 0x7 << 28;
 
     /// `DRAM_STATE_CNTL` with memory self-refresh allowed (`true`: the forcing off)
     /// or forbidden, every other field kept.

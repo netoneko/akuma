@@ -11,3 +11,12 @@ workspace = true
 
 [features]
 default = []
+amd64-hw = ["dep:akuma-dma", "dep:akuma-not-even-once", "dep:akuma-pci", "dep:akuma-power", "dep:akuma-primitives", "dep:spinning_top"]
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+akuma-dma = { path = "../akuma-dma", optional = true }
+akuma-not-even-once = { path = "../akuma-not-even-once", optional = true }
+akuma-pci = { path = "../akuma-pci", features = ["amd64-hw"], optional = true }
+akuma-power = { path = "../akuma-power", optional = true }
+akuma-primitives = { path = "../akuma-primitives", optional = true }
+spinning_top = { version = "0.3", optional = true }

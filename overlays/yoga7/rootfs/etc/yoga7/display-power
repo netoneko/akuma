@@ -1,6 +1,10 @@
-# One /dev/power line each, applied in order by display-power.sh. Stutter plus a lowered
-# display-clock floor are what let powersaved's fabric-clock ceiling (fclk_max=) take the
-# fabric and memory clocks down; without the floor message the ceiling is accepted and ignored.
+# One /dev/power line each, applied in order by display-power.sh. The display-clock floor is the
+# power knob: the boot firmware's floor holds the fabric and memory clocks at 2000/1000 MHz, and
+# dcfclk_min=200 lets powersaved's fabric-clock ceiling (fclk_max=) take them to 400/400 (socket
+# ~5.7 -> ~2.7 W). Never ask for more: a 960 floor pins the fabric at the top again (2026-12-22:
+# battery 9.97 W at 960, socket 2.73 W at 200, both with stutter off).
+#
+# Stutter stays OFF (2026-12-22): it is not needed for the low clocks, and with it on herdr's bars
+# and pane borders lose segments and blink (docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md).
 dcn_wm=linux
-stutter=1
 dcfclk_min=200

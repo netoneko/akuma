@@ -201,6 +201,9 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
     // registers the boot suite (`akuma-kernel-tests-amd64`) and touches nothing else.
     before_main();
     serial::init();
+    // Also probe the standalone COM1 console: the ENA glue's register trace
+    // emits through `akuma-comconsole`, which has its own `PRESENT` gate.
+    akuma_comconsole::init();
 
     // The print hook, before anything prints through a shared crate:
     // `akuma-boot-amd64`'s mem bring-up (this kernel's `mem::init`) reports

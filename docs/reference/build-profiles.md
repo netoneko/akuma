@@ -255,10 +255,31 @@ left out takes its probe with it and the class reads as absent.
 | **vm-guest** (KVM/Firecracker) | `... --no-default-features --features vm-guest` | Serial console and virtio, without NVMe, USB/xHCI, or i8042 physical drivers. |
 | **headless** (bare-metal test box) | `... --no-default-features --features headless`; boot under TCG with `NO_DEFAULT_FEATURES=1 FEATURES=headless sh amd64/run.sh` | The machine half's defaults, the boot suite, and only the storage and keyboard drivers (`storage-and-input`: `nvme`, `xhci`, `i8042`). No framebuffer console (the console is the serial port, GRUB's framebuffer is not touched), no splash, no `/dev/fb0`, no sound, no touchpad, no Wi-Fi (`/dev/wifi0`, the rtw89 and mt7925 cards), no hypervisor (`/dev/kvm0`, `/dev/kvm`, `/dev/net/tun`), and none of their crates linked. For a test box with a serial line (trashcan, an Intel CPU: the hypervisor is AMD SVM only). |
 | **server** (reached over ssh) | `... --no-default-features --features server` | `headless` without the interactive console (the `console` feature) and without the keyboard drivers: storage only (`storage`: `nvme`, `xhci`). The serial line carries the kernel log and init's stdout/stderr, and nothing reads it: no console pump task, no USB keyboard enumeration, init's stdin is EOF, and 301's `SPAWN_FLAG_CONSOLE` (herd's `console = true`) is `ENODEV`. For a machine whose console is ssh. |
+| **ami** (EC2 amd64) | `cargo build -p akuma --target x86_64-unknown-none --release --no-default-features --features ami` | NVMe/EBS with an ext2 root, ENA and smoltcp for DHCP and userspace SSH, Linux ABI, and serial boot logs. The profile omits the boot suite, interactive console, desktop drivers and extra syscall families. |
 | **no-tests** | `--features no-tests` (combines with `headless` or `server`) | Drops the boot suite (`akuma-kernel-tests-amd64` is not linked). |
 | **vfat** | `--features vfat` (combines with any of the above; **on for ryzen**) | `mount -t vfat` (`/dev/nvme0n1pN` through the NVMe driver's auxiliary window, `/dev/vdX` whole disk) so the EFI System Partition can be edited from Akuma. Links `akuma-vfat`; without it `mount -t vfat` is `ENODEV`. amd64 only (the AArch64 kernel does not have it). [`vfat.md`](subsystems/vfat.md) |
 | **power-stats** | `--features power-stats` (combines with any of the above; **on for yoga7**) | Power-experiment instrumentation: `/proc/diskstat` (NVMe request counters, gap histogram, the drive's power states and a 256-entry request trace) and `/proc/power`'s `all_idle_ms`/`all_idle_spells`. Off, the file does not exist and neither the disk forwarders nor the idle halt pay for it. `nvme_apst_ms=` works either way. amd64 only. [`POWER_EXPERIMENT_YOGA7.md`](../archive/POWER_EXPERIMENT_YOGA7.md) |
 | **yoga7** | `--features no-tests,yoga7` (over the default drivers) | The Yoga 7's whole image in one name: `sound`, `vfat`, `ext4`, `linux-tid`, `bluetooth`, `power-stats`. `overlays/yoga7/build.sh` builds it; `scripts/premerge_build.sh --only yoga7` checks it. amd64 only. |
+
+### Denver and Taoxichuan on EC2
+
+Both binaries take the amd64 Tokio kernel's opt-in `ami` feature (GRUB Multiboot2, NVMe/EBS, ENA).
+Denver adds the JVM gate's set so HotSpot and `javac` run, without `trace-err` (it would print
+every failing syscall to the EC2 serial port):
+
+```sh
+cargo build -p denver --target x86_64-unknown-none --release \
+    --features ami,wx-relaxed,vsyscall,procfs-diag,lazy-release-sweep,sysinfo,getcpu,fault-signal
+cargo build -p taoxichuan --target x86_64-unknown-none --release --features ami
+```
+
+`scripts/ami/build-tokio-amis.sh` builds both, stages one SSH root (static apk, the Alpine keys
+and both repositories, musl, a CA bundle, `/tmp`) and packs a 4 GiB disk per kernel
+(`AKUMA_AMI_DISK_MIB`) that boots `smp=2 root=/dev/nvme0n1p2 init=/bin/sshd`: sshd is PID 1 and
+takes the baked authorized key. The space is for a JDK and a Rust toolchain installed with apk
+on the guest. The procedure, upload and OpenTofu included, is
+[`runbooks/deploy-tokio-kernels-to-ec2.md`](../runbooks/deploy-tokio-kernels-to-ec2.md). PVH
+guests still use virtio-mmio.
 
 `sound` is opt-in (`--features sound`); without it `/dev/dsp` and `/dev/audio` are not exposed.
 `bluetooth` is opt-in too (`--features bluetooth`, in no default set; the yoga7 build turns it on):

@@ -79,8 +79,12 @@ the 1000 MHz level runs 4-core work as fast at a third of the socket power.
 DRAM traffic is the firmware's own counter (`smu_metrics=1`, reads + writes), sampled only while the
 ceiling is above 400, so an idle machine sends the firmware nothing. The ceiling only takes effect
 with display stutter on and the display clock floor sent, which herd's `display-power` oneshot does
-at boot on the yoga7 (`dcn_wm=linux` with pipe 0 urgency, `stutter=1`, `dcfclk_min=200`); the
+at boot on the yoga7 (`dcn_wm=linux` with pipe 0 urgency, `stutter=1`, `dcfclk_min=960`); the
 numbers are in `docs/archive/POWER_EXPERIMENT_YOGA7.md` § The fabric ladder.
+
+Each time pipe 0's sticky underflow flag (`dcn_underflow=`) rises, powersaved logs it once with the
+clocks it rose under (`[powersaved] display underflow: stutter=… fclk_max=… dcfclk_min=…`), so a
+display that blinks under stutter shows in the log (`docs/archive/YOGA7_STUTTER_DCFCLK_FLICKER.md`).
 
 `powersaved policy=trial` enables the experimental policy. Both states keep pump=10,
 netpark=10, idlesleep=0 and dim=100 (with `stage=ms:pct` arguments, policy=trial dims on

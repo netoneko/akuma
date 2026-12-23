@@ -10,6 +10,7 @@ links = "akuma_jvm_kernel"
 workspace = true
 
 [features]
+ami = ["akuma-tokio-kernel/ami"]
 # Pass-through, 1:1 with akuma-tokio-kernel's own map onto its machine half
 # (precedent: that crate's `console = ["akuma-tokio-kernel-amd64/console"]`).
 # A capability pass adds its feature here and maps it - nothing else moves.

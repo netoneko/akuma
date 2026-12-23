@@ -50,16 +50,12 @@ pub const HEAP_SIZE_LARGE: usize = 1024 * 1024 * 1024;
 /// RAM at or above which [`HEAP_SIZE_LARGE`] is requested.
 pub const LARGE_HEAP_RAM_THRESHOLD: u64 = 8 * 1024 * 1024 * 1024;
 
-/// The heap size to *request* for a machine reporting `usable_ram` bytes.
-///
-/// Pure, so the policy can be read and tested without booting.
+/// The heap size to *request* for a machine reporting `usable_ram` bytes:
+/// 1 GiB at ≥ 8 GiB, 512 MiB at ≥ 2 GiB, a quarter of RAM below that. The rule
+/// and its tests are `akuma_mem_policy::amd64_heap_request`.
 #[must_use]
 pub const fn heap_size_for(usable_ram: u64) -> usize {
-    if usable_ram >= LARGE_HEAP_RAM_THRESHOLD {
-        HEAP_SIZE_LARGE
-    } else {
-        HEAP_SIZE
-    }
+    akuma_mem_policy::amd64_heap_request(usable_ram, HEAP_SIZE, HEAP_SIZE_LARGE, LARGE_HEAP_RAM_THRESHOLD)
 }
 
 /// Bytes the caller asked to add on top of [`heap_size_for`]'s request, set
@@ -544,3 +540,4 @@ fn usable_regions<'a>(
 ) -> impl Iterator<Item = Usable> + 'a {
     facts.ram().iter().filter_map(move |r| usable_of(*r, taken))
 }
+

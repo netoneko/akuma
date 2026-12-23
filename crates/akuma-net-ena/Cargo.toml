@@ -2,7 +2,21 @@
 name = "akuma-net-ena"
 version = "0.1.0"
 edition = "2024"
-description = "Amazon ENA device protocol"
+description = "Amazon ENA device protocol and polled driver, as pure logic over caller-supplied register/DMA interfaces."
 
 [lints]
 workspace = true
+
+[features]
+default = []
+# The simulated device (`model`) is compiled for tests always; this feature
+# also exposes it to *other* crates, so a consumer's own integration tests can
+# drive a fake ENA without real hardware. Same pattern as `akuma-net-rtl8169`.
+model = []
+
+# Integration tests are external consumers of this crate, so `cfg(test)` does
+# not reach the library they link. Depending on ourselves with `model` on is
+# the standard way to turn a test-only module on for `cargo test` and leave it
+# out of a kernel build.
+[dev-dependencies]
+akuma-net-ena = { path = ".", features = ["model"] }

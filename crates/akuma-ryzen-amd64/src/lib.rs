@@ -266,3 +266,38 @@ pub fn describe<M: PhysMem + ?Sized>(
 
 #[cfg(test)]
 mod tests;
+
+/// Build the description the rest of the kernel expects, from multiboot2 tags.
+///
+/// Usable regions are copied first. The description holds a fixed number of
+/// them and a real machine reports more than that -- this one reported 24, of
+/// which most are small reserved ranges -- so an in-order copy would fill the
+/// array with reserved entries and drop the RAM.
+pub fn machine_from_multiboot2(mem: &impl PhysMem, info: &akuma_multiboot2::BootInfo<'_>) -> MachineDescription {
+    // Coalesced, not raw. UEFI reports contiguous RAM as a run of abutting
+    // entries, and `mem::init` chooses the region *containing the kernel* to
+    // carve the heap out of -- so on a raw map it gets whichever fragment the
+    // image happened to land in. Measured on this machine: a 7 MiB answer, on a
+    // box with 16 GiB, and a 64 MiB heap that then did not fit.
+    let mut usable = [(0u64, 0u64); MAX_REGIONS];
+    let n = info.usable_coalesced(&mut usable);
+
+    let mut regions = [MemRegion { addr: 0, size: 0, kind: 0 }; MAX_REGIONS];
+    for (i, (base, len)) in usable[..n].iter().enumerate() {
+        regions[i] = MemRegion { addr: *base, size: *len, kind: 1 };
+    }
+
+    // ACPI, through the loader's copy of the RSDP. On a UEFI machine there is
+    // no RSDP in the BIOS window to scan for — the `describe` path's
+    // `find_rsdp` would come up empty — but the copy's XSDT pointer is the
+    // firmware's real one, and the tables live below 4 GiB where the physmap
+    // reaches. The MADT is what tells `smp` how many cores this box has.
+    let rsdp = info
+        .rsdp()
+        .and_then(acpi::rsdp_from_bytes);
+    let madt = rsdp.as_ref().and_then(|r| {
+        acpi::find_table(mem, r, b"APIC")
+            .and_then(|t| acpi::parse_madt(mem, &t))
+    });
+    MachineDescription::from_memory_map(&regions[..n], rsdp, madt)
+}
