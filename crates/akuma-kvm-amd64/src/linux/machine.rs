@@ -662,7 +662,18 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                 c.cpuid += 1;
                 let (leaf, sub) = (v.rax() as u32, regs.rcx as u32);
                 let h = __cpuid_count(leaf, sub);
-                let [a, mut b, cc, mut d] = svm::cpuid::filter(leaf, [h.eax, h.ebx, h.ecx, h.edx]);
+                let [mut a, mut b, mut cc, mut d] = svm::cpuid::filter(leaf, [h.eax, h.ebx, h.ecx, h.edx]);
+                // A service guest is told it runs under a hypervisor and finds the TSC rate in
+                // the timing leaf (FreeBSD's PVH path has no other source but the Xen PV clock).
+                if sh.service {
+                    if leaf == 1 {
+                        cc |= svm::cpuid::LEAF1_ECX_HYPERVISOR;
+                    } else if (0x4000_0000..0x5000_0000).contains(&leaf) {
+                        let tsc_khz = u32::try_from(akuma_kernel_amd64::drivers::services::lapic::tsc_hz() / 1000).unwrap_or(0);
+                        let bus_khz = u32::try_from(svm::lapic::BUS_HZ / 1000).unwrap_or(0);
+                        [a, b, cc, d] = svm::cpuid::hypervisor_leaf(leaf, tsc_khz, bus_khz);
+                    }
+                }
                 // A guest with a local APIC sees it in CPUID and, being the only processor, has
                 // initial APIC id 0 (the host core's id is no business of its).
                 if leaf == 1 && guest.exposes_apic() {
@@ -1071,12 +1082,25 @@ pub fn run(nrips: bool, vm: &Vm) {
         p("[KVM] linux: refused: RAM is not a 2 MiB multiple of at most 4 GiB\n");
         return;
     };
-    // ... and under 1 GiB (`pvh::HANDOFF_CEILING`), where a Linux guest's early page tables
-    // reach; low RAM above that is its own memory-map entry.
-    let top = m.low.bytes.min(pvh::HANDOFF_CEILING);
-    let acpi_gpa = if acpi_by_scan { BIOS_RSDP_GPA } else { top - 0x4000 };
-    let keep = if acpi && !acpi_by_scan { 0x4000 } else { 0x3000 };
-    let l = pvh::plan_split(m.low.bytes, keep, m.high.gpa, m.high.bytes);
+    // A service guest gets them in low memory instead (`pvh::HANDOFF_BASE`, as Firecracker
+    // places them): Linux reads them through page tables that map the first GiB, and FreeBSD
+    // puts its scratch above the highest of them. The rehearsal guests keep the old layout.
+    let top = m.low.bytes;
+    let low = guest == Guest::AkumaSpec;
+    let held_acpi = acpi && !acpi_by_scan;
+    let acpi_gpa = if acpi_by_scan {
+        BIOS_RSDP_GPA
+    } else if low {
+        pvh::ACPI_LOW_GPA
+    } else {
+        top - 0x4000
+    };
+    let keep = if held_acpi { 0x4000 } else { 0x3000 };
+    let l = if low {
+        pvh::plan_low(top, held_acpi, m.high.gpa, m.high.bytes)
+    } else {
+        pvh::plan(top, 0, top - keep, m.high.gpa, m.high.bytes)
+    };
     scratch.bytes_mut().fill(0);
     // The guest is told the host's TSC rate rather than left to calibrate it through trapped
     // port reads: a poll loop whose every iteration is a VM exit measures the exits, not the

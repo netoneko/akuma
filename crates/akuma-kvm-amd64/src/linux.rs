@@ -1315,10 +1315,8 @@ impl MmioDev for NetDev<'_, '_> {
                     self.pic.raise(NET_IRQ);
                 }
             }
-            virtio::Write::Notify(0) => {
-                if self.dev.deliver_rx(self.ram, self.wire, self.bounce).interrupt {
-                    self.pic.raise(NET_IRQ);
-                }
+            virtio::Write::Notify(0) if self.dev.deliver_rx(self.ram, self.wire, self.bounce).interrupt => {
+                self.pic.raise(NET_IRQ);
             }
             _ => {}
         }

@@ -1,0 +1,29 @@
+# FreeBSD kernel for the yoga7 VM box under Akuma's hypervisor (docs/archive/YOGA7_VM_BOXES.md).
+# FIRECRACKER (PVH entry, virtio-mmio from the command line, COM1 console) adjusted for what the
+# hypervisor models: an 8259 PIC and an 8254 PIT, no I/O APIC, no MP table, no kvmclock.
+include FIRECRACKER
+ident   AKUMA
+
+device  isa
+device  atpic                   # interrupts arrive through the 8259; there is no I/O APIC
+
+# Firecracker's kvmclock supplies the TSC rate there; here it is calibrated against the PIT.
+envvar  machdep.disable_tsc_calibration="0"
+
+# A release kernel, not a debugging one.
+nooptions INVARIANTS
+nooptions INVARIANT_SUPPORT
+nooptions WITNESS
+nooptions WITNESS_SKIPSPIN
+nooptions BUF_TRACKING
+nooptions FULL_BUF_TRACKING
+nooptions DEADLKRES
+nooptions QUEUE_MACRO_DEBUG_TRASH
+nooptions MALLOC_DEBUG_MAXZONES
+nomakeoptions WITH_CTF
+
+# The 8254 as the event timer. With ACPI off (FIRECRACKER's hint) nothing announces it, and
+# without it FreeBSD panics "No usable event timer found!" (there is no local APIC timer here).
+envvar  hint.attimer.0.at="isa"
+envvar  hint.attimer.0.port="0x40"
+envvar  hint.attimer.0.irq="0"

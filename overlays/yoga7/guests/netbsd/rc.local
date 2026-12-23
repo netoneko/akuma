@@ -1,0 +1,18 @@
+# /etc/rc.local of the yoga7 NetBSD VM box: one GUEST-NETCHECK line per probe on the console
+# (the herd log), the same probes as the Linux box. Clock from an HTTP Date header: no RTC is
+# modelled and the hypervisor's gateway passes no NTP.
+probe() { n=$1; shift
+  if "$@" >/tmp/probe.out 2>&1; then echo "GUEST-NETCHECK $n ok $(head -c 80 /tmp/probe.out | tr '\n' ' ')"
+  else echo "GUEST-NETCHECK $n FAIL $(head -c 120 /tmp/probe.out | tr '\n' ' ')"; fi
+}
+(
+echo "GUEST-NETCHECK uname $(uname -srm)"
+a=$(ifconfig vioif0 | sed -n 's/^.*inet \([0-9.]*\).*/\1/p')
+[ -n "$a" ] && echo "GUEST-NETCHECK dhcp ok $a" || echo "GUEST-NETCHECK dhcp FAIL"
+d=$(printf 'HEAD / HTTP/1.0\r\nHost: cdn.netbsd.org\r\n\r\n' | nc -w 15 cdn.netbsd.org 80 | tr -d '\r' | sed -n 's/^[Dd]ate: //p')
+[ -n "$d" ] && date -u "$(date -u -d "$d" +%Y%m%d%H%M.%S)" >/dev/null && echo "GUEST-NETCHECK clock $(date -u)"
+probe dns host cdn.netbsd.org
+probe http ftp -V -o - http://cdn.netbsd.org/pub/NetBSD/
+probe https sh -c 'ftp -V -o /tmp/md5 https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.0/amd64/binary/sets/MD5 && wc -c < /tmp/md5'
+echo "GUEST-NETCHECK done"
+) > /dev/console 2>&1
