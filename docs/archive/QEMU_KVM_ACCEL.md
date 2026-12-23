@@ -302,8 +302,10 @@ stopped earlier than before (at `libc`), with QEMU silent for 30 s at a time: `a
 before it, and something in that bracket lost the guest's own timer wakeups. Not chased further.
 
 **Open.**
-- The tick-granular deadline park and the mis-aimed wake IPI are kernel-wide (any thread pinned to a
-  reserved core, any short sleep); fixing them belongs to the scheduler, not `/dev/kvm`.
+- The tick-granular deadline park and the mis-aimed wake IPI were kernel-wide (any thread pinned to a
+  reserved core, any short sleep). Fixed 2026-12-23 in the scheduler: a wake and a deadline both ring
+  the woken thread's own core; 1 ms sleep 9 ms -> 0.15 ms, core 8 eventfd 6.8 ms -> 0.03 ms
+  (`SCHED_WAKE_TARGETING.md`).
 - The guest's own LAPIC timer is still served at the host tick while the vCPU is parked.
 - `kvm0`'s run loop (`linux::machine`) also acknowledges after the exit, with its devices raising
   interrupts under a lock that is released while the guest runs: the same race for an edge interrupt

@@ -13,15 +13,15 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1824
-- **Docs contributing at least one fix:** 559
+- **Total distinct fixes counted:** 1826
+- **Docs contributing at least one fix:** 560
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 288 | 15.8% | 59 |
 | Memory & Virtual Memory | 213 | 11.7% | 76 |
-| Scheduler & Process Management | 165 | 9.0% | 58 |
+| Scheduler & Process Management | 167 | 9.1% | 59 |
 | SMP & Locking | 144 | 7.9% | 63 |
 | Networking | 133 | 7.3% | 48 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 102 | 5.6% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1824** | **100.0%** | **559** |
+| **Total** | **1826** | **100.0%** | **560** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -795,7 +795,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/APK_STATIC_PIE_LOADER.md
 - The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
-## Scheduler & Process Management (165 fixes, 58 docs)
+## Scheduler & Process Management (167 fixes, 59 docs)
+
+### docs/archive/SCHED_WAKE_TARGETING.md
+- amd64: an event wake rang the first halted core rather than the woken thread's own, so a thread pinned to a reserved core woke at its core's next tick (6.8 ms); `wake_core` now calls `smp::kick_if_halted(LAST_CORE)`.
+- amd64: a deadline readied by `wake_pass` on another core left the sleeper's halted core asleep until its tick, so a 1 ms sleep overshot ~9 ms on every core; `wake_pass` rings the sleeper's core (`set_deadline_wake_kicks`).
 
 ### docs/archive/GO_FORK_EXEC_FIXES.md
 - 1: PROCESS_INFO_ADDR overwritten by `cow_share_range`

@@ -455,7 +455,9 @@ fn register_hooks() {
             // The wake IPI (2026-10-09): a `WAITING -> READY` CAS ends here,
             // so a halted core is told now rather than at its next tick.
             trigger_sgi: |_| smp::kick_halted_core(),
-            wake_core: |_| {},
+            // The woken thread's own core: a pinned thread can run nowhere else, and the
+            // `trigger_sgi` kick above lands on whichever halted core comes first.
+            wake_core: |core| smp::kick_if_halted(usize::from(core)),
             wake_remote_idle: || false,
             end_of_interrupt: |_| {},
             print_str: |s| crate::serial::puts(s),
@@ -857,6 +859,8 @@ pub fn set_need_resched() {
 pub fn init() {
     KERNEL_ROOT.store(paging::active_root(), Ordering::Relaxed);
     register_hooks();
+    // A deadline readied on one core rings the sleeper's own core (`wake_core` above).
+    threading::set_deadline_wake_kicks(true);
     // Under the BKL, before any switch.
     MACHINE[0].pinned.store(0, Ordering::Relaxed);
     // The boot thread needs a live user context too: it is what the very first

@@ -151,6 +151,13 @@ tick that lands while it is held (the switch would spin on this core's own hold)
 - **`schedule_blocking(wake_time_us)`** — publishes `WAITING` and switches away; a waker or
   the deadline (`wake_pass`) readies it. A wake for a thread on a halted core sends that
   core a scheduler SGI.
+- **A wake rings the woken thread's own core.** Readying a thread is not enough: a pinned thread
+  (a `kvmcores=` vCPU thread, any single-core affinity) can run only on its core, and a halted core
+  runs it at its next tick. On amd64 `ThreadWaker::wake` and `wake_pass` both call the
+  `wake_core(LAST_CORE)` hook, which interrupts that core if it is halted (`smp::kick_if_halted`). The
+  `wake_pass` call is behind `set_deadline_wake_kicks`, which only amd64 turns on. AArch64's hook
+  signals the core unconditionally and has not been measured with it
+  (`archive/SCHED_WAKE_TARGETING.md`).
 - **`Waker`** (`ThreadWaker`, `threading/mod.rs:3351`, `wake()` at `:3363`) — `wake()` sets the sticky
   `WOKEN_STATES` flag and readies the thread; it joins the round-robin scan like any other
   (no run-next hint, `archive/SGI_SCHEDULER_RESIDUE.md`). Used by wait queues, epoll, and the
@@ -241,6 +248,7 @@ BKL carve-outs.
 - `archive/WAIT_QUEUES.md`, `archive/SYSCALL_BLOCKING.md`.
 - `archive/CONTEXT_SWITCH_FIX.md`, `archive/TTBR0_AND_THREADING_FIXES.md`.
 - `archive/CROSS_CORE_THREAD_COLLAPSE.md` — the 2026-08-19 fixes above.
+- `archive/SCHED_WAKE_TARGETING.md` — why a wake rings the thread's own core.
 - `archive/AKUMA_SCHEDULING_EXTRACTION.md` — `crates/akuma-scheduler` (policy
   simulator) and `crates/akuma-kacho` (the shared self-tuning primitives).
 - `archive/AKUMA_MULTIARCH_ATTEMPT_0.md` — the scheduler unification: the hooked scheduler
