@@ -73,6 +73,10 @@ python3 $G/rehearse.py /tmp/vm-freebsd.conf freebsd-kernel=/boot/freebsd-kernel 
 ```
 
 The rehearsal reserves cores 2 and 3 (`kvmcores=2,3`), so `vm_cores` must name one of them.
+A `/dev/kvm` VMM (QEMU with `-accel kvm`) needs its guest RAM inside the `kvmmem=` reserve as one
+block, and the rehearsal's 6 GiB machine has no contiguous 3 GiB below the 4 GiB hole: pass
+`--kvmmem 2048`. QEMU's user network also needs an `/etc/resolv.conf` in the host root, and a box
+script needs `/bin/sh` (add `~/busybox-x86_64=/bin/sh`); `docs/archive/QEMU_KVM_ACCEL.md` § 5.
 
 ## Staging on the yoga
 

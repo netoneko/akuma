@@ -11,6 +11,9 @@ pub const PAGE: usize = 4096;
 
 /// Offsets into the page.
 pub mod off {
+    /// Set by the VMM: exit with [`super::Exit::IrqWindowOpen`] as soon as the guest can take an
+    /// interrupt (it has one from its own 8259 to give through `INTERRUPT`).
+    pub const REQUEST_INTERRUPT_WINDOW: usize = 0;
     pub const IMMEDIATE_EXIT: usize = 1;
     pub const EXIT_REASON: usize = 8;
     pub const READY_FOR_INTERRUPT_INJECTION: usize = 12;
@@ -42,10 +45,16 @@ pub enum Exit {
     Io = 2,
     Hlt = 5,
     Mmio = 6,
+    IrqWindowOpen = 7,
     Shutdown = 8,
     FailEntry = 9,
     Intr = 10,
     InternalError = 17,
+    /// The guest ended (EOI) a vector that one of a split platform's I/O APIC pins sends
+    /// level-triggered: the VMM's I/O APIC clears that pin's Remote IRR (and raises it again if the
+    /// line is still asserted). The vector is the union's first byte. Observed on Linux KVM with
+    /// QEMU's `kernel-irqchip=split` (`docs/archive/QEMU_KVM_ACCEL.md`).
+    IoapicEoi = 26,
 }
 
 pub const IO_IN: u8 = 0;
@@ -75,6 +84,50 @@ pub fn set_io(p: &mut [u8; PAGE], dir: u8, size: u8, port: u16, val: u32) {
     w32(p, off::IO_COUNT, 1);
     w64(p, off::IO_DATA_OFFSET, IO_DATA as u64);
     p[IO_DATA..IO_DATA + 4].copy_from_slice(&val.to_le_bytes());
+}
+
+/// Room for a string-I/O exit's data: from [`IO_DATA`] to the end of the page.
+pub const IO_DATA_MAX: usize = PAGE - IO_DATA;
+
+/// A string port-I/O exit (`INS`/`OUTS`): `count` elements of `size` bytes at [`IO_DATA`], which
+/// the caller fills for an `OUT` (and reads after the next `RUN` for an `IN`).
+pub fn set_io_string(p: &mut [u8; PAGE], dir: u8, size: u8, port: u16, count: u32) {
+    set_exit(p, Exit::Io);
+    p[off::IO_DIRECTION] = dir;
+    p[off::IO_SIZE] = size;
+    w16(p, off::IO_PORT, port);
+    w32(p, off::IO_COUNT, count);
+    w64(p, off::IO_DATA_OFFSET, IO_DATA as u64);
+}
+
+/// The data area of a port-I/O exit.
+pub fn io_data(p: &mut [u8; PAGE]) -> &mut [u8] {
+    &mut p[IO_DATA..]
+}
+
+/// What every exit tells the VMM about interrupts: may it inject one now (`INTERRUPT`), and is the
+/// guest's `RFLAGS.IF` set.
+pub fn set_interrupt_state(p: &mut [u8; PAGE], ready: bool, if_flag: bool) {
+    p[off::READY_FOR_INTERRUPT_INJECTION] = u8::from(ready);
+    p[off::IF_FLAG] = u8::from(if_flag);
+}
+
+/// An [`Exit::IoapicEoi`] for `vector`.
+pub fn set_ioapic_eoi(p: &mut [u8; PAGE], vector: u8) {
+    set_exit(p, Exit::IoapicEoi);
+    p[off::UNION] = vector;
+}
+
+/// The guest's `CR8` (its task priority, `TPR` bits 7:4) and its `APIC_BASE` MSR, which a VMM reads after
+/// every exit (QEMU copies both into its own model of the APIC).
+pub fn set_apic_state(p: &mut [u8; PAGE], cr8: u64, apic_base: u64) {
+    p[off::CR8..off::CR8 + 8].copy_from_slice(&cr8.to_le_bytes());
+    p[off::APIC_BASE..off::APIC_BASE + 8].copy_from_slice(&apic_base.to_le_bytes());
+}
+
+#[must_use]
+pub fn interrupt_window_requested(p: &[u8; PAGE]) -> bool {
+    p[off::REQUEST_INTERRUPT_WINDOW] != 0
 }
 
 /// The value the VMM left for an `IN` of `size` bytes.

@@ -25,6 +25,8 @@ ap.add_argument("--timeout", type=int, default=600)
 ap.add_argument("--hold", action="store_true", help="leave QEMU running after the verdict")
 ap.add_argument("--port", type=int, default=0, help="host TCP port to forward to the same host port in Akuma")
 ap.add_argument("--work", default="")
+ap.add_argument("--kvmmem", type=int, default=3072,
+                help="MiB for the kvmmem= reserve (/dev/kvm VMs need it whole: 2048 fits below the 4 GiB hole)")
 a = ap.parse_args()
 
 name = os.path.basename(a.conf).removesuffix(".conf")
@@ -58,7 +60,7 @@ q = subprocess.Popen([
     "-drive", f"id=d0,file={root},format=raw,if=none", "-device", "virtio-blk-device,drive=d0,bus=virtio-mmio-bus.0",
     "-netdev", f"user,id=n0{fwd}", "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.1",
     "-append", "virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6 "
-               "kvmctl kvmmem=3072 kvmcores=2,3 init=/bin/herd initargs=daemon",
+               f"kvmctl kvmmem={a.kvmmem} kvmcores=2,3 init=/bin/herd initargs=daemon",
     "-serial", f"file:{log}", "-display", "none", "-no-reboot"], stderr=subprocess.DEVNULL)
 print(f"work {w}  qemu pid {q.pid}  serial {log}", flush=True)
 

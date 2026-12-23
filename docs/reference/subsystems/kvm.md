@@ -375,13 +375,15 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
 - **Handles.** `FileDescriptor::DevKvm(id)`: 0 is `/dev/kvm0`, `n > 0` names a slot of the handle table (system / VM / vCPU),
   so `dup` needs no reference counts. A handle, and the VM, live until their owner process is gone (reaped by the next
   `open`, `CREATE_VM`, or a `/dev/kvm0` create). **One VM, and not beside a `/dev/kvm0` VM**: either side is `EBUSY`.
-- **Guest RAM is a slice of the `kvmmem=` reserve, remapped into the VMM.** `SET_USER_MEMORY_REGION` carves a 2 MiB-aligned
-  slice (zeroed), copies the VMM's range into it and moves the VMM's PTEs onto it; the leaves are *borrowed* (not in the
-  frame ledger, no share count: `munmap`/exit/`fork` never free them) and the NPT is the same 2 MiB-leaf table `kvm0` builds.
-  No `kvmmem=` or no room: `ENOMEM`. Guest RAM is bounded as `kvm0`'s is — up to 4 GiB, laid out by
-  `akuma_svm_amd64::rammap`: a slot may sit below or above the 3..4 GiB device window, never in or across it
-  (ending exactly at the window's base is RAM up to the window, and allowed); regions 2 MiB aligned, a slot is set
-  once, no dirty logging. The NPT allocates one directory page per GiB a slot covers, built once at the first `RUN`.
+- **Guest RAM is a slice of the `kvmmem=` reserve, remapped into the VMM.** A memslot's VMM range is a *backing*: carved
+  from the reserve (zeroed), the VMM's bytes copied in and its PTEs moved onto it; the leaves are *borrowed* (not in the
+  frame ledger, no share count: `munmap`/exit/`fork` never free them). A slot whose range lies inside a backing reuses it;
+  a range that encloses backings gets a new one and their slots follow (`Table::rebase`); a range that straddles one is
+  refused. Backings live until the VM dies. No `kvmmem=`, no room, or no contiguous block: `ENOMEM`. Slots are 4 KiB
+  granular, may sit anywhere below 1 TiB but the LAPIC page, may be deleted (size 0) and re-added while the guest runs,
+  and may be `READONLY` (mapped without write: a store is an MMIO exit to the VMM). No dirty logging.
+  **Every slot change bumps a generation; a vCPU with a stale one takes a rebuilt nested page table before its next
+  entry** (`Npt::share_ram` lets successive tables hold one `Arc<GuestRam>`; `Guest::set_npt` flushes the ASID).
   **A VMM that forks after `CREATE_VM` is logged** (`[kvmapi] WARNING`), not prevented: the child would CoW-share frames
   the guest writes through.
 - **`KVM_RUN` is the VMM thread's syscall.** The thread is pinned for the run to its vCPU's core (`sched::repin_current`; SVM enabled on
@@ -401,8 +403,16 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   `sched::STACK_SIZE`); an overflow corrupts the neighbouring heap chunk. The vCPU, its CPUID table, FPU image and event
   snapshot are heap-allocated once at `CREATE_VCPU` (fallible) and `RUN` moves pointers; the first version copied ~6 KiB
   through closures and the ryzen died in `talc::free` on the fifth run (`../../archive/AKUMA_FIRECRACKER_KVM.md` § *Metal*).
-- The run-page layout, the `IOEVENTFD` flag bits and the `SET_FPU` layout are **hypotheses confirmed only as far as
-  Firecracker exercised them**; `GET/SET_LAPIC`, the I/O APIC, `SET_GSI_ROUTING` and more than one vCPU are not done.
+- **Split irqchip** (`ENABLE_CAP` 0x79, QEMU's `kernel-irqchip=split`): the platform is the local APICs only, every port
+  is the VMM's. `SIGNAL_MSI`, `IRQ_LINE` and irqfds go through the GSI routing table into the destination LAPIC;
+  `INTERRUPT` holds the VMM's 8259 vector in the vCPU; `request_interrupt_window` is answered with exit 7. **When the guest
+  EOIs a vector that one of the VMM's I/O APIC pins (GSIs below the `ENABLE_CAP` pin count) sends level-triggered, `RUN`
+  ends with exit 26** (vector in the union's first byte), or that pin never interrupts again. **`SET_GSI_ROUTING` is read
+  into a staging table and swapped in whole**: a line or an EOI against a half-written table is lost for good. Every exit
+  publishes `ready_for_interrupt_injection`, `if_flag`, `cr8` and `apic_base`.
+- The protocol beyond Firecracker's (QEMU's: state requests, string I/O, the EOI exit) was read off Linux KVM with
+  `scripts/kvm/kvmtap.c` and is exercised by `userspace/probes/amd64/qemuprobe/` (80 checks, Linux and Akuma):
+  [`../../archive/QEMU_KVM_ACCEL.md`](../../archive/QEMU_KVM_ACCEL.md). One vCPU is all that has been run.
 
 ## Open items (2026-10-23)
 
@@ -422,8 +432,8 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   multi-user with a disk and outbound networking. OpenBSD has no PVH entry and runs under QEMU (TCG). One VM at a time
   through `/dev/kvm0` (a second service gets errno 16). [`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md),
   `overlays/yoga7/guests/README.md`.
-* **QEMU's `-accel kvm` does not start on `/dev/kvm`**: it requires capabilities (first `0x15`) and vCPU/irqchip ioctls
-  beyond what Firecracker uses ([`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md) § 5).
+* **QEMU's `-accel kvm` on `/dev/kvm`** boots OpenBSD through rc, then stops during rc's library relink on the yoga7
+  ([`QEMU_KVM_ACCEL.md`](../../archive/QEMU_KVM_ACCEL.md) § 5, Open).
 
 ## Isolation modes under herd (one supervisor, four shapes of "a machine")
 

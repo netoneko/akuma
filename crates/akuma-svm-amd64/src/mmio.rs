@@ -20,8 +20,13 @@
 //!
 //! Covered: `88/89/8A/8B` (byte and word/dword/qword moves, either direction),
 //! `C6/C7` (store immediate), `0F B6/B7/BE/BF` (`MOVZX`/`MOVSX`), `63` (`MOVSXD`),
+//! `A0-A3` (`MOV` between the accumulator and an absolute `moffs` address),
 //! with legacy prefixes (`66`, `67`, segment overrides, `F2/F3` ignored), REX,
 //! ModRM/SIB/displacement lengths in 64-bit mode (including RIP-relative).
+//!
+//! [`decode_32`] reads 32-bit protected-mode code (a firmware's, a 32-bit kernel's): there `40-4F`
+//! are `INC`/`DEC` rather than REX and a `moffs` is 4 bytes; the ModRM forms are the same lengths.
+//! 16-bit addressing (`67` in 32-bit code) is refused, not guessed.
 //!
 //! The vectors in the tests were assembled by clang, not written by hand: the
 //! decoder's author and its oracle are different programs.
@@ -209,16 +214,28 @@ impl Access {
     }
 }
 
-/// Decode the instruction at the start of `code`.
+/// Decode the instruction at the start of `code` (64-bit code).
 #[must_use]
 pub fn decode(code: &[u8]) -> Option<Access> {
+    decode_in(code, true)
+}
+
+/// Decode the instruction at the start of `code`, 32-bit protected-mode code (`CS.D` = 1).
+#[must_use]
+pub fn decode_32(code: &[u8]) -> Option<Access> {
+    decode_in(code, false)
+}
+
+fn decode_in(code: &[u8], long: bool) -> Option<Access> {
     let mut i = 0usize;
-    let (mut opsize16, mut rex) = (false, 0u8);
+    let (mut opsize16, mut addr32, mut rex) = (false, false, 0u8);
     // Legacy prefixes.
     loop {
         match *code.get(i)? {
             0x66 => opsize16 = true,
-            0x67 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0xF2 | 0xF3 => {}
+            0x67 if !long => return None,
+            0x67 => addr32 = true,
+            0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0xF2 | 0xF3 => {}
             // LOCK and the rest: not a plain device access.
             _ => break,
         }
@@ -227,7 +244,7 @@ pub fn decode(code: &[u8]) -> Option<Access> {
             return None;
         }
     }
-    if code[i] & 0xF0 == 0x40 {
+    if long && code[i] & 0xF0 == 0x40 {
         rex = code[i];
         i += 1;
     }
@@ -248,6 +265,18 @@ pub fn decode(code: &[u8]) -> Option<Access> {
         CmpImm { size: u8, op: CmpOp, ext: u8, imm: u8 },
     }
     let opwidth = if w { 8 } else if opsize16 { 2 } else { 4 };
+    if (0xA0..=0xA3).contains(&op) {
+        // The accumulator and an absolute address of the address size: no ModRM.
+        let size = if op & 1 == 0 { 1 } else { opwidth };
+        let moffs = if long && !addr32 { 8 } else { 4 };
+        code.get(i..i + moffs)?;
+        let kind = if op < 0xA2 {
+            Kind::Load { reg: 0, high8: false, ext: Ext::None, dst: size }
+        } else {
+            Kind::Store { reg: 0, high8: false }
+        };
+        return Some(Access { len: (i + moffs) as u8, size, kind });
+    }
     let shape = match op {
         0x88 => Shape::Mov { size: 1, load: false },
         0x89 => Shape::Mov { size: opwidth, load: false },
@@ -475,6 +504,36 @@ mod tests {
                 other => panic!("wrong shape {other:?} for {bytes:02x?}"),
             }
         }
+    }
+
+    /// `A0-A3` as clang assembled them for each mode (`-m32` for the 32-bit ones), and the 32-bit
+    /// forms of the ModRM moves: no REX there, `40-4F` is not a prefix.
+    #[test]
+    fn moffs_and_32_bit_code() {
+        // movl 0xd0000004, %eax (-m32)
+        let a = decode_32(&[0xa1, 0x04, 0x00, 0x00, 0xd0]).unwrap();
+        assert_eq!((a.len, a.size), (5, 4));
+        assert!(matches!(a.kind, Kind::Load { reg: 0, dst: 4, .. }));
+        // movb %al, 0xd0000000 (-m32)
+        let a = decode_32(&[0xa2, 0x00, 0x00, 0x00, 0xd0]).unwrap();
+        assert_eq!((a.len, a.size), (5, 1));
+        assert!(matches!(a.kind, Kind::Store { reg: 0, .. }));
+        // movw %ax, 0xd0000000 (-m32)
+        let a = decode_32(&[0x66, 0xa3, 0x00, 0x00, 0x00, 0xd0]).unwrap();
+        assert_eq!((a.len, a.size), (6, 2));
+        // movabsl 0xd0000004, %eax (64-bit)
+        let a = decode(&[0xa1, 0x04, 0x00, 0x00, 0xd0, 0x00, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!((a.len, a.size), (9, 4));
+        // movabsq %rax, 0xd0000000
+        let a = decode(&[0x48, 0xa3, 0x00, 0x00, 0x00, 0xd0, 0x00, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!((a.len, a.size), (10, 8));
+        // movl $0x12345678, 0xd0000000 (-m32): ModRM disp32, the same length as 64-bit code's.
+        let a = decode_32(&[0xc7, 0x05, 0x00, 0x00, 0x00, 0xd0, 0x78, 0x56, 0x34, 0x12]).unwrap();
+        assert_eq!((a.len, a.size), (10, 4));
+        // 0x48 is `dec eax` in 32-bit code, so `48 8b 07` is not a load there.
+        assert!(decode_32(&[0x48, 0x8b, 0x07]).is_none());
+        // 16-bit addressing in 32-bit code is refused.
+        assert!(decode_32(&[0x67, 0x8b, 0x07]).is_none());
     }
 
     /// (bytes as clang assembled them, access width, device is the left operand,

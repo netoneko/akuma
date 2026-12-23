@@ -1,25 +1,34 @@
 //! The nested page table as an owned value (APM Vol 2 §15.25).
 //!
-//! An [`Npt`] owns every frame it consists of — its tables — and every frame it maps: the
-//! [`GuestRam`]s it adopted and the single pages it adopted. A leaf can only be written by
-//! [`Npt::map_ram`] (into adopted RAM, bounds-checked) or [`Npt::adopt_page`] (the page it
+//! An [`Npt`] owns every frame it consists of — its tables — and holds every frame it maps: the
+//! [`GuestRam`]s it adopted or shares and the single pages it adopted. A leaf can only be written by
+//! [`Npt::map_ram`] (into held RAM, bounds-checked) or [`Npt::adopt_page`] (the page it
 //! was just given), so whatever the guest reaches through it is the guest's alone. Mapping is
 //! append-only: nothing is ever unmapped while the table lives, so no TLB entry can outlive
 //! the memory it names before the whole table is dropped, and the table cannot be dropped
 //! while a [`crate::Guest`] holds it (`Arc`).
+//!
+//! A guest whose memory layout changes at runtime (the `/dev/kvm` API's memslots: QEMU moves them
+//! whenever the guest's firmware toggles its ROM shadow) gets a **new** table over the same RAM:
+//! [`Npt::share_ram`] lets several tables hold one run, which is freed when the last holder
+//! drops it. [`crate::Guest::set_npt`] flushes the guest's ASID on every core before the new
+//! table is used, so the old table's translations die with it.
+
+use alloc::sync::Arc;
 
 use akuma_phys::FreshFrame;
 use akuma_primitives::addr::PhysAddr;
-use akuma_svm_amd64::npt::{leaf_2m, leaf_4k, pointer, ADDR_MASK, P, PS};
+use akuma_svm_amd64::npt::{leaf_2m, leaf_4k, pointer, ADDR_MASK, P, PS, RW};
 use akuma_svm_amd64::{rd64, wr64};
 
 use crate::ram::GuestRam;
 
 /// Intermediate tables (PDPTs, directories, page tables) one guest can need: four GiB of RAM in
-/// 2 MiB leaves is a PDPT and five directories; the rehearsal guests' 4 KiB leaves add a few.
-pub const MAX_TABLES: usize = 32;
-/// Adopted RAM runs (the `/dev/kvm` API's memslots: `akuma_kvm_abi::slots::MAX_SLOTS`).
-pub const MAX_RAM: usize = 8;
+/// 2 MiB leaves is a PDPT and five directories; 4 KiB leaves (the rehearsal guests, a PC's
+/// split low megabyte, ROMs in the 3-4 GiB window) add one page table per 2 MiB they touch.
+pub const MAX_TABLES: usize = 64;
+/// RAM runs held (the `/dev/kvm` API's backings: one per distinct VMM range a memslot names).
+pub const MAX_RAM: usize = 16;
 /// Adopted single pages.
 pub const MAX_PAGES: usize = 16;
 /// Guest-physical addresses a four-level table translates.
@@ -56,7 +65,7 @@ enum Table {
 pub struct Npt {
     pml4: FreshFrame,
     tables: [Option<FreshFrame>; MAX_TABLES],
-    ram: [Option<GuestRam>; MAX_RAM],
+    ram: [Option<Arc<GuestRam>>; MAX_RAM],
     pages: [Option<FreshFrame>; MAX_PAGES],
 }
 
@@ -85,17 +94,25 @@ impl Npt {
     pub fn adopt_ram(&mut self, ram: GuestRam) -> Result<RamId, GuestRam> {
         match self.ram.iter().position(Option::is_none) {
             Some(i) => {
-                self.ram[i] = Some(ram);
+                self.ram[i] = Some(Arc::new(ram));
                 Ok(RamId(i))
             }
             None => Err(ram),
         }
     }
 
-    /// An adopted run, for the host's own copies in and out.
+    /// Hold `ram`, which other tables may hold too, for the table's lifetime; [`Npt::map_ram`] can
+    /// then map it. `None` when [`MAX_RAM`] runs are already held.
+    pub fn share_ram(&mut self, ram: &Arc<GuestRam>) -> Option<RamId> {
+        let i = self.ram.iter().position(Option::is_none)?;
+        self.ram[i] = Some(Arc::clone(ram));
+        Some(RamId(i))
+    }
+
+    /// A held run, for the host's own copies in and out.
     #[must_use]
     pub fn ram(&self, id: RamId) -> Option<&GuestRam> {
-        self.ram.get(id.0)?.as_ref()
+        self.ram.get(id.0)?.as_deref()
     }
 
     /// Map `bytes` of run `id` from `offset` at guest-physical `gpa`, read-write-execute:
@@ -104,6 +121,17 @@ impl Npt {
     /// # Errors
     /// [`MapError`]; `Occupied` if any page of the range is already mapped.
     pub fn map_ram(&mut self, id: RamId, offset: u64, bytes: u64, gpa: u64) -> Result<(), MapError> {
+        self.map_ram_as(id, offset, bytes, gpa, true)
+    }
+
+    /// [`Npt::map_ram`], read-only when `!writable`: a guest store faults (`#VMEXIT(NPF)` with the
+    /// write bit) and the hypervisor decides what it means, as for a `/dev/kvm` `READONLY` memslot,
+    /// whose writes are the VMM's (a ROM, or a chipset that routes them elsewhere).
+    ///
+    /// # Errors
+    /// [`MapError`]; `Occupied` if any page of the range is already mapped.
+    pub fn map_ram_as(&mut self, id: RamId, offset: u64, bytes: u64, gpa: u64, writable: bool) -> Result<(), MapError> {
+        let ro = if writable { 0 } else { RW };
         let (pa, len) = {
             let r = self.ram(id).ok_or(MapError::OutOfRange)?;
             (r.pa(), r.bytes())
@@ -118,10 +146,10 @@ impl Npt {
         while done < bytes {
             let (g, h) = (gpa + done, pa + offset + done);
             if g.is_multiple_of(MIB2) && h.is_multiple_of(MIB2) && bytes - done >= MIB2 {
-                self.leaf(g, leaf_2m(h), true)?;
+                self.leaf(g, leaf_2m(h) & !ro, true)?;
                 done += MIB2;
             } else {
-                self.leaf(g, leaf_4k(h), false)?;
+                self.leaf(g, leaf_4k(h) & !ro, false)?;
                 done += 4096;
             }
         }

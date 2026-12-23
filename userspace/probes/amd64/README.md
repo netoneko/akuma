@@ -18,6 +18,7 @@ userspace/probes/amd64/isoprobe/isoprobe.rs       can one process read another's
 userspace/probes/amd64/sigregs/sigregs.rs         do rcx/r11 and the SSE/AVX file survive a tick-time and a fault-time signal? — a boot check
 userspace/probes/amd64/ruststd/ruststd.rs         **the odd one out** — see below
 userspace/probes/amd64/run_all/run_all.c         C, not built by build.rs: runs a list of probes as `init` with framed banners (musl-static, built by hand — see its header)
+userspace/probes/amd64/qemuprobe/qemuprobe.c     C, not built by build.rs: the /dev/kvm calls QEMU makes, with QEMU's arguments, and a small guest through each exit and interrupt path (`x86_64-linux-musl-gcc -static -O2 -pthread -o qemuprobe qemuprobe.c`; runs on Linux KVM as the reference and on Akuma, docs/archive/QEMU_KVM_ACCEL.md)
 ```
 
 ## `ruststd` is not like the others
