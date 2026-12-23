@@ -410,6 +410,9 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   ends with exit 26** (vector in the union's first byte), or that pin never interrupts again. **`SET_GSI_ROUTING` is read
   into a staging table and swapped in whole**: a line or an EOI against a half-written table is lost for good. Every exit
   publishes `ready_for_interrupt_injection`, `if_flag`, `cr8` and `apic_base`.
+- **`GET_TSC_KHZ` answers the host TSC rate** (the guest's TSC is the host's plus an offset). A VMM puts it
+  in the KVM timing leaf; without it OpenBSD on an AMD family it has no formula for (0x1A) falls back to
+  the HPET, an MMIO exit to the VMM per clock read.
 - The protocol beyond Firecracker's (QEMU's: state requests, string I/O, the EOI exit) was read off Linux KVM with
   `scripts/kvm/kvmtap.c` and is exercised by `userspace/probes/amd64/qemuprobe/` (80 checks, Linux and Akuma):
   [`../../archive/QEMU_KVM_ACCEL.md`](../../archive/QEMU_KVM_ACCEL.md). One vCPU is all that has been run.

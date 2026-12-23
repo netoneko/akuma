@@ -79,6 +79,7 @@ pub enum Op {
     SetGsiRouting,
     SetClock,
     GetClock,
+    GetTscKhz,
     EnableCap,
     SignalMsi,
     GetRegs,
@@ -103,7 +104,7 @@ pub enum Op {
 
 /// (request word, op, descriptor kind it is valid on). `CheckExtension` is valid on the system and VM
 /// descriptors alike (the VMM asked both).
-const TABLE: [(u32, Op, Kind); 48] = [
+const TABLE: [(u32, Op, Kind); 50] = [
     (0x0000_AE00, Op::GetApiVersion, Kind::System),
     (0x0000_AE03, Op::CheckExtension, Kind::System),
     (0xC008_AE05, Op::GetSupportedCpuid, Kind::System),
@@ -132,6 +133,10 @@ const TABLE: [(u32, Op, Kind); 48] = [
     (0x4008_AE6A, Op::SetGsiRouting, Kind::Vm),
     (0x4030_AE7B, Op::SetClock, Kind::Vm),
     (0x8030_AE7C, Op::GetClock, Kind::Vm),
+    // `_IO(0xAE, 0xA3)`: the guest's TSC rate in kHz as the return value (no argument). A VMM puts
+    // it in the KVM timing leaf; without it a guest calibrates its TSC through emulated timers.
+    (0x0000_AEA3, Op::GetTscKhz, Kind::Vcpu),
+    (0x0000_AEA3, Op::GetTscKhz, Kind::Vm),
     (0x4068_AEA3, Op::EnableCap, Kind::Vm),
     (0x4020_AEA5, Op::SignalMsi, Kind::Vm),
     (0x8090_AE81, Op::GetRegs, Kind::Vcpu),

@@ -7,7 +7,7 @@
 T=/opt/qemu
 /bin/busybox mkdir -p /var/tmp
 if ( : < /dev/kvm ) 2>/dev/null; then
-  ACCEL="-M pc,kernel-irqchip=split,smm=off -vga none -accel kvm -cpu host -m 2048"
+  ACCEL="-M pc,kernel-irqchip=split,smm=off -vga none -accel kvm -cpu host,+invtsc -m 2048"
 else
   ACCEL="-M pc -accel tcg -cpu max -m 2048"
 fi

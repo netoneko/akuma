@@ -182,6 +182,21 @@ and a cross-thread eventfd wakeup on Akuma (a static test program: `ppoll` wakes
 100 ms). The same image under the same QEMU on Linux KVM boots to `GUEST-NETCHECK done` in 26 s. The
 nested runs stopped in the same step once and got past it once (to `login:` in 570 s).
 
+**The clock, second round.** OpenBSD was reading the HPET because it had no TSC rate: its AMD
+P-state method covers families 0x17 and 0x19 only (the yoga is 0x1A), and the KVM timing leaf
+`0x40000010` that its `pvbus0: KVM` path reads is filled by QEMU only from `GET_TSC_KHZ` (cap 0x3d),
+which Akuma did not answer (OpenBSD `sys/arch/amd64/amd64/tsc.c`, ISC). `/dev/kvm` now answers it
+with the host TSC rate, and `vm-openbsd.sh` asks for `-cpu host,+invtsc` (QEMU leaves invariant TSC
+out of `-cpu host` by default). The guest prints `cpuid 80000007 edx=100<ITSC>` and the HPET exits are
+gone (a third of the exits at the same point). **The stop is unchanged**: a fresh copy of the image
+stops after `smtpd-ca` as before. Seen while stopped: the vCPU in `HLT` with LAPIC timer deadlines
+under 10 ms, one disk MSI every ~5 s, QEMU's main and vCPU threads nearly idle, disk worker threads
+coming and going. Also ruled out: a lost condvar wakeup (a 4-thread pool test on the yoga, 2000 jobs,
+worst 3.2 ms with the guest running) and the LAPIC timer rate (OpenBSD takes 1 GHz from the leaf;
+`akuma_svm_amd64::lapic::BUS_HZ` is 1 GHz). One run ended `file system full`: the yoga's image had
+been through eight boots killed mid-relink; it was replaced by a fresh copy (the old one is kept as
+`/root/openbsd-used.img` on the yoga).
+
 **Open.**
 - The relink stop above. Next: compare a Linux-KVM run and an Akuma run exit by exit around it
   (kvmtap's run-page hook on Linux, the evring on Akuma), and try OpenBSD on the TSC instead of the

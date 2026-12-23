@@ -83,9 +83,9 @@ fn cap(c: u32) -> u64 {
         // IRQCHIP, USER_MEMORY, SET_TSS_ADDR, EXT_CPUID, MP_STATE, DESTROY_MEMORY_REGION_WORKS,
         // JOIN_MEMORY_REGIONS_WORKS, IRQFD, IOEVENTFD, SET_IDENTITY_MAP_ADDR, ADJUST_CLOCK,
         // INTERNAL_ERROR_DATA, VCPU_EVENTS, DEBUGREGS, X86_ROBUST_SINGLESTEP, XSAVE, SIGNAL_MSI,
-        // IOEVENTFD_ANY_LENGTH, IMMEDIATE_EXIT, and Firecracker's 0x21, 0x23, 0x38.
+        // GET_TSC_KHZ, IOEVENTFD_ANY_LENGTH, IMMEDIATE_EXIT, and Firecracker's 0x21, 0x23, 0x38.
         0x00 | 0x03 | 0x04 | 0x07 | 0x0e | 0x15 | 0x1e | 0x20 | 0x21 | 0x23 | 0x24 | 0x25 | 0x27 | 0x28 | 0x29
-        | 0x32 | 0x33 | 0x37 | 0x38 | 0x4d | 0x7a | 0x88 => 1,
+        | 0x32 | 0x33 | 0x37 | 0x38 | 0x3d | 0x4d | 0x7a | 0x88 => 1,
         // NR_VCPUS, MAX_VCPUS.
         0x09 | 0x42 => MAX_VCPUS as u64,
         // NR_MEMSLOTS.
@@ -386,6 +386,8 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
         Op::GetApiVersion => 12,
         Op::CheckExtension => cap(arg as u32),
         Op::GetSupportedCpuid => supported_cpuid(arg),
+        // The guest's TSC is the host's (no scaling, a fixed offset).
+        Op::GetTscKhz => akuma_kernel_amd64::drivers::services::lapic::tsc_hz() / 1000,
         Op::GetMsrIndexList => msr_index_list(arg),
         Op::GetMceCapSupported => put_val(arg, u64::from(MCE_BANKS)),
         Op::SetIdentityMapAddr | Op::SetVapicAddr => 0,

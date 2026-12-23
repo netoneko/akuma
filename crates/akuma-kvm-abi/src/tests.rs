@@ -330,6 +330,9 @@ fn shared_request_numbers_decode_by_word() {
     assert_eq!(Req::decode(code_of(Op::GetDebugregs)).size as usize, DEBUGREGS_LEN);
     assert_eq!(Req::decode(code_of(Op::GetOneReg)).size as usize, ONE_REG_LEN);
     assert_eq!(Req::decode(code_of(Op::GetClock)).size as usize, CLOCK_LEN);
+    // GET_TSC_KHZ and ENABLE_CAP share the number 0xA3; only the size field tells them apart.
+    assert_eq!(code_of(Op::GetTscKhz), 0x0000_AEA3);
+    assert_ne!(code_of(Op::GetTscKhz), code_of(Op::EnableCap));
     assert_eq!(Req::decode(code_of(Op::GetVcpuEvents)).size as usize, EVENTS_LEN);
 }
 
