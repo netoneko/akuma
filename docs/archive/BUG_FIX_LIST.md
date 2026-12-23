@@ -13,15 +13,15 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1818
-- **Docs contributing at least one fix:** 558
+- **Total distinct fixes counted:** 1824
+- **Docs contributing at least one fix:** 559
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 288 | 15.8% | 59 |
-| Memory & Virtual Memory | 207 | 11.4% | 75 |
-| Scheduler & Process Management | 165 | 9.1% | 58 |
+| Memory & Virtual Memory | 213 | 11.7% | 76 |
+| Scheduler & Process Management | 165 | 9.0% | 58 |
 | SMP & Locking | 144 | 7.9% | 63 |
 | Networking | 133 | 7.3% | 48 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
@@ -33,8 +33,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Signals & Exceptions | 51 | 2.8% | 21 |
 | Misc / Cross-cutting | 102 | 5.6% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
-| Containers | 81 | 4.5% | 16 |
-| **Total** | **1818** | **100.0%** | **558** |
+| Containers | 81 | 4.4% | 16 |
+| **Total** | **1824** | **100.0%** | **559** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -426,7 +426,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - the MT7925 station cleared its scan results after every failed join, so nothing above it could see what its scans had found; kept after `not-found`
 - a scan that missed every known network at `wifi auto` startup (8 of 44 starts) cost a 10-60 s backoff; the last network joined is now tried first with no scan, and a lost link retries the lost access point directly before scanning
 
-## Memory & Virtual Memory (207 fixes, 75 docs)
+## Memory & Virtual Memory (213 fixes, 76 docs)
 
 ### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
 - `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`
@@ -729,6 +729,14 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/KVM_GUEST_4GIB_PVH_HANDOFF.md
 - `pvh::plan` put cmdline, memmap and `hvm_start_info` under the top of the **upper** RAM extent, above 4 GiB, and the PVH entry hands the guest that address in 32-bit EBX, so a 4 GiB guest read a truncated pointer and stopped at `no hvm_start_info magic`; the handoff pages sit under the top of the low extent whatever the RAM size
 - `write_start` always wrote `memmap_entries = 1` and only `add_acpi` (never called for an Akuma guest, which scans for its RSDP) corrected it, so the 4 GiB guest saw its low 3 GiB; the count comes from the layout
+
+### docs/archive/YOGA7_VM_BOXES.md
+- A stock Linux kernel at 2048 MiB faulted before it had an IDT (`#GP` 0x72 delivering vector 14): the PVH handoff pages sat under the top of low RAM, above the first GiB its early page tables map; they were capped under 1 GiB, then moved to `0x5000..0x8000` for service guests (`pvh::plan_low`)
+- The virtio-net model's `interrupt` results were never raised on PIC line 6, so a guest's DHCP never saw an offer; `NetDev` and the owner's periodic `deliver_rx` raise `NET_IRQ`
+- Spec guests got no `tsc_early_khz=`, so Linux's PIT calibration (a loop of VM exits) failed; the spec command line carries the host's TSC rate
+- String port I/O (`INS`/`OUTS`) stopped every guest that used it, NetBSD at its first userland console write (`rep outsb`); `exitinfo::string_io` plans the exit (count, direction, index, 4096-element cap) and the run loop moves elements through the guest's page tables
+- FreeBSD zeroed past the end of its RAM (nested page fault at `0x3020_0000` in 768 MiB, `#DF` at 2048 MiB) because it puts page-table scratch above the highest block it was handed, and the handoff pages were that block; they sit at `0x5000` for service guests, out of RAM in the memory map
+- FreeBSD's PVH path panicked in `pvclock_get_timecount` with no TSC rate from CPUID; a service guest sees `CPUID.1:ECX.HV` and the timing leaf `0x4000_0010` under the signature `Akuma-SVM-HV` (`cpuid::hypervisor_leaf`)
 
 ### docs/archive/TAOXICHUAN_PROT_NONE_AND_SHARED_FILE_PAGES.md
 - `akuma_vfs_glue::write_at_open_file`, the by-inode write, never invalidated the shared file-page cache, and its `_or_path` caller invalidated by path, which for a file unlinked while open names nothing (and amd64's `msync` write-back calls it directly), so a cached page of the inode kept serving the bytes from before the write; it invalidates by inode after the write

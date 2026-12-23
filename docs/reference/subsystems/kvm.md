@@ -87,8 +87,23 @@ disagree on a key or a limit.
 - **`V_INTR_MASKING` is always on and the loop runs with host IRQs enabled**, so a
   guest running with `IF` clear cannot starve the host tick.
 - **The guest's TSC rate is told, not measured.** A PIT calibration loop is a loop
-  of VM exits and measures the exits. The command line carries `tsc_early_khz=`
-  from `lapic::tsc_hz()`.
+  of VM exits and measures the exits. Every Linux-shaped guest's command line (the
+  rehearsal guest and spec guests alike) carries `tsc_early_khz=` from `lapic::tsc_hz()`,
+  and a service guest also sees `CPUID.1:ECX.HV` and the timing leaf `0x4000_0010`
+  (TSC kHz, bus kHz) under the signature `Akuma-SVM-HV` (`cpuid::hypervisor_leaf`). That is
+  the only source FreeBSD's PVH entry accepts; without it, it falls back to the Xen PV clock.
+  **The signature must match no known hypervisor**: a guest that recognises Xen, KVM or
+  Hyper-V takes a paravirtual path this hypervisor does not have
+  ([`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md) § 2).
+- **Every interrupt a device model reports is raised.** `process_tx`/`deliver_rx`/a
+  completed request return `interrupt`; the caller raises the device's PIC line (disk 5,
+  NIC 6) on every path, including the owner's periodic `deliver_rx`. A dropped one leaves
+  a guest that polls nothing, such as DHCP waiting for an offer, waiting forever.
+- **String port I/O (`INS`/`OUTS`, REP or not) is emulated for long-mode guests**
+  (`exitinfo::string_io`): at most 4096 elements per exit, after which RIP stays put and
+  the guest re-executes the rest; elements move through the guest's page tables byte by
+  byte. 16/32-bit address sizes and FS/GS overrides are refused by name. NetBSD's
+  userland console is `rep outsb`.
 - **A device is discoverable only through ACPI.** The guest kernel is built without
   `VIRTIO_MMIO_CMDLINE_DEVICES`. **Never set FADT `HW_REDUCED_ACPI`**: Linux then
   has no legacy PIC/PIT by definition, drops both, and the device's interrupt is
@@ -244,10 +259,16 @@ adds one for a single driver. It is opened by the kernel's own `openat` arm like
   above 4 GiB. The NPT allocates one directory page of 512 2 MiB leaves per GiB that holds RAM (at
   4 GiB: four directories, 16 KiB more than the one page of the 1 GiB NPT), the PVH memory map reports
   the two extents with the window as the gap, and the Akuma guest needs ≥ 768 MiB. **The PVH handoff
-  pages (cmdline, memmap, `hvm_start_info`, and Linux's ACPI page) always sit under the top of the low
-  extent**, never above 4 GiB: the guest gets `start_info`'s address in 32-bit EBX. `memmap_entries` is
-  the layout's RAM-entry count (`pvh::ram_entries`), whether or not an ACPI entry follows
-  ([`KVM_GUEST_4GIB_PVH_HANDOFF.md`](../../archive/KVM_GUEST_4GIB_PVH_HANDOFF.md)).
+  pages (cmdline, memmap, `hvm_start_info`, and Linux's ACPI page) always sit in the low extent**,
+  never above 4 GiB: the guest gets `start_info`'s address in 32-bit EBX. **A service guest's sit at
+  `pvh::HANDOFF_BASE` (`0x5000..0x8000`, the ACPI page at `0x4000`)**, as Firecracker places them, and
+  the memory map leaves that hole out of RAM (`pvh::plan_low`). Guests assume low handoff pages: Linux
+  reads them through early page tables that map one GiB, and FreeBSD starts its page-table scratch
+  above the highest block it was handed, so with the pages at the top of RAM it zeroed past the end.
+  `0x8000` stays RAM (the Akuma guest's AP trampoline). The rehearsal guests keep them under the top of
+  low RAM. `memmap_entries` is the layout's RAM-entry count (`pvh::ram_entries`), whether or not an ACPI
+  entry follows ([`KVM_GUEST_4GIB_PVH_HANDOFF.md`](../../archive/KVM_GUEST_4GIB_PVH_HANDOFF.md),
+  [`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md)).
 - **Cores (`kvmcores=<list>`, spec `vm_cores`).** `kvmcores` is the machine's allowed set (default core 0), `vm_cores`
   the VM's own mask (default: everything allowed); `akuma_vm_spec::cores::place` puts virtual processor `i` on the
   `i`-th usable core of the intersection (wrapping: processors sharing a core take turns, as before placement). The
@@ -396,9 +417,13 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   [`KVM_BKL_EXIT_HANDLING_AND_BULK_WEDGE.md`](../../archive/KVM_BKL_EXIT_HANDLING_AND_BULK_WEDGE.md).
 * **Outbound to `neverssl.com:80`** is refused although the Mac reaches the same address
   ([`KVM_OUTBOUND_NETWORKING.md`](../../archive/KVM_OUTBOUND_NETWORKING.md) § Open).
-* **NetBSD as a guest**: `netbsd-MICROVM` boots unmodified on the metal (PVH, `console=com`, virtio-mmio NIC) and stops at
-  its root prompt; it needs a root disk. One VM at a time through `/dev/kvm0` (a second service gets errno 16).
-  [`AKUMA_KVM_NETBSD_GUEST.md`](../../archive/AKUMA_KVM_NETBSD_GUEST.md).
+* **Guests that run as boxes** (the yoga7, 2026-12-23): Linux 5.10 (Firecracker CI `no-acpi`), NetBSD 11.0
+  (`netbsd-MICROVM`) and FreeBSD 15.2 (a `FIRECRACKER`-derived kernel, `overlays/yoga7/guests/freebsd/AKUMA`) reach
+  multi-user with a disk and outbound networking. OpenBSD has no PVH entry and runs under QEMU (TCG). One VM at a time
+  through `/dev/kvm0` (a second service gets errno 16). [`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md),
+  `overlays/yoga7/guests/README.md`.
+* **QEMU's `-accel kvm` does not start on `/dev/kvm`**: it requires capabilities (first `0x15`) and vCPU/irqchip ioctls
+  beyond what Firecracker uses ([`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md) § 5).
 
 ## Isolation modes under herd (one supervisor, four shapes of "a machine")
 

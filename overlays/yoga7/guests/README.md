@@ -1,4 +1,4 @@
-# yoga7 VM boxes: Linux, NetBSD, FreeBSD
+# yoga7 VM boxes: Linux, NetBSD, FreeBSD (and OpenBSD under QEMU)
 
 Three guests for the yoga7's own hypervisor (boot entry 16: `kvmctl kvmmem=3072 kvmcores=8,10`).
 Each guest has a 1 GiB root disk and 2048 MiB of RAM, with one vCPU on core 8. The boxes are herd
@@ -10,6 +10,12 @@ start one box at a time:
 | Linux 5.10 (Firecracker CI, no ACPI) + Alpine 3.25 | `vm-linux` | `linux-vmlinux` | `linux.img` (ext4) | host port 2224 (dropbear) |
 | NetBSD 11.0 (`netbsd-MICROVM`) | `vm-netbsd` | `netbsd-microvm` | `netbsd.img` (FFSv2, log) | host port 2225 |
 | FreeBSD 15.2 (`freebsd/AKUMA`) | `vm-freebsd` | `freebsd-kernel` | `freebsd.img` (GPT, UFS2) | host port 2226 |
+| OpenBSD 8.0, under QEMU (TCG) | `vm-openbsd` | in the disk | `openbsd.img` (MBR, FFS) | host port 2227 |
+
+OpenBSD has no PVH entry, so `vm-openbsd` is not a VM service. It is an ordinary herd service that
+runs QEMU (`/etc/yoga7/vm-openbsd.sh`), so it needs no `kvmctl` and works on any boot entry. QEMU on
+Akuma is slow for now: the box reaches its network but had not finished `/etc/rc` after 45 minutes
+(`docs/archive/YOGA7_VM_BOXES.md` § 4).
 
 ```sh
 herd enable vm-netbsd                 # starts it; console: /var/log/herd/vm-netbsd.log
@@ -43,10 +49,16 @@ python3 $G/netbsd-image.py netbsd.img NetBSD-11.0-amd64-live.img netbsd-MICROVM 
 # (FIRECRACKER + the 8259 and 8254) from src.txz. This takes about 5 minutes on 8 cores.
 #   download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest/FreeBSD-15.2-RELEASE-amd64-ufs.raw.xz
 python3 $G/freebsd-image.py freebsd.img freebsd-kernel FreeBSD-15.2-RELEASE-amd64-ufs.raw ~/.ssh/id_ed25519.pub
+
+# OpenBSD: the release's miniroot installs it; the base set loses the kernel relink kit to fit 1 GiB.
+python3 $G/openbsd-image.py openbsd.img ~/.ssh/id_ed25519.pub
+
+# QEMU for vm-openbsd: Alpine's, unpacked as a tree (/opt/qemu on the yoga), with apk.static under
+# fakeroot as linux-image.sh does (minirootfs, then `apk add qemu-system-x86_64`, about 93 MB).
 ```
 
-Check each download against the release's checksum list before you use it. The NetBSD builder
-checks its own sets.
+Check each download against the release's checksum list before you use it. The NetBSD, FreeBSD and
+OpenBSD builders check their own downloads.
 
 ## Rehearsing before the yoga
 
@@ -65,7 +77,8 @@ The rehearsal reserves cores 2 and 3 (`kvmcores=2,3`), so `vm_cores` must name o
 ## Staging on the yoga
 
 Copy each kernel and disk to p5's `/boot/` under the names in the table, check the md5 on both
-sides, and copy the `vm-*.conf` files to `/etc/herd/available/`. `build.sh` lays the configs onto
+sides (over the yoga's wifi, send the disks gzip-compressed and `gunzip` them on the Akuma side: a raw
+1 GiB copy runs at about 0.7 MB/s), and copy the `vm-*.conf` files to `/etc/herd/available/`. `build.sh` lays the configs onto
 `root.img` already. Boot entry 16. Do not enable a box in `enabled/` unless it should start at
 every boot.
 

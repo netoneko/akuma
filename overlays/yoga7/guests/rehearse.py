@@ -17,7 +17,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.abspath(os.path.join(here, "../../.."))
 ap = argparse.ArgumentParser()
 ap.add_argument("conf")
-ap.add_argument("files", nargs="*", help="LOCAL=HOSTPATH to put in the host root")
+ap.add_argument("files", nargs="*", help="LOCAL=HOSTPATH (a file or a directory) to put in the host root")
 ap.add_argument("--kernel", default=f"{repo}/target/x86_64-unknown-none/release/akuma")
 ap.add_argument("--busybox", default=os.path.expanduser("~/busybox-x86_64"))
 ap.add_argument("--expect", default="GUEST-NETCHECK done")
@@ -41,8 +41,12 @@ size = 64 << 20
 for f in a.files:
     src, dst = f.split("=", 1)
     os.makedirs(os.path.dirname(f"{host}{dst}"), exist_ok=True)
-    subprocess.run(["cp", "--sparse=always", src, f"{host}{dst}"], check=True)
-    size += os.path.getsize(src)
+    if os.path.isdir(src):
+        subprocess.run(["cp", "-a", src, f"{host}{dst}"], check=True)
+        size += int(subprocess.run(["du", "-sb", src], capture_output=True, text=True).stdout.split()[0])
+    else:
+        subprocess.run(["cp", "--sparse=always", src, f"{host}{dst}"], check=True)
+        size += os.path.getsize(src)
 root = f"{w}/root.img"
 subprocess.run(["mke2fs", "-q", "-t", "ext2", "-d", host, "-L", "kvmhost", root, f"{size * 5 // 4 >> 20}M"], check=True)
 log = f"{w}/serial.log"
