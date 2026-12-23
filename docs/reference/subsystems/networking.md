@@ -456,6 +456,8 @@ client bugs from userspace.
 | listen backlog | a **hard** ceiling of pre-created sockets (8), not a hint — past it the peer gets RST. Self-healing since 2026-08-20; census in `/proc/net/tcp`'s `BACKLOG` column | soft SYN-queue hint |
 | `recv` on a connection the peer **reset** | `ECONNRESET`. Distinct from a graceful FIN, which stays `read() == 0` | same |
 | address families | `AF_INET` only; `AF_INET6` is `EAFNOSUPPORT` | both |
+| `recv*(…, MSG_ERRQUEUE)` | always `EAGAIN`: no error queue is kept, `IP_RECVERR` reports nothing. Never return data to it: libslirp asks before every `recvfrom` and drops what it gets ([`MSG_ERRQUEUE_ATE_DATAGRAMS.md`](../../archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md)) | the queued ICMP errors, else `EAGAIN` |
+| zero-length `send`/`recv` | sends/reads nothing and returns 0. A TCP `recv(…, 0)` first waits for data. `alloc_net_bounce` never returns a buffer longer than asked for | returns 0 at once |
 | socket budget | 128 fds (`socket::MAX_SOCKETS`) over 32–256 smoltcp sockets depending on features, 32 KB of heap each | ulimit-bound |
 
 The first three rows were the opposite of this until 2026-08-17, and they are

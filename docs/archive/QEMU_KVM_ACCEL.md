@@ -255,7 +255,8 @@ the entry (its EOI is the exit). A `SIGNAL_MSI` for the same vector that QEMU's 
 the handler ran set the IRR bit again, and the late acknowledge cleared it. If that completion came
 after the handler had read the used ring, it was gone. The kick did not cause it; it made completions
 fast enough to hit it within seconds instead of minutes, and every earlier stop (at `smtpd-ca`) has
-the same signature.
+the same signature. *(Corrected 2026-12-23: the race is real and its fix stands, but it was not what
+stopped the relink. The stops were DNS timeouts; see "What the guest waits on" below and § 7.)*
 
 **Fix 2.** A local APIC vector is acknowledged when it is injected, and `Lapic::unacknowledge` puts it
 back if the guest leaves without taking it (`V_IRQ` still set): a request raised meanwhile then stays
@@ -290,7 +291,8 @@ ioeventfds (`ioeventfd=off` on the NIC: the same), the guest's MAC (52:54:00:12:
 The guest negotiated `CTRL_RX`/`CTRL_VQ` (QEMU then filters received frames by the rx mode and MAC
 table the guest set through the control queue), so the unicast answers may be filtered or queued in
 QEMU. Next: QMP `query-rx-filter`, and `-object filter-dump` on the netdev to see whether the answers
-reach the NIC model.
+reach the NIC model. *(Answered in § 7: they never left slirp. Neither the receive filter nor the NIC
+was involved; `ctrl_rx=off` made no difference.)*
 
 **Also seen:** a `ppoll` on a loopback UDP socket once missed a datagram another thread sent it (6 s
 timeout, result 0) while `epoll_wait` got the same at 100 ms; a repeat passed. Not chased.
@@ -312,6 +314,30 @@ before it, and something in that bracket lost the guest's own timer wakeups. Not
   raised during the handler. Not observed there yet; not changed.
 - An interrupt whose delivery is cut short by an exit (EXITINTINFO valid, `V_IRQ` already clear) is
   treated as taken and not re-injected.
+
+## 7. The relink stop, found: two socket bugs under slirp (2026-12-23)
+
+**Where the answer went.** `-object filter-dump,netdev=n0` records the frames between slirp and the
+NIC. On Akuma it held the guest's DHCP requests and slirp's replies, an ARP exchange, and the guest's
+DNS queries, but no DNS answer. Frames slirp makes up on the spot (DHCP, ARP) reached the guest, and
+the answers it reads off a host socket did not. Turning off the NIC's receive filter (`ctrl_rx=off`)
+changed nothing. The shim's `recvmsg(fd, ..., 0x2000)` was the clue: `0x2000` is `MSG_ERRQUEUE`, and
+libslirp (BSD-3-Clause; `src/socket.c` was read) asks for the error queue before each `recvfrom`.
+Akuma ignored the flag and returned the datagram as if it were an error report, and slirp dropped it.
+
+**Then TCP.** With DNS fixed, the relink passed in 30 s, but http got `400 Bad Request` and https a
+handshake failure. Hooking `send`/`recv` showed `send(fd, p, 0, 0) = 1` at the start of every stream,
+which is slirp's probe after a non-blocking `connect`. Akuma sent one stray byte there.
+
+Both are glue bugs, in both kernels' socket paths, with the fixes and a probe
+(`userspace/probes/amd64/slirpsock`) in [`MSG_ERRQUEUE_ATE_DATAGRAMS.md`](MSG_ERRQUEUE_ATE_DATAGRAMS.md).
+
+**After.** Same QEMU, image and boot entry: `GUEST-NETCHECK done` 54 s after QEMU starts, with dhcp,
+clock, dns, http and https all ok (Linux: 21 s). With the scheduler fix (`SCHED_WAKE_TARGETING.md`) a
+1 ms sleep on the vCPU's reserved core costs 0.15 ms over, not 9 ms.
+
+**What changes in the story above.** The vCPU idle kick (§ 6 Fix) and the acknowledge-at-injection
+race (§ 6 Fix 2) are real fixes with their own evidence and stay. Neither was the stop.
 
 ## Background
 

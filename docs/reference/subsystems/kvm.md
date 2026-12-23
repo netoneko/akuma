@@ -435,8 +435,9 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   multi-user with a disk and outbound networking. OpenBSD has no PVH entry and runs under QEMU (TCG). One VM at a time
   through `/dev/kvm0` (a second service gets errno 16). [`YOGA7_VM_BOXES.md`](../../archive/YOGA7_VM_BOXES.md),
   `overlays/yoga7/guests/README.md`.
-* **QEMU's `-accel kvm` on `/dev/kvm`** boots OpenBSD through rc, then stops during rc's library relink on the yoga7
-  ([`QEMU_KVM_ACCEL.md`](../../archive/QEMU_KVM_ACCEL.md) § 5, Open).
+* **QEMU's `-accel kvm` on `/dev/kvm`** boots OpenBSD to multi-user with working user networking on the yoga7, in 54 s
+  to the guest's network check (Linux KVM: 21 s). Still open: the guest's own LAPIC timer is served at the host tick
+  while the vCPU is parked ([`QEMU_KVM_ACCEL.md`](../../archive/QEMU_KVM_ACCEL.md) § 6 Open, § 7).
 
 ## Isolation modes under herd (one supervisor, four shapes of "a machine")
 

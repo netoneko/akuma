@@ -10,12 +10,15 @@ start one box at a time:
 | Linux 5.10 (Firecracker CI, no ACPI) + Alpine 3.25 | `vm-linux` | `linux-vmlinux` | `linux.img` (ext4) | host port 2224 (dropbear) |
 | NetBSD 11.0 (`netbsd-MICROVM`) | `vm-netbsd` | `netbsd-microvm` | `netbsd.img` (FFSv2, log) | host port 2225 |
 | FreeBSD 15.2 (`freebsd/AKUMA`) | `vm-freebsd` | `freebsd-kernel` | `freebsd.img` (GPT, UFS2) | host port 2226 |
-| OpenBSD 8.0, under QEMU (TCG) | `vm-openbsd` | in the disk | `openbsd.img` (MBR, FFS) | host port 2227 |
+| OpenBSD 8.0, under QEMU (KVM or TCG) | `vm-openbsd` | in the disk | `openbsd.img` (MBR, FFS) | host port 2227 |
 
 OpenBSD has no PVH entry, so `vm-openbsd` is not a VM service. It is an ordinary herd service that
-runs QEMU (`/etc/yoga7/vm-openbsd.sh`), so it needs no `kvmctl` and works on any boot entry. QEMU on
-Akuma is slow for now: the box reaches its network but had not finished `/etc/rc` after 45 minutes
-(`docs/archive/YOGA7_VM_BOXES.md` § 4).
+runs QEMU (`/etc/yoga7/vm-openbsd.sh`), so it works on any boot entry. On a `kvmctl` entry (16, 17)
+QEMU uses Akuma's `/dev/kvm` and the guest finishes its network check about a minute after QEMU starts
+(`docs/archive/QEMU_KVM_ACCEL.md` § 7). Elsewhere it falls back to TCG, which had not finished
+`/etc/rc` after 45 minutes (`docs/archive/YOGA7_VM_BOXES.md` § 4). That was before two socket bugs
+that stalled slirp's DNS were fixed (`docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md`); it has not been
+measured since.
 
 ```sh
 herd enable vm-netbsd                 # starts it; console: /var/log/herd/vm-netbsd.log

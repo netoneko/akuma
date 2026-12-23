@@ -13,17 +13,17 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1826
-- **Docs contributing at least one fix:** 560
+- **Total distinct fixes counted:** 1829
+- **Docs contributing at least one fix:** 561
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 288 | 15.8% | 59 |
-| Memory & Virtual Memory | 213 | 11.7% | 76 |
+| Syscall / ABI Compatibility Audits | 288 | 15.7% | 59 |
+| Memory & Virtual Memory | 213 | 11.6% | 76 |
 | Scheduler & Process Management | 167 | 9.1% | 59 |
 | SMP & Locking | 144 | 7.9% | 63 |
-| Networking | 133 | 7.3% | 48 |
+| Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 102 | 5.6% | 30 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1826** | **100.0%** | **560** |
+| **Total** | **1829** | **100.0%** | **561** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1368,7 +1368,12 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (133 fixes, 48 docs)
+## Networking (136 fixes, 49 docs)
+
+### docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md
+- `recvfrom`/`recvmsg` ignored `MSG_ERRQUEUE` and returned the next datagram as an error report; libslirp asks before every UDP read, so QEMU's user-network DNS answers were consumed and dropped. Now `EAGAIN`.
+- `alloc_net_bounce(0)` returned a 1-byte buffer, so a zero-length inet or AF_UNIX `send` sent the byte after the caller's pointer (every slirp TCP stream began with a stray byte: HTTP 400, TLS failure); length is now capped at the request.
+- The same buffer made a zero-length inet `recv` consume one byte and write it past the caller's buffer.
 
 ### docs/archive/WIFI_QUEUE_SIZES.md
 - yoga7 downloads fell from ~700 to ~250 KiB/s with `frame TX ring full`: the 16-frame queues between the MT7925 driver and the stack and its 64 TX tokens were too small for one TCP window; now 128 of 256 frames and 256 tokens (`wifiq=`, `wifitx=`).
