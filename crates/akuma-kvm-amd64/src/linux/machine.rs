@@ -729,21 +729,68 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
             ExitCode::Ioio => {
                 c.io += 1;
                 let io = exitinfo::Io::decode(v.exitinfo1());
-                if io.string || io.size == 0 {
-                    sh.request_stop("string port I/O (INS/OUTS) is not emulated", true);
-                    p("\n[KVM] linux: string port I/O (INS/OUTS) is not emulated port=");
-                    hx(u64::from(io.port), 4);
-                    p("\n");
+                if io.string {
+                    // `INS`/`OUTS` (NetBSD's userland writes its console with `rep outsb`): the
+                    // elements move between the port and guest-virtual memory, at most
+                    // `STRING_IO_MAX` per exit; a cut `rep` leaves RIP for the guest to resume.
+                    let Some(plan) = exitinfo::string_io(&io, v.rflags(), regs.rcx, regs.rsi, regs.rdi) else {
+                        sh.request_stop("string port I/O in a form the model does not serve (address size or segment)", true);
+                        p("\n[KVM] linux: string port I/O in a form the model does not serve port=");
+                        hx(u64::from(io.port), 4);
+                        p(" info1=");
+                        hx(v.exitinfo1(), 8);
+                        p("\n");
+                        break 'run;
+                    };
+                    let now = pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us());
+                    let n = usize::from(io.size);
+                    let mut moved = true;
+                    for k in 0..plan.count {
+                        let va = plan.addr.wrapping_add((plan.step as u64).wrapping_mul(k));
+                        let mut el = [0u8; 4];
+                        if io.is_in {
+                            let val = u32::try_from(u64::from(plat.io_in(io.port, io.size, now)) & io.mask()).unwrap_or(0);
+                            el.copy_from_slice(&val.to_le_bytes());
+                            moved = guest_va_copy(&sh.ram, &v, va, &mut el[..n], true);
+                        } else {
+                            moved = guest_va_copy(&sh.ram, &v, va, &mut el[..n], false);
+                            if moved {
+                                plat.io_out(io.port, io.size, u32::from_le_bytes(el), now);
+                            }
+                        }
+                        if !moved {
+                            break;
+                        }
+                    }
+                    if !moved {
+                        sh.request_stop("string port I/O through an unmapped guest address", true);
+                        p("\n[KVM] linux: string port I/O through an unmapped guest address port=");
+                        hx(u64::from(io.port), 4);
+                        p("\n");
+                        break 'run;
+                    }
+                    if io.is_in {
+                        regs.rdi = plan.index_after;
+                    } else {
+                        regs.rsi = plan.index_after;
+                    }
+                    regs.rcx = plan.rcx_after;
+                    if plan.done {
+                        v.complete_instruction(v.exitinfo2());
+                    }
+                } else if io.size == 0 {
+                    sh.request_stop("port I/O of no size", true);
                     break 'run;
-                }
-                if io.is_in {
-                    let val = u64::from(plat.io_in(io.port, io.size, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()))) & io.mask();
-                    let rax = v.rax();
-                    v.set_rax(if io.size == 4 { val } else { (rax & !io.mask()) | val });
                 } else {
-                    plat.io_out(io.port, io.size, (v.rax() & io.mask()) as u32, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()));
+                    if io.is_in {
+                        let val = u64::from(plat.io_in(io.port, io.size, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()))) & io.mask();
+                        let rax = v.rax();
+                        v.set_rax(if io.size == 4 { val } else { (rax & !io.mask()) | val });
+                    } else {
+                        plat.io_out(io.port, io.size, (v.rax() & io.mask()) as u32, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()));
+                    }
+                    v.complete_instruction(v.exitinfo2());
                 }
-                v.complete_instruction(v.exitinfo2());
                 if plat.reset_requested {
                     sh.request_stop("guest requested a reset (keyboard-controller pulse: its panic=-1 reboot)", false);
                     break 'run;

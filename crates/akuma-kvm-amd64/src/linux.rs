@@ -1219,6 +1219,33 @@ fn guest_code(ram: &Ram, v: &Vmcb<'_>, va: u64) -> Option<[u8; 16]> {
     ram.copy_out(gpa, &mut code).then_some(code)
 }
 
+/// Copy between `buf` and the guest's virtual addresses from `va` up, one byte at a time
+/// through the guest's own page tables (an element may cross a page). Into the guest when
+/// `into_guest`. False if a byte is unmapped or leaves RAM. For string port I/O, whose
+/// elements are at most four bytes.
+fn guest_va_copy(ram: &Ram, v: &Vmcb<'_>, va: u64, buf: &mut [u8], into_guest: bool) -> bool {
+    let paging = v.cr0() & svm::cr0::PG != 0;
+    if paging && v.efer() & svm::msr::EFER_LMA == 0 {
+        return false;
+    }
+    for (k, b) in buf.iter_mut().enumerate() {
+        let a = va.wrapping_add(k as u64);
+        let gpa = if paging {
+            match tables::translate(ram, v.cr3() & !0xFFF, a) {
+                Ok(g) => g,
+                Err(_) => return false,
+            }
+        } else {
+            a
+        };
+        let ok = if into_guest { ram.write(gpa, core::slice::from_ref(b)) } else { ram.copy_out(gpa, core::slice::from_mut(b)) };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// A guest store to the virtio window: apply it, and when it rang the doorbell,
 /// serve the queue and raise the interrupt line.
 #[allow(clippy::too_many_arguments)]

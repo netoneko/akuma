@@ -1567,6 +1567,52 @@ pub mod exitinfo {
         }
     }
 
+    /// What one `INS`/`OUTS` exit does.
+    ///
+    /// `count` elements of `Io::size` bytes, the first at
+    /// guest-virtual `addr` (`rdi` for `INS`, `rsi` for `OUTS`), each `step` bytes after the
+    /// last (negative when `RFLAGS.DF` is set). After them `rcx` is `rcx_after` and the index
+    /// register `index_after`; `done` says whether the instruction finished (advance RIP) or
+    /// was cut at [`STRING_IO_MAX`] elements (leave RIP: the guest re-executes the rest, so a
+    /// long `rep` cannot hold one exit for an unbounded time, and an interrupt can come between).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct StringIo {
+        pub count: u64,
+        pub addr: u64,
+        pub step: i64,
+        pub rcx_after: u64,
+        pub index_after: u64,
+        pub done: bool,
+    }
+
+    /// The most elements one string-I/O exit moves.
+    pub const STRING_IO_MAX: u64 = 4096;
+
+    /// Plan a string-I/O exit (APM vol 3, `INS`/`OUTS`; `EXITINFO1` per vol 2 §15.10.2).
+    ///
+    /// `None` for one this model does not serve: a 16- or 32-bit address size (the guests here
+    /// run in long mode, where only the 64-bit form is the common one), or a segment other than
+    /// ES/CS/SS/DS (FS and GS have bases in long mode; the others are flat).
+    #[must_use]
+    pub const fn string_io(io: &Io, rflags: u64, rcx: u64, rsi: u64, rdi: u64) -> Option<StringIo> {
+        if !io.string || io.size == 0 || io.addr_bits != 64 || io.seg > 3 {
+            return None;
+        }
+        let want = if io.rep { rcx } else { 1 };
+        let count = if want > STRING_IO_MAX { STRING_IO_MAX } else { want };
+        let step = if rflags & (1 << 10) != 0 { -(io.size as i64) } else { io.size as i64 };
+        let addr = if io.is_in { rdi } else { rsi };
+        let index_after = addr.wrapping_add((step as u64).wrapping_mul(count));
+        Some(StringIo {
+            count,
+            addr,
+            step,
+            rcx_after: if io.rep { rcx - count } else { rcx },
+            index_after,
+            done: count == want,
+        })
+    }
+
     /// `VMEXIT_MSR`'s `EXITINFO1` (§15.11, rev 3.45, p. 540): 0 = `RDMSR`,
     /// 1 = `WRMSR`.
     #[must_use]
@@ -3584,6 +3630,35 @@ mod tests {
         pvh::add_acpi(&mut start, &mut page, 0xDEAD_0000, top - 0x4000, 0x1000);
         assert_eq!(&start[0x30..0x34], &3u32.to_le_bytes(), "the ACPI entry came after both RAM entries");
         assert_eq!(entry(&page, 2), (top - 0x4000, 0x1000, 3));
+    }
+
+    /// `rep outsb` of 5 bytes forward, `outsw` with DF set, a `rep insb` cut at the cap, a
+    /// zero-count `rep`, and the forms the model refuses.
+    #[test]
+    fn string_io_plans_count_direction_and_the_cap() {
+        use exitinfo::{string_io, Io, STRING_IO_MAX};
+        // OUT, STR, REP, SZ8, A64, DS (3), port 0x3f8.
+        let outsb = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 9) | (3 << 10));
+        let p = string_io(&outsb, 0x2, 5, 0x1000, 0x9999).expect("served");
+        assert_eq!((p.count, p.addr, p.step, p.rcx_after, p.index_after, p.done), (5, 0x1000, 1, 0, 0x1005, true));
+
+        let outsw = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 5) | (1 << 9) | (3 << 10));
+        let p = string_io(&outsw, 0x2 | (1 << 10), 77, 0x2000, 0).expect("served");
+        assert_eq!((p.count, p.step, p.rcx_after, p.index_after, p.done), (1, -2, 77, 0x1ffe, true), "no REP: rcx untouched");
+
+        let insb = Io::decode((0x1f0 << 16) | 1 | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 9));
+        let p = string_io(&insb, 0, STRING_IO_MAX + 10, 0, 0x8000).expect("served");
+        assert_eq!((p.count, p.addr, p.rcx_after, p.done), (STRING_IO_MAX, 0x8000, 10, false), "cut at the cap, RIP stays");
+
+        let p = string_io(&insb, 0, 0, 0, 0x8000).expect("served");
+        assert_eq!((p.count, p.done), (0, true), "rep with rcx = 0 moves nothing and completes");
+
+        let a32 = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 4) | (1 << 8));
+        assert_eq!(string_io(&a32, 0, 1, 0, 0), None, "32-bit address size");
+        let fs = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 4) | (1 << 9) | (4 << 10));
+        assert_eq!(string_io(&fs, 0, 1, 0, 0), None, "FS has a base in long mode");
+        let plain = Io::decode((0x3f8 << 16) | (1 << 4));
+        assert_eq!(string_io(&plain, 0, 1, 0, 0), None, "not a string instruction");
     }
 
     /// Above 1 GiB of RAM the handoff pages (and the ACPI page) stay under 1 GiB, where a Linux
