@@ -272,6 +272,29 @@ timer firing, the guest is idle with no device work outstanding: some process wa
 that is not a device. Next: have the guest report its own process table (`ps -axl` with wait
 channels) from a job started before rc's relink.
 
+**What the guest waits on: DNS.** A copy of the image with a watchdog in `/etc/rc` (started just
+before `reorder_libs`; every 15 s `ps -axo pid,ppid,stat,wchan,...` and `vmstat -i` to a file and the
+console) shows at the stop: the watchdog itself on time (guest timers and console fine), clock
+interrupts at 95/s, and rc waiting on `install.sh`, which runs the relinked `./smtpd-ca -V` as a
+sanity check. That process sits in `kqread` (OpenBSD's `poll`) with no CPU time. Under `ktrace` on
+Linux KVM, `smtpd-ca -V` resolves the host's own name (`akuma-openbsd`, A and AAAA) through QEMU's
+user-network DNS at 10.0.2.3 and exits in milliseconds; under Akuma every query times out (5 s each,
+then retried), so each relinked `smtpd-*` binary costs minutes, and the earlier "stops" were this
+(the nested run that finished in 570 s was the same chain, run to the end).
+
+Where the answer is lost: not on Akuma's network. A preload shim on QEMU's socket calls shows QEMU
+sending each query to 1.1.1.1 and reading the 106-byte answer about 7 ms later (`recvmsg`). The
+answer never reaches the guest: the NIC's receive queue has delivered 3 frames all boot (the DHCP
+replies, broadcast) and stays at `used_idx` 3 with 64 buffers posted. Not the cause: the network
+ioeventfds (`ioeventfd=off` on the NIC: the same), the guest's MAC (52:54:00:12:34:56, as on Linux).
+The guest negotiated `CTRL_RX`/`CTRL_VQ` (QEMU then filters received frames by the rx mode and MAC
+table the guest set through the control queue), so the unicast answers may be filtered or queued in
+QEMU. Next: QMP `query-rx-filter`, and `-object filter-dump` on the netdev to see whether the answers
+reach the NIC model.
+
+**Also seen:** a `ppoll` on a loopback UDP socket once missed a datagram another thread sent it (6 s
+timeout, result 0) while `epoll_wait` got the same at 100 ms; a repeat passed. Not chased.
+
 **Tried and dropped:** halting the vCPU's own core in the idle loop (`lapic::arm_oneshot_in_us` then
 `sched::allow_tick`, the shape of `linux::machine`'s service loop) to get 1 ms deadlines. The run
 stopped earlier than before (at `libc`), with QEMU silent for 30 s at a time: `allow_tick` calls
