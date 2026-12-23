@@ -257,6 +257,14 @@ impl Platform {
         }
     }
 
+    /// `cpu` left the guest without taking `offer`, which was acknowledged when it was injected
+    /// (a local APIC vector): requested again. Other sources are acknowledged after the exit.
+    pub(super) fn unaccept(&mut self, cpu: usize, offer: Offer) {
+        if offer.source == Source::Lapic {
+            self.lapics[cpu].unacknowledge(offer.vector);
+        }
+    }
+
     /// The host `uptime_us` at which `cpu`'s earliest timer next has something to deliver.
     pub(super) fn next_event_us(&self, cpu: usize) -> Option<u64> {
         let pit = if cpu == 0 && self.legacy { self.pit.next_irq0_tick().map(pit::us_from_ticks) } else { None };

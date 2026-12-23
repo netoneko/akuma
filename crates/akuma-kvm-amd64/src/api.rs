@@ -68,7 +68,7 @@ const RUN_LOG_FIRST: u32 = 0;
 /// Ioctls logged in full (request, result, argument bytes); after these only refusals are. A QEMU
 /// guest sends tens of thousands of `SIGNAL_MSI`s, and a line on the serial port each is the cost.
 const LOG_FIRST: u32 = 600;
-const MAX_VCPUS: usize = 4;
+pub(super) const MAX_VCPUS: usize = 4;
 pub(super) const MAX_IRQFDS: usize = 16;
 pub(super) const MAX_IOEVENTFDS: usize = 32;
 /// The size of the vCPU's run page the VMM maps (two 4 KiB pages).
@@ -393,13 +393,17 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
         Op::SetIdentityMapAddr | Op::SetVapicAddr => 0,
         Op::EnableCap => enable_cap(arg),
         Op::IrqLine => match user_bytes::<{ irq::LINE_LEN }>(arg).and_then(|b| irq::Line::parse(&b)) {
-            Some(l) => with_plat(|p| {
-                if l.level != 0 {
-                    LINES.fetch_add(1, Ordering::Relaxed);
-                }
-                p.set_gsi(l.irq, l.level != 0);
-                0
-            }),
+            Some(l) => {
+                let r = with_plat(|p| {
+                    if l.level != 0 {
+                        LINES.fetch_add(1, Ordering::Relaxed);
+                    }
+                    p.set_gsi(l.irq, l.level != 0);
+                    0
+                });
+                vcpu::kick_idle();
+                r
+            }
             None => errno::EFAULT,
         },
         Op::SignalMsi => match user_bytes::<{ irq::MSI_LEN }>(arg).and_then(|b| irq::Msi::parse(&b)) {
@@ -407,7 +411,9 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
                 MSIS.fetch_add(1, Ordering::Relaxed);
                 MSI_LAST.store(u64::from(m.data) | u64::from(m.addr_lo) << 32, Ordering::Relaxed);
                 MSI_BY_VECTOR[usize::from(m.vector())].fetch_add(1, Ordering::Relaxed);
-                with_plat(|p| u64::from(p.deliver_msi(&m)))
+                let r = with_plat(|p| u64::from(p.deliver_msi(&m)));
+                vcpu::kick_idle();
+                r
             }
             None => errno::EFAULT,
         },
@@ -431,10 +437,14 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
             put_bytes(arg, &out)
         }),
         Op::Interrupt => match user_bytes::<4>(arg) {
-            Some(b) => with_vcpu(h.vcpu, |vc, _| {
-                vc.interrupt(b[0]);
-                0
-            }),
+            Some(b) => {
+                let r = with_vcpu(h.vcpu, |vc, _| {
+                    vc.interrupt(b[0]);
+                    0
+                });
+                vcpu::kick_idle();
+                r
+            }
             None => errno::EFAULT,
         },
         Op::GetMsrs => get_msrs(h, arg),

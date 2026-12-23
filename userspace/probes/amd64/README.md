@@ -19,6 +19,7 @@ userspace/probes/amd64/sigregs/sigregs.rs         do rcx/r11 and the SSE/AVX fil
 userspace/probes/amd64/ruststd/ruststd.rs         **the odd one out** — see below
 userspace/probes/amd64/run_all/run_all.c         C, not built by build.rs: runs a list of probes as `init` with framed banners (musl-static, built by hand — see its header)
 userspace/probes/amd64/qemuprobe/qemuprobe.c     C, not built by build.rs: the /dev/kvm calls QEMU makes, with QEMU's arguments, and a small guest through each exit and interrupt path (`x86_64-linux-musl-gcc -static -O2 -pthread -o qemuprobe qemuprobe.c`; runs on Linux KVM as the reference and on Akuma, docs/archive/QEMU_KVM_ACCEL.md)
+userspace/probes/amd64/wakelat/wakelat.c         C, not built by build.rs: how late a thread pinned to a core wakes from a 1 ms sleep and from an eventfd written on core 0 (`wakelat CORE`; docs/archive/QEMU_KVM_ACCEL.md § 6)
 ```
 
 ## `ruststd` is not like the others

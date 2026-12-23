@@ -8,7 +8,11 @@
  * Run under musl's loader so a glibc helper the VMM spawns is not shimmed too:
  *   KVMTAP=/tmp/tap.log ld-musl-x86_64.so.1 --preload ./kvmtap.so qemu-system-x86_64 ...
  * KVMTAP_KEEPCAPS=0,3,4,...  answer CHECK_EXTENSION with 0 for every capability not listed (hex)
- * KVMTAP_DENY=4020aea5,...   refuse these request words with ENOTTY (hex) */
+ * KVMTAP_DENY=4020aea5,...   refuse these request words with ENOTTY (hex)
+ * KVMTAP_STATS=1             log nothing per call; once a second, one line: CLOCK_MONOTONIC, the count
+ *                            of each request number and each exit reason, and the busiest I/O ports
+ *                            and MMIO addresses of that second (a timeline to set beside the guest's
+ *                            console, on Linux KVM and on Akuma alike) */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -30,13 +34,46 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
   if (p != MAP_FAILED && fd >= 0 && fd < 1024 && off == 0) {
     char link[64], path[64]; snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
     ssize_t n = readlink(path, link, sizeof link - 1);
-    if (n > 0) { link[n] = 0; if (strstr(link, "kvm-vcpu")) runpage[fd] = p; }
+    /* Linux names the vCPU fd anon_inode:kvm-vcpu:N; Akuma's is /dev/kvm, and only a vCPU fd is
+     * mapped at offset 0. */
+    if (n > 0) { link[n] = 0; if (strstr(link, "kvm-vcpu") || (strstr(link, "/dev/kvm") && len >= 4096)) runpage[fd] = p; }
   }
   return p;
+}
+#include <time.h>
+static int stats = -1;                     /* KVMTAP_STATS: -1 not read yet */
+static unsigned long nreq[256], nexit[64];
+static struct { unsigned long key, n; } hot[16]; /* port (reason 2) or MMIO address (reason 6) */
+static double t_last;
+static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static void open_out(void) { if (!out) { const char *p = getenv("KVMTAP"); out = fopen(p ? p : "/tmp/kvmtap.log", "w"); setvbuf(out, 0, _IOLBF, 0); } }
+static void hot_add(unsigned long key) {
+  for (int i = 0; i < 16; i++) if (hot[i].n && hot[i].key == key) { hot[i].n++; return; }
+  for (int i = 0; i < 16; i++) if (!hot[i].n) { hot[i].key = key; hot[i].n = 1; return; }
+}
+/* Called with mu held: write the second's line if a second has passed, and start the next. */
+static void stats_flush(void) {
+  double t = mono(); if (t - t_last < 1.0) return; t_last = t; open_out();
+  fprintf(out, "T %.1f", t);
+  for (int i = 0; i < 256; i++) if (nreq[i]) fprintf(out, " r%02x=%lu", i, nreq[i]);
+  for (int i = 0; i < 64; i++) if (nexit[i]) fprintf(out, " x%d=%lu", i, nexit[i]);
+  for (int k = 0; k < 4; k++) { int b = -1; for (int i = 0; i < 16; i++) if (hot[i].n && (b < 0 || hot[i].n > hot[b].n)) b = i;
+    if (b < 0) break;
+    fprintf(out, " @%lx=%lu", hot[b].key, hot[b].n); hot[b].n = 0; }
+  fputc('\n', out);
+  memset(nreq, 0, sizeof nreq); memset(nexit, 0, sizeof nexit); memset(hot, 0, sizeof hot);
 }
 static void note_exit(int fd) {
   unsigned char *p = fd >= 0 && fd < 1024 ? runpage[fd] : 0; if (!p) return;
   unsigned reason = *(unsigned *)(p + 8);
+  if (stats == 1) {
+    pthread_mutex_lock(&mu);
+    nexit[reason & 63]++;
+    if (reason == 2) hot_add(*(unsigned short *)(p + 32 + 2));          /* io.port */
+    if (reason == 6) hot_add(*(unsigned long *)(p + 32) | 1UL << 63);  /* mmio.phys_addr, tagged */
+    pthread_mutex_unlock(&mu);
+    return;
+  }
   if (seen[reason & 63]++ >= 3) return;
   pthread_mutex_lock(&mu);
   if (out) { fprintf(out, "EXIT fd=%d reason=%u", fd, reason); hex("union", p + 32, 32); }
@@ -58,13 +95,20 @@ int ioctl(int fd, unsigned long req, ...) {
   va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
   unsigned ty = (req >> 8) & 0xff, nr = req & 0xff, dir = req >> 30, sz = (req >> 16) & 0x3fff;
   if (ty != 0xae) return syscall(SYS_ioctl, fd, req, arg);
+  if (stats < 0) { const char *e = getenv("KVMTAP_STATS"); stats = e && *e == '1'; }
+  if (stats == 1) {
+    pthread_mutex_lock(&mu); nreq[nr]++; stats_flush(); pthread_mutex_unlock(&mu);
+    long r = syscall(SYS_ioctl, fd, req, arg);
+    if (nr == 0x80 && r == 0) note_exit(fd);
+    return r;
+  }
   if (req == 0xae03 && inlist("KVMTAP_KEEPCAPS", (unsigned long)arg) == 0) {
     pthread_mutex_lock(&mu); if (out) fprintf(out, "CAP %lx -> 0 (hidden)\n", (unsigned long)arg); pthread_mutex_unlock(&mu); return 0; }
   if (inlist("KVMTAP_DENY", req) == 1) {
     pthread_mutex_lock(&mu); if (out) fprintf(out, "DENY %08lx\n", req); pthread_mutex_unlock(&mu); errno = ENOTTY; return -1; }
   if (nr == 0x80) { long r = syscall(SYS_ioctl, fd, req, arg); if (r == 0) note_exit(fd); if (runs++ < 400 || r < 0) { pthread_mutex_lock(&mu); fprintf(out, "RUN fd=%d -> %ld\n", fd, r); pthread_mutex_unlock(&mu);} return r; }
   pthread_mutex_lock(&mu);
-  if (!out) { const char *p = getenv("KVMTAP"); out = fopen(p ? p : "/tmp/kvmtap.log", "w"); setvbuf(out, 0, _IOLBF, 0); }
+  open_out();
   unsigned n = sz; /* variable-length lists: header words name a count */
   unsigned char before[65536]; unsigned extra = 0;
   if (arg && dir && (unsigned long)arg > 0x10000) {

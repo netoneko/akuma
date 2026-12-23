@@ -208,6 +208,86 @@ been through eight boots killed mid-relink; it was replaced by a fresh copy (the
   internal error rather than exiting to the VMM.
 - Logical-destination and broadcast MSIs go to processor 0's LAPIC; one vCPU is all that was tested.
 
+## 6. The relink stop: a halted vCPU saw each disk completion a tick late
+
+**Method.** `scripts/kvm/kvmtap.c` gained a stats mode (`KVMTAP_STATS=1`): one line a second with the
+count of each `/dev/kvm` request and exit reason and the busiest ports and MMIO addresses. The same
+QEMU (Alpine's tree), command line (`-cpu host,+invtsc`, `snapshot=on`) and image ran on Linux KVM on
+the workstation and on Akuma on the yoga, each console line stamped with `CLOCK_MONOTONIC`.
+
+**Linux.** The whole boot takes 21 s; rc's relink takes about 2 s, during which QEMU sends 6,500 to
+10,500 `SIGNAL_MSI`s a second (disk completions) and the vCPU returns to QEMU a few hundred times a
+second: the guest is computing.
+
+**Akuma, before.** From `starting network` on, QEMU sent about 100 `SIGNAL_MSI`s a second and the vCPU
+did not return to QEMU at all for whole seconds: the guest was halted between disk completions, so
+every request round trip took about 10 ms. Later the rate fell to under 40 a second with gaps of 10 s.
+
+**Why 10 ms.** Two kernel properties, each measured on the yoga with a static test
+(`userspace/probes/amd64/wakelat`, `wakelat CORE`: 200 sleeps of 1 ms on `CORE`, then 200 eventfd wakes of a thread on `CORE` by a
+writer on core 0):
+
+| | core 1 | core 8 (reserved, `kvmcores=8,10`) |
+|---|---|---|
+| 1 ms sleep, overshoot | 8.3 ms mean, 10.9 worst | 9.0 ms mean, 10.9 worst |
+| eventfd wake from core 0 | 0.04 ms mean | 6.8 ms mean, 8.9 worst |
+
+(Linux, same binary: 0.08 ms and 0.10 ms.) A deadline park (`sched::block_until_deadline`) wakes at
+the host tick, not at its deadline, on every core. And a wake IPI (`smp::kick_halted_core`, which
+`threading`'s wake raises) interrupts the *first* halted core it finds, which is not the core a
+thread pinned elsewhere can run on: a reserved core's thread waits for its own tick. The `/dev/kvm`
+vCPU's idle loop parked for "at most 1 ms" and nothing woke it when QEMU posted an interrupt, so each
+completion waited for the tick.
+
+**Fix.** The vCPU's idle loop records its thread and core (`IDLE_AT`) and a `POKE` flag (re-read with
+interrupts masked before it parks); `SIGNAL_MSI`, `IRQ_LINE` and `INTERRUPT` call `kick_idle`, which
+sets the flag, wakes that thread by name and IPIs that core (`smp::kick_core`). With it the relink ran
+at about 3,000 completions a second.
+
+**And then it stopped earlier.** With the kick the relink began at about 2,800 completions a second
+and stopped within 3 s, at `libc`: then gaps of 7, 6 and 14 s with no request from QEMU at all, a burst,
+and from then on 2 MSIs every ~31 s (OpenBSD's syncer). The vCPU's local APIC was clean throughout
+(nothing pending, nothing in service, timer due within milliseconds): the guest was idle, waiting on
+a disk request whose completion it never heard of, until a later write's interrupt made its handler
+read the ring again. **The cause: a lost MSI.** The run loop acknowledged an offered vector (IRR to
+ISR) only after the exit, but the guest takes the virtual interrupt and runs its whole handler inside
+the entry (its EOI is the exit). A `SIGNAL_MSI` for the same vector that QEMU's thread posted while
+the handler ran set the IRR bit again, and the late acknowledge cleared it. If that completion came
+after the handler had read the used ring, it was gone. The kick did not cause it; it made completions
+fast enough to hit it within seconds instead of minutes, and every earlier stop (at `smtpd-ca`) has
+the same signature.
+
+**Fix 2.** A local APIC vector is acknowledged when it is injected, and `Lapic::unacknowledge` puts it
+back if the guest leaves without taking it (`V_IRQ` still set): a request raised meanwhile then stays
+pending and is delivered after the EOI, as on hardware. Host tests:
+`lapic::tests::a_request_raised_while_its_handler_runs_survives` and
+`an_injection_the_guest_did_not_take_is_requested_again`.
+
+**Fix 2 did not end it.** The next run stopped at the same place. QEMU's monitor
+(`-monitor tcp:127.0.0.1:4444,server,nowait`, read with `nc`) at the stop: the disk queue has nothing
+in flight (`last_avail_idx` = `used_idx` = 13903, and the avail index in guest memory, `xp` of the
+ring, is 0x364f = 13903 too), the network queues are idle, and QEMU's I/O APIC has no pin with Remote
+IRR set (so the console's level interrupt, pin 4, is not wedged). With the vCPU's LAPIC clean and its
+timer firing, the guest is idle with no device work outstanding: some process waits on something
+that is not a device. Next: have the guest report its own process table (`ps -axl` with wait
+channels) from a job started before rc's relink.
+
+**Tried and dropped:** halting the vCPU's own core in the idle loop (`lapic::arm_oneshot_in_us` then
+`sched::allow_tick`, the shape of `linux::machine`'s service loop) to get 1 ms deadlines. The run
+stopped earlier than before (at `libc`), with QEMU silent for 30 s at a time: `allow_tick` calls
+`lapic::arm_deadline`, whose first act is `restore_periodic`, which cancels a one-shot armed just
+before it, and something in that bracket lost the guest's own timer wakeups. Not chased further.
+
+**Open.**
+- The tick-granular deadline park and the mis-aimed wake IPI are kernel-wide (any thread pinned to a
+  reserved core, any short sleep); fixing them belongs to the scheduler, not `/dev/kvm`.
+- The guest's own LAPIC timer is still served at the host tick while the vCPU is parked.
+- `kvm0`'s run loop (`linux::machine`) also acknowledges after the exit, with its devices raising
+  interrupts under a lock that is released while the guest runs: the same race for an edge interrupt
+  raised during the handler. Not observed there yet; not changed.
+- An interrupt whose delivery is cut short by an exit (EXITINTINFO valid, `V_IRQ` already clear) is
+  treated as taken and not re-injected.
+
 ## Background
 
 - [`YOGA7_VM_BOXES.md`](YOGA7_VM_BOXES.md) § 5: the first attempt and its refusal.

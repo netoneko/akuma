@@ -13,6 +13,7 @@ use akuma_kvm_abi::state::{
 use akuma_svm_amd64 as svm;
 use akuma_svm_amd64::{ExitCode, Seg, SegAttr, Vmcb, ctrl, eventinj, exitinfo, mmio, save, tables};
 use alloc::boxed::Box;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use alloc::vec::Vec;
 use spinning_top::Spinlock;
 
@@ -696,6 +697,13 @@ fn run_inner(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events, _cor
             // The switch flushes this vCPU's ASID on its first entry on a core.
             v.set_tlb_control(ctrl::TLB_DO_NOTHING);
         }
+        // A local APIC vector is acknowledged as it is injected (the INTA cycle is the guest taking
+        // it, inside the entry). Acknowledging after the exit cleared a request the VMM raised for
+        // the same vector while the guest's handler ran: a disk completion lost until some later
+        // interrupt made the guest look at its ring again (`docs/archive/QEMU_KVM_ACCEL.md` § 6).
+        if let Some(o) = offered.filter(|o| o.source == Source::Lapic) {
+            with_plat(plat, |p| p.accept(id, o));
+        }
         // A host interrupt at the guest's next deadline (or this quantum's end) ends the entry.
         let wake = due.unwrap_or(u64::MAX).min(now + QUANTUM_US);
         akuma_cpu::daif::mask_irq();
@@ -723,14 +731,19 @@ fn run_inner(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events, _cor
             v.set_v_intr(ctrl::V_INTR_MASKING);
         }
         // The INTA cycle: V_IRQ comes back cleared once the guest has dispatched the vector.
-        if let Some(o) = offered
-            && v.v_intr() & ctrl::V_IRQ == 0
-        {
-            evring::push(evring::ACCEPT, u64::from(o.vector), 0, 0);
-            if o.source == Source::Ext {
-                vc.extint = None;
-            } else {
-                with_plat(plat, |p| p.accept(id, o));
+        if let Some(o) = offered {
+            let taken = v.v_intr() & ctrl::V_IRQ == 0;
+            if taken {
+                evring::push(evring::ACCEPT, u64::from(o.vector), 0, 0);
+            }
+            match o.source {
+                Source::Lapic if !taken => with_plat(plat, |p| p.unaccept(id, o)),
+                Source::Lapic => {}
+                Source::Ext if taken => vc.extint = None,
+                Source::Pic if taken => {
+                    with_plat(plat, |p| p.accept(id, o));
+                }
+                Source::Ext | Source::Pic => {}
             }
         }
         let code = ExitCode::from_u64(v.exitcode());
@@ -1135,11 +1148,46 @@ fn emulate(a: &mmio::Access, dev: &mut dyn MmioDev, v: &mut Vmcb<'_>, regs: &mut
     v.complete_instruction(v.rip() + u64::from(a.len));
 }
 
-/// `HLT` with `IF` set: sleep until the guest has something to be offered, a signal arrives, or a
-/// host deadline passes. `Some(errno)` ends the `RUN`.
+/// Where each vCPU's thread sleeps in [`idle`]: `(core + 1) << 32 | (tid + 1)`, 0 while it is not
+/// idle. An interrupt the VMM posts from another thread ([`kick_idle`]) uses it to wake that thread
+/// now rather than at its next timed look.
+static IDLE_AT: [AtomicU64; super::MAX_VCPUS] = [const { AtomicU64::new(0) }; super::MAX_VCPUS];
+/// Set by [`kick_idle`], cleared by the vCPU at the top of each idle turn and re-read with interrupts
+/// masked just before it sleeps: an IPI taken before the mask is consumed by its handler, not
+/// latched, and without the flag it would be slept through (`linux::machine`'s `poke`, the same rule).
+static POKE: [AtomicBool; super::MAX_VCPUS] = [const { AtomicBool::new(false) }; super::MAX_VCPUS];
+
+/// The VMM posted an interrupt (`SIGNAL_MSI`, `IRQ_LINE`, `INTERRUPT`): wake every idle vCPU so it
+/// looks at its local APIC now. A guest waiting on its disk otherwise saw each completion only at
+/// its vCPU's next timed wake, a host tick later: about 100 requests a second.
+pub(super) fn kick_idle() {
+    for (at, poke) in IDLE_AT.iter().zip(POKE.iter()) {
+        let w = at.load(Ordering::Acquire);
+        if w == 0 {
+            continue;
+        }
+        poke.store(true, Ordering::Release);
+        let (core, tid) = ((w >> 32) - 1, (w & 0xffff_ffff) - 1);
+        let _ = akuma_kernel_amd64::drivers::services::sched::wake(tid as usize);
+        akuma_kernel_amd64::drivers::services::smp::kick_core(core as usize);
+    }
+}
+
+/// `HLT` with `IF` set: sleep until the guest has something to be offered, a signal arrives, a
+/// [`kick_idle`], or a host deadline passes. `Some(errno)` ends the `RUN`.
+///
+/// The park is the scheduler's (`block_until_deadline`), which on the yoga wakes at the host tick
+/// (10 ms) for a 1 ms deadline; an interrupt the VMM posts does not wait for it ([`kick_idle`]).
+/// Halting the core here instead (`sched::allow_tick` behind a one-shot, as `linux::machine` does)
+/// was tried and lost the guest's own timer wakeups: `allow_tick` re-arms the timer itself and
+/// cancels a shot armed before it (`docs/archive/QEMU_KVM_ACCEL.md` § 6).
 fn idle(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events) -> Option<u64> {
     let id = vc.id;
+    let here = akuma_kernel_amd64::drivers::services::smp::cpu_index();
+    let tid = akuma_exec::threading::current_thread_id();
+    let _idle = IdleMark::new(id, here, tid);
     loop {
+        POKE[id].store(false, Ordering::Release);
         if signal_pending() {
             return Some(errno::EINTR);
         }
@@ -1164,8 +1212,28 @@ fn idle(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events) -> Option
         }
         idle_note(vc, now, due, can_wake);
         akuma_cpu::daif::mask_irq();
+        if POKE[id].load(Ordering::Acquire) {
+            akuma_cpu::daif::unmask_irq();
+            continue;
+        }
         akuma_kernel_amd64::drivers::services::sched::block_until_deadline(deadline.max(now + 50));
         akuma_cpu::daif::unmask_irq();
+    }
+}
+
+/// [`IDLE_AT`] for one vCPU for the length of an [`idle`] call, cleared on every way out.
+struct IdleMark(usize);
+
+impl IdleMark {
+    fn new(id: usize, core: usize, tid: usize) -> Self {
+        IDLE_AT[id].store(((core as u64 + 1) << 32) | (tid as u64 + 1), Ordering::Release);
+        Self(id)
+    }
+}
+
+impl Drop for IdleMark {
+    fn drop(&mut self) {
+        IDLE_AT[self.0].store(0, Ordering::Release);
     }
 }
 
@@ -1244,7 +1312,7 @@ fn idle_note(vc: &mut Vcpu, now: u64, due: Option<u64>, can_wake: bool) {
     }
     // The lost-interrupt signature: halted with IF set and nothing that could ever wake the guest.
     let stuck = due.is_none() && !can_wake;
-    if n > 4000 * 6 && (!stuck || TRACE_DUMPED.load(Ordering::Relaxed)) {
+    if n > 4000 * 6 && !n.is_multiple_of(4000 * 16) && (!stuck || TRACE_DUMPED.load(Ordering::Relaxed)) {
         return;
     }
     let (rip, rflags) = {
