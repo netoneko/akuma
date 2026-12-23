@@ -2075,11 +2075,24 @@ pub mod pvh {
         /// The low RAM extent the memory map reports.
         pub ram_base: u64,
         pub ram_len: u64,
+        /// Low RAM above the handoff pages ([`plan_split`]): `ram_mid_len == 0` when the
+        /// handoff pages sit at the top of the low extent.
+        pub ram_mid_base: u64,
+        pub ram_mid_len: u64,
         /// The RAM extent above the device window (`rammap::WINDOW`); `ram_hi_len == 0`
         /// when the guest has none (RAM of 3 GiB or less is one flat extent).
         pub ram_hi_base: u64,
         pub ram_hi_len: u64,
     }
+
+    /// The highest address a handoff page (and a guest's ACPI page) may end at: 1 GiB.
+    ///
+    /// A Linux kernel entered at its PVH entry reads `hvm_start_info` (and the command line
+    /// and memory map it points to) through its early page tables, which map only the first
+    /// GiB: a 2048 MiB guest given `start_info` at `0x7fff_f000` took a page fault before it
+    /// had an IDT, and the hypervisor saw a `#GP` while delivering it (vector 14, error
+    /// `0x72`). Firecracker keeps the same blocks in the first MiB.
+    pub const HANDOFF_CEILING: u64 = 1 << 30;
 
     /// The layout of the handoff pages and the RAM entries.
     ///
@@ -2097,9 +2110,28 @@ pub mod pvh {
             start_gpa: top_gpa - 0x1000,
             ram_base,
             ram_len,
+            ram_mid_base: 0,
+            ram_mid_len: 0,
             ram_hi_base,
             ram_hi_len,
         }
+    }
+
+    /// [`plan`] for a guest whose low RAM extent is `low_bytes` from 0.
+    ///
+    /// The handoff pages go under `min(low_bytes, HANDOFF_CEILING)`, with `keep` bytes held under that top (the three
+    /// handoff pages, plus the ACPI page when the caller puts one there). The low RAM entry stops
+    /// short of them; RAM between the ceiling and `low_bytes` is a second entry, the high extent
+    /// a third. A guest of 1 GiB or less gets exactly what [`plan`] gave it.
+    #[must_use]
+    pub const fn plan_split(low_bytes: u64, keep: u64, ram_hi_base: u64, ram_hi_len: u64) -> Layout {
+        let top = if low_bytes < HANDOFF_CEILING { low_bytes } else { HANDOFF_CEILING };
+        let mut l = plan(top, 0, top - keep, ram_hi_base, ram_hi_len);
+        if low_bytes > top {
+            l.ram_mid_base = top;
+            l.ram_mid_len = low_bytes - top;
+        }
+        l
     }
 
     /// Write `hvm_start_info` into the `start_gpa` page.
@@ -2119,26 +2151,29 @@ pub mod pvh {
         wr32(buf, F_RESERVED, 0);
     }
 
-    /// How many RAM entries the memory map for `l` carries: two when the RAM crossed the
-    /// device window, else one.
+    /// How many RAM entries the memory map for `l` carries: the low extent, plus one for low
+    /// RAM above the handoff pages, plus one when the RAM crossed the device window.
     #[must_use]
     pub const fn ram_entries(l: &Layout) -> u32 {
-        if l.ram_hi_len == 0 { 1 } else { 2 }
+        1 + (l.ram_mid_len != 0) as u32 + (l.ram_hi_len != 0) as u32
     }
 
-    /// Write the memory map into the `memmap_gpa` page: the RAM entry (two when the
-    /// RAM crossed the device window), low extent first. Later entries (`add_acpi`)
-    /// come after these.
+    /// Write the memory map into the `memmap_gpa` page.
+    ///
+    /// The RAM entries go in address order
+    /// (low extent, low RAM above the handoff pages, the extent above the device window),
+    /// each only when it is not empty. Later entries (`add_acpi`) come after these.
     pub fn write_memmap(buf: &mut [u8], l: &Layout) {
-        wr64(buf, E_ADDR, l.ram_base);
-        wr64(buf, E_SIZE, l.ram_len);
-        wr32(buf, E_TYPE, MEMMAP_RAM);
-        wr32(buf, E_RESERVED, 0);
-        if l.ram_hi_len != 0 {
-            wr64(buf, MEMMAP_ENTRY_SIZE + E_ADDR, l.ram_hi_base);
-            wr64(buf, MEMMAP_ENTRY_SIZE + E_SIZE, l.ram_hi_len);
-            wr32(buf, MEMMAP_ENTRY_SIZE + E_TYPE, MEMMAP_RAM);
-            wr32(buf, MEMMAP_ENTRY_SIZE + E_RESERVED, 0);
+        let mut at = 0;
+        for (base, len) in [(l.ram_base, l.ram_len), (l.ram_mid_base, l.ram_mid_len), (l.ram_hi_base, l.ram_hi_len)] {
+            if len == 0 && at != 0 {
+                continue;
+            }
+            wr64(buf, at + E_ADDR, base);
+            wr64(buf, at + E_SIZE, len);
+            wr32(buf, at + E_TYPE, MEMMAP_RAM);
+            wr32(buf, at + E_RESERVED, 0);
+            at += MEMMAP_ENTRY_SIZE;
         }
         wr32(buf, F_ENTRIES, ram_entries(l));
     }
@@ -3549,5 +3584,47 @@ mod tests {
         pvh::add_acpi(&mut start, &mut page, 0xDEAD_0000, top - 0x4000, 0x1000);
         assert_eq!(&start[0x30..0x34], &3u32.to_le_bytes(), "the ACPI entry came after both RAM entries");
         assert_eq!(entry(&page, 2), (top - 0x4000, 0x1000, 3));
+    }
+
+    /// Above 1 GiB of RAM the handoff pages (and the ACPI page) stay under 1 GiB, where a Linux
+    /// guest's early page tables reach, and the memory map reports the RAM above them as its own
+    /// entry: 2048 MiB is two low entries, 4096 MiB three entries; 1 GiB or less is unchanged.
+    #[test]
+    fn handoff_pages_stay_under_one_gib_and_the_map_still_sums_to_the_ram() {
+        let entry = |page: &[u8], i: usize| {
+            let at = i * 24;
+            (
+                u64::from_le_bytes(page[at..at + 8].try_into().unwrap()),
+                u64::from_le_bytes(page[at + 8..at + 16].try_into().unwrap()),
+                u32::from_le_bytes(page[at + 16..at + 20].try_into().unwrap()),
+            )
+        };
+        for (mib, keep) in [(768u64, 0x3000u64), (1024, 0x3000), (2048, 0x4000), (3072, 0x3000), (4096, 0x4000)] {
+            let ram = mib << 20;
+            let m = rammap::plan(ram).expect("lays out");
+            let l = pvh::plan_split(m.low.bytes, keep, m.high.gpa, m.high.bytes);
+            let top = m.low.bytes.min(pvh::HANDOFF_CEILING);
+            assert_eq!(l.start_gpa + 0x1000, top, "{mib} MiB: start_info is the top page under the ceiling");
+            assert!(l.cmdline_gpa + 0x3000 <= pvh::HANDOFF_CEILING, "{mib} MiB: handoff pages under 1 GiB");
+            if mib <= 1024 {
+                assert_eq!(l, pvh::plan(m.low.bytes, 0, m.low.bytes - keep, m.high.gpa, m.high.bytes), "{mib} MiB: as before");
+            }
+            let mut page = [0u8; 4096];
+            pvh::write_memmap(&mut page, &l);
+            let n = pvh::ram_entries(&l) as usize;
+            assert_eq!(&page[0x30..0x34], &(n as u32).to_le_bytes());
+            let mut sum = 0;
+            let mut end = 0;
+            for i in 0..n {
+                let (base, len, ty) = entry(&page, i);
+                assert_eq!(ty, 1);
+                assert!(len > 0 && base >= end, "{mib} MiB: entry {i} is non-empty and in order");
+                assert!(base >= top || base + len <= top - keep, "{mib} MiB: entry {i} misses the held pages");
+                sum += len;
+                end = base + len;
+            }
+            assert_eq!(sum, ram - keep, "{mib} MiB: usable RAM is the size less the held pages");
+            assert_eq!(n, 1 + usize::from(mib > 1024) + usize::from(m.high.bytes != 0), "{mib} MiB: entry count");
+        }
     }
 }

@@ -91,6 +91,11 @@ const AKUMA_RAM_BYTES: u64 = 768 << 20;
 const NET_BASE: u64 = 0xD000_1000;
 const NET_LEN: u64 = 0x1000;
 const NET_ARGS: &str = " virtio_mmio.device=4K@0xd0001000:6";
+/// The NIC's line on the PIC: the `:6` of its window above. Raised when the device completes a
+/// buffer the driver asked to be interrupted for (`Processed::interrupt`). Until 2026-12-23
+/// nothing raised it: the Akuma guest polls its NIC, so only a Linux guest (whose `udhcpc` never
+/// saw the gateway's ten offers) showed that receive completions went unannounced.
+const NET_IRQ: u8 = 6;
 
 /// Where an Akuma guest's ACPI page goes: the first address of the BIOS read-only window
 /// its RSDP scan covers (`0xE0000..0x100000`).
@@ -304,9 +309,16 @@ impl Vm {
     }
 }
 
-/// A spec guest's command line: `nosmp` for one processor, the device windows, then the spec's
-/// own words (or the default init). Built in the caller's stack buffer; `None` if it overflows.
-fn spec_cmdline<'a>(buf: &'a mut [u8; 400], vm: &Vm, has_disk: bool) -> Option<&'a str> {
+/// A spec guest's command line: `nosmp` for one processor, the device windows, the host's TSC
+/// rate (`tsc_early_khz=`, when known), then the spec's own words (or the default init). Built in
+/// the caller's stack buffer; `None` if it overflows.
+///
+/// `tsc_early_khz` is for a Linux kernel: its PIT calibration is a poll loop whose every read is
+/// a VM exit, so it measures the exits and fails (`tsc: Unable to calibrate against PIT`, then
+/// jiffies as the clock). The Akuma guest calibrates against the virtual PIT itself and the BSDs
+/// keep their own; all three ignore a word they do not know. It goes before the spec's words so
+/// that nothing a guest hands to init can swallow it.
+fn spec_cmdline<'a>(buf: &'a mut [u8; 400], vm: &Vm, has_disk: bool, tsc_khz: u64) -> Option<&'a str> {
     fn push(buf: &mut [u8; 400], n: &mut usize, s: &str) -> Option<()> {
         buf.get_mut(*n..*n + s.len())?.copy_from_slice(s.as_bytes());
         *n += s.len();
@@ -316,6 +328,17 @@ fn spec_cmdline<'a>(buf: &'a mut [u8; 400], vm: &Vm, has_disk: bool) -> Option<&
     let mut n = 0;
     push(buf, &mut n, if vm.vcpus() > 1 { "" } else { AKUMA_CMDLINE })?;
     push(buf, &mut n, if has_disk { DISK_NET_WINDOWS } else { NET_ARGS })?;
+    if tsc_khz != 0 {
+        push(buf, &mut n, " tsc_early_khz=")?;
+        let mut digits = [0u8; 20];
+        let (mut i, mut v) = (digits.len(), tsc_khz);
+        while v > 0 {
+            i -= 1;
+            digits[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+        push(buf, &mut n, core::str::from_utf8(&digits[i..]).ok()?)?;
+    }
     if spec.cmdline.is_empty() {
         push(buf, &mut n, DEFAULT_SPEC_INIT)?;
     } else {
@@ -1246,6 +1269,7 @@ struct NetDev<'a, 'g> {
     wire: &'a mut Gateway<'g>,
     ram: &'a Ram,
     bounce: &'a mut [u8],
+    pic: &'a mut PicPair,
     off: u64,
 }
 
@@ -1258,11 +1282,16 @@ impl MmioDev for NetDev<'_, '_> {
         match self.dev.write(self.off, size, val) {
             virtio::Write::Notify(1) => {
                 // Transmit, then anything the gateway answered goes straight back.
-                self.dev.process_tx(self.ram, self.wire, self.bounce);
-                self.dev.deliver_rx(self.ram, self.wire, self.bounce);
+                let tx = self.dev.process_tx(self.ram, self.wire, self.bounce);
+                let rx = self.dev.deliver_rx(self.ram, self.wire, self.bounce);
+                if tx.interrupt || rx.interrupt {
+                    self.pic.raise(NET_IRQ);
+                }
             }
             virtio::Write::Notify(0) => {
-                self.dev.deliver_rx(self.ram, self.wire, self.bounce);
+                if self.dev.deliver_rx(self.ram, self.wire, self.bounce).interrupt {
+                    self.pic.raise(NET_IRQ);
+                }
             }
             _ => {}
         }

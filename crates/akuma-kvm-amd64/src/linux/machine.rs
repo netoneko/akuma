@@ -502,8 +502,10 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                 }
             }
             // Frames the gateway has for the guest go into the buffers it has posted.
-            if let Some((dev, wire)) = net.as_mut() {
-                dev.deliver_rx(&sh.ram, wire, scratch.bytes_mut());
+            if let Some((dev, wire)) = net.as_mut()
+                && dev.deliver_rx(&sh.ram, wire, scratch.bytes_mut()).interrupt
+            {
+                plat.pic.raise(NET_IRQ);
             }
             drop(dg);
             acct.relay += akuma_cpu::tsc::rdtsc().wrapping_sub(relay_t0);
@@ -843,7 +845,7 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                     break 'run;
                 };
                 let (dev, wire) = net.as_mut().expect("checked by the guard");
-                let mut window = NetDev { dev, wire, ram: &sh.ram, bounce: scratch.bytes_mut(), off };
+                let mut window = NetDev { dev, wire, ram: &sh.ram, bounce: scratch.bytes_mut(), pic: &mut plat.pic, off };
                 mmio_emulate(&a, &mut window, &mut v, regs);
             }
             ExitCode::Npf if blk.is_some() && (VIRTIO_BASE..VIRTIO_BASE + VIRTIO_LEN).contains(&v.exitinfo2()) => {
@@ -1022,10 +1024,12 @@ pub fn run(nrips: bool, vm: &Vm) {
         p("[KVM] linux: refused: RAM is not a 2 MiB multiple of at most 4 GiB\n");
         return;
     };
-    let top = m.low.bytes;
+    // ... and under 1 GiB (`pvh::HANDOFF_CEILING`), where a Linux guest's early page tables
+    // reach; low RAM above that is its own memory-map entry.
+    let top = m.low.bytes.min(pvh::HANDOFF_CEILING);
     let acpi_gpa = if acpi_by_scan { BIOS_RSDP_GPA } else { top - 0x4000 };
     let keep = if acpi && !acpi_by_scan { 0x4000 } else { 0x3000 };
-    let l = pvh::plan(top, 0, top - keep, m.high.gpa, m.high.bytes);
+    let l = pvh::plan_split(m.low.bytes, keep, m.high.gpa, m.high.bytes);
     scratch.bytes_mut().fill(0);
     // The guest is told the host's TSC rate rather than left to calibrate it through trapped
     // port reads: a poll loop whose every iteration is a VM exit measures the exits, not the
@@ -1046,7 +1050,7 @@ pub fn run(nrips: bool, vm: &Vm) {
         // The disk's window first, then the NIC's: slot order is device order.
         Guest::AkumaNet => cmdline_with_tsc(&mut cmd, AKUMA_CMDLINE, 0, if disk.is_some() { AKUMA_NET_ARGS } else { NET_ARGS }),
         // `nosmp` only for one processor: with more, the MADT says how many there are.
-        Guest::AkumaSpec => if let Some(c) = spec_cmdline(&mut cmd, vm, disk.is_some()) { c } else {
+        Guest::AkumaSpec => if let Some(c) = spec_cmdline(&mut cmd, vm, disk.is_some(), akuma_kernel_amd64::drivers::services::lapic::tsc_hz() / 1000) { c } else {
             p("[KVM] linux: the spec's command line does not fit\n");
             return;
         },
