@@ -30,6 +30,36 @@ pub fn choose(idle_ms: u64, battery_pct: u64, busy_fraction: f64) -> Knobs {
         }
     }
 }
+/// `policy=max`: the fastest setting of every knob, held whatever the input or load.
+///
+/// For benchmarks that must not depend on the governor (the Pop comparison in the gym repo);
+/// it costs idle power (the fabric stays at its top level, ~3 W on the yoga7).
+pub const MAX_KNOBS: Knobs = Knobs { deadline_bsp: 0, idlesleep: 0, netpark_ms: 10, pumppark_ms: 10 };
+/// The fabric clock ceiling under `policy=max`: the firmware's top level (FCLK 2000 / MEMCLK 1000
+/// on the yoga7), the setting that matched Pop's decode rate.
+pub const FCLK_MAX: u64 = 2000;
+/// CPPC preference under `policy=max`: 0, all performance (what Linux's `performance` EPP writes).
+pub const EPP_MAX: u8 = 0;
+
+/// The `/dev/power` lines `policy=max` still has to write, given `/proc/power` as it stands:
+/// each knob that differs, `fclk_max=` where the GPU power driver is up (`fclk_max=` present),
+/// and `epp=` where CPPC is (`cppc=` present). Nothing once everything holds.
+pub fn max_writes(text: &str, mut write: impl FnMut(&str, u64)) {
+    let value = |key| crate::fact(text, key).and_then(|v| v.parse::<u64>().ok());
+    let k = MAX_KNOBS;
+    for (key, target) in [("deadline_bsp", k.deadline_bsp), ("idlesleep", k.idlesleep), ("netpark_ms", k.netpark_ms), ("pumppark_ms", k.pumppark_ms)] {
+        if value(key) != Some(target) {
+            write(key, target);
+        }
+    }
+    if crate::fact(text, "fclk_max").is_some() && value("fclk_max") != Some(FCLK_MAX) {
+        write("fclk_max", FCLK_MAX);
+    }
+    if crate::fact(text, "cppc").is_some() && value("epp") != Some(u64::from(EPP_MAX)) {
+        write("epp", u64::from(EPP_MAX));
+    }
+}
+
 /// The fabric clock ceiling while the CPUs idle, MHz: the lowest level, where Linux idles
 /// (yoga7 socket 5.7 -> 2.7 W).
 pub const FCLK_IDLE: u64 = 400;
@@ -160,6 +190,24 @@ mod tests {
         assert_eq!(run(&mut f, &mut c, 1, 0.60, 0), FCLK_LOAD);
         let (mut g, mut d) = (Fabric::default(), Some(FCLK_IDLE));
         assert_eq!(run(&mut g, &mut d, 1, f64::NAN, 0), FCLK_LOAD);
+    }
+
+    fn writes(text: &str) -> Vec<(String, u64)> {
+        let mut w = Vec::new();
+        max_writes(text, |k, v| w.push((k.to_string(), v)));
+        w
+    }
+
+    #[test]
+    fn max_writes_only_what_differs() {
+        // Boot state on the yoga7: deadline tick on, fabric never set, CPPC untouched.
+        let boot = "deadline_bsp=1\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=boot\ncppc=0\nepp=none\n";
+        let want = [("deadline_bsp", 0), ("fclk_max", FCLK_MAX), ("epp", 0)].map(|(k, v)| (k.to_string(), v));
+        assert_eq!(writes(boot), want);
+        // Once applied, nothing.
+        assert!(writes("deadline_bsp=0\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=2000\ncppc=1\nepp=0\n").is_empty());
+        // No GPU power driver and no CPPC (QEMU, Firecracker): only the knobs.
+        assert_eq!(writes("deadline_bsp=0\nidlesleep=1\nnetpark_ms=10\npumppark_ms=10\n"), [("idlesleep".to_string(), 0)]);
     }
 
     #[test]
