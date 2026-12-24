@@ -418,11 +418,7 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
             None => errno::EFAULT,
         },
         Op::SetGsiRouting => set_gsi_routing(arg),
-        Op::GetClock => {
-            let mut b = [0u8; akuma_kvm_abi::state::CLOCK_LEN];
-            b[..8].copy_from_slice(&clock_ns().to_le_bytes());
-            put_bytes(arg, &b)
-        }
+        Op::GetClock => get_clock(arg),
         Op::SetClock => match user_bytes::<8>(arg) {
             Some(b) => {
                 let want = u64::from_le_bytes(b).cast_signed();
@@ -431,11 +427,7 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
             }
             None => errno::EFAULT,
         },
-        Op::GetRegs => with_vcpu(h.vcpu, |vc, _| {
-            let mut out = [0u8; akuma_kvm_abi::state::REGS_LEN];
-            vc.get_regs().encode(&mut out);
-            put_bytes(arg, &out)
-        }),
+        Op::GetRegs => get_regs(h, arg),
         Op::Interrupt => match user_bytes::<4>(arg) {
             Some(b) => {
                 let r = with_vcpu(h.vcpu, |vc, _| {
@@ -467,35 +459,12 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
         // VMM's restore of zeros (all a VMM at reset sends) changes nothing.
         Op::GetVcpuEvents => put_bytes(arg, &[0u8; akuma_kvm_abi::state::EVENTS_LEN]),
         Op::SetVcpuEvents => 0,
-        Op::GetDebugregs => with_vcpu(h.vcpu, |vc, _| {
-            let mut out = [0u8; akuma_kvm_abi::state::DEBUGREGS_LEN];
-            vc.get_debugregs().encode(&mut out);
-            put_bytes(arg, &out)
-        }),
-        Op::SetDebugregs => match user_bytes::<{ akuma_kvm_abi::state::DEBUGREGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Debugregs::parse(&b)) {
-            Some(d) => with_vcpu(h.vcpu, |vc, _| {
-                vc.set_debugregs(&d);
-                0
-            }),
-            None => errno::EFAULT,
-        },
+        Op::GetDebugregs => get_debugregs(h, arg),
+        Op::SetDebugregs => set_debugregs(h, arg),
         Op::GetXsave | Op::GetXsave2 => get_xsave(h, arg),
-        Op::SetXsave => match user_bytes::<{ akuma_kvm_abi::state::XSAVE_HEAD }>(arg) {
-            Some(b) => with_vcpu(h.vcpu, |vc, _| {
-                vc.set_xsave(&b);
-                0
-            }),
-            None => errno::EFAULT,
-        },
-        Op::GetXcrs => with_vcpu(h.vcpu, |vc, _| {
-            let mut out = [0u8; akuma_kvm_abi::state::XCRS_LEN];
-            akuma_kvm_abi::state::xcrs_encode(vc.xcr0(), &mut out);
-            put_bytes(arg, &out)
-        }),
-        Op::SetXcrs => match user_bytes::<{ akuma_kvm_abi::state::XCRS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::xcr0_of(&b)) {
-            Some(x) => with_vcpu(h.vcpu, |vc, _| if vc.set_xcr0(x) { 0 } else { errno::EINVAL }),
-            None => errno::EINVAL,
-        },
+        Op::SetXsave => set_xsave(h, arg),
+        Op::GetXcrs => get_xcrs(h, arg),
+        Op::SetXcrs => set_xcrs(h, arg),
         Op::GetOneReg | Op::SetOneReg => one_reg(h, op == Op::SetOneReg, arg),
         Op::GetVcpuMmapSize => RUN_MAP_SIZE,
         Op::CreateVm => create_vm(),
@@ -503,14 +472,7 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
             v.tss = arg;
             0
         }),
-        Op::CreateIrqchip => with_vm(|v| {
-            if v.irqchip {
-                return errno::EEXIST;
-            }
-            v.irqchip = true;
-            irq_off(|| *PLAT.lock() = Some(Platform::new()));
-            0
-        }),
+        Op::CreateIrqchip => create_irqchip(),
         Op::CreatePit2 => with_vm(|v| {
             if v.pit {
                 return errno::EEXIST;
@@ -524,42 +486,147 @@ fn answer(h: Handle, op: Op, arg: u64) -> u64 {
         Op::Ioeventfd => ioeventfd(arg),
         Op::SetMsrs => set_msrs(h, arg),
         Op::SetCpuid2 => set_cpuid2(h, arg),
-        Op::SetRegs => match user_bytes::<{ akuma_kvm_abi::state::REGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Regs::parse(&b)) {
-            Some(r) => with_vcpu(h.vcpu, |vc, _| {
-                vc.set_regs(&r);
-                0
-            }),
-            None => errno::EFAULT,
-        },
-        Op::SetFpu => match user_bytes::<{ akuma_kvm_abi::state::FPU_LEN }>(arg) {
-            Some(b) => with_vcpu(h.vcpu, |vc, _| {
-                vc.set_fpu(&b);
-                0
-            }),
-            None => errno::EFAULT,
-        },
-        Op::SetSregs => match user_bytes::<{ akuma_kvm_abi::state::SREGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Sregs::parse(&b)) {
-            Some(s) => with_vcpu(h.vcpu, |vc, p| {
-                vc.set_sregs(&s, p);
-                0
-            }),
-            None => errno::EFAULT,
-        },
-        Op::GetSregs => with_vcpu(h.vcpu, |vc, p| {
-            let mut out = [0u8; akuma_kvm_abi::state::SREGS_LEN];
-            vc.get_sregs(p).encode(&mut out);
-            if akuma_kernel_amd64::drivers::services::uaccess::write_bytes(arg, &out) { 0 } else { errno::EFAULT }
-        }),
+        Op::SetRegs => set_regs(h, arg),
+        Op::SetFpu => set_fpu(h, arg),
+        Op::SetSregs => set_sregs(h, arg),
+        Op::GetSregs => get_sregs(h, arg),
         Op::GetLapic => lapic_image(h, arg),
-        Op::SetLapic => match user_bytes::<1024>(arg) {
-            Some(img) => with_vcpu(h.vcpu, |_, p| {
-                p.set_lapic_image(h.vcpu as usize, lapic_now(), &img);
-                0
-            }),
-            None => errno::EFAULT,
-        },
+        Op::SetLapic => set_lapic(h, arg),
         Op::Run => run_vcpu(h.vcpu),
     }
+}
+
+// The arms of `answer` that hold a state image each get a frame of their own: inlined, their
+// buffers (up to 1 KiB for the LAPIC page, 4 KiB for a `Platform`) summed into `answer`'s, an
+// 11 KiB frame on the 32 KiB kernel stack of the VMM thread's ioctl (`docs/reference/stack-frames.md`).
+
+#[inline(never)]
+fn get_clock(arg: u64) -> u64 {
+    let mut b = [0u8; akuma_kvm_abi::state::CLOCK_LEN];
+    b[..8].copy_from_slice(&clock_ns().to_le_bytes());
+    put_bytes(arg, &b)
+}
+
+#[inline(never)]
+fn get_regs(h: Handle, arg: u64) -> u64 {
+    with_vcpu(h.vcpu, |vc, _| {
+        let mut out = [0u8; akuma_kvm_abi::state::REGS_LEN];
+        vc.get_regs().encode(&mut out);
+        put_bytes(arg, &out)
+    })
+}
+
+#[inline(never)]
+fn set_regs(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::REGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Regs::parse(&b)) {
+        Some(r) => with_vcpu(h.vcpu, |vc, _| {
+            vc.set_regs(&r);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn get_sregs(h: Handle, arg: u64) -> u64 {
+    with_vcpu(h.vcpu, |vc, p| {
+        let mut out = [0u8; akuma_kvm_abi::state::SREGS_LEN];
+        vc.get_sregs(p).encode(&mut out);
+        if akuma_kernel_amd64::drivers::services::uaccess::write_bytes(arg, &out) { 0 } else { errno::EFAULT }
+    })
+}
+
+#[inline(never)]
+fn set_sregs(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::SREGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Sregs::parse(&b)) {
+        Some(s) => with_vcpu(h.vcpu, |vc, p| {
+            vc.set_sregs(&s, p);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn set_fpu(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::FPU_LEN }>(arg) {
+        Some(b) => with_vcpu(h.vcpu, |vc, _| {
+            vc.set_fpu(&b);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn get_debugregs(h: Handle, arg: u64) -> u64 {
+    with_vcpu(h.vcpu, |vc, _| {
+        let mut out = [0u8; akuma_kvm_abi::state::DEBUGREGS_LEN];
+        vc.get_debugregs().encode(&mut out);
+        put_bytes(arg, &out)
+    })
+}
+
+#[inline(never)]
+fn set_debugregs(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::DEBUGREGS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::Debugregs::parse(&b)) {
+        Some(d) => with_vcpu(h.vcpu, |vc, _| {
+            vc.set_debugregs(&d);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn set_xsave(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::XSAVE_HEAD }>(arg) {
+        Some(b) => with_vcpu(h.vcpu, |vc, _| {
+            vc.set_xsave(&b);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn get_xcrs(h: Handle, arg: u64) -> u64 {
+    with_vcpu(h.vcpu, |vc, _| {
+        let mut out = [0u8; akuma_kvm_abi::state::XCRS_LEN];
+        akuma_kvm_abi::state::xcrs_encode(vc.xcr0(), &mut out);
+        put_bytes(arg, &out)
+    })
+}
+
+#[inline(never)]
+fn set_xcrs(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<{ akuma_kvm_abi::state::XCRS_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::xcr0_of(&b)) {
+        Some(x) => with_vcpu(h.vcpu, |vc, _| if vc.set_xcr0(x) { 0 } else { errno::EINVAL }),
+        None => errno::EINVAL,
+    }
+}
+
+#[inline(never)]
+fn set_lapic(h: Handle, arg: u64) -> u64 {
+    match user_bytes::<1024>(arg) {
+        Some(img) => with_vcpu(h.vcpu, |_, p| {
+            p.set_lapic_image(h.vcpu as usize, lapic_now(), &img);
+            0
+        }),
+        None => errno::EFAULT,
+    }
+}
+
+#[inline(never)]
+fn create_irqchip() -> u64 {
+    with_vm(|v| {
+        if v.irqchip {
+            return errno::EEXIST;
+        }
+        v.irqchip = true;
+        irq_off(|| *PLAT.lock() = Some(Platform::new()));
+        0
+    })
 }
 
 /// MSR list requests are walked this many entries at a time (a VMM's restore can carry 135).
@@ -630,6 +697,7 @@ fn get_msrs(h: Handle, arg: u64) -> u64 {
 
 /// `GET_MSR_INDEX_LIST`: `{nmsrs}` then that many `u32` indices; a list too short for them all is
 /// told the count with `E2BIG`.
+#[inline(never)]
 fn msr_index_list(arg: u64) -> u64 {
     let Some(room) = akuma_kernel_amd64::drivers::services::uaccess::read_val::<u32>(arg) else { return errno::EFAULT };
     let _ = akuma_kernel_amd64::drivers::services::uaccess::write_val::<u32>(arg, MSR_INDEX.len() as u32);
@@ -646,6 +714,7 @@ fn msr_index_list(arg: u64) -> u64 {
 
 /// `ENABLE_CAP`: 0x79 is the split irqchip (the VMM keeps the 8259s, I/O APIC and 8254; here only the
 /// local APICs). 0x80 is accepted and changes nothing here. Anything else is refused.
+#[inline(never)]
 fn enable_cap(arg: u64) -> u64 {
     let Some(c) = user_bytes::<{ irq::ENABLE_CAP_LEN }>(arg).and_then(|b| irq::EnableCap::parse(&b)) else { return errno::EFAULT };
     match c.cap {
@@ -717,6 +786,7 @@ fn get_xsave(h: Handle, arg: u64) -> u64 {
 }
 
 /// `GET/SET_ONE_REG {id, addr}`: 8-byte registers only, kept per vCPU by id.
+#[inline(never)]
 fn one_reg(h: Handle, set: bool, arg: u64) -> u64 {
     let Some(r) = user_bytes::<{ akuma_kvm_abi::state::ONE_REG_LEN }>(arg).and_then(|b| akuma_kvm_abi::state::OneReg::parse(&b)) else {
         return errno::EFAULT;
@@ -773,6 +843,7 @@ fn with_plat(f: impl FnOnce(&mut Platform) -> u64) -> u64 {
 }
 
 /// `SET_CPUID2`: a header `{nent, pad}` and that many 40-byte entries.
+#[inline(never)]
 fn set_cpuid2(h: Handle, arg: u64) -> u64 {
     let Some(n) = akuma_kernel_amd64::drivers::services::uaccess::read_val::<u32>(arg).map(|n| n as usize) else { return errno::EFAULT };
     if n > vcpu::MAX_CPUID {
@@ -790,6 +861,7 @@ fn with_vm(f: impl FnOnce(&mut Vm) -> u64) -> u64 {
     irq_off(|| VM.lock().as_mut().map_or(errno::EINVAL, f))
 }
 
+#[inline(never)]
 fn create_vm() -> u64 {
     if !super::svm_armed() {
         return errno::ENODEV;
@@ -814,6 +886,7 @@ fn create_vm() -> u64 {
     fd
 }
 
+#[inline(never)]
 fn create_vcpu(id: u64) -> u64 {
     if id as usize >= MAX_VCPUS {
         return errno::EINVAL;
@@ -910,6 +983,7 @@ pub fn mmap_vcpu(id: u32, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     akuma_kernel_amd64::drivers::services::mm::mmap_frames(addr, flags as u32, prot as u32, &pas[..pages])
 }
 
+#[inline(never)]
 fn set_memory_region(arg: u64) -> u64 {
     let mut raw = [0u8; slots::ARG_LEN];
     if !akuma_kernel_amd64::drivers::services::uaccess::read_bytes(arg, &mut raw) {
@@ -1000,6 +1074,7 @@ fn set_memory_region(arg: u64) -> u64 {
     set
 }
 
+#[inline(never)]
 fn irqfd(arg: u64) -> u64 {
     let mut raw = [0u8; IRQFD_LEN];
     if !akuma_kernel_amd64::drivers::services::uaccess::read_bytes(arg, &mut raw) {
@@ -1033,6 +1108,7 @@ fn irqfd(arg: u64) -> u64 {
     })
 }
 
+#[inline(never)]
 fn ioeventfd(arg: u64) -> u64 {
     let mut raw = [0u8; IOEVENTFD_LEN];
     if !akuma_kernel_amd64::drivers::services::uaccess::read_bytes(arg, &mut raw) {
@@ -1157,6 +1233,7 @@ fn leaves(out: &mut [(u32, u32); MAX_LEAVES]) -> usize {
     n
 }
 
+#[inline(never)]
 fn supported_cpuid(arg: u64) -> u64 {
     let Some(nent) = akuma_kernel_amd64::drivers::services::uaccess::read_val::<u32>(arg) else {
         return errno::EFAULT;
