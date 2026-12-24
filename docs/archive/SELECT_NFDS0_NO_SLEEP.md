@@ -1,8 +1,10 @@
 # `select(0, NULL, NULL, NULL, &tv)` returned at once instead of sleeping
 
 **Date:** 2026-12-24
-**Scope:** `crates/akuma-syscalls-glue/src/poll.rs` (`pselect6_timeout_us`), both kernels: aarch64 `pselect6` (72)
-and amd64 `select` (23) and `pselect6` (270) all go through it.
+**Scope:** `crates/akuma-syscalls-glue/src/poll.rs` (`pselect6_timeout_us`). Every kernel that serves `select` goes
+through it: the main kernel's aarch64 `pselect6` (72) and amd64 `select` (23) and `pselect6` (270), and the amd64
+tokio kernels (taoxichuan, shanghai, denver), whose x86_64 `select` 23 and `pselect6` fall through to
+`akuma-syscalls-glue-amd64::dispatch`. All five build clean with the change.
 **Status:** fixed in code; both kernels build clean under clippy `-D warnings`. Not yet booted (no QEMU on the yoga7,
 where it was found); the boot-suite check below runs on aarch64.
 
