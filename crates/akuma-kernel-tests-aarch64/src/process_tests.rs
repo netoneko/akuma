@@ -5571,9 +5571,23 @@ fn test_poll_bkl_drop() {
     if r != 0 { fails += 1; crate::safe_print!(96, "[Test] poll-bkl-drop: ppoll(nfds=0) FAILED r={} (want 0)\n", r); }
     balanced("ppoll(nfds=0)", &mut fails);
 
-    let r = handle_syscall(nr::PSELECT6, &[0, 0, 0, 0, 0, 0]);
+    // `pselect6(0, NULL, NULL, NULL, NULL)` blocks until a signal, like `ppoll` above
+    // (it used to return 0 at once), so the probe passes a zero timeout too.
+    let r = handle_syscall(nr::PSELECT6, &[0, 0, 0, 0, (&raw const tmo_zero) as u64, 0]);
     if r != 0 { fails += 1; crate::safe_print!(96, "[Test] poll-bkl-drop: pselect6(nfds=0) FAILED r={} (want 0)\n", r); }
     balanced("pselect6(nfds=0)", &mut fails);
+
+    // And with a timeout it sleeps: `select(0, NULL, NULL, NULL, &tv)` is the
+    // portable sleep, and it returned at once (docs/archive/SELECT_NFDS0_NO_SLEEP.md).
+    let tmo_30ms = TestTimespec { tv_sec: 0, tv_nsec: 30_000_000 };
+    let t0 = crate::timer::uptime_us();
+    let r = handle_syscall(nr::PSELECT6, &[0, 0, 0, 0, (&raw const tmo_30ms) as u64, 0]);
+    let slept = crate::timer::uptime_us().saturating_sub(t0);
+    if r != 0 || slept < 25_000 {
+        fails += 1;
+        crate::safe_print!(96, "[Test] poll-bkl-drop: pselect6(nfds=0, 30ms) FAILED r={} slept={}us\n", r, slept);
+    }
+    balanced("pselect6(nfds=0, 30ms)", &mut fails);
 
     #[cfg(feature = "sc-epoll")]
     {
