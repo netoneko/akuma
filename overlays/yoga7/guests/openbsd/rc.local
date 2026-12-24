@@ -1,0 +1,19 @@
+# /etc/rc.local of the yoga7 OpenBSD box: one GUEST-NETCHECK line per probe on the console, the
+# same probes as the other boxes. Clock from an HTTP Date header (QEMU's RTC is the host's
+# clock, but Akuma's may be off and HTTPS needs the date).
+probe() { n=$1; shift
+  if "$@" >/tmp/probe.out 2>&1; then echo "GUEST-NETCHECK $n ok $(dd if=/tmp/probe.out bs=80 count=1 2>/dev/null | tr '\n' ' ')"
+  else echo "GUEST-NETCHECK $n FAIL $(dd if=/tmp/probe.out bs=120 count=1 2>/dev/null | tr '\n' ' ')"; fi
+}
+(
+echo "GUEST-NETCHECK uname $(uname -srm)"
+i=0; while [ $i -lt 30 ] && ! ifconfig vio0 | grep -q 'inet '; do sleep 1; i=$((i+1)); done
+a=$(ifconfig vio0 | sed -n 's/^.*inet \([0-9.]*\).*/\1/p')
+[ -n "$a" ] && echo "GUEST-NETCHECK dhcp ok $a" || echo "GUEST-NETCHECK dhcp FAIL"
+d=$(printf 'HEAD / HTTP/1.0\r\nHost: cdn.openbsd.org\r\n\r\n' | nc -w 15 cdn.openbsd.org 80 | tr -d '\r' | sed -n 's/^[Dd]ate: //p')
+[ -n "$d" ] && TZ=UTC date "$(TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$d" +%Y%m%d%H%M.%S)" >/dev/null && echo "GUEST-NETCHECK clock $(date -u)"
+probe dns host cdn.openbsd.org
+probe http ftp -V -o - http://cdn.openbsd.org/pub/OpenBSD/
+probe https sh -c 'ftp -V -o /tmp/sha https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256 && wc -c < /tmp/sha'
+echo "GUEST-NETCHECK done"
+) > /dev/console 2>&1

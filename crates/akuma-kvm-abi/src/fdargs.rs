@@ -33,6 +33,9 @@ pub struct Ioeventfd {
 }
 
 pub const IOEVENTFD_DATAMATCH: u32 = 1;
+/// Flag bit 1: `addr` is a port, not a guest-physical address (QEMU's virtio-pci legacy notify,
+/// recorded as `addr 0xc010, len 2, flags 3`).
+pub const IOEVENTFD_PIO: u32 = 2;
 /// Flag bit 2: remove a registration (the bits after datamatch are port-I/O and deassign).
 pub const IOEVENTFD_DEASSIGN: u32 = 4;
 
@@ -48,11 +51,13 @@ impl Ioeventfd {
         })
     }
 
-    /// Does a write of `len` bytes of `data` to `addr` fire this event?
+    /// Does a write of `len` bytes of `data` to `addr` (a port when `pio`) fire this event? A
+    /// registration of `len` 0 matches a write of any length (QEMU's virtio-pci modern notify).
     #[must_use]
-    pub fn matches(&self, addr: u64, len: u32, data: u64) -> bool {
-        self.addr == addr
-            && self.len == len
+    pub fn matches(&self, pio: bool, addr: u64, len: u32, data: u64) -> bool {
+        (self.flags & IOEVENTFD_PIO != 0) == pio
+            && self.addr == addr
+            && (self.len == 0 || self.len == len)
             && (self.flags & IOEVENTFD_DATAMATCH == 0 || self.datamatch == data)
     }
 }

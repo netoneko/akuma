@@ -718,6 +718,26 @@ pub fn kick_halted_core() {
     }
 }
 
+/// A thread whose last core was `cpu` just became runnable: wake that core if it is halted.
+///
+/// [`kick_halted_core`] interrupts the first halted core it finds, which cannot run a thread pinned
+/// elsewhere (a `kvmcores=` core's threads, a daemon pinned with `spawn_daemon_on`): that thread
+/// waited for its own core's next tick, measured at 6.8 ms for an eventfd wake and 9 ms over a 1 ms
+/// sleep under `deadline_bsp` (`docs/archive/SCHED_WAKE_TARGETING.md`). A core that is not halted
+/// will reach its scheduler without help; the CAS claims a halted one, as [`kick_halted_core`]'s does.
+pub fn kick_if_halted(cpu: usize) {
+    if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
+        return;
+    }
+    if HALTED[cpu].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        // `IF` off across the two ICR writes (see `kick_halted_core`).
+        let flags = akuma_cpu::daif::save_and_mask_irq();
+        lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
+        akuma_cpu::daif::restore(flags);
+        WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Interrupt core `cpu` (not this one) with the wake IPI, whatever it is doing.
 ///
 /// It ends a `hlt`, and a core running a guest takes a `#VMEXIT` for it. For a hypervisor task that must

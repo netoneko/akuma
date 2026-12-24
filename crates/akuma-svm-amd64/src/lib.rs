@@ -1567,6 +1567,52 @@ pub mod exitinfo {
         }
     }
 
+    /// What one `INS`/`OUTS` exit does.
+    ///
+    /// `count` elements of `Io::size` bytes, the first at
+    /// guest-virtual `addr` (`rdi` for `INS`, `rsi` for `OUTS`), each `step` bytes after the
+    /// last (negative when `RFLAGS.DF` is set). After them `rcx` is `rcx_after` and the index
+    /// register `index_after`; `done` says whether the instruction finished (advance RIP) or
+    /// was cut at [`STRING_IO_MAX`] elements (leave RIP: the guest re-executes the rest, so a
+    /// long `rep` cannot hold one exit for an unbounded time, and an interrupt can come between).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct StringIo {
+        pub count: u64,
+        pub addr: u64,
+        pub step: i64,
+        pub rcx_after: u64,
+        pub index_after: u64,
+        pub done: bool,
+    }
+
+    /// The most elements one string-I/O exit moves.
+    pub const STRING_IO_MAX: u64 = 4096;
+
+    /// Plan a string-I/O exit (APM vol 3, `INS`/`OUTS`; `EXITINFO1` per vol 2 §15.10.2).
+    ///
+    /// `None` for one this model does not serve: a 16- or 32-bit address size (the guests here
+    /// run in long mode, where only the 64-bit form is the common one), or a segment other than
+    /// ES/CS/SS/DS (FS and GS have bases in long mode; the others are flat).
+    #[must_use]
+    pub const fn string_io(io: &Io, rflags: u64, rcx: u64, rsi: u64, rdi: u64) -> Option<StringIo> {
+        if !io.string || io.size == 0 || io.addr_bits != 64 || io.seg > 3 {
+            return None;
+        }
+        let want = if io.rep { rcx } else { 1 };
+        let count = if want > STRING_IO_MAX { STRING_IO_MAX } else { want };
+        let step = if rflags & (1 << 10) != 0 { -(io.size as i64) } else { io.size as i64 };
+        let addr = if io.is_in { rdi } else { rsi };
+        let index_after = addr.wrapping_add((step as u64).wrapping_mul(count));
+        Some(StringIo {
+            count,
+            addr,
+            step,
+            rcx_after: if io.rep { rcx - count } else { rcx },
+            index_after,
+            done: count == want,
+        })
+    }
+
     /// `VMEXIT_MSR`'s `EXITINFO1` (§15.11, rev 3.45, p. 540): 0 = `RDMSR`,
     /// 1 = `WRMSR`.
     #[must_use]
@@ -1632,6 +1678,41 @@ pub mod cpuid {
             0x8000_0001 => [eax, ebx, ecx & !EXT1_ECX_CLEAR, edx],
             0x8000_000A | 0x8000_001D..=0x8000_FFFF => [0; 4],
             _ => [eax, ebx, ecx, edx],
+        }
+    }
+
+    /// `Fn0000_0001` ECX bit 31: a hypervisor is present.
+    ///
+    /// [`filter`] clears it (it is the
+    /// host's word for the host); a service guest gets it back with [`hypervisor_leaf`], so it
+    /// can find the timing leaf instead of calibrating through exits.
+    pub const LEAF1_ECX_HYPERVISOR: u32 = 1 << 31;
+    /// The highest hypervisor leaf: the timing leaf.
+    pub const HV_MAX_LEAF: u32 = 0x4000_0010;
+    /// `Fn4000_0000` EBX/ECX/EDX: the vendor signature, "Akuma-SVM-HV".
+    ///
+    /// No guest matches it
+    /// with a known hypervisor, so none takes a paravirtual path (Xen, KVM, Hyper-V) it would
+    /// then find missing; it only says that `Fn4000_0010` is there.
+    pub const HV_SIGNATURE: [u32; 3] = [
+        u32::from_le_bytes(*b"Akum"),
+        u32::from_le_bytes(*b"a-SV"),
+        u32::from_le_bytes(*b"M-HV"),
+    ];
+
+    /// A service guest's hypervisor leaves.
+    ///
+    /// `Fn4000_0000` (max leaf, signature) and
+    /// `Fn4000_0010`, the timing leaf (EAX = TSC kHz, EBX = local-APIC bus kHz; the layout
+    /// VMware introduced and FreeBSD, among others, reads under any hypervisor). Every other
+    /// leaf of the range reads zero. FreeBSD's PVH path needs it: without a TSC rate from
+    /// CPUID its early `DELAY` is the Xen PV clock, and it panicked in `pvclock_get_timecount`.
+    #[must_use]
+    pub const fn hypervisor_leaf(leaf: u32, tsc_khz: u32, bus_khz: u32) -> [u32; 4] {
+        match leaf {
+            0x4000_0000 => [HV_MAX_LEAF, HV_SIGNATURE[0], HV_SIGNATURE[1], HV_SIGNATURE[2]],
+            HV_MAX_LEAF => [tsc_khz, bus_khz, 0, 0],
+            _ => [0; 4],
         }
     }
 }
@@ -2075,11 +2156,34 @@ pub mod pvh {
         /// The low RAM extent the memory map reports.
         pub ram_base: u64,
         pub ram_len: u64,
+        /// Low RAM above the handoff pages ([`plan_low`]): `ram_mid_len == 0` when the
+        /// handoff pages sit at the top of the low extent ([`plan`]).
+        pub ram_mid_base: u64,
+        pub ram_mid_len: u64,
         /// The RAM extent above the device window (`rammap::WINDOW`); `ram_hi_len == 0`
         /// when the guest has none (RAM of 3 GiB or less is one flat extent).
         pub ram_hi_base: u64,
         pub ram_hi_len: u64,
     }
+
+    /// Where a service guest's handoff pages start.
+    ///
+    /// The command line at `HANDOFF_BASE`, the
+    /// memory map one page up, `hvm_start_info` one more (the last page before `0x8000`, the
+    /// Akuma guest's AP trampoline). Low memory, as Firecracker places them, because guests
+    /// read them, and plan around them, assuming so:
+    ///
+    /// - a Linux kernel at its PVH entry reads them through early page tables that map the first
+    ///   GiB; `start_info` at `0x7fff_f000` (a 2048 MiB guest, handoff at the top of RAM) faulted
+    ///   before Linux had an IDT (`#GP` delivering vector 14, error `0x72`);
+    /// - FreeBSD starts its page-table scratch above the highest block it was handed: with them at
+    ///   the top of RAM it zeroed past the end (`rep stosq` at `0x3020_0000` in a 768 MiB guest).
+    pub const HANDOFF_BASE: u64 = 0x5000;
+    /// The ACPI tables' page when the memory map announces it (`add_acpi`): just under the
+    /// handoff pages.
+    pub const ACPI_LOW_GPA: u64 = HANDOFF_BASE - 0x1000;
+    /// The end of the low hole: the handoff pages (and the ACPI page) are not RAM in the map.
+    pub const HANDOFF_END: u64 = HANDOFF_BASE + 0x3000;
 
     /// The layout of the handoff pages and the RAM entries.
     ///
@@ -2097,9 +2201,25 @@ pub mod pvh {
             start_gpa: top_gpa - 0x1000,
             ram_base,
             ram_len,
+            ram_mid_base: 0,
+            ram_mid_len: 0,
             ram_hi_base,
             ram_hi_len,
         }
+    }
+
+    /// The layout for a guest whose low RAM extent is `low_bytes` from 0, with the handoff
+    /// pages in low memory.
+    ///
+    /// They sit at [`HANDOFF_BASE`]; with `acpi_page` the ACPI page sits under them at
+    /// [`ACPI_LOW_GPA`]. The memory map leaves the hole out of RAM: one entry below it, one from
+    /// [`HANDOFF_END`] to `low_bytes`, and the high extent, if any.
+    #[must_use]
+    pub const fn plan_low(low_bytes: u64, acpi_page: bool, ram_hi_base: u64, ram_hi_len: u64) -> Layout {
+        let mut l = plan(HANDOFF_END, 0, if acpi_page { ACPI_LOW_GPA } else { HANDOFF_BASE }, ram_hi_base, ram_hi_len);
+        l.ram_mid_base = HANDOFF_END;
+        l.ram_mid_len = low_bytes - HANDOFF_END;
+        l
     }
 
     /// Write `hvm_start_info` into the `start_gpa` page.
@@ -2119,26 +2239,29 @@ pub mod pvh {
         wr32(buf, F_RESERVED, 0);
     }
 
-    /// How many RAM entries the memory map for `l` carries: two when the RAM crossed the
-    /// device window, else one.
+    /// How many RAM entries the memory map for `l` carries: the low extent, plus one for low
+    /// RAM above the handoff pages, plus one when the RAM crossed the device window.
     #[must_use]
     pub const fn ram_entries(l: &Layout) -> u32 {
-        if l.ram_hi_len == 0 { 1 } else { 2 }
+        1 + (l.ram_mid_len != 0) as u32 + (l.ram_hi_len != 0) as u32
     }
 
-    /// Write the memory map into the `memmap_gpa` page: the RAM entry (two when the
-    /// RAM crossed the device window), low extent first. Later entries (`add_acpi`)
-    /// come after these.
+    /// Write the memory map into the `memmap_gpa` page.
+    ///
+    /// The RAM entries go in address order
+    /// (low extent, low RAM above the handoff pages, the extent above the device window),
+    /// each only when it is not empty. Later entries (`add_acpi`) come after these.
     pub fn write_memmap(buf: &mut [u8], l: &Layout) {
-        wr64(buf, E_ADDR, l.ram_base);
-        wr64(buf, E_SIZE, l.ram_len);
-        wr32(buf, E_TYPE, MEMMAP_RAM);
-        wr32(buf, E_RESERVED, 0);
-        if l.ram_hi_len != 0 {
-            wr64(buf, MEMMAP_ENTRY_SIZE + E_ADDR, l.ram_hi_base);
-            wr64(buf, MEMMAP_ENTRY_SIZE + E_SIZE, l.ram_hi_len);
-            wr32(buf, MEMMAP_ENTRY_SIZE + E_TYPE, MEMMAP_RAM);
-            wr32(buf, MEMMAP_ENTRY_SIZE + E_RESERVED, 0);
+        let mut at = 0;
+        for (base, len) in [(l.ram_base, l.ram_len), (l.ram_mid_base, l.ram_mid_len), (l.ram_hi_base, l.ram_hi_len)] {
+            if len == 0 && at != 0 {
+                continue;
+            }
+            wr64(buf, at + E_ADDR, base);
+            wr64(buf, at + E_SIZE, len);
+            wr32(buf, at + E_TYPE, MEMMAP_RAM);
+            wr32(buf, at + E_RESERVED, 0);
+            at += MEMMAP_ENTRY_SIZE;
         }
         wr32(buf, F_ENTRIES, ram_entries(l));
     }
@@ -3549,5 +3672,92 @@ mod tests {
         pvh::add_acpi(&mut start, &mut page, 0xDEAD_0000, top - 0x4000, 0x1000);
         assert_eq!(&start[0x30..0x34], &3u32.to_le_bytes(), "the ACPI entry came after both RAM entries");
         assert_eq!(entry(&page, 2), (top - 0x4000, 0x1000, 3));
+    }
+
+    /// The hypervisor leaves a service guest reads: the max leaf and signature, the timing
+    /// leaf, zero elsewhere; and the signature spells what the docs say.
+    #[test]
+    fn hypervisor_leaves_name_the_timing_leaf() {
+        assert_eq!(cpuid::hypervisor_leaf(0x4000_0000, 3_800_000, 1_000_000)[0], cpuid::HV_MAX_LEAF);
+        let sig: std::vec::Vec<u8> = cpuid::HV_SIGNATURE.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(&sig, b"Akuma-SVM-HV");
+        assert_eq!(cpuid::hypervisor_leaf(0x4000_0010, 3_800_000, 1_000_000), [3_800_000, 1_000_000, 0, 0]);
+        assert_eq!(cpuid::hypervisor_leaf(0x4000_0001, 1, 1), [0; 4]);
+        assert_eq!(cpuid::hypervisor_leaf(0x4000_0100, 1, 1), [0; 4], "no second hypervisor window");
+        assert_eq!(cpuid::filter(1, [0, 0, u32::MAX, 0])[2] & cpuid::LEAF1_ECX_HYPERVISOR, 0, "filter still clears the bit");
+    }
+
+    /// `rep outsb` of 5 bytes forward, `outsw` with DF set, a `rep insb` cut at the cap, a
+    /// zero-count `rep`, and the forms the model refuses.
+    #[test]
+    fn string_io_plans_count_direction_and_the_cap() {
+        use exitinfo::{string_io, Io, STRING_IO_MAX};
+        // OUT, STR, REP, SZ8, A64, DS (3), port 0x3f8.
+        let outsb = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 9) | (3 << 10));
+        let p = string_io(&outsb, 0x2, 5, 0x1000, 0x9999).expect("served");
+        assert_eq!((p.count, p.addr, p.step, p.rcx_after, p.index_after, p.done), (5, 0x1000, 1, 0, 0x1005, true));
+
+        let outsw = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 5) | (1 << 9) | (3 << 10));
+        let p = string_io(&outsw, 0x2 | (1 << 10), 77, 0x2000, 0).expect("served");
+        assert_eq!((p.count, p.step, p.rcx_after, p.index_after, p.done), (1, -2, 77, 0x1ffe, true), "no REP: rcx untouched");
+
+        let insb = Io::decode((0x1f0 << 16) | 1 | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 9));
+        let p = string_io(&insb, 0, STRING_IO_MAX + 10, 0, 0x8000).expect("served");
+        assert_eq!((p.count, p.addr, p.rcx_after, p.done), (STRING_IO_MAX, 0x8000, 10, false), "cut at the cap, RIP stays");
+
+        let p = string_io(&insb, 0, 0, 0, 0x8000).expect("served");
+        assert_eq!((p.count, p.done), (0, true), "rep with rcx = 0 moves nothing and completes");
+
+        let a32 = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 4) | (1 << 8));
+        assert_eq!(string_io(&a32, 0, 1, 0, 0), None, "32-bit address size");
+        let fs = Io::decode((0x3f8 << 16) | (1 << 2) | (1 << 4) | (1 << 9) | (4 << 10));
+        assert_eq!(string_io(&fs, 0, 1, 0, 0), None, "FS has a base in long mode");
+        let plain = Io::decode((0x3f8 << 16) | (1 << 4));
+        assert_eq!(string_io(&plain, 0, 1, 0, 0), None, "not a string instruction");
+    }
+
+    /// A service guest's handoff pages (and the ACPI page) sit in low memory, out of RAM, at
+    /// every size: the memory map is RAM below them, RAM above them to the top of the low extent,
+    /// and the high extent, summing to the RAM less the hole.
+    #[test]
+    fn handoff_pages_are_low_and_the_map_still_sums_to_the_ram() {
+        let entry = |page: &[u8], i: usize| {
+            let at = i * 24;
+            (
+                u64::from_le_bytes(page[at..at + 8].try_into().unwrap()),
+                u64::from_le_bytes(page[at + 8..at + 16].try_into().unwrap()),
+                u32::from_le_bytes(page[at + 16..at + 20].try_into().unwrap()),
+            )
+        };
+        for (mib, acpi) in [(16u64, false), (768, false), (1024, true), (2048, false), (2048, true), (4096, true)] {
+            let ram = mib << 20;
+            let m = rammap::plan(ram).expect("lays out");
+            let l = pvh::plan_low(m.low.bytes, acpi, m.high.gpa, m.high.bytes);
+            assert_eq!((l.cmdline_gpa, l.memmap_gpa, l.start_gpa), (0x5000, 0x6000, 0x7000), "{mib} MiB");
+            assert_eq!(pvh::HANDOFF_END, 0x8000, "the Akuma guest's AP trampoline page stays RAM");
+            let hole = if acpi { pvh::ACPI_LOW_GPA } else { pvh::HANDOFF_BASE };
+            let mut page = [0u8; 4096];
+            pvh::write_memmap(&mut page, &l);
+            let n = pvh::ram_entries(&l) as usize;
+            assert_eq!(&page[0x30..0x34], &(n as u32).to_le_bytes());
+            assert_eq!(n, 2 + usize::from(m.high.bytes != 0), "{mib} MiB: entry count");
+            let mut sum = 0;
+            let mut end = 0;
+            for i in 0..n {
+                let (base, len, ty) = entry(&page, i);
+                assert_eq!(ty, 1);
+                assert!(len > 0 && base >= end, "{mib} MiB: entry {i} is non-empty and in order");
+                assert!(base + len <= hole || base >= pvh::HANDOFF_END, "{mib} MiB: entry {i} misses the hole");
+                sum += len;
+                end = base + len;
+            }
+            assert_eq!(sum, ram - (pvh::HANDOFF_END - hole), "{mib} MiB: usable RAM is the size less the hole");
+            if acpi {
+                let mut start = [0u8; 4096];
+                pvh::write_start(&mut start, &l);
+                pvh::add_acpi(&mut start, &mut page, pvh::ACPI_LOW_GPA, pvh::ACPI_LOW_GPA, 0x1000);
+                assert_eq!(entry(&page, n), (pvh::ACPI_LOW_GPA, 0x1000, 3), "{mib} MiB: the ACPI entry after the RAM");
+            }
+        }
     }
 }

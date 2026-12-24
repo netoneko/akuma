@@ -1,0 +1,18 @@
+# /etc/rc.local of the yoga7 FreeBSD VM box: one GUEST-NETCHECK line per probe on the console
+# (the herd log), the same probes as the Linux box. Clock from an HTTP Date header: no RTC is
+# modelled and the hypervisor's gateway passes no NTP.
+probe() { n=$1; shift
+  if "$@" >/tmp/probe.out 2>&1; then echo "GUEST-NETCHECK $n ok $(head -c 80 /tmp/probe.out | tr '\n' ' ')"
+  else echo "GUEST-NETCHECK $n FAIL $(head -c 120 /tmp/probe.out | tr '\n' ' ')"; fi
+}
+(
+echo "GUEST-NETCHECK uname $(uname -srm)"
+a=$(ifconfig vtnet0 | sed -n 's/^.*inet \([0-9.]*\).*/\1/p')
+[ -n "$a" ] && echo "GUEST-NETCHECK dhcp ok $a" || echo "GUEST-NETCHECK dhcp FAIL"
+d=$(printf 'HEAD / HTTP/1.0\r\nHost: download.freebsd.org\r\n\r\n' | nc -w 15 download.freebsd.org 80 | tr -d '\r' | sed -n 's/^[Dd]ate: //p')
+[ -n "$d" ] && date -u -j -f '%a, %d %b %Y %H:%M:%S GMT' "$d" >/dev/null 2>&1 && date -u -f '%a, %d %b %Y %H:%M:%S GMT' "$d" >/dev/null && echo "GUEST-NETCHECK clock $(date -u)"
+probe dns host download.freebsd.org
+probe http fetch -q -o - http://download.freebsd.org/releases/
+probe https sh -c 'fetch -q -o /tmp/m https://download.freebsd.org/releases/amd64/15.2-RELEASE/MANIFEST && wc -c < /tmp/m'
+echo "GUEST-NETCHECK done"
+) > /dev/console 2>&1

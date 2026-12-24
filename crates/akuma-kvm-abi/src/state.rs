@@ -325,3 +325,128 @@ pub fn fpu_to_fxsave(src: &[u8; FPU_LEN], dst: &mut [u8; 512]) {
         dst[160 + 16 * i..176 + 16 * i].copy_from_slice(&src[152 + 16 * i..168 + 16 * i]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// QEMU's vCPU state requests (docs/archive/QEMU_KVM_ACCEL.md)
+// ---------------------------------------------------------------------------
+
+/// `GET/SET_XSAVE`: a 4 KiB `XSAVE` image (APM vol 2 §11.5.2): the 512-byte legacy (`FXSAVE`) region,
+/// the 64-byte header at 512 whose first word is `XSTATE_BV`, then the extended components.
+pub const XSAVE_LEN: usize = 4096;
+/// Offset of `XSTATE_BV` in an `XSAVE` image.
+pub const XSTATE_BV: usize = 512;
+/// `MXCSR` in the legacy region.
+pub const FXSAVE_MXCSR: usize = 24;
+/// The legacy region and the header: all of an image that x87 and SSE state occupies.
+///
+/// The rest of a [`XSAVE_LEN`] image (the extended components) is zero here, so a kernel copies only this much
+/// through its stack and zero-fills the remainder.
+pub const XSAVE_HEAD: usize = 576;
+
+/// The head of the `XSAVE` image of a legacy (`FXSAVE`) area.
+///
+/// The region is copied, `XSTATE_BV` = x87 | SSE; the extended components (the rest of the image) are absent (this hypervisor offers no
+/// `XSAVE`/AVX to its guests).
+pub fn xsave_from_fxsave(legacy: &[u8; 512], out: &mut [u8; XSAVE_HEAD]) {
+    out.fill(0);
+    out[..512].copy_from_slice(legacy);
+    wr64(out, XSTATE_BV, 3);
+}
+
+/// The legacy region of an `XSAVE` image.
+///
+/// A component whose `XSTATE_BV` bit is clear is in its
+/// initial state (APM vol 2 §11.5.6): x87 then reads as `FCW` 0x37F, the rest zero; SSE as zero
+/// registers (the `MXCSR` stays what the image says, as `XRSTOR` leaves it).
+pub fn fxsave_from_xsave(img: &[u8; XSAVE_HEAD], legacy: &mut [u8; 512]) {
+    legacy.copy_from_slice(&img[..512]);
+    let bv = rd64(img, XSTATE_BV).unwrap_or(0);
+    if bv & 1 == 0 {
+        legacy[..24].fill(0);
+        legacy[0..2].copy_from_slice(&0x037Fu16.to_le_bytes());
+        legacy[32..160].fill(0);
+    }
+    if bv & 2 == 0 {
+        legacy[160..416].fill(0);
+    }
+}
+
+/// `GET/SET_XCRS`: `{nr u32, flags u32, xcrs [{xcr u32, pad u32, value u64}; 16], padding}`.
+pub const XCRS_LEN: usize = 392;
+pub const XCR_ENTRY_LEN: usize = 16;
+pub const MAX_XCRS: usize = 16;
+
+/// `XCR0` from a `SET_XCRS` argument, if it names it.
+#[must_use]
+pub fn xcr0_of(b: &[u8]) -> Option<u64> {
+    let n = (rd32(b, 0)? as usize).min(MAX_XCRS);
+    (0..n).find_map(|i| {
+        let o = 8 + i * XCR_ENTRY_LEN;
+        (rd32(b, o)? == 0).then(|| rd64(b, o + 8)).flatten()
+    })
+}
+
+/// A `GET_XCRS` answer naming only `XCR0`.
+pub fn xcrs_encode(xcr0: u64, out: &mut [u8; XCRS_LEN]) {
+    out.fill(0);
+    wr32(out, 0, 1);
+    wr64(out, 16, xcr0);
+}
+
+/// `GET/SET_DEBUGREGS`: `{db [u64; 4], dr6 u64, dr7 u64, flags u64, reserved [u64; 9]}`.
+pub const DEBUGREGS_LEN: usize = 128;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Debugregs {
+    pub db: [u64; 4],
+    pub dr6: u64,
+    pub dr7: u64,
+}
+
+impl Debugregs {
+    #[must_use]
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        Some(Self { db: [rd64(b, 0)?, rd64(b, 8)?, rd64(b, 16)?, rd64(b, 24)?], dr6: rd64(b, 32)?, dr7: rd64(b, 40)? })
+    }
+
+    pub fn encode(&self, out: &mut [u8; DEBUGREGS_LEN]) {
+        out.fill(0);
+        for (i, d) in self.db.iter().enumerate() {
+            wr64(out, i * 8, *d);
+        }
+        wr64(out, 32, self.dr6);
+        wr64(out, 40, self.dr7);
+    }
+}
+
+/// `GET/SET_ONE_REG`: `{id u64, addr u64}`: the register `id` is read from / written to the VMM's
+/// memory at `addr`; bits 55:52 of `id` give its size as a power of two bytes (3 = 8 bytes).
+pub const ONE_REG_LEN: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OneReg {
+    pub id: u64,
+    pub addr: u64,
+}
+
+impl OneReg {
+    #[must_use]
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        Some(Self { id: rd64(b, 0)?, addr: rd64(b, 8)? })
+    }
+
+    /// The register's size in bytes.
+    #[must_use]
+    pub const fn size(&self) -> usize {
+        1 << ((self.id >> 52) & 0xF)
+    }
+}
+
+/// `GET/SET_CLOCK`: `{clock u64 (ns), flags u32, pad}`, 48 bytes.
+pub const CLOCK_LEN: usize = 48;
+
+/// `GET/SET_MP_STATE`: one `u32`, 0 = runnable.
+pub const MP_STATE_RUNNABLE: u32 = 0;
+
+/// `GET/SET_VCPU_EVENTS`: 64 bytes of pending exception, interrupt, NMI and SIPI state.
+pub const EVENTS_LEN: usize = 64;

@@ -307,6 +307,21 @@ impl Lapic {
         }
     }
 
+    /// Undo an [`Lapic::acknowledge`] the CPU did not complete: `vector` was acknowledged when it
+    /// was injected, and the guest left without taking it. It is requested again (a request
+    /// raised meanwhile is the same request: they coalesce, as two before an acknowledge do).
+    ///
+    /// Acknowledging at injection rather than after the exit is the point. The guest's handler
+    /// runs inside the entry, and a device can raise the same vector while it runs (an MSI from
+    /// another thread); acknowledging after the exit would clear that new request too, and the
+    /// guest would never hear of it.
+    pub fn unacknowledge(&mut self, vector: u8) {
+        if Self::bit(&self.isr, vector) {
+            Self::clear_bit(&mut self.isr, vector);
+            Self::set_bit(&mut self.irr, vector);
+        }
+    }
+
     /// End of interrupt: retire the highest in-service vector, which is returned.
     pub fn eoi(&mut self) -> Option<u8> {
         let v = Self::highest(&self.isr)?;
@@ -617,6 +632,36 @@ mod tests {
         assert_eq!(l.pending(), None, "coalesced into one request");
         // The next expiry is the 40 ms boundary, not 35 + 10.
         assert_eq!(l.next_event(), Some(40_000 * US));
+    }
+
+    #[test]
+    fn a_request_raised_while_its_handler_runs_survives() {
+        let mut l = enabled();
+        l.raise(0x33);
+        // Injected: acknowledged at once, so the handler's own run cannot erase what comes next.
+        l.acknowledge(0x33);
+        // The device completes more work while the handler runs.
+        l.raise(0x33);
+        assert_eq!(l.pending(), None, "same class as the one in service: held");
+        assert_eq!(l.eoi(), Some(0x33));
+        assert_eq!(l.pending(), Some(0x33), "the second request is delivered after the EOI");
+    }
+
+    #[test]
+    fn an_injection_the_guest_did_not_take_is_requested_again() {
+        let mut l = enabled();
+        l.raise(0x33);
+        l.acknowledge(0x33);
+        l.unacknowledge(0x33);
+        assert_eq!(l.pending(), Some(0x33));
+        assert_eq!(l.eoi(), None, "nothing in service");
+        // Raised again meanwhile: still one request.
+        l.acknowledge(0x33);
+        l.raise(0x33);
+        l.unacknowledge(0x33);
+        assert_eq!(l.pending(), Some(0x33));
+        l.acknowledge(0x33);
+        assert_eq!(l.pending(), None);
     }
 
     #[test]

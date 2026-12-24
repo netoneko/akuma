@@ -502,8 +502,10 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                 }
             }
             // Frames the gateway has for the guest go into the buffers it has posted.
-            if let Some((dev, wire)) = net.as_mut() {
-                dev.deliver_rx(&sh.ram, wire, scratch.bytes_mut());
+            if let Some((dev, wire)) = net.as_mut()
+                && dev.deliver_rx(&sh.ram, wire, scratch.bytes_mut()).interrupt
+            {
+                plat.pic.raise(NET_IRQ);
             }
             drop(dg);
             acct.relay += akuma_cpu::tsc::rdtsc().wrapping_sub(relay_t0);
@@ -660,7 +662,18 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                 c.cpuid += 1;
                 let (leaf, sub) = (v.rax() as u32, regs.rcx as u32);
                 let h = __cpuid_count(leaf, sub);
-                let [a, mut b, cc, mut d] = svm::cpuid::filter(leaf, [h.eax, h.ebx, h.ecx, h.edx]);
+                let [mut a, mut b, mut cc, mut d] = svm::cpuid::filter(leaf, [h.eax, h.ebx, h.ecx, h.edx]);
+                // A service guest is told it runs under a hypervisor and finds the TSC rate in
+                // the timing leaf (FreeBSD's PVH path has no other source but the Xen PV clock).
+                if sh.service {
+                    if leaf == 1 {
+                        cc |= svm::cpuid::LEAF1_ECX_HYPERVISOR;
+                    } else if (0x4000_0000..0x5000_0000).contains(&leaf) {
+                        let tsc_khz = u32::try_from(akuma_kernel_amd64::drivers::services::lapic::tsc_hz() / 1000).unwrap_or(0);
+                        let bus_khz = u32::try_from(svm::lapic::BUS_HZ / 1000).unwrap_or(0);
+                        [a, b, cc, d] = svm::cpuid::hypervisor_leaf(leaf, tsc_khz, bus_khz);
+                    }
+                }
                 // A guest with a local APIC sees it in CPUID and, being the only processor, has
                 // initial APIC id 0 (the host core's id is no business of its).
                 if leaf == 1 && guest.exposes_apic() {
@@ -727,21 +740,68 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
             ExitCode::Ioio => {
                 c.io += 1;
                 let io = exitinfo::Io::decode(v.exitinfo1());
-                if io.string || io.size == 0 {
-                    sh.request_stop("string port I/O (INS/OUTS) is not emulated", true);
-                    p("\n[KVM] linux: string port I/O (INS/OUTS) is not emulated port=");
-                    hx(u64::from(io.port), 4);
-                    p("\n");
+                if io.string {
+                    // `INS`/`OUTS` (NetBSD's userland writes its console with `rep outsb`): the
+                    // elements move between the port and guest-virtual memory, at most
+                    // `STRING_IO_MAX` per exit; a cut `rep` leaves RIP for the guest to resume.
+                    let Some(plan) = exitinfo::string_io(&io, v.rflags(), regs.rcx, regs.rsi, regs.rdi) else {
+                        sh.request_stop("string port I/O in a form the model does not serve (address size or segment)", true);
+                        p("\n[KVM] linux: string port I/O in a form the model does not serve port=");
+                        hx(u64::from(io.port), 4);
+                        p(" info1=");
+                        hx(v.exitinfo1(), 8);
+                        p("\n");
+                        break 'run;
+                    };
+                    let now = pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us());
+                    let n = usize::from(io.size);
+                    let mut moved = true;
+                    for k in 0..plan.count {
+                        let va = plan.addr.wrapping_add((plan.step as u64).wrapping_mul(k));
+                        let mut el = [0u8; 4];
+                        if io.is_in {
+                            let val = u32::try_from(u64::from(plat.io_in(io.port, io.size, now)) & io.mask()).unwrap_or(0);
+                            el.copy_from_slice(&val.to_le_bytes());
+                            moved = guest_va_copy(&sh.ram, &v, va, &mut el[..n], true);
+                        } else {
+                            moved = guest_va_copy(&sh.ram, &v, va, &mut el[..n], false);
+                            if moved {
+                                plat.io_out(io.port, io.size, u32::from_le_bytes(el), now);
+                            }
+                        }
+                        if !moved {
+                            break;
+                        }
+                    }
+                    if !moved {
+                        sh.request_stop("string port I/O through an unmapped guest address", true);
+                        p("\n[KVM] linux: string port I/O through an unmapped guest address port=");
+                        hx(u64::from(io.port), 4);
+                        p("\n");
+                        break 'run;
+                    }
+                    if io.is_in {
+                        regs.rdi = plan.index_after;
+                    } else {
+                        regs.rsi = plan.index_after;
+                    }
+                    regs.rcx = plan.rcx_after;
+                    if plan.done {
+                        v.complete_instruction(v.exitinfo2());
+                    }
+                } else if io.size == 0 {
+                    sh.request_stop("port I/O of no size", true);
                     break 'run;
-                }
-                if io.is_in {
-                    let val = u64::from(plat.io_in(io.port, io.size, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()))) & io.mask();
-                    let rax = v.rax();
-                    v.set_rax(if io.size == 4 { val } else { (rax & !io.mask()) | val });
                 } else {
-                    plat.io_out(io.port, io.size, (v.rax() & io.mask()) as u32, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()));
+                    if io.is_in {
+                        let val = u64::from(plat.io_in(io.port, io.size, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()))) & io.mask();
+                        let rax = v.rax();
+                        v.set_rax(if io.size == 4 { val } else { (rax & !io.mask()) | val });
+                    } else {
+                        plat.io_out(io.port, io.size, (v.rax() & io.mask()) as u32, pit::ticks_from_us(akuma_kernel_amd64::drivers::services::net::uptime_us()));
+                    }
+                    v.complete_instruction(v.exitinfo2());
                 }
-                v.complete_instruction(v.exitinfo2());
                 if plat.reset_requested {
                     sh.request_stop("guest requested a reset (keyboard-controller pulse: its panic=-1 reboot)", false);
                     break 'run;
@@ -843,7 +903,7 @@ fn serve(sh: &Shared, group: u32, owner: bool) {
                     break 'run;
                 };
                 let (dev, wire) = net.as_mut().expect("checked by the guard");
-                let mut window = NetDev { dev, wire, ram: &sh.ram, bounce: scratch.bytes_mut(), off };
+                let mut window = NetDev { dev, wire, ram: &sh.ram, bounce: scratch.bytes_mut(), pic: &mut plat.pic, off };
                 mmio_emulate(&a, &mut window, &mut v, regs);
             }
             ExitCode::Npf if blk.is_some() && (VIRTIO_BASE..VIRTIO_BASE + VIRTIO_LEN).contains(&v.exitinfo2()) => {
@@ -1022,10 +1082,25 @@ pub fn run(nrips: bool, vm: &Vm) {
         p("[KVM] linux: refused: RAM is not a 2 MiB multiple of at most 4 GiB\n");
         return;
     };
+    // A service guest gets them in low memory instead (`pvh::HANDOFF_BASE`, as Firecracker
+    // places them): Linux reads them through page tables that map the first GiB, and FreeBSD
+    // puts its scratch above the highest of them. The rehearsal guests keep the old layout.
     let top = m.low.bytes;
-    let acpi_gpa = if acpi_by_scan { BIOS_RSDP_GPA } else { top - 0x4000 };
-    let keep = if acpi && !acpi_by_scan { 0x4000 } else { 0x3000 };
-    let l = pvh::plan(top, 0, top - keep, m.high.gpa, m.high.bytes);
+    let low = guest == Guest::AkumaSpec;
+    let held_acpi = acpi && !acpi_by_scan;
+    let acpi_gpa = if acpi_by_scan {
+        BIOS_RSDP_GPA
+    } else if low {
+        pvh::ACPI_LOW_GPA
+    } else {
+        top - 0x4000
+    };
+    let keep = if held_acpi { 0x4000 } else { 0x3000 };
+    let l = if low {
+        pvh::plan_low(top, held_acpi, m.high.gpa, m.high.bytes)
+    } else {
+        pvh::plan(top, 0, top - keep, m.high.gpa, m.high.bytes)
+    };
     scratch.bytes_mut().fill(0);
     // The guest is told the host's TSC rate rather than left to calibrate it through trapped
     // port reads: a poll loop whose every iteration is a VM exit measures the exits, not the
@@ -1046,7 +1121,7 @@ pub fn run(nrips: bool, vm: &Vm) {
         // The disk's window first, then the NIC's: slot order is device order.
         Guest::AkumaNet => cmdline_with_tsc(&mut cmd, AKUMA_CMDLINE, 0, if disk.is_some() { AKUMA_NET_ARGS } else { NET_ARGS }),
         // `nosmp` only for one processor: with more, the MADT says how many there are.
-        Guest::AkumaSpec => if let Some(c) = spec_cmdline(&mut cmd, vm, disk.is_some()) { c } else {
+        Guest::AkumaSpec => if let Some(c) = spec_cmdline(&mut cmd, vm, disk.is_some(), akuma_kernel_amd64::drivers::services::lapic::tsc_hz() / 1000) { c } else {
             p("[KVM] linux: the spec's command line does not fit\n");
             return;
         },

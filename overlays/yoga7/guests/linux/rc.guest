@@ -1,0 +1,33 @@
+#!/bin/sh
+# One-shot boot of the yoga7 Linux VM box: filesystems, DHCP from the hypervisor's gateway,
+# then a probe of the internet whose GUEST-NETCHECK lines land in the herd log (the console).
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /run /tmp && mount -t devpts devpts /dev/pts && mount -t tmpfs tmpfs /run
+mount -o remount,rw /
+hostname -F /etc/hostname
+ip link set lo up
+ip link set eth0 up
+ip -o link | sed 's/^/GUEST-NETCHECK link /'
+udhcpc -i eth0 -q -n -t 10 -s /usr/share/udhcpc/default.script 2>&1 | sed 's/^/GUEST-NETCHECK udhcpc: /'
+ip -4 -o addr show eth0 | grep -q inet \
+  && echo "GUEST-NETCHECK dhcp ok $(ip -4 -o addr show eth0 | awk '{print $4}')" \
+  || echo "GUEST-NETCHECK dhcp FAIL"
+echo "GUEST-NETCHECK uname $(uname -srm)"
+# No RTC is modelled and the gateway passes no NTP (TCP and DNS only), so the clock starts in
+# 1999 and every certificate is "not yet valid": take the time from an HTTP Date header.
+d=$(wget -S -q -T 15 -O /dev/null http://dl-cdn.alpinelinux.org/ 2>&1 | sed -n 's/^ *Date: //p' | head -1)
+[ -n "$d" ] && date -u -D '%a, %d %b %Y %H:%M:%S GMT' -s "$d" >/dev/null && echo "GUEST-NETCHECK clock $(date -u)"
+probe() { # name command...
+  n=$1; shift
+  if "$@" >/tmp/probe.out 2>&1; then echo "GUEST-NETCHECK $n ok $(head -c 80 /tmp/probe.out | tr '\n' ' ')"
+  else echo "GUEST-NETCHECK $n FAIL $(head -c 120 /tmp/probe.out | tr '\n' ' ')"; fi
+}
+probe dns nslookup dl-cdn.alpinelinux.org
+probe http wget -q -T 15 -O - http://dl-cdn.alpinelinux.org/alpine/
+probe https sh -c 'set -o pipefail; wget -q -T 15 -O - https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/APKINDEX.tar.gz | wc -c'
+grep -E "virtio|serial|timer" /proc/interrupts | sed "s/^/GUEST-NETCHECK irq /"
+echo "GUEST-NETCHECK done"
+# Rehearsals end the run here (the hypervisor then prints its counters): `guesthalt` on the command line.
+grep -qw guesthalt /proc/cmdline && poweroff -f

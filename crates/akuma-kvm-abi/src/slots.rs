@@ -3,28 +3,29 @@
 //! `SET_USER_MEMORY_REGION` is `{slot u32, flags u32, gpa u64, size u64, uaddr u64}`. The VMM's RAM is
 //! its own anonymous memory (`uaddr`, 4 KiB aligned); this hypervisor instead gives the guest a
 //! slice of the reserved block and **remaps the VMM's range onto it**, so a slot records both: where the
-//! VMM sees the memory and which offset of the slice backs it. The nested page table then maps
-//! `gpa -> slice base + slice offset` with 2 MiB leaves, which is why `gpa`, `size` and the slice
-//! offset must be 2 MiB aligned and the guest bounded as the NPT covers it: 4 GiB of RAM laid out
-//! by `akuma_svm_amd64::rammap` — below, above, never across the device window.
+//! VMM sees the memory and the host-physical address that backs its first byte. The nested page
+//! table maps `gpa -> backing` with 2 MiB leaves where both sides allow it and 4 KiB leaves elsewhere.
+//!
+//! Slots are 4 KiB granular and change at runtime: QEMU deletes (`size` 0) and re-adds slots each
+//! time the guest's firmware toggles the 0xC0000-0xFFFFF shadow, and maps the same VMM range in more
+//! than one slot (the BIOS at 0xFFFC0000 and its top 128 KiB at 0xE0000) — `docs/archive/QEMU_KVM_ACCEL.md`.
+//! Only the local-APIC page is off limits: it is the in-kernel LAPIC's (a nested fault there is how
+//! its registers are reached).
 
 use crate::{rd32, rd64};
 
 pub const ARG_LEN: usize = 32;
-pub const MAX_SLOTS: usize = 8;
-/// NPT leaf size.
-pub const LEAF: u64 = 2 << 20;
-/// The guest-physical ceiling the nested page table covers: RAM of 4 GiB laid out by
-/// `akuma_svm_amd64::rammap` — three GiB below the device window and one GiB above it —
-/// ends by 5 GiB.
-pub const GPA_LIMIT: u64 = 5 << 30;
-/// The device window `[DEVICE_WINDOW_BASE, DEVICE_WINDOW_END)` (`3..4` GiB): the
-/// virtio-mmio page at `0xD000_0000` and the local-APIC page at `0xFEE0_0000` live here,
-/// so no memslot may sit in or cross it.
-pub const DEVICE_WINDOW_BASE: u64 = 3 << 30;
-pub const DEVICE_WINDOW_END: u64 = 4 << 30;
-/// The VMM's range must be page aligned.
+pub const MAX_SLOTS: usize = 32;
+/// Granularity of `gpa`, `size` and `uaddr`.
 pub const PAGE: u64 = 4096;
+/// The guest-physical ceiling: 1 TiB (a four-level nested table reaches 256 TiB; the reserve is what
+/// really bounds a guest).
+pub const GPA_LIMIT: u64 = 1 << 40;
+/// The local-APIC page at its default base: no slot may cover it.
+pub const LAPIC_PAGE: u64 = 0xFEE0_0000;
+/// `flags` bit 1: the guest reads the slot and its stores are the VMM's (MMIO exits) — QEMU's ROMs,
+/// and a chipset's "read ROM, write RAM" shadowing.
+pub const READONLY: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Region {
@@ -46,10 +47,9 @@ impl Region {
 pub enum Refused {
     /// Slot number out of range.
     Slot,
-    /// Any flag set (dirty logging, read-only): not supported.
+    /// A flag other than [`READONLY`] (dirty logging): not supported.
     Flags,
-    /// `gpa`/`size` not 2 MiB aligned, size zero, beyond [`GPA_LIMIT`], or in/crossing
-    /// the device window.
+    /// `gpa`/`size` not 4 KiB aligned, size zero, beyond [`GPA_LIMIT`], or over the LAPIC page.
     Geometry,
     /// `uaddr` not page aligned, or the user range wraps / leaves the user half.
     UserRange,
@@ -60,6 +60,7 @@ pub enum Refused {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Slot {
     pub region: Region,
+    // `region.flags & READONLY`: the guest may not store to it.
     /// Offset in the reserved slice that backs the region's first byte.
     pub slice_off: u64,
 }
@@ -78,22 +79,23 @@ impl Table {
         Self { slots: [None; MAX_SLOTS] }
     }
 
-    /// Validate `r` against the geometry rules and the live slots; nothing is recorded.
+    /// Validate `r` against the geometry rules and the live slots; nothing is recorded. A region
+    /// with `size` 0 is a deletion and is checked only for its slot number.
     pub fn check(&self, r: &Region) -> Result<(), Refused> {
         if r.slot as usize >= MAX_SLOTS {
             return Err(Refused::Slot);
         }
-        if r.flags != 0 {
+        if r.size == 0 {
+            return Ok(());
+        }
+        if r.flags & !READONLY != 0 {
             return Err(Refused::Flags);
         }
         let end = r.gpa.checked_add(r.size).ok_or(Refused::Geometry)?;
-        if r.size == 0 || !r.gpa.is_multiple_of(LEAF) || !r.size.is_multiple_of(LEAF) || end > GPA_LIMIT {
+        if !r.gpa.is_multiple_of(PAGE) || !r.size.is_multiple_of(PAGE) || end > GPA_LIMIT {
             return Err(Refused::Geometry);
         }
-        // The device window is devices', not RAM's: a slot in or across it would map
-        // leaves over the virtio-mmio and local-APIC pages. Ending exactly at its base
-        // is RAM up to the window, and allowed.
-        if r.gpa < DEVICE_WINDOW_END && end > DEVICE_WINDOW_BASE {
+        if r.gpa < LAPIC_PAGE + PAGE && end > LAPIC_PAGE {
             return Err(Refused::Geometry);
         }
         let uend = r.uaddr.checked_add(r.size).ok_or(Refused::UserRange)?;
@@ -112,10 +114,11 @@ impl Table {
         Ok(())
     }
 
-    /// Record a validated region backed at `slice_off` in the slice.
+    /// Record a validated region whose first byte is backed at host-physical `slice_off`; a
+    /// region of `size` 0 deletes the slot (deleting an empty slot is not an error).
     pub fn set(&mut self, r: Region, slice_off: u64) -> Result<(), Refused> {
         self.check(&r)?;
-        self.slots[r.slot as usize] = Some(Slot { region: r, slice_off });
+        self.slots[r.slot as usize] = (r.size != 0).then_some(Slot { region: r, slice_off });
         Ok(())
     }
 
@@ -126,6 +129,16 @@ impl Table {
 
     pub fn iter(&self) -> impl Iterator<Item = &Slot> {
         self.slots.iter().flatten()
+    }
+
+    /// Re-point every slot backed inside `[from, from + len)` at the same offset from `to` (a
+    /// backing was moved: the VMM's range was remapped onto a larger one enclosing it).
+    pub fn rebase(&mut self, from: u64, len: u64, to: u64) {
+        for s in self.slots.iter_mut().flatten() {
+            if s.slice_off >= from && s.slice_off - from < len {
+                s.slice_off = s.slice_off - from + to;
+            }
+        }
     }
 
     /// Where guest-physical `gpa` lives: the offset in the slice.

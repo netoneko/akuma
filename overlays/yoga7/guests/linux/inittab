@@ -1,0 +1,4 @@
+# busybox init for the yoga7 Linux VM box (overlays/yoga7/guests/linux-image.sh)
+::sysinit:/etc/rc.guest
+::respawn:/usr/sbin/dropbear -F -R -E -p 22
+::shutdown:/bin/umount -a -r

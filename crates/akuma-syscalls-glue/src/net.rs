@@ -31,11 +31,18 @@ const NET_BOUNCE_MAX: usize = 64 * 1024;
 ///      count and the caller loops — always-legal short read/write semantics);
 ///   3. if even one page can't be had, return `None` → the caller reports
 ///      ENOMEM instead of taking down the kernel.
+///
+/// **The length is never more than `want`.** The plan's floor of one byte is a capacity, not a
+/// length: callers copy `buf.len()` bytes from the user and send them, or receive `buf.len()`
+/// bytes and copy them out. A one-byte buffer for `want == 0` turned `send(fd, p, 0, 0)` into a
+/// one-byte send of whatever followed `p` (libslirp sends exactly that after every non-blocking
+/// `connect`, so every TCP stream QEMU's user network opened began with a stray byte) and
+/// `recv(fd, p, 0, 0)` into a one-byte read written past `p` (`docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md`).
 pub fn alloc_net_bounce(want: usize) -> Option<alloc::vec::Vec<u8>> {
     for size in net_bounce_size_plan(want) {
         let mut v = alloc::vec::Vec::<u8>::new();
         if v.try_reserve_exact(size).is_ok() {
-            v.resize(size, 0);
+            v.resize(size.min(want), 0);
             return Some(v);
         }
     }
@@ -545,6 +552,15 @@ pub(super) const MSG_DONTWAIT: i32 = 0x40;
 pub(super) const MSG_PEEK: i32 = 0x02;
 /// `MSG_TRUNC` — set in `recvmsg`'s reply when a record was truncated.
 pub(super) const MSG_TRUNC: i32 = 0x20;
+/// `MSG_ERRQUEUE` — read the socket's error queue (`IP_RECVERR`'s ICMP reports), not its data.
+///
+/// Nothing here keeps an error queue, so the queue is always empty and the answer is `EAGAIN`, as
+/// Linux gives for an empty one whether or not the socket blocks. Ignoring the flag handed the
+/// caller the next *datagram* as if it were an error report: libslirp (QEMU's user network) asks
+/// for the error queue before every `recvfrom`, so each DNS answer it forwarded was consumed and
+/// dropped (`docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md`).
+#[cfg(feature = "smoltcp")]
+pub(super) const MSG_ERRQUEUE: i32 = 0x2000;
 
 /// Copy `len` bytes in from userspace and send them on a unix socket.
 ///
@@ -730,6 +746,9 @@ pub(super) fn sys_recvfrom(fd: u32, buf_ptr: UserAddr, len: usize, _flags: i32, 
         Some(i) => i,
         None => return not_a_socket(fd),
     };
+    if _flags & MSG_ERRQUEUE != 0 {
+        return neg_errno(libc_errno::EAGAIN);
+    }
     let nonblock = fd_is_nonblock(fd) || (socket::is_icmp_socket(idx) && _flags & 0x40 != 0);
 
     if socket::is_message_socket(idx) {
@@ -1650,6 +1669,9 @@ pub(super) fn sys_recvmsg(fd: u32, msg_ptr: UserAddr, _flags: i32) -> u64 {
         Some(i) => i,
         None => return not_a_socket(fd),
     };
+    if _flags & MSG_ERRQUEUE != 0 {
+        return neg_errno(libc_errno::EAGAIN);
+    }
     let nonblock = fd_is_nonblock(fd);
 
     if socket::is_message_socket(idx) {
@@ -2081,6 +2103,10 @@ pub fn run_net_bounce_tests() {
     // Oversized request is capped, not failed.
     let capped = alloc_net_bounce(1 << 20).expect("capped bounce alloc must succeed at boot");
     assert_eq!(capped.len(), NET_BOUNCE_MAX, "oversized request is served at the cap");
+
+    // An empty request is an empty buffer: its length is what callers copy and send.
+    let empty = alloc_net_bounce(0).expect("empty bounce alloc must succeed at boot");
+    assert!(empty.is_empty(), "a zero-length request must not yield a one-byte buffer");
 
     akuma_primitives::console::print_str("  [PASS] test_net_bounce_alloc_degradation\n");
 }

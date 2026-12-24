@@ -13,17 +13,17 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1818
-- **Docs contributing at least one fix:** 558
+- **Total distinct fixes counted:** 1831
+- **Docs contributing at least one fix:** 562
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 288 | 15.8% | 59 |
-| Memory & Virtual Memory | 207 | 11.4% | 75 |
-| Scheduler & Process Management | 165 | 9.1% | 58 |
+| Syscall / ABI Compatibility Audits | 288 | 15.7% | 59 |
+| Memory & Virtual Memory | 213 | 11.6% | 76 |
+| Scheduler & Process Management | 167 | 9.1% | 59 |
 | SMP & Locking | 144 | 7.9% | 63 |
-| Networking | 133 | 7.3% | 48 |
+| Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
@@ -31,10 +31,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | VFS & Filesystem | 157 | 8.6% | 52 |
 | Boot & Drivers | 177 | 9.7% | 40 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
-| Misc / Cross-cutting | 102 | 5.6% | 30 |
+| Misc / Cross-cutting | 104 | 5.7% | 31 |
 | Console & Terminal | 67 | 3.7% | 25 |
-| Containers | 81 | 4.5% | 16 |
-| **Total** | **1818** | **100.0%** | **558** |
+| Containers | 81 | 4.4% | 16 |
+| **Total** | **1831** | **100.0%** | **562** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -426,7 +426,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - the MT7925 station cleared its scan results after every failed join, so nothing above it could see what its scans had found; kept after `not-found`
 - a scan that missed every known network at `wifi auto` startup (8 of 44 starts) cost a 10-60 s backoff; the last network joined is now tried first with no scan, and a lost link retries the lost access point directly before scanning
 
-## Memory & Virtual Memory (207 fixes, 75 docs)
+## Memory & Virtual Memory (213 fixes, 76 docs)
 
 ### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
 - `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`
@@ -730,6 +730,14 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - `pvh::plan` put cmdline, memmap and `hvm_start_info` under the top of the **upper** RAM extent, above 4 GiB, and the PVH entry hands the guest that address in 32-bit EBX, so a 4 GiB guest read a truncated pointer and stopped at `no hvm_start_info magic`; the handoff pages sit under the top of the low extent whatever the RAM size
 - `write_start` always wrote `memmap_entries = 1` and only `add_acpi` (never called for an Akuma guest, which scans for its RSDP) corrected it, so the 4 GiB guest saw its low 3 GiB; the count comes from the layout
 
+### docs/archive/YOGA7_VM_BOXES.md
+- A stock Linux kernel at 2048 MiB faulted before it had an IDT (`#GP` 0x72 delivering vector 14): the PVH handoff pages sat under the top of low RAM, above the first GiB its early page tables map; they were capped under 1 GiB, then moved to `0x5000..0x8000` for service guests (`pvh::plan_low`)
+- The virtio-net model's `interrupt` results were never raised on PIC line 6, so a guest's DHCP never saw an offer; `NetDev` and the owner's periodic `deliver_rx` raise `NET_IRQ`
+- Spec guests got no `tsc_early_khz=`, so Linux's PIT calibration (a loop of VM exits) failed; the spec command line carries the host's TSC rate
+- String port I/O (`INS`/`OUTS`) stopped every guest that used it, NetBSD at its first userland console write (`rep outsb`); `exitinfo::string_io` plans the exit (count, direction, index, 4096-element cap) and the run loop moves elements through the guest's page tables
+- FreeBSD zeroed past the end of its RAM (nested page fault at `0x3020_0000` in 768 MiB, `#DF` at 2048 MiB) because it puts page-table scratch above the highest block it was handed, and the handoff pages were that block; they sit at `0x5000` for service guests, out of RAM in the memory map
+- FreeBSD's PVH path panicked in `pvclock_get_timecount` with no TSC rate from CPUID; a service guest sees `CPUID.1:ECX.HV` and the timing leaf `0x4000_0010` under the signature `Akuma-SVM-HV` (`cpuid::hypervisor_leaf`)
+
 ### docs/archive/TAOXICHUAN_PROT_NONE_AND_SHARED_FILE_PAGES.md
 - `akuma_vfs_glue::write_at_open_file`, the by-inode write, never invalidated the shared file-page cache, and its `_or_path` caller invalidated by path, which for a file unlinked while open names nothing (and amd64's `msync` write-back calls it directly), so a cached page of the inode kept serving the bytes from before the write; it invalidates by inode after the write
 
@@ -787,7 +795,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/APK_STATIC_PIE_LOADER.md
 - The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
-## Scheduler & Process Management (165 fixes, 58 docs)
+## Scheduler & Process Management (167 fixes, 59 docs)
+
+### docs/archive/SCHED_WAKE_TARGETING.md
+- amd64: an event wake rang the first halted core rather than the woken thread's own, so a thread pinned to a reserved core woke at its core's next tick (6.8 ms); `wake_core` now calls `smp::kick_if_halted(LAST_CORE)`.
+- amd64: a deadline readied by `wake_pass` on another core left the sleeper's halted core asleep until its tick, so a 1 ms sleep overshot ~9 ms on every core; `wake_pass` rings the sleeper's core (`set_deadline_wake_kicks`).
 
 ### docs/archive/GO_FORK_EXEC_FIXES.md
 - 1: PROCESS_INFO_ADDR overwritten by `cow_share_range`
@@ -1356,7 +1368,12 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (133 fixes, 48 docs)
+## Networking (136 fixes, 49 docs)
+
+### docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md
+- `recvfrom`/`recvmsg` ignored `MSG_ERRQUEUE` and returned the next datagram as an error report; libslirp asks before every UDP read, so QEMU's user-network DNS answers were consumed and dropped. Now `EAGAIN`.
+- `alloc_net_bounce(0)` returned a 1-byte buffer, so a zero-length inet or AF_UNIX `send` sent the byte after the caller's pointer (every slirp TCP stream began with a stray byte: HTTP 400, TLS failure); length is now capped at the request.
+- The same buffer made a zero-length inet `recv` consume one byte and write it past the caller's buffer.
 
 ### docs/archive/WIFI_QUEUE_SIZES.md
 - yoga7 downloads fell from ~700 to ~250 KiB/s with `frame TX ring full`: the 16-frame queues between the MT7925 driver and the stack and its 64 TX tokens were too small for one TCP window; now 128 of 256 frames and 256 tokens (`wifiq=`, `wifitx=`).
@@ -2613,7 +2630,11 @@ aren't recorded anywhere else.)
 ### docs/archive/DENVER_SCALA_CLI_CRASHES.md
 - The fault-signal `rt_sigreturn` resumed through `sysretq`, which loads `rcx`/`r11` with `rip`/`rflags` (`0x246`), so HotSpot read `0x246` as an object reference after a null-check or safepoint SIGSEGV in compiled code; the exit now leaves by `iretq` with the interrupted `rcx`/`r11`.
 
-## Misc / Cross-cutting (102 fixes, 30 docs)
+## Misc / Cross-cutting (104 fixes, 31 docs)
+
+### docs/archive/QEMU_KVM_ACCEL.md
+- `/dev/kvm`'s idle vCPU parked for up to a tick and nothing woke it when the VMM posted an interrupt, so each of a guest's disk completions waited ~10 ms; `SIGNAL_MSI`, `IRQ_LINE` and `INTERRUPT` now kick the idle vCPU's thread and core (`kick_idle`).
+- An offered LAPIC vector was acknowledged (IRR to ISR) only after the exit, but the guest runs its handler inside the entry, so a `SIGNAL_MSI` for the same vector posted meanwhile was cleared by the late acknowledge and lost; it is acknowledged at injection and `Lapic::unacknowledge` restores it if the guest did not take it.
 
 ### docs/archive/AKUMA_KVM.md
 (The SVM phases — trivial guest, permission maps + AP hook, the 12-probe consistency ladder, the long-mode metal PASS, the two-level translation phase — are capability, not fixes; the ladder is an instrument, not a defect. These are the two defects the phases surfaced.)
@@ -3039,6 +3060,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-24 (merging `yoga7-vm-boxes`: Linux, NetBSD, FreeBSD and OpenBSD as herd VM boxes, QEMU's `-accel kvm` on `/dev/kvm`, the amd64 wake targeting, the slirp socket bugs). Counted above: YOGA7_VM_BOXES (Memory & Virtual Memory, 6), SCHED_WAKE_TARGETING (Scheduler, 2), MSG_ERRQUEUE_ATE_DATAGRAMS (Networking, 3), QEMU_KVM_ACCEL (Misc / Cross-cutting, 2: the idle-vCPU kick and the late-acknowledge lost MSI). QEMU_KVM_ACCEL's other content is capability (split irqchip, runtime memslots, vCPU state, the I/O APIC EOI exit, `GET_TSC_KHZ`); its atomic `SET_GSI_ROUTING` was written that way from the start, not fixed. Its § 6 open items (the guest LAPIC timer served at the host tick, `kvm0`'s run loop acknowledging after the exit, EXITINTINFO not re-injected) are open. No counted fix: QEMU_ON_AKUMA's new section (a run log; the `/var/tmp` note is a workaround). Commits `49836ef9`, `0f3a4303` and `f4086ca9` are counted through YOGA7_VM_BOXES; `7f37efb4` and `8483baab` are features.
 
 Also scanned 2026-12-23 (merging `deploy-to-aws` and `yoga7-stutter-dcfclk`: the EC2 AMIs, ENA, Denver and Taoxichuan on two vCPUs, the yoga7 display clock). Counted above: AWS_ENA_EC2_ISSUES (Networking, 4), AKUMA_KERNEL_AMIS (Boot & Drivers, 8), YOGA7_STUTTER_DCFCLK_FLICKER (Boot & Drivers, 2). No counted fix: OPENCODE_ISSUES (a diagnosis of the missing io_uring family; its workarounds are on-box, not code), QEMU_ON_AKUMA (a run log; the `TMPDIR` change is a workaround), AWS_ENA_DRIVER (a status update), and YOGA7_STUTTER_BLACKOUT and POWER_EXPERIMENT_YOGA7 (measurements added). Uncounted, commit message only: `ee18889d` (ENA `write_submission` call sites fixed after a by-ref change, in code no kernel linked yet).
 

@@ -55,3 +55,22 @@ The evidence is in `target/akuma-ami/net-fix/denver-large-boot.log`,
 `taoxi-large-boot.log`, and `override-boot.log`. This command rehearses
 firmware, the bootloader, NVMe, SMP, and userspace startup with networking
 disabled. ENA, DHCP, and SSH sessions are exercised separately on EC2.
+
+## On the yoga7, with KVM and with networking (2026-12-23)
+
+The same Alpine QEMU 11.1.4, unpacked in `/opt/qemu` on the yoga7 and run through its musl loader,
+was tried two ways ([YOGA7_VM_BOXES.md](YOGA7_VM_BOXES.md) §§ 4-5):
+
+- **`-accel kvm` does not start.** QEMU opens Akuma's `/dev/kvm`, creates a VM, and stops at
+  `kvm does not support KVM_CAP_DESTROY_MEMORY_REGION_WORKS ... failed to initialize kvm: Invalid
+  argument`. The same happens under nested SVM. `/dev/kvm` implements what Firecracker uses, and QEMU
+  requires more (FUTURE_WORK Y16).
+- **TCG with user networking works but crawls.** An OpenBSD 8.0 guest (PC machine, virtio disk and
+  NIC, `hostfwd`) boots its kernel, mounts root and starts its network, but it was still in
+  `/etc/rc` after 45 minutes. The same image finishes in 72 s under TCG on Linux. The host stays
+  idle: QEMU's vCPU thread spends 95 % of its time in `futex` waits averaging 4.3 ms (FUTURE_WORK
+  Y17).
+
+Two notes for running it: `snapshot=on` needs `/var/tmp` to exist, because QEMU did not use
+`TMPDIR` there; and `-nodefaults` on `microvm` removes the serial port, so a `-serial stdio` guest
+prints nothing.

@@ -3096,6 +3096,7 @@ pub fn slot_debug(slot: usize) -> (u8, u8) {
 /// `READY` onto a half-written slot. `WAKE_TIMES` is cleared only after a
 /// transition this core owns.
 fn wake_pass() -> usize {
+    let kick = DEADLINE_WAKE_KICKS.load(Ordering::Relaxed);
     let now = (runtime().uptime_us)();
     let mut readied = 0;
     for i in 0..MAX_THREADS {
@@ -3117,9 +3118,28 @@ fn wake_pass() -> usize {
         {
             WAKE_TIMES[i].store(0, Ordering::SeqCst);
             readied += 1;
+            if kick {
+                (runtime().wake_core)(LAST_CORE[i].load(Ordering::Relaxed));
+            }
         }
     }
     readied
+}
+
+/// Does [`wake_pass`] ring a readied sleeper's last core ([`ThreadRuntime::wake_core`])?
+///
+/// The pass runs on whichever core schedules first after a deadline, and it only marks the sleeper
+/// READY. A thread pinned to another core (a `kvmcores=` vCPU thread, any `sched_setaffinity` to
+/// one core) can run nowhere else, and its core, if halted, would run it at its own next tick: a
+/// 1 ms sleep measured 9 ms on every core of the yoga (`docs/archive/SCHED_WAKE_TARGETING.md`). Off
+/// by default because the hook is not a no-op everywhere: AArch64's `wake_core` sends an SGI
+/// whatever the core is doing, and that kernel has not been measured with it; amd64's rings only a
+/// halted core and turns this on in `sched::init`.
+static DEADLINE_WAKE_KICKS: AtomicBool = AtomicBool::new(false);
+
+/// See [`DEADLINE_WAKE_KICKS`].
+pub fn set_deadline_wake_kicks(on: bool) {
+    DEADLINE_WAKE_KICKS.store(on, Ordering::Relaxed);
 }
 
 /// Run the deadline [`wake_pass`] now, without scheduling, and say how many
