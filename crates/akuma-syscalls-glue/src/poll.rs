@@ -1332,7 +1332,12 @@ pub fn pselect6_timeout_us(
     let readfds_ptr = readfds_ptr.get();
     let writefds_ptr = writefds_ptr.get();
     let exceptfds_ptr = exceptfds_ptr.get();
-    if nfds == 0 { return Ok(0); }
+    // nfds == 0 is NOT "nothing to do", here as in `ppoll_timeout_us`: Linux sleeps out
+    // the timeout (or until a signal; forever with a NULL timeout). `select(0, NULL,
+    // NULL, NULL, &tv)` is the portable sub-second sleep (Perl's 4-argument `select`,
+    // older C), and returning at once turned every such wait into a busy loop
+    // (docs/archive/SELECT_NFDS0_NO_SLEEP.md). The loop below handles an empty set:
+    // no interests, no readiness, park to the deadline, the sets copied are 0 bytes.
     // The cap, the word arithmetic and the bit marshalling are
     // `akuma_syscalls_poll::fdset` — pure, and untested until it existed. The
     // buffers stay here: they are stack storage the copy-in/copy-out below
