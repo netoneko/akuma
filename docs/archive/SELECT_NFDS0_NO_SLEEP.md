@@ -5,8 +5,8 @@
 through it: the main kernel's aarch64 `pselect6` (72) and amd64 `select` (23) and `pselect6` (270), and the amd64
 tokio kernels (taoxichuan, shanghai, denver), whose x86_64 `select` 23 and `pselect6` fall through to
 `akuma-syscalls-glue-amd64::dispatch`. All five build clean with the change.
-**Status:** fixed in code; both kernels build clean under clippy `-D warnings`. Not yet booted (no QEMU on the yoga7,
-where it was found); the boot-suite check below runs on aarch64.
+**Status:** fixed and verified on the yoga7 metal (2026-12-24, see Verify); both kernels build clean under clippy
+`-D warnings`. The aarch64 boot-suite check below has not run (no QEMU on the yoga7).
 
 ## Symptom
 
@@ -46,6 +46,19 @@ after at least 25 ms.
 
 Boot the aarch64 self-test kernel: `[Test] poll-bkl-drop` must pass. On amd64 metal, the probe above (any static C
 program doing `select(0, NULL, NULL, NULL, &tv)`) must report about 0.300 s for the three `select` rows.
+
+**Measured on the yoga7, 2026-12-24**, booting `8bdce2d6` (this branch merged into `amd64-avx512-state`,
+`no-tests,yoga7`, built with the yoga's unpinned rustc `1.101.0-nightly (ea137335b 2026-10-05)`):
+
+```
+select(0,NULL..,300ms)      r=0 took 0.300s
+select(0,empty set,300ms)   r=0 took 0.300s
+pselect6(0,NULL..,300ms)    r=0 took 0.300s
+poll(NULL,0,300)            r=0 took 0.300s
+ppoll(NULL,0,300ms)         r=0 took 0.300s
+```
+
+and `time perl -e 'select(undef,undef,undef,0.5)'` takes 0.53 s real.
 
 ## Background
 
