@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1831
-- **Docs contributing at least one fix:** 562
+- **Total distinct fixes counted:** 1832
+- **Docs contributing at least one fix:** 563
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 288 | 15.7% | 59 |
+| Syscall / ABI Compatibility Audits | 289 | 15.8% | 60 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
 | Scheduler & Process Management | 167 | 9.1% | 59 |
 | SMP & Locking | 144 | 7.9% | 63 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.7% | 31 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1831** | **100.0%** | **562** |
+| **Total** | **1832** | **100.0%** | **563** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (288 fixes, 59 docs)
+## Syscall / ABI Compatibility Audits (289 fixes, 60 docs)
 
 ### docs/archive/AKUMA_NAMED_PIPES.md
 - `mkfifo` answered `Function not implemented`: Akuma had no `mknod`/`mknodat` at all; glue gained `sys_mknodat` (FIFO, regular file and socket nodes; device nodes `EPERM`) and opening a FIFO node, sessions built on the pipe code.
@@ -425,6 +425,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - `wifi auto` waited for ever while the MT7925 station retried a network that had gone (`not-found` every 30 s, ~15 minutes on yoga7 boot 54) with another known network in range; it now switches after a 10 s grace to the best known network in the driver's scan
 - the MT7925 station cleared its scan results after every failed join, so nothing above it could see what its scans had found; kept after `not-found`
 - a scan that missed every known network at `wifi auto` startup (8 of 44 starts) cost a 10-60 s backoff; the last network joined is now tried first with no scan, and a lost link retries the lost access point directly before scanning
+
+### docs/archive/SELECT_NFDS0_NO_SLEEP.md
+- `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
 
 ## Memory & Virtual Memory (213 fixes, 76 docs)
 
