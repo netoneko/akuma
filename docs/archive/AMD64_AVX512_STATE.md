@@ -4,8 +4,9 @@
 **Scope:** `crates/akuma-fpu-amd64`, `crates/akuma-sched-amd64/src/{fx,machine,platform}.rs`,
 `crates/akuma-kernel-amd64/src/{smp,boot,signal,sched,cpuinfo}.rs`, `crates/akuma-kvm-amd64/src/api/vcpu.rs`,
 `crates/akuma-tokio-kernel-amd64/src/{child,faultsig}.rs`, `userspace/probes/amd64/avx512probe/`.
-**Status:** fixed in code, host tests and clippy pass for every amd64 kernel. **Not yet verified on the metal**
-(see Verify). `proposals/FUTURE_WORK.md` Y7 closes when it is.
+**Status:** fixed and verified on the yoga7 metal (2026-12-24, kernel `d9733f62`, see Verify). The boot gate and
+`check_stack_frames.py` have not run (no QEMU or `llvm-objdump` on the yoga7), and the kernel that booted was built
+with the yoga's unpinned rustc. `proposals/FUTURE_WORK.md` Y7 stays open for its `llama-server` check (Open).
 
 ## Symptom
 
@@ -71,10 +72,25 @@ On the old kernel it reports `FAIL 1: AVX-512F advertised but XCR0 leaves its st
 and stock `llama-server` with every ggml backend present must answer (Y7's closing check). The self-test kernel's
 signal checks include `signal: the FPU image is the size the save writes`.
 
+**Measured on the yoga7, 2026-12-24**, booting `d9733f62` (`no-tests,yoga7`, built on the yoga with rustc
+`1.101.0-nightly (ea137335b 2026-10-05)`, not the pinned `nightly-2026-09-19`; written to the ESP from Akuma with
+`mount -t vfat`, the first real-ESP write by `akuma-vfat`, read back identical after a remount):
+
+- `avx512probe`: `XCR0=0xe7 xsave size=2432`, then `PASS` with its defaults (24 threads × 200 rounds) and with
+  48 threads × 20,000 rounds (15.6 s on 12 CPUs, so threads were preempted mid-spin), plus 100 signals whose
+  handler overwrote every `zmm` and `k` register. No `#UD`, `#GP` or panic in the kernel log.
+- gym's `speed` with ggml's `zen4` backend, which died at once before: completes. Interleaved against the `haswell`
+  (AVX2) backend on this kernel, Qwen3.5-0.8B Q4_K_M, prefill is 23-44 % faster at 1, 4, 8 and 12 threads and decode
+  within ±4 % (gym `docs/akuma.md` § AVX-512).
+
 ## Open
 
-- Metal verification above; the boot gate (`scripts/gate.py`, QEMU/Firecracker under TCG, AVX-only) on the
-  workstation, since the yoga has no QEMU.
+- The boot gate (`scripts/gate.py`, QEMU/Firecracker under TCG, AVX-only) on the workstation, since the yoga has
+  no QEMU, and a pinned-toolchain build of the branch booted on the yoga.
+- Y7's own check, stock `llama-server` with every ggml backend present, is not done: `llama-server` 1.1.1 does not
+  finish loading Qwen3.5-0.8B (log stops at `load_model`, one thread running, 60-120 s) with every backend, with
+  `-lm none`, **and with only the `haswell` backend**, so the stall is not AVX-512's. The 2026-12-11 check that
+  worked used SmolLM2-135M, which is not on the yoga now. Not investigated.
 - `check_stack_frames.py` on the workstation's images, to confirm the frame numbers above with `llvm-objdump`.
 - No `_fpstate.sw_reserved` magic (`FP_XSTATE_MAGIC1/2`) in signal frames, as before; a program that walks the
   extended state through it would not find the AVX-512 components' size there.
