@@ -148,10 +148,11 @@ pub enum FdState {
     /// `/dev/net/tap0` that fell through to here answered "a frame is waiting"
     /// on every call, turning a blocking-looking `poll()` into a spin. A new
     /// pollable fd kind must get its own variant, not this one.
-    /// OSS playback: a complete fragment can be accepted without waiting.
-    /// Snapshot for this open description's virtual playback queue.
-    /// Free hardware space alone does not establish DSP write readiness.
-    DevDsp { can_write: bool },
+    /// OSS: playback can accept a complete fragment without waiting
+    /// (`can_write`, this open description's virtual playback queue; free
+    /// hardware space alone does not establish it), and captured audio is
+    /// waiting for this open (`can_read`).
+    DevDsp { can_read: bool, can_write: bool },
     Unmodelled,
 }
 
@@ -347,7 +348,8 @@ pub const fn readiness(state: FdState, requested: u32) -> u32 {
             }
         }
 
-        FdState::DevDsp { can_write } => {
+        FdState::DevDsp { can_read, can_write } => {
+            if wants_in && can_read { ready |= EPOLLIN; }
             if wants_out && can_write { ready |= EPOLLOUT; }
         }
         FdState::Unmodelled => {

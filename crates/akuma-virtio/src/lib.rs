@@ -49,6 +49,7 @@ mod ring;
 pub mod block;
 pub mod net;
 pub mod rng;
+pub mod sound;
 
 pub use probe::{device_id, num_slots, slot_addr, slot_addrs};
 

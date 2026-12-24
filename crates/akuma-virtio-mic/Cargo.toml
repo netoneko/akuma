@@ -1,0 +1,11 @@
+[package]
+name = "akuma-virtio-mic"
+version = "0.1.0"
+edition = "2024"
+description = "A virtio-snd microphone, device side, pure: the virtio-mmio v2 register file, four device-side split queues, the PCM stream state machine and one capture stream fed by the host (feed / feed_f32). no_std, no allocation, no unsafe; builds for wasm64 so a browser page can embed it (getUserMedia in, virtio out). The wire format is akuma-virtqueue::snd, shared with the kernel's driver."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-virtqueue = { path = "../akuma-virtqueue" }

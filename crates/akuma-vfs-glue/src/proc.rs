@@ -1076,7 +1076,7 @@ impl ProcFilesystem {
             FileDescriptor::DevUrandom => String::from("/dev/urandom"),
             FileDescriptor::DevZero => String::from("/dev/zero"),
             FileDescriptor::DevMixer => String::from("/dev/mixer"),
-            FileDescriptor::DevDsp | FileDescriptor::DevVmix { .. } => String::from("/dev/dsp"),
+            FileDescriptor::DevDsp { .. } | FileDescriptor::DevVmix { .. } => String::from("/dev/dsp"),
             FileDescriptor::DevFb | FileDescriptor::DevFbView => String::from("/dev/fb0"),
             FileDescriptor::DevWifi => String::from("/dev/wifi0"),
             FileDescriptor::DevPower => String::from("/dev/power"),

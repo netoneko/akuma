@@ -114,7 +114,7 @@ pub fn ensure_test_runtime() {
         unix_sock_clone_ref: |_| {},
         epoll_destroy: |_| {},
         pidfd_close: |_| {},
-        dsp_close: || {},
+        dsp_close: |_| {},
         pty_clone_ref: |_, _| {},
         pty_close: |_, _| {},
         flock_release: |_, _, _| {},

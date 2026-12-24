@@ -326,7 +326,7 @@ fn exec_runtime() -> ExecRuntime {
         unix_sock_clone_ref: akuma_syscalls_glue::unixsock::unix_sock_clone_ref,
         epoll_destroy: akuma_syscalls_glue::poll::epoll_destroy,
         pidfd_close: akuma_runtime_tokio::PIDFD_CLOSE,
-        dsp_close: || {},
+        dsp_close: |_| {},
         pty_clone_ref: akuma_syscalls_glue::pty::pty_clone_ref,
         pty_close: akuma_syscalls_glue::pty::pty_close,
         flock_release: akuma_syscalls_glue::flock::flock_release,

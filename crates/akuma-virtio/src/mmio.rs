@@ -181,6 +181,12 @@ impl Transport {
         self.win.read::<u8>(reg::CONFIG + off)
     }
 
+    /// A `u32` of device config space.
+    #[must_use]
+    pub fn config_u32(&self, off: usize) -> u32 {
+        self.r(reg::CONFIG + off)
+    }
+
     /// A `u64` of device config space, read as two halves under the config
     /// generation so a concurrent device update cannot tear it.
     #[must_use]

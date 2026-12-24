@@ -3,6 +3,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod capture;
+
 pub const RESET: u32 = 0x5000;
 pub const SYNC: u32 = 0x5001;
 pub const SPEED: u32 = 0xc004_5002;

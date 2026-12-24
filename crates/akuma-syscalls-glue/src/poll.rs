@@ -825,8 +825,17 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
             }
         },
         #[cfg(feature = "sound")]
-        akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
-            FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write(channel) }
+        akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => FdState::DevDsp {
+            can_read: requested & ep::EPOLLIN != 0 && akuma_virtio_sound::capture::readable(channel),
+            can_write: akuma_virtio_sound::oss::can_write(channel),
+        },
+        // The single virtio-snd stream: a write waits for its own period, so it
+        // is always writable; readable when this open is recording and audio waits.
+        #[cfg(feature = "sound")]
+        akuma_exec::process::FileDescriptor::DevDsp { .. } => FdState::DevDsp {
+            can_read: requested & ep::EPOLLIN != 0
+                && akuma_virtio_sound::capture::readable(akuma_virtio_sound::capture::DSP_ID),
+            can_write: true,
         },
         _ => FdState::Unmodelled,
     };

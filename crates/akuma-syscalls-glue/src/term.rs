@@ -109,7 +109,17 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
     if let Some(akuma_exec::process::FileDescriptor::DevVmix { channel, .. }) = proc.get_fd(fd)
         && ((cmd >> 8) & 0xff == u32::from(b'P') || cmd == akuma_oss::GETVERSION)
     {
+        if let Some(r) = dsp_capture_ioctl(channel, cmd, arg) {
+            return r;
+        }
         return dsp_ioctl(fd, channel, cmd, arg);
+    }
+    #[cfg(feature = "sound")]
+    if let Some(akuma_exec::process::FileDescriptor::DevDsp { .. }) = proc.get_fd(fd)
+        && (cmd >> 8) & 0xff == u32::from(b'P')
+        && let Some(r) = dsp_capture_ioctl(akuma_virtio_sound::capture::DSP_ID, cmd, arg)
+    {
+        return r;
     }
 
     match cmd {
@@ -230,7 +240,7 @@ pub fn sys_ioctl(fd: u32, cmd: u32, arg: u64) -> u64 {
         SNDCTL_DSP_SPEED | SNDCTL_DSP_SETFMT | SNDCTL_DSP_CHANNELS => {
             // OSS audio params on /dev/dsp. arg is *mut i32 (in/out): the desired
             // value in, the accepted value out (we accept what was requested).
-            if !matches!(proc.get_fd(fd), Some(akuma_exec::process::FileDescriptor::DevDsp)) {
+            if !matches!(proc.get_fd(fd), Some(akuma_exec::process::FileDescriptor::DevDsp { .. })) {
                 return ENOTTY; // not a dsp fd
             }
             let mut val: i32 = 0;
@@ -696,6 +706,63 @@ pub(super) fn sys_get_cpu_stats(ptr: UserAddr, max: usize) -> u64 {
         }
     }
     count as u64
+}
+
+/// The capture half of `/dev/dsp`'s ioctls for open `id`, or `None` to let the
+/// playback path answer. On an `O_RDONLY` open every parameter, trigger and
+/// capability request is capture's; on a duplex open only the input-only
+/// requests are, and the input trigger bit starts capture before playback
+/// sees the rest of the word.
+#[cfg(feature = "sound")]
+fn dsp_capture_ioctl(id: u64, cmd: u32, arg: u64) -> Option<u64> {
+    use akuma_oss as oss;
+    use akuma_oss::capture as abi;
+    use akuma_virtio_sound::capture as cap;
+    if !cap::up() {
+        return None;
+    }
+    let reply = |v: i32| if write_user_val(arg, &v).is_err() { EFAULT } else { 0 };
+    let input = || {
+        let mut v = 0i32;
+        read_user_into(&mut v, arg).ok().map(|()| v)
+    };
+    match cmd {
+        abi::GETISPACE => return Some(if write_user_val(arg, &cap::space(id)).is_err() { EFAULT } else { 0 }),
+        abi::GETIPTR => return Some(if write_user_val(arg, &cap::position(id)).is_err() { EFAULT } else { 0 }),
+        abi::SETDUPLEX => return Some(0),
+        _ => {}
+    }
+    if !cap::is_reader(id) {
+        // Duplex or playback open: start capture on the input bit, and let
+        // playback handle the word as well.
+        if cmd == oss::SETTRIGGER {
+            let v = input()?;
+            if v & abi::ENABLE_INPUT != 0 {
+                cap::trigger(id, true);
+            }
+        }
+        return None;
+    }
+    Some(match cmd {
+        oss::SETTRIGGER => {
+            let Some(v) = input() else { return Some(EFAULT) };
+            if v & abi::ENABLE_INPUT != 0 { cap::trigger(id, true); } else { cap::halt(id); }
+            0
+        }
+        oss::GETTRIGGER => reply(if cap::running(id) { abi::ENABLE_INPUT } else { 0 }),
+        oss::GETCAPS => reply(abi::CAP_INPUT | abi::CAP_DUPLEX | oss::CAP_TRIGGER),
+        oss::RESET => { cap::halt(id); 0 }
+        oss::SYNC | oss::POST | oss::SETFRAGMENT => 0,
+        oss::NONBLOCK => return None,
+        _ => {
+            let value = if cmd & 0x4000_0000 != 0 { match input() { Some(v) => v, None => return Some(EFAULT) } } else { 0 };
+            match cap::scalar(id, cmd, value) {
+                Some(v) if cmd & 0x8000_0000 != 0 => reply(v),
+                Some(_) => 0,
+                None => ENOTTY,
+            }
+        }
+    })
 }
 
 /// HDA's OSS playback ABI. The legacy virtio-snd three-ioctl path stays above.

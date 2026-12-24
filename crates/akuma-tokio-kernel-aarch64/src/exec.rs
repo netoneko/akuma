@@ -67,7 +67,7 @@ fn exec_runtime() -> ExecRuntime {
         exec_bkl_drop_enabled: || false,
         on_process_exit: |_pid| {},
         check_itimers: || {},
-        dsp_close: || {},
+        dsp_close: |_| {},
         pty_clone_ref: akuma_syscalls_glue::pty::pty_clone_ref,
         pty_close: akuma_syscalls_glue::pty::pty_close,
         get_box_namespace: |_| None,

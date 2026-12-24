@@ -375,16 +375,23 @@ fn fill_user(buf_ptr: UserAddr, count: usize, mut source: impl FnMut(&mut [u8]) 
     count as u64
 }
 
-/// `read` on `/dev/dsp`: only the output tap (`akuma_oss::TAP`) has anything to
-/// read, the mixed output, in whole 48 kHz S16_LE stereo frames; any other open
-/// is `EINVAL` (there is no capture). Waits for mix like an HCI socket waits
-/// for a packet, polling each millisecond.
+/// `read` on `/dev/dsp`. The output tap (`akuma_oss::TAP`) reads the mixed
+/// output, in whole 48 kHz S16_LE stereo frames; any other open reads the
+/// microphone (`akuma_virtio_sound::capture`), and is `EINVAL` if there is none
+/// or another open is recording. Waits like an HCI socket waits for a packet,
+/// polling each millisecond.
 #[cfg(feature = "sound")]
-fn dsp_tap_read(channel: u64, buf: UserAddr, count: usize, nonblock: bool) -> u64 {
+fn dsp_read(channel: u64, buf: UserAddr, count: usize, nonblock: bool) -> u64 {
     let mut chunk = [0u8; 1024];
     let want = count.min(chunk.len());
+    let tap = akuma_virtio_sound::oss::is_tap(channel);
     loop {
-        match akuma_virtio_sound::oss::tap_read(channel, &mut chunk[..want]) {
+        let got = if tap {
+            akuma_virtio_sound::oss::tap_read(channel, &mut chunk[..want])
+        } else {
+            akuma_virtio_sound::capture::read(channel, &mut chunk[..want])
+        };
+        match got {
             None => return EINVAL,
             Some(0) => {}
             Some(n) => {
@@ -467,7 +474,15 @@ pub fn sys_read(fd_num: u64, buf_ptr: UserAddr, count: usize) -> u64 {
     }
     #[cfg(feature = "sound")]
     if let akuma_exec::process::FileDescriptor::DevVmix { channel, .. } = fd {
-        return dsp_tap_read(channel, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
+        return dsp_read(channel, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
+    }
+    #[cfg(feature = "sound")]
+    if let akuma_exec::process::FileDescriptor::DevDsp { capture } = fd {
+        if !capture {
+            return EINVAL; // a playback open; only the recording open reads
+        }
+        let id = akuma_virtio_sound::capture::DSP_ID;
+        return dsp_read(id, UserAddr::new(buf_ptr), count, super::net::fd_is_nonblock(fd_num as u32));
     }
     match fd {
         akuma_exec::process::FileDescriptor::PtyMaster(n) => return super::pty::read(fd_num as u32, n, true, UserAddr::new(buf_ptr), count),
@@ -1896,7 +1911,7 @@ pub(crate) fn write_from(fd_num: u64, src: WriteSrc<'_>, count: usize) -> u64 {
                 }
             }
             #[cfg(feature = "sound")]
-            akuma_exec::process::FileDescriptor::DevDsp => {
+            akuma_exec::process::FileDescriptor::DevDsp { .. } => {
                 // Preserve the legacy virtio-snd blocking PCM path.
                 let _drv_bkl = DriverBklGuard::new();
                 if let Ok(n) = akuma_virtio_sound::play(buf_slice) { n as u64 } else {
@@ -2770,13 +2785,29 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
     #[cfg(feature = "sound")]
     if (path == "/dev/dsp" || path == "/dev/audio") && akuma_virtio_sound::is_available() {
         if let Some(proc) = akuma_exec::process::current_process_shared() {
+            // An `O_RDONLY` open is a recording: it claims the microphone now,
+            // and a second one is EBUSY (`akuma_virtio_sound::capture`).
+            let open_mode = akuma_syscalls_linux::flags::open::O_ACCMODE;
+            let reads = akuma_syscalls_linux::flags::open::may_read(flags);
+            let read_only = reads && flags & open_mode == akuma_syscalls_linux::flags::open::O_RDONLY;
             let entry = if akuma_virtio_sound::hda_backend::up() {
                 let channel = akuma_virtio_sound::oss::open().ok_or(Errno::EBUSY)?;
+                if reads && !akuma_virtio_sound::capture::open(channel, read_only) {
+                    akuma_virtio_sound::oss::release(channel);
+                    return Err(Errno::EBUSY);
+                }
                 akuma_exec::process::FileDescriptor::DevVmix {
                     channel, retain: akuma_virtio_sound::oss::retain,
                     release: akuma_virtio_sound::oss::release,
                 }
-            } else { akuma_exec::process::FileDescriptor::DevDsp };
+            } else {
+                // One stream, one id: any open that may read claims the
+                // microphone here, so a second reader is refused.
+                if reads && !akuma_virtio_sound::capture::open(akuma_virtio_sound::capture::DSP_ID, true) {
+                    return Err(Errno::EBUSY);
+                }
+                akuma_exec::process::FileDescriptor::DevDsp { capture: reads && akuma_virtio_sound::capture::up() }
+            };
             let fd = proc.alloc_fd(entry);
             if flags & akuma_exec::process::open_flags::O_NONBLOCK != 0 { proc.set_nonblock(fd); }
             if flags & akuma_exec::process::open_flags::O_CLOEXEC != 0 {
@@ -3069,8 +3100,8 @@ pub fn sys_close(fd: u32) -> u64 {
                     akuma_virtio_sound::oss::close(channel);
                 }
                 #[cfg(feature = "sound")]
-                akuma_exec::process::FileDescriptor::DevDsp => {
-                    akuma_virtio_sound::stop();
+                akuma_exec::process::FileDescriptor::DevDsp { capture } => {
+                    akuma_virtio_sound::close(capture);
                 }
                 akuma_exec::process::FileDescriptor::PtyMaster(n) => super::pty::pty_close(n, true),
                 akuma_exec::process::FileDescriptor::PtySlave(n) => super::pty::pty_close(n, false),
@@ -3294,7 +3325,7 @@ pub fn fstat_fill(fd: u32) -> Result<Stat, Errno> {
                 st_rdev: makedev(14, 0), st_blksize: 4096, ..Default::default() };
             0
         }
-        Some(akuma_exec::process::FileDescriptor::DevDsp |
+        Some(akuma_exec::process::FileDescriptor::DevDsp { .. } |
             akuma_exec::process::FileDescriptor::DevVmix { .. }) => {
             stat = Stat { st_dev: 0, st_ino: 14, st_mode: 0o20666, st_nlink: 1,
                 st_rdev: makedev(14, 3), st_blksize: 4096, ..Default::default() };
