@@ -168,9 +168,6 @@ fn cstate_init() {
 /// AMD CPPC (`akuma_cppc_amd64`): set at boot where CPUID has it (AMD bare
 /// metal only; `rapl_init`'s gate).
 static CPPC_OK: AtomicBool = AtomicBool::new(false);
-/// The request every core is to hold (`CPPC_REQUEST`'s low 32 bits), valid once
-/// [`CPPC_GEN`] is non-zero.
-static CPPC_TARGET: AtomicU32 = AtomicU32::new(0);
 /// Bumped by every `epp=`; 0 = none yet (the firmware's P-state stands).
 static CPPC_GEN: AtomicU32 = AtomicU32::new(0);
 /// The last `epp=`, for `/proc/power`.
@@ -189,17 +186,17 @@ fn cppc_init() {
 /// autonomous, with preference `epp`. This core applies it now; the others are
 /// kicked and apply it from their idle loop ([`cppc_apply_local`]), each for
 /// itself because the MSRs are per logical CPU. `false` without CPPC.
+///
+/// Only the preference is shared. The window is each core's own: on a part with
+/// two core types (the yoga7's Zen 5 and Zen 5c) the capabilities differ per core,
+/// and one request built on a compact core capped the full cores at the compact
+/// cores' highest performance.
 #[must_use]
 pub fn set_epp(epp: u8) -> bool {
     if !CPPC_OK.load(Ordering::Acquire) || akuma_cpu::msr::enable_cppc().is_err() {
         return false;
     }
-    // Read the capabilities after enabling: FreeBSD notes the register can
-    // still hold its reset value before (`Caps::window` falls back then).
-    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
-    let req = akuma_cppc_amd64::Request::autonomous(caps, epp);
     CPPC_EPP.store(epp, Ordering::Relaxed);
-    CPPC_TARGET.store(req.to_msr() as u32, Ordering::Relaxed);
     CPPC_GEN.fetch_add(1, Ordering::Release);
     cppc_apply_local();
     for cpu in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
@@ -216,8 +213,14 @@ pub fn cppc_apply_local() {
     if g == 0 || cpu >= crate::smp::MAX_CPUS || CPPC_APPLIED[cpu].load(Ordering::Relaxed) == g {
         return;
     }
-    let req = CPPC_TARGET.load(Ordering::Relaxed);
-    if akuma_cpu::msr::enable_cppc().is_ok() && akuma_cpu::msr::set_cppc_request(req).is_ok() {
+    if akuma_cpu::msr::enable_cppc().is_err() {
+        return;
+    }
+    // This core's capabilities, read after enabling: FreeBSD notes the register
+    // can still hold its reset value before (`Caps::window` falls back then).
+    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
+    let req = akuma_cppc_amd64::Request::autonomous(caps, CPPC_EPP.load(Ordering::Relaxed)).to_msr() as u32;
+    if akuma_cpu::msr::set_cppc_request(req).is_ok() {
         CPPC_APPLIED[cpu].store(g, Ordering::Relaxed);
     }
 }
