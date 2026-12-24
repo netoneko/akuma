@@ -79,6 +79,11 @@ pub struct Machine<U> {
     pub large_active: AtomicBool,
     /// This thread's FP/SIMD registers while it is not running.
     pub fx: BorrowCell<FxArea>,
+    /// An FP image on its way between this thread's registers and one of its signal
+    /// frames (delivery and `rt_sigreturn`). Not `fx`: a switch during the user copy
+    /// saves the live registers over `fx`. Per slot because, with AVX-512 on, an image
+    /// is up to 2,688 bytes, too big for a 32 KiB kernel stack with no guard page.
+    pub sig_fx: BorrowCell<FxArea>,
     /// Runs for the life of the kernel and never finishes (a netpoll loop, a core's idle
     /// thread): "all user tasks finished" ignores these.
     pub daemon: AtomicBool,
@@ -112,6 +117,7 @@ impl<U> Machine<U> {
             large: OnceCopy::new(),
             large_active: AtomicBool::new(false),
             fx: BorrowCell::new(FxArea::initial()),
+            sig_fx: BorrowCell::new(FxArea::zeroed()),
             daemon: AtomicBool::new(false),
             idle: AtomicBool::new(false),
             pinned: AtomicU32::new(crate::NO_CPU),

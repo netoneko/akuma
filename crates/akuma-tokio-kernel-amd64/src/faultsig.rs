@@ -80,14 +80,19 @@ const SEGV_ACCERR: i32 = 2;
 /// ABI promises. The same value the async arm's restore sanitizes to.
 const RFLAGS_FORCED: u64 = 0x202;
 
-/// The interrupted FPU/SSE image's bytes, as `fxsave` writes them.
-const FX_BYTES: u64 = akuma_sched_amd64::FxArea::SIZE as u64;
+/// The interrupted FPU/SSE image's bytes, as the save instruction writes them
+/// ([`akuma_sched_amd64::image_len`]).
+fn fx_bytes() -> u64 {
+    akuma_sched_amd64::image_len() as u64
+}
 
-/// What a delivery puts on the stack, end to end (metal's `FRAME_FOOTPRINT`):
+/// What a delivery puts on the stack, end to end (metal's `frame_footprint`):
 /// the FPU image, its 64-byte alignment slack, the frame and its 16-byte
 /// alignment slack plus the 8 for `pretcode`. An alternate stack smaller than
 /// this cannot take a signal.
-const FRAME_FOOTPRINT: u64 = FX_BYTES + 64 + RT_SIGFRAME_SIZE as u64 + 16 + 8;
+fn frame_footprint() -> u64 {
+    fx_bytes() + 64 + RT_SIGFRAME_SIZE as u64 + 16 + 8
+}
 
 /// `struct sigcontext_64` — the interrupted register file, the kernel ABI
 /// field order (byte-for-byte metal's `akuma-kernel-amd64::signal::SigContext`).
@@ -322,7 +327,7 @@ pub fn deliver(t: &mut akuma_trap_amd64::Trap<'_>, cr2: u64, code: u64) -> bool 
     }
 
     let (alt_sp, alt_size, _alt_flags) = akuma_threading::get_sigaltstack(slot);
-    let on_alt = action.flags & SA_ONSTACK != 0 && alt_sp != 0 && alt_size >= FRAME_FOOTPRINT;
+    let on_alt = action.flags & SA_ONSTACK != 0 && alt_sp != 0 && alt_size >= frame_footprint();
     let interrupted_rsp = t.frame.rsp;
     // The red zone is only live on the interrupted thread's own stack; an
     // alternate stack has nothing below its top to preserve (metal's rule).
@@ -337,7 +342,7 @@ pub fn deliver(t: &mut akuma_trap_amd64::Trap<'_>, cr2: u64, code: u64) -> bool 
     // image there too). The frame below it, `%rsp + 8` 16-byte aligned at the
     // handler's first instruction — entered as if `call`ed, `pretcode` the
     // pushed return address.
-    let Some(fp_base) = top.checked_sub(FX_BYTES).map(|v| v & !0x3F) else {
+    let Some(fp_base) = top.checked_sub(fx_bytes()).map(|v| v & !0x3F) else {
         return false;
     };
     let Some(base) = fp_base
@@ -349,7 +354,7 @@ pub fn deliver(t: &mut akuma_trap_amd64::Trap<'_>, cr2: u64, code: u64) -> bool 
     };
     if base < 0x1000
         || !crate::user_ok(base, RT_SIGFRAME_SIZE as u64)
-        || !crate::user_ok(fp_base, FX_BYTES)
+        || !crate::user_ok(fp_base, fx_bytes())
         || !lifo_push(slot, base, fp_base)
     {
         return false;
@@ -358,7 +363,7 @@ pub fn deliver(t: &mut akuma_trap_amd64::Trap<'_>, cr2: u64, code: u64) -> bool 
     // The interrupted FPU/SSE file, read before anything else happens — the
     // trap has not switched tasks, so the live registers are the faulting
     // thread's. The handler starts from the initial state, as on Linux.
-    let mut fx = akuma_sched_amd64::FxArea::zeroed();
+    let mut fx = akuma_sched_amd64::FxAreaAvx::zeroed();
     akuma_sched_amd64::fpu_save_live(&mut fx);
 
     let mask = akuma_exec::threading::thread_signal_mask();
@@ -470,16 +475,13 @@ pub fn sync_sigreturn(fr: &mut ring3::SyscallFrame) -> Option<(u64, u64)> {
     if fx_at == 0 {
         akuma_sched_amd64::fpu_reset_live();
     } else {
-        let mut img = [0u8; akuma_sched_amd64::FxArea::SIZE];
+        let mut fx = akuma_sched_amd64::FxAreaAvx::zeroed();
         if !fx_at.is_multiple_of(64)
-            || !crate::user_ok(fx_at, img.len() as u64)
-            || !crate::copy_from_user(&mut img, fx_at)
+            || !crate::user_ok(fx_at, fx_bytes())
+            || !crate::copy_from_user(fx.bytes_mut(), fx_at)
         {
             return Some((crate::e(ring3::err::EFAULT), 0));
         }
-        let Some(mut fx) = akuma_sched_amd64::FxArea::from_bytes(&img) else {
-            return Some((crate::e(ring3::err::EFAULT), 0));
-        };
         fx.sanitize();
         akuma_sched_amd64::fpu_restore_live(&fx);
     }

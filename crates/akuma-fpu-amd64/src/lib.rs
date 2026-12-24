@@ -14,11 +14,13 @@
 //!
 //! # The two formats
 //! * [`SaveFormat::Fxsave`]: 512 bytes, legacy layout (x87, MMX, XMM0-15, `MXCSR`).
-//! * [`SaveFormat::Xsave`]: 832 bytes = the 512 legacy bytes + a 64-byte header at 512 +
-//!   256 bytes of `ymm` upper halves at 576, i.e. `XCR0 = 0b111` ([`XCR0_ENABLED`]).
-//!   The first 512 bytes are byte-for-byte the `fxsave` image, which is why one
-//!   power-on image serves both and [`initial_xsave`] differs from [`initial_legacy`] only
-//!   in `XSTATE_BV`.
+//! * [`SaveFormat::Xsave`]: at least 832 bytes = the 512 legacy bytes + a 64-byte header
+//!   at 512 + 256 bytes of `ymm` upper halves at 576, i.e. `XCR0 = 0b111` ([`XCR0_AVX`]).
+//!   With AVX-512 on ([`XCR0_AVX512`]) the opmask and `zmm` components follow, at offsets
+//!   the CPU reports in cpuid leaf `0xD` (2,432 bytes in all on Zen 4/5, 2,688 on Intel,
+//!   whose standard layout keeps MPX's slots); [`XSAVE_MAX_SIZE`] holds either. The first
+//!   512 bytes are byte-for-byte the `fxsave` image, which is why one power-on image serves
+//!   both and [`initial_xsave`] differs from [`initial_legacy`] only in `XSTATE_BV`.
 //!
 //! Both need 16 bytes of alignment (`fxsave`) / 64 (`xsave`); the kernels' wrapper types
 //! carry `repr(align(64))` ([`ALIGN`]) and the crate cannot enforce it for them.
@@ -30,15 +32,44 @@ use core::ops::Range;
 
 /// Bytes of the legacy (`fxsave`) area.
 pub const LEGACY_SIZE: usize = 512;
-/// Bytes of the `xsave` standard-format area for `XCR0 =` [`XCR0_ENABLED`]:
+/// Bytes of the `xsave` standard-format area for `XCR0 =` [`XCR0_AVX`]:
 /// 512 legacy + 64 header + 256 `ymm` upper halves.
 pub const XSAVE_SIZE: usize = 832;
+/// Bytes of the widest standard-format area a kernel stores: AVX plus AVX-512.
+///
+/// That is [`XCR0_AVX`] with [`XCR0_AVX512`]. Intel's layout puts `Hi16_ZMM` (1,024 bytes)
+/// at 1,664, which ends here; AMD's ends at 2,432. A part whose cpuid leaf `0xD` reports
+/// more keeps AVX-512 off ([`fits`]).
+pub const XSAVE_MAX_SIZE: usize = 2688;
 /// The alignment `xsave64` requires of its operand.
 pub const ALIGN: usize = 64;
 
-/// `XCR0`: x87 (bit 0), SSE (1), AVX (2). AVX-512 state is deliberately left off, which
-/// is what makes [`XSAVE_SIZE`] 832 and not larger.
-pub const XCR0_ENABLED: u64 = 0b111;
+/// `XCR0`: x87 (bit 0), SSE (1), AVX (2), the set every `xsave` kernel enables.
+pub const XCR0_AVX: u64 = 0b111;
+/// `XCR0` bits 5-7: opmask, `ZMM_Hi256`, `Hi16_ZMM`. The SDM allows them only all
+/// together and only with AVX; `xsetbv` `#GP`s otherwise.
+pub const XCR0_AVX512: u64 = 0b1110_0000;
+
+/// The `XCR0` to enable.
+///
+/// From cpuid leaf `0xD` subleaf 0 `EAX` (`supported`, the components the part can
+/// save) and leaf 7 `EBX` bit 16 (`avx512f`): [`XCR0_AVX`], plus
+/// [`XCR0_AVX512`] when the part offers all three components and AVX-512F: advertising
+/// AVX-512 in leaf 7 while leaving its state off is what made ggml's `zen4` backend `#UD`
+/// (`docs/archive/AMD64_AVX512_STATE.md`). The caller has already checked that
+/// `supported` covers [`XCR0_AVX`].
+#[must_use]
+pub const fn choose_xcr0(supported: u64, avx512f: bool) -> u64 {
+    if avx512f && supported & XCR0_AVX512 == XCR0_AVX512 { XCR0_AVX | XCR0_AVX512 } else { XCR0_AVX }
+}
+
+/// Whether an area of `reported` bytes (cpuid leaf `0xD` subleaf 0 `EBX` once `XCR0` is
+/// set) fits the [`XSAVE_MAX_SIZE`] a kernel stores. Below the AVX image means the
+/// report is wrong, and is refused too.
+#[must_use]
+pub const fn fits(reported: usize) -> bool {
+    reported >= XSAVE_SIZE && reported <= XSAVE_MAX_SIZE
+}
 
 /// x87 control word at power-on: all exceptions masked, 64-bit precision, round to nearest.
 pub const FCW_INIT: u16 = 0x037F;
@@ -70,7 +101,7 @@ pub const XSTATE_BV_INIT: u64 = 0b11;
 pub enum SaveFormat {
     /// `fxsave64` / `fxrstor64`: [`LEGACY_SIZE`] bytes.
     Fxsave,
-    /// `xsave64` / `xrstor64` with `XCR0 =` [`XCR0_ENABLED`]: [`XSAVE_SIZE`] bytes.
+    /// `xsave64` / `xrstor64`: [`XSAVE_SIZE`] bytes or more, by the `XCR0` enabled.
     Xsave,
 }
 
@@ -81,7 +112,8 @@ impl SaveFormat {
         if xsave_on { Self::Xsave } else { Self::Fxsave }
     }
 
-    /// Bytes the instruction writes.
+    /// The fewest bytes an image of this format has (the instruction writes more with
+    /// AVX-512 on).
     #[must_use]
     pub const fn size(self) -> usize {
         match self {
@@ -145,17 +177,17 @@ pub const fn effective_mxcsr_mask(reported: u32) -> u32 {
 /// enable, a non-zero `XCOMP_BV` (the compacted form), and a non-zero reserved header.
 /// Everything else is the program's own business. `mask` is [`effective_mxcsr_mask`] of the
 /// CPU's value; `format` is what the kernel restores with - an `Fxsave` kernel has no header
-/// to check, so only the `MXCSR` fix applies.
+/// to check, so only the `MXCSR` fix applies; `xcr0` is the `XCR0` it enabled.
 ///
 /// # Panics
 /// If `image` is shorter than `format.size()`.
-pub fn sanitize(image: &mut [u8], mask: u32, format: SaveFormat) {
+pub fn sanitize(image: &mut [u8], mask: u32, format: SaveFormat, xcr0: u64) {
     assert!(image.len() >= format.size(), "FPU image shorter than its format");
     let mxcsr = get32(image, MXCSR) & mask;
     image[MXCSR..MXCSR + 4].copy_from_slice(&mxcsr.to_le_bytes());
     image[MXCSR_MASK..MXCSR_MASK + 4].copy_from_slice(&mask.to_le_bytes());
     if format == SaveFormat::Xsave {
-        let bv = get64(image, XSTATE_BV) & XCR0_ENABLED;
+        let bv = get64(image, XSTATE_BV) & xcr0;
         image[XSTATE_BV..XSTATE_BV + 8].copy_from_slice(&bv.to_le_bytes());
         image[XCOMP_BV..XCOMP_BV + 8].fill(0);
         image[HEADER_RESERVED].fill(0);
@@ -176,7 +208,31 @@ mod tests {
         assert_eq!(XSTATE_BV + 8, XCOMP_BV);
         assert_eq!(XCOMP_BV + 8, HEADER_RESERVED.start);
         assert_eq!(ALIGN, 64);
-        assert_eq!(XCR0_ENABLED, 0b111);
+        assert_eq!(XCR0_AVX, 0b111);
+        // Intel's standard layout: MPX at 960 and 1024, opmask 1088 (+64), ZMM_Hi256 1152
+        // (+512), Hi16_ZMM 1664 (+1024).
+        assert_eq!(1664 + 1024, XSAVE_MAX_SIZE);
+        assert_eq!(XSAVE_MAX_SIZE % ALIGN, 0);
+    }
+
+    #[test]
+    fn avx512_state_is_enabled_only_with_all_three_components_and_avx512f() {
+        // The yoga7's Zen 5: leaf 0xD.0 EAX = 0x2e7 (x87 SSE AVX, opmask ZMM_Hi256
+        // Hi16_ZMM, PKRU), leaf 7 AVX512F set.
+        assert_eq!(choose_xcr0(0x2e7, true), 0xE7);
+        assert_eq!(choose_xcr0(0x2e7, false), XCR0_AVX, "no AVX512F: state stays off");
+        assert_eq!(choose_xcr0(0x7, true), XCR0_AVX, "the part cannot save it");
+        assert_eq!(choose_xcr0(0x67, true), XCR0_AVX, "one component missing: all or none");
+        assert_eq!(choose_xcr0(0x7, false), XCR0_AVX);
+    }
+
+    #[test]
+    fn reported_sizes_fit_on_both_vendors() {
+        assert!(fits(832), "AVX only");
+        assert!(fits(2432), "Zen 4/5 with AVX-512 (leaf 0xD.7: 1024 bytes at 1408)");
+        assert!(fits(2688), "Intel with AVX-512");
+        assert!(!fits(2696), "PKRU is never enabled, so a larger report is refused");
+        assert!(!fits(512), "smaller than the AVX image: a wrong report");
     }
 
     #[test]
@@ -227,7 +283,7 @@ mod tests {
     #[test]
     fn xsave_sanitize_clears_the_four_faulting_things() {
         let mut a = hostile();
-        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave);
+        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave, XCR0_AVX);
         assert_eq!(get32(&a, MXCSR), 0xFFBF, "reserved MXCSR bits cleared");
         assert_eq!(get32(&a, MXCSR_MASK), 0xFFBF, "the mask is recorded");
         assert_eq!(get64(&a, XSTATE_BV), 0b111, "components XCR0 does not enable cleared");
@@ -236,10 +292,17 @@ mod tests {
     }
 
     #[test]
+    fn xsave_sanitize_keeps_the_components_xcr0_enables() {
+        let mut a = hostile();
+        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave, XCR0_AVX | XCR0_AVX512);
+        assert_eq!(get64(&a, XSTATE_BV), 0xE7, "AVX-512 components kept, PKRU and the rest cleared");
+    }
+
+    #[test]
     fn sanitize_leaves_the_programs_own_state_alone() {
         let mut a = hostile();
         let before = a;
-        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave);
+        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave, XCR0_AVX);
         // x87 control word, XMM0, the ymm halves: the program's business.
         assert_eq!(a[0..24], before[0..24]);
         assert_eq!(a[32..512], before[32..512]);
@@ -250,7 +313,7 @@ mod tests {
     fn fxsave_sanitize_touches_only_mxcsr() {
         let mut a = hostile();
         let before = a;
-        sanitize(&mut a, 0xFFBF, SaveFormat::Fxsave);
+        sanitize(&mut a, 0xFFBF, SaveFormat::Fxsave, XCR0_AVX);
         assert_eq!(get32(&a, MXCSR), 0xFFBF);
         assert_eq!(a[512..], before[512..], "no header on an fxsave kernel: left as is");
     }
@@ -259,7 +322,7 @@ mod tests {
     fn a_valid_power_on_image_is_a_fixed_point() {
         let mut a = initial_xsave();
         let before = a;
-        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave);
+        sanitize(&mut a, 0xFFBF, SaveFormat::Xsave, XCR0_AVX);
         // Only MXCSR_MASK is (re)written; every other byte is untouched.
         let mut want = before;
         want[MXCSR_MASK..MXCSR_MASK + 4].copy_from_slice(&0xFFBFu32.to_le_bytes());
@@ -269,6 +332,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "shorter")]
     fn a_short_buffer_is_refused() {
-        sanitize(&mut [0u8; 512], 0xFFBF, SaveFormat::Xsave);
+        sanitize(&mut [0u8; 512], 0xFFBF, SaveFormat::Xsave, XCR0_AVX);
     }
 }

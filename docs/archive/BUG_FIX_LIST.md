@@ -21,7 +21,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 289 | 15.8% | 60 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
-| Scheduler & Process Management | 167 | 9.1% | 59 |
+| Scheduler & Process Management | 168 | 9.2% | 60 |
 | SMP & Locking | 144 | 7.9% | 63 |
 | Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
@@ -798,7 +798,7 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/APK_STATIC_PIE_LOADER.md
 - The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
-## Scheduler & Process Management (167 fixes, 59 docs)
+## Scheduler & Process Management (168 fixes, 60 docs)
 
 ### docs/archive/SCHED_WAKE_TARGETING.md
 - amd64: an event wake rang the first halted core rather than the woken thread's own, so a thread pinned to a reserved core woke at its core's next tick (6.8 ms); `wake_core` now calls `smp::kick_if_halted(LAST_CORE)`.
@@ -1088,6 +1088,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 
 ### docs/archive/MICROPYTHON_TLS_ON_AKUMA.md
 - The wasm kernel accepted only `clone(SIGCHLD)`, so musl's `posix_spawn` child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack) was `ENOSYS` and MicroPython's `os.system` (meow.py's Bash tool) failed; its `fork` now takes `akuma_syscalls_proc::clone::decode`'s `Fork` and `SpawnFork` and serves both with its eager copy on the given stack.
+
+### docs/archive/AMD64_AVX512_STATE.md
+- amd64 left AVX-512 state off in `XCR0` (0x7) while cpuid advertised AVX-512F, so ggml's `zen4` backend took `#UD` on its first `zmm` instruction on the yoga7; `XCR0` now adds opmask/`ZMM_Hi256`/`Hi16_ZMM` when the CPU can save them, and the per-thread FP area, signal frames and the KVM vCPU's host area carry the cpuid-sized image (2,432 bytes on Zen 5) instead of a fixed 832.
 
 ## SMP & Locking (144 fixes, 63 docs)
 

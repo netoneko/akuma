@@ -14,9 +14,11 @@
 //! **What is left out is deliberate:** `cpu MHz`, `cache size`, `physical id`,
 //! `core id`, `cpu cores` and `bogomips`. The kernel does not know the first
 //! four (no topology enumeration, no frequency source) and a plausible made-up
-//! number is worse than a missing key. `flags` is what `cpuid` *advertises*, not
-//! what the kernel has enabled (a guest's hypervisor may mask more at
-//! `XCR0`); userspace that matters (Chromium, V8) reads `cpuid` itself anyway.
+//! number is worse than a missing key. `flags` is what `cpuid` *advertises*; the
+//! kernel enables the state of every vector extension it lists, AVX-512 included
+//! (`smp::enable_xsave`), so the two agree on bare metal. A guest's hypervisor
+//! may still mask more at `XCR0`; userspace that matters (Chromium, V8) reads
+//! `cpuid` itself anyway.
 //!
 //! No allocation: the block is formatted straight into the caller's buffer.
 

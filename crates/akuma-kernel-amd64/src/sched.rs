@@ -1851,6 +1851,13 @@ pub fn with_current_uctx<R>(f: impl FnOnce(&mut UserCtx) -> R) -> Option<R> {
     current_uctx_cell().map(|c| c.with_mut(f))
 }
 
+/// Run `f` on the running task's signal-frame FP image (`Machine::sig_fx`), or `None`
+/// when this core has no task.
+pub fn with_current_sig_fx<R>(f: impl FnOnce(&mut FxArea) -> R) -> Option<R> {
+    current_uctx_cell()?;
+    MACHINE.get(smp::current_task()).map(|m| m.sig_fx.with_mut(f))
+}
+
 /// As [`with_current_uctx`], shared: any number of readers may overlap.
 pub fn read_current_uctx<R>(f: impl FnOnce(&UserCtx) -> R) -> Option<R> {
     current_uctx_cell().map(|c| c.with(f))

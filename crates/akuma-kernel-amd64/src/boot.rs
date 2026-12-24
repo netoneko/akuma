@@ -87,7 +87,9 @@ use crate::{gdt, idt, lapic, paging, sched, smp, uaccess, usermode};
 pub fn early_init() -> SmapStatus {
     gdt::init();
     smp::init_bsp();
-    smp::XSAVE_ON.store(smp::enable_xsave(), core::sync::atomic::Ordering::Release);
+    if let Some((xcr0, len)) = smp::enable_xsave() {
+        akuma_sched_amd64::set_xsave(xcr0, len);
+    }
     idt::init();
     let smap = uaccess::init_smap();
     sched::init();
