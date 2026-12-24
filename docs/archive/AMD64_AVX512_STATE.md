@@ -6,7 +6,7 @@
 `crates/akuma-tokio-kernel-amd64/src/{child,faultsig}.rs`, `userspace/probes/amd64/avx512probe/`.
 **Status:** fixed and verified on the yoga7 metal (2026-12-24, kernel `d9733f62`, see Verify). The boot gate and
 `check_stack_frames.py` have not run (no QEMU or `llvm-objdump` on the yoga7), and the kernel that booted was built
-with the yoga's unpinned rustc. `proposals/FUTURE_WORK.md` Y7 stays open for its `llama-server` check (Open).
+with the yoga's unpinned rustc. Y7's own check passes: stock `llama-server` with every ggml backend present picks `zen4` and answers (Verify).
 
 ## Symptom
 
@@ -82,15 +82,18 @@ signal checks include `signal: the FPU image is the size the save writes`.
 - gym's `speed` with ggml's `zen4` backend, which died at once before: completes. Interleaved against the `haswell`
   (AVX2) backend on this kernel, Qwen3.5-0.8B Q4_K_M, prefill is 23-44 % faster at 1, 4, 8 and 12 threads and decode
   within ±4 % (gym `docs/akuma.md` § AVX-512).
+- Y7's check: stock `llama-server` 1.1.1 (Alpine, `/root/llama-root`) run from the directory holding every
+  `libggml-cpu-*.so` logged `loaded CPU backend from …/libggml-cpu-zen4.so`, reached `listening` about 3 s after
+  start and answered `/completion` ("The capital of France is" → " the capital of which countries?…", prompt
+  45 tok/s, generation 33 tok/s, 4 threads).
 
 ## Open
 
 - The boot gate (`scripts/gate.py`, QEMU/Firecracker under TCG, AVX-only) on the workstation, since the yoga has
   no QEMU, and a pinned-toolchain build of the branch booted on the yoga.
-- Y7's own check, stock `llama-server` with every ggml backend present, is not done: `llama-server` 1.1.1 does not
-  finish loading Qwen3.5-0.8B (log stops at `load_model`, one thread running, 60-120 s) with every backend, with
-  `-lm none`, **and with only the `haswell` backend**, so the stall is not AVX-512's. The 2026-12-11 check that
-  worked used SmolLM2-135M, which is not on the yoga now. Not investigated.
+- An apparent `llama-server` load stall seen first was the test harness: its waits were Perl's
+  `select(undef,undef,undef,0.5)`, which returned at once on Akuma, so the server was killed ~2 s into loading
+  ([`SELECT_NFDS0_NO_SLEEP.md`](SELECT_NFDS0_NO_SLEEP.md), fixed on its own branch).
 - `check_stack_frames.py` on the workstation's images, to confirm the frame numbers above with `llvm-objdump`.
 - No `_fpstate.sw_reserved` magic (`FP_XSTATE_MAGIC1/2`) in signal frames, as before; a program that walks the
   extended state through it would not find the AVX-512 components' size there.
