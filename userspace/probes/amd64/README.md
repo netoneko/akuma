@@ -20,6 +20,7 @@ userspace/probes/amd64/ruststd/ruststd.rs         **the odd one out** — see be
 userspace/probes/amd64/run_all/run_all.c         C, not built by build.rs: runs a list of probes as `init` with framed banners (musl-static, built by hand — see its header)
 userspace/probes/amd64/qemuprobe/qemuprobe.c     C, not built by build.rs: the /dev/kvm calls QEMU makes, with QEMU's arguments, and a small guest through each exit and interrupt path (`x86_64-linux-musl-gcc -static -O2 -pthread -o qemuprobe qemuprobe.c`; runs on Linux KVM as the reference and on Akuma, docs/archive/QEMU_KVM_ACCEL.md)
 userspace/probes/amd64/wakelat/wakelat.c         C, not built by build.rs: how late a thread pinned to a core wakes from a 1 ms sleep and from an eventfd written on core 0 (`wakelat CORE`; docs/archive/QEMU_KVM_ACCEL.md § 6)
+userspace/probes/amd64/avx512probe/avx512probe.c C, not built by build.rs: is AVX-512 state on (`XCR0`), and do zmm0-31 and k0-7 survive yields, preemption and a clobbering signal handler? (`gcc -static -O2 -mavx512f -pthread -o avx512probe avx512probe.c`; docs/archive/AMD64_AVX512_STATE.md)
 userspace/probes/amd64/slirpsock/slirpsock.c     C, not built by build.rs: the socket calls libslirp (QEMU's user network) makes that Akuma got wrong, `MSG_ERRQUEUE` and zero-length `send`/`recv` (docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md)
 ```
 

@@ -107,6 +107,17 @@ the CPU.
   address space be freed under a live `TTBR0`
   (`../../archive/HOOKED_EL1_PREEMPTION.md`). All address spaces share ASID 0, so a
   cross-space switch flushes the local TLB.
+- **amd64 FP/SIMD state is whatever `XCR0` enables, all of it.** Boot sets `XCR0` to
+  x87/SSE/AVX, plus AVX-512's opmask and `zmm` state when cpuid leaf 7 advertises
+  AVX-512F and leaf `0xD` can save it (`akuma_fpu_amd64::choose_xcr0`); every AP copies
+  the BSP's value. The image size is cpuid's (leaf `0xD`.0 `EBX`: 832 with AVX, 2,432 on
+  Zen 4/5 and 2,688 on Intel with AVX-512), held in `akuma_sched_amd64::image_len`, and
+  every signal frame carries exactly that many bytes. Never advertise a feature in cpuid
+  whose state `XCR0` leaves off: code that dispatches on cpuid alone takes `#UD`. Areas
+  are `FxBuf<N>`; `FxArea` (2,688 bytes) lives per slot (`Machine::fx`, and
+  `Machine::sig_fx` for signal delivery and `rt_sigreturn`) or on the heap, never on a
+  32 KiB kernel stack; a save into an area smaller than `image_len` panics
+  (`../../archive/AMD64_AVX512_STATE.md`).
 
 ## `POOL`
 
@@ -248,6 +259,8 @@ BKL carve-outs.
 - `archive/WAIT_QUEUES.md`, `archive/SYSCALL_BLOCKING.md`.
 - `archive/CONTEXT_SWITCH_FIX.md`, `archive/TTBR0_AND_THREADING_FIXES.md`.
 - `archive/CROSS_CORE_THREAD_COLLAPSE.md` — the 2026-08-19 fixes above.
+- `archive/AMD64_AVX512_STATE.md` — AVX-512 state enabled and carried across switches
+  and signals.
 - `archive/SCHED_WAKE_TARGETING.md` — why a wake rings the thread's own core.
 - `archive/AKUMA_SCHEDULING_EXTRACTION.md` — `crates/akuma-scheduler` (policy
   simulator) and `crates/akuma-kacho` (the shared self-tuning primitives).

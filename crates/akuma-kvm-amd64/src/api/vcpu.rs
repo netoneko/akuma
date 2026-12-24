@@ -113,7 +113,9 @@ pub(super) struct Vcpu {
     /// afford to carry (and copy) several kilobytes of it through `RUN`.
     cpuid: Box<[CpuidEntry; MAX_CPUID]>,
     n_cpuid: usize,
-    fpu: Box<[FxArea; 1]>,
+    /// `[GUEST_FPU]` is the guest's FP registers while it is not running, `[HOST_FPU]`
+    /// the host thread's while it is: up to 2,688 bytes each with AVX-512 on.
+    fpu: Box<[FxArea; 2]>,
     /// Taken out for the duration of a `RUN` (so the exit loop can borrow it beside the rest of `self`).
     events: Option<Box<[Events; 1]>>,
     pending: Pending,
@@ -148,6 +150,20 @@ pub(super) struct StringOp {
 }
 
 /// A fallible one-time heap allocation of `n` copies of `v` as a fixed-size array.
+const GUEST_FPU: usize = 0;
+const HOST_FPU: usize = 1;
+
+/// The two FP areas, each reset in place on the heap: building one by value would put
+/// its 2,688 bytes on the `CREATE_VCPU` stack first.
+fn heap_fpu() -> Option<Box<[FxArea; 2]>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(2).ok()?;
+    vec.resize_with(2, FxArea::zeroed);
+    let mut fpu: Box<[FxArea; 2]> = vec.into_boxed_slice().try_into().ok()?;
+    fpu.iter_mut().for_each(FxArea::reset);
+    Some(fpu)
+}
+
 fn heap_array<T: Clone, const N: usize>(v: T) -> Option<Box<[T; N]>> {
     let mut vec = Vec::new();
     vec.try_reserve_exact(N).ok()?;
@@ -169,7 +185,7 @@ impl Vcpu {
             regs: GuestRegs::default(),
             cpuid: heap_array(CpuidEntry::default())?,
             n_cpuid: 0,
-            fpu: heap_array(FxArea::reset_state())?,
+            fpu: heap_fpu()?,
             events: Some(heap_array(Events::EMPTY)?),
             pending: Pending::None,
             extint: None,
@@ -357,9 +373,9 @@ impl Vcpu {
     pub(super) fn set_fpu(&mut self, arg: &[u8; FPU_LEN]) {
         let mut legacy = [0u8; 512];
         akuma_kvm_abi::state::fpu_to_fxsave(arg, &mut legacy);
-        self.fpu[0] = FxArea::reset_state();
-        self.fpu[0].legacy_mut().copy_from_slice(&legacy);
-        self.fpu[0].sanitize();
+        self.fpu[GUEST_FPU].reset();
+        self.fpu[GUEST_FPU].legacy_mut().copy_from_slice(&legacy);
+        self.fpu[GUEST_FPU].sanitize();
     }
 
     /// Enter with `npt` and see guest memory through `slots` from now on (the layout of generation `generation`).
@@ -399,16 +415,16 @@ impl Vcpu {
     /// `GET_XSAVE`: the guest's FPU/SSE state as an `XSAVE` image (x87 and SSE only).
     pub(super) fn get_xsave(&self, out: &mut [u8; akuma_kvm_abi::state::XSAVE_HEAD]) {
         let mut legacy = [0u8; 512];
-        legacy.copy_from_slice(&self.fpu[0].bytes()[..512]);
+        legacy.copy_from_slice(&self.fpu[GUEST_FPU].bytes()[..512]);
         akuma_kvm_abi::state::xsave_from_fxsave(&legacy, out);
     }
 
     pub(super) fn set_xsave(&mut self, img: &[u8; akuma_kvm_abi::state::XSAVE_HEAD]) {
         let mut legacy = [0u8; 512];
         akuma_kvm_abi::state::fxsave_from_xsave(img, &mut legacy);
-        self.fpu[0] = FxArea::reset_state();
-        self.fpu[0].legacy_mut().copy_from_slice(&legacy);
-        self.fpu[0].sanitize();
+        self.fpu[GUEST_FPU].reset();
+        self.fpu[GUEST_FPU].legacy_mut().copy_from_slice(&legacy);
+        self.fpu[GUEST_FPU].sanitize();
     }
 
     pub(super) const fn xcr0(&self) -> u64 {
@@ -646,7 +662,6 @@ fn run_inner(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events, _cor
     complete_pending(vc);
 
     // The host's FPU/SSE state belongs to the VMM thread: park it, run the guest's, put it back.
-    let mut host_fpu = FxArea::zeroed();
     loop {
         if signal_pending() {
             return errno::EINTR;
@@ -710,15 +725,15 @@ fn run_inner(vc: &mut Vcpu, plat: &Spinlock<Option<Platform>>, ev: &Events, _cor
         let _ = akuma_kernel_amd64::drivers::services::lapic::arm_oneshot_in_us(wake.saturating_sub(akuma_kernel_amd64::drivers::services::net::uptime_us()));
         akuma_cpu::daif::unmask_irq();
 
-        akuma_kernel_amd64::drivers::services::sched::fpu_save_live(&mut host_fpu);
-        akuma_kernel_amd64::drivers::services::sched::fpu_restore_live(&vc.fpu[0]);
+        akuma_kernel_amd64::drivers::services::sched::fpu_save_live(&mut vc.fpu[HOST_FPU]);
+        akuma_kernel_amd64::drivers::services::sched::fpu_restore_live(&vc.fpu[GUEST_FPU]);
         // `enable_on_core` succeeded on this core, to which the thread is pinned.
         let unlocked = Unlocked::new();
         let entered = vc.vmcb.run(&mut vc.host, &mut vc.regs);
         drop(unlocked);
-        akuma_kernel_amd64::drivers::services::sched::fpu_save_live(&mut vc.fpu[0]);
-        host_fpu.sanitize();
-        akuma_kernel_amd64::drivers::services::sched::fpu_restore_live(&host_fpu);
+        akuma_kernel_amd64::drivers::services::sched::fpu_save_live(&mut vc.fpu[GUEST_FPU]);
+        vc.fpu[HOST_FPU].sanitize();
+        akuma_kernel_amd64::drivers::services::sched::fpu_restore_live(&vc.fpu[HOST_FPU]);
         if entered.is_err() {
             return errno::ENODEV;
         }

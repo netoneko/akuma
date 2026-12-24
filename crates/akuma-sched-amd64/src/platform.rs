@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use akuma_exec_core::process::UserContext;
-use crate::{FxArea, Machine, Stacks, XCR0_ENABLED, XSAVE_ON};
+use crate::{FxArea, Machine, Stacks, XSAVE_ON, xcr0};
 
 /// "Any core": a `pinned` word with no pin.
 pub const NO_CPU: u32 = u32::MAX;
@@ -212,8 +212,8 @@ pub fn switch_to<P: Platform>(from: usize, to: usize) {
                 "xrstor64 [{inp}]",
                 out = in(reg) fx_out,
                 inp = in(reg) fx_in,
-                in("eax") XCR0_ENABLED as u32,
-                in("edx") 0u32,
+                in("eax") xcr0() as u32,
+                in("edx") (xcr0() >> 32) as u32,
                 options(nostack, preserves_flags)
             );
         } else {
@@ -287,7 +287,7 @@ fn prepare_slot<P: Platform>(slot: usize, large: bool) -> Option<usize> {
     let inherited = table.get(P::current_task()).map_or(0, |c| c.affinity.load(Ordering::Relaxed));
     m.affinity.store(inherited, Ordering::Relaxed);
     m.uctx.set(P::new_user());
-    m.fx.set(FxArea::initial());
+    m.fx.with_mut(FxArea::reset);
     Some(stack_top)
 }
 

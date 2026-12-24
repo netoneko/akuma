@@ -1084,7 +1084,7 @@ fn build_frame(
     }
 
     let (alt_sp, alt_size, _) = threading::get_sigaltstack(tid);
-    let on_alt = action.flags & sa::ONSTACK != 0 && alt_sp != 0 && alt_size >= FRAME_FOOTPRINT;
+    let on_alt = action.flags & sa::ONSTACK != 0 && alt_sp != 0 && alt_size >= frame_footprint();
     let top = if on_alt {
         alt_sp + alt_size
     } else {
@@ -1094,7 +1094,7 @@ fn build_frame(
     };
     // Highest, the FPU image: 64-byte aligned, which is what `xsave`'s format
     // asks of it and where Linux puts it. Then the frame below it.
-    let fp_base = top.checked_sub(FxArea::SIZE as u64)? & !0x3F;
+    let fp_base = top.checked_sub(FxArea::len() as u64)? & !0x3F;
     // System V wants `%rsp + 8` 16-byte aligned at a function's first
     // instruction, and the handler is entered as if `call`ed — `pretcode` is the
     // pushed return address. So the frame base must be 16-byte aligned minus 8.
@@ -1103,12 +1103,6 @@ fn build_frame(
     if base < 0x1000 {
         return None;
     }
-
-    // The interrupted FPU/SSE/AVX file, read before anything else happens. The
-    // kernel is soft-float, so the registers still hold what the trap found in
-    // them; a context switch between the trap and here carried them across.
-    let mut fpu = FxArea::zeroed();
-    crate::sched::fpu_save_live(&mut fpu);
 
     let mut frame = RtSigFrame {
         pretcode: action.restorer as u64,
@@ -1147,7 +1141,15 @@ fn build_frame(
         }
     }
 
-    if !crate::uaccess::write_val(fp_base, fpu) || !crate::uaccess::write_val(base, frame) {
+    // The interrupted FPU/SSE/AVX file. The kernel is soft-float, so the registers
+    // still hold what the trap found in them; a context switch between the trap and
+    // here carried them across. Saved into the thread's `sig_fx`, not onto this
+    // stack: with AVX-512 on the image is up to 2,688 bytes.
+    let fpu_written = crate::sched::with_current_sig_fx(|fpu| {
+        crate::sched::fpu_save_live(fpu);
+        crate::uaccess::write_bytes(fp_base, fpu.bytes())
+    });
+    if fpu_written != Some(true) || !crate::uaccess::write_val(base, frame) {
         akuma_primitives::safe_print!(128,
             "[signal] sig {} declined: frame write to {:#x} failed\n", sig, base);
         return None;
@@ -1178,10 +1180,13 @@ fn build_frame(
     })
 }
 
-/// What a delivery puts on the stack, end to end: the FPU image and its 64-byte
-/// alignment slack, the frame and its 16-byte alignment slack plus the 8 for
-/// `pretcode`. An alternate stack smaller than this cannot take a signal.
-const FRAME_FOOTPRINT: u64 = (FxArea::SIZE + 64 + core::mem::size_of::<RtSigFrame>() + 16 + 8) as u64;
+/// What a delivery puts on the stack, end to end: the FPU image ([`FxArea::len`],
+/// larger with AVX-512 on) and its 64-byte alignment slack, the frame and its 16-byte
+/// alignment slack plus the 8 for `pretcode`. An alternate stack smaller than this
+/// cannot take a signal.
+fn frame_footprint() -> u64 {
+    (FxArea::len() + 64 + core::mem::size_of::<RtSigFrame>() + 16 + 8) as u64
+}
 
 /// `uc_flags` bit: `fpstate` carries an `xsave` image, not just the legacy 512.
 const UC_FP_XSTATE: u64 = 1;
@@ -1231,15 +1236,21 @@ pub fn sys_rt_sigreturn() -> u64 {
     if fpstate == 0 {
         crate::sched::fpu_reset_live();
     } else {
-        let image = (fpstate % 64 == 0).then(|| crate::uaccess::read_val::<FxArea>(fpstate)).flatten();
-        let Some(mut fpu) = image else {
+        let restored = fpstate % 64 == 0
+            && crate::sched::with_current_sig_fx(|fpu| {
+                if !crate::uaccess::read_bytes(fpstate, fpu.bytes_mut()) {
+                    return false;
+                }
+                fpu.sanitize();
+                crate::sched::fpu_restore_live(fpu);
+                true
+            }) == Some(true);
+        if !restored {
             akuma_primitives::safe_print!(128,
                 "[signal] rt_sigreturn: bad fpstate {:#x} — killing\n", fpstate);
             crate::usermode::exit_current_from_signal(11);
             return errno::EFAULT;
-        };
-        fpu.sanitize();
-        crate::sched::fpu_restore_live(&fpu);
+        }
     }
 
     // The mask the handler ran under is discarded and the frame's is installed —
@@ -1320,8 +1331,16 @@ pub fn smoke_test(t: &mut akuma_selftest::Suite) {
     // the real Linux figure with AVX state is about 3 KiB; this must stay in
     // that range or `SA_ONSTACK` handlers on small alternate stacks are
     // silently declined.
-    t.check("signal: the frame footprint fits a 4 KiB alternate stack", FRAME_FOOTPRINT <= 4096);
-    t.check_eq("signal: the FPU image is 832 bytes", FxArea::SIZE as u64, 832);
+    t.check("signal: the frame footprint fits a 4 KiB alternate stack", frame_footprint() <= 4096);
+    // The image is what the save instruction writes: 512 bytes of `fxsave`, or the
+    // `xsave` size cpuid reports for the `XCR0` boot set (832 with AVX, 2,432 on Zen
+    // 4/5 and 2,688 on Intel with AVX-512).
+    let want = if crate::smp::XSAVE_ON.load(Ordering::Relaxed) {
+        u64::from(core::arch::x86_64::__cpuid_count(0xD, 0).ebx)
+    } else {
+        512
+    };
+    t.check_eq("signal: the FPU image is the size the save writes", FxArea::len() as u64, want);
     // `sysret` installs ring-3 selectors from `IA32_STAR`; a handler that reads
     // `uc_mcontext.cs` must see what it will be returned to.
     t.check_eq("signal: sigcontext cs is the sysret user selector",

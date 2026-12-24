@@ -355,7 +355,7 @@ fn push_handler(
     let user_rsp = ring3::user_rsp_stash();
     // Below the red zone: the FP image (64-aligned, `xsave`'s rule), the siginfo and the
     // ucontext under it, then the block; the handler sees rsp = 8 (mod 16), as after a `call`.
-    let fx_size = akuma_sched_amd64::FxArea::SIZE as u64;
+    let fx_size = akuma_sched_amd64::image_len() as u64;
     let Some(fp_at) = user_rsp.checked_sub(128 + fx_size).map(|v| v & !0x3F) else {
         return false;
     };
@@ -381,7 +381,7 @@ fn push_handler(
     buf[tail + 8..tail + 16].copy_from_slice(&restore_mask.to_le_bytes());
     buf[tail + 16..tail + 24].copy_from_slice(&fp_at.to_le_bytes());
     // The interrupted FP/SSE file goes to the frame; the handler starts from the initial state.
-    let mut fx = akuma_sched_amd64::FxArea::zeroed();
+    let mut fx = akuma_sched_amd64::FxAreaAvx::zeroed();
     akuma_sched_amd64::fpu_save_live(&mut fx);
     let mut info = [0u8; SIGINFO_BYTES as usize];
     info[..4].copy_from_slice(&(sig as i32).to_le_bytes()); // si_signo; si_errno, si_code (SI_USER) 0
@@ -441,13 +441,11 @@ pub fn sigreturn_arm(fr: &mut ring3::SyscallFrame) -> u64 {
     if fp_at == 0 {
         akuma_sched_amd64::fpu_reset_live();
     } else {
-        let mut img = [0u8; akuma_sched_amd64::FxArea::SIZE];
-        if fp_at % 64 != 0 || !crate::user_ok(fp_at, img.len() as u64) || !crate::copy_from_user(&mut img, fp_at) {
+        let mut fx = akuma_sched_amd64::FxAreaAvx::zeroed();
+        let len = akuma_sched_amd64::image_len() as u64;
+        if fp_at % 64 != 0 || !crate::user_ok(fp_at, len) || !crate::copy_from_user(fx.bytes_mut(), fp_at) {
             return crate::e(ring3::err::EFAULT);
         }
-        let Some(mut fx) = akuma_sched_amd64::FxArea::from_bytes(&img) else {
-            return crate::e(ring3::err::EFAULT);
-        };
         fx.sanitize();
         akuma_sched_amd64::fpu_restore_live(&fx);
     }

@@ -785,43 +785,65 @@ fn enable_sse() {
 }
 
 /// Non-zero once `CR4.OSXSAVE` is set and `XCR0` enables x87+SSE+AVX on this
-/// machine. Set by the BSP in `early_init`, before the scheduler can switch, and
-/// read by `sched.rs` to choose `xsave64` over `fxsave64` — one flag for every
-/// core, because the parts this boots on are homogeneous.
+/// machine. Set by the BSP in `early_init` ([`akuma_sched_amd64::set_xsave`]), before
+/// the scheduler can switch, and read by `sched.rs` to choose `xsave64` over
+/// `fxsave64` — one flag for every core, because the parts this boots on are
+/// homogeneous.
 pub use akuma_sched_amd64::XSAVE_ON;
 
-/// `XCR0` value this kernel enables: x87 (bit 0), SSE (1), AVX (2). Its
-/// `xsave` area is 832 bytes (512 legacy + 64 header + 256 `ymm` upper
-/// halves), which `sched.rs::XsArea` is sized for. AVX-512 state is left off.
-pub use akuma_sched_amd64::XCR0_ENABLED;
-
-/// Turn on `CR4.OSXSAVE` and set `XCR0` to [`XCR0_ENABLED`], if cpuid says the
-/// part has XSAVE and AVX. Per core (CR4 and XCR0 are), so the BSP and every AP
-/// call it. Returns whether this core now runs with AVX enabled.
+/// Turn on `CR4.OSXSAVE` and set `XCR0`, if cpuid says the part has XSAVE and
+/// AVX: x87, SSE and AVX, plus AVX-512's opmask and `zmm` state where the part
+/// has them ([`akuma_fpu_amd64::choose_xcr0`]). Returns the `XCR0` set and the
+/// bytes its `xsave` image takes, for [`akuma_sched_amd64::set_xsave`]; `None`
+/// leaves the core on `fxsave`. The BSP calls this; each AP repeats the BSP's
+/// choice with [`enable_xsave_ap`].
 ///
 /// **Why this exists.** Without `OSXSAVE` the CPU still advertises AVX2 in
 /// cpuid leaf 7, and code that trusts leaf 7 alone (CPython 3.14's HACL*
 /// `_blake2` reads leaves 1 and 7 and never `xgetbv`) executes a `ymm`
 /// instruction and takes `#UD`/`#GP` — SIGILL / SIGSEGV for a program that did
-/// nothing wrong (`docs/archive/AKUMA_GENTOO_PORTAGE_CRASH.md`). Conforming
-/// code checks `XCR0` and was never affected; this makes the other kind work,
-/// as it does on Linux.
-pub fn enable_xsave() -> bool {
+/// nothing wrong (`docs/archive/AKUMA_GENTOO_PORTAGE_CRASH.md`). AVX-512 is the
+/// same story one leaf-7 bit later: ggml picks its `zen4` backend from leaf 7
+/// and died on its first `zmm` instruction while `XCR0` left that state off
+/// (`docs/archive/AMD64_AVX512_STATE.md`). Conforming code checks `XCR0` and
+/// was never affected; this makes the other kind work, as it does on Linux.
+pub fn enable_xsave() -> Option<(u64, usize)> {
+    use akuma_fpu_amd64::{choose_xcr0, fits, XCR0_AVX, XSAVE_SIZE};
     use core::arch::x86_64::{__cpuid, __cpuid_count};
-    let (l1, d0) = (__cpuid(1), __cpuid_count(0xD, 0));
+    let (l0, l1, d0) = (__cpuid(0), __cpuid(1), __cpuid_count(0xD, 0));
     let have_xsave = l1.ecx & (1 << 26) != 0;
     let have_avx = l1.ecx & (1 << 28) != 0;
-    if !have_xsave || !have_avx || u64::from(d0.eax) & XCR0_ENABLED != XCR0_ENABLED {
-        return false;
+    let supported = u64::from(d0.eax) | (u64::from(d0.edx) << 32);
+    if !have_xsave || !have_avx || supported & XCR0_AVX != XCR0_AVX {
+        return None;
     }
+    let avx512f = l0.eax >= 7 && __cpuid_count(7, 0).ebx & (1 << 16) != 0;
+    let xcr0 = choose_xcr0(supported, avx512f);
     // The CPUID facts above are the writer's preconditions, stated there:
-    // leaf 1 says XSAVE exists, leaf 0xD says every bit of `XCR0_ENABLED` is
+    // leaf 1 says XSAVE exists, leaf 0xD says every bit of `xcr0` is
     // supported, and bit 0 (x87) is set. OSXSAVE goes on before `xsetbv`,
     // which is the order the function enforces. The kernel is soft-float
-    // and never touches ymm, so no kernel code is affected; ring 3's ymm
+    // and never touches ymm or zmm, so no kernel code is affected; ring 3's
     // state is carried across switches by `sched.rs`.
-    akuma_cpu::ctlreg::enable_xsave(XCR0_ENABLED);
-    true
+    akuma_cpu::ctlreg::enable_xsave(xcr0);
+    // Leaf 0xD.0 EBX is the image size for the `XCR0` now set: 832 for AVX,
+    // 2,432 on Zen 4/5 and 2,688 on Intel with AVX-512.
+    let len = __cpuid_count(0xD, 0).ebx as usize;
+    if fits(len) {
+        return Some((xcr0, len));
+    }
+    // An image the per-thread area cannot hold: AVX-512 stays off.
+    akuma_cpu::ctlreg::enable_xsave(XCR0_AVX);
+    Some((XCR0_AVX, XSAVE_SIZE))
+}
+
+/// An AP's half of [`enable_xsave`]: the `XCR0` the BSP chose, so every core
+/// saves the same components into the same size of image.
+fn enable_xsave_ap() {
+    if XSAVE_ON.load(Ordering::Acquire) {
+        // The BSP's checks hold here too: the parts are homogeneous.
+        akuma_cpu::ctlreg::enable_xsave(akuma_sched_amd64::xcr0());
+    }
 }
 
 /// Where the trampoline jumps: an AP in long mode, on the boot tables, with
@@ -840,7 +862,7 @@ extern "C" fn ap_entry64(index: u64) -> ! {
     // instruction after the write is mapped (and `activate_unpublished` checks it).
     paging::activate_unpublished(sched::kernel_root());
     enable_sse();
-    let _ = enable_xsave();
+    enable_xsave_ap();
     // This core's own PAT, so the write-combining framebuffer is WC here too.
     crate::drivers::pat_init_ap();
     gdt::init_cpu(idx, PERCPU[idx].stack_top.load(Ordering::Relaxed));
