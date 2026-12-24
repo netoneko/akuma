@@ -102,6 +102,12 @@ pub mod reg {
     /// Stream descriptor: BDL base address, upper 32 bits.
     pub const SD_BDPU: usize = 0x1C;
 
+    /// Byte offset of input stream descriptor `n` (input streams come first).
+    #[must_use]
+    pub const fn input_sd(n: u8) -> usize {
+        SD_BASE + SD_STRIDE * n as usize
+    }
+
     /// Byte offset of output stream descriptor `n`, given `GCAP.ISS`.
     #[must_use]
     pub const fn output_sd(iss: u8, n: u8) -> usize {

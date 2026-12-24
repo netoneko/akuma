@@ -177,6 +177,14 @@ pub mod pinctl {
     pub const OUT_EN: u8 = 0x40;
     /// Headphone amplifier enable.
     pub const HP_EN: u8 = 0x80;
+    /// Input enable.
+    pub const IN_EN: u8 = 0x20;
+    /// `VRefEn` (bits 2:0): 50 % bias.
+    pub const VREF_50: u8 = 0x01;
+    /// `VRefEn`: 80 % bias.
+    pub const VREF_80: u8 = 0x04;
+    /// `VRefEn`: 100 % bias.
+    pub const VREF_100: u8 = 0x05;
 }
 
 /// `SET_EAPD` bit: external amplifier powered.

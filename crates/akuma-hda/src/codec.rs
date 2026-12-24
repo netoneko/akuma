@@ -1,5 +1,6 @@
 //! The codec's widget graph: discover it, find a route from an output pin back
-//! to a DAC, and compute the verbs that make that route audible.
+//! to a DAC (and from an ADC back to a microphone), and compute the verbs that
+//! make that route audible.
 //!
 //! The first bring-up hard-coded one ALC662's node numbers and amp levels from
 //! a Linux `alsa-info` dump, and every one of them was a guess about a graph it
@@ -464,6 +465,170 @@ pub fn stream_verbs(dac: u8, tag: u8, fmt: u16, out: &mut VerbList) {
     out.push(verb::set_stream(dac, tag, 0));
 }
 
+/// Pin roles this driver records from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputRole {
+    /// Microphone (default device 0xA): a jack or a built-in one.
+    Mic,
+    /// Line in (0x8).
+    LineIn,
+}
+
+impl Widget {
+    /// The pin's role, if it is an input pin worth recording from:
+    /// input-capable, physically connected, and a microphone or line in.
+    #[must_use]
+    pub fn input_role(&self) -> Option<InputRole> {
+        if self.kind != Kind::Pin || self.pin_caps & (1 << 5) == 0 {
+            return None;
+        }
+        if (self.pin_cfg >> 30) == 1 {
+            return None; // port connectivity: no physical connection
+        }
+        match (self.pin_cfg >> 20) & 0xF {
+            0xA => Some(InputRole::Mic),
+            0x8 => Some(InputRole::LineIn),
+            _ => None,
+        }
+    }
+    /// Built in (port connectivity "fixed function device"), as a laptop's
+    /// internal microphone is; a jack is 0, both is 3.
+    #[must_use]
+    pub const fn is_fixed(&self) -> bool {
+        (self.pin_cfg >> 30) == 2
+    }
+    /// The pin control's `VRefEn` for a microphone: the bias the pin offers,
+    /// 80 % first, else 50 %, else 100 %, else none (pin caps `VRef` bits,
+    /// 15:8; HDA 1.0a §7.3.4.9 and §7.3.3.13).
+    #[must_use]
+    pub const fn mic_vref(&self) -> u8 {
+        let v = (self.pin_caps >> 8) & 0xFF;
+        if v & (1 << 4) != 0 {
+            pinctl::VREF_80
+        } else if v & (1 << 1) != 0 {
+            pinctl::VREF_50
+        } else if v & (1 << 5) != 0 {
+            pinctl::VREF_100
+        } else {
+            0
+        }
+    }
+}
+
+/// A route from an input converter (ADC) back to an input pin.
+///
+/// `nid[0]` is the ADC and `nid[len-1]` the pin: the direction the connection
+/// lists run, so `idx[i]` is again the connection index of `nid[i]` that
+/// `nid[i+1]` feeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InPath(pub Path);
+
+impl InPath {
+    /// The input converter.
+    #[must_use]
+    pub fn adc(&self) -> u8 {
+        self.0.nid[0]
+    }
+    /// The input pin.
+    #[must_use]
+    pub fn pin(&self) -> u8 {
+        self.0.nid[usize::from(self.0.len) - 1]
+    }
+}
+
+fn dfs_in(g: &Graph, nid: u8, depth: usize, pin: u8, p: &mut Path) -> bool {
+    let Some(w) = g.get(nid) else { return false };
+    if depth + 1 >= MAX_PATH {
+        return false;
+    }
+    for (i, &c) in w.conn[..usize::from(w.nconn)].iter().enumerate() {
+        if c == pin {
+            p.nid[depth] = nid;
+            p.idx[depth] = i as u8;
+            p.nid[depth + 1] = c;
+            p.len = depth as u8 + 2;
+            return true;
+        }
+        let Some(cw) = g.get(c) else { continue };
+        if matches!(cw.kind, Kind::Mixer | Kind::Selector) && !p.nid[..depth].contains(&c) {
+            p.nid[depth] = nid;
+            p.idx[depth] = i as u8;
+            if dfs_in(g, c, depth + 1, pin, p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Find a route from an input converter to `pin`, trying the ADCs in node
+/// order, so the shortest-numbered ADC that reaches the pin records it.
+#[must_use]
+pub fn find_input_path(g: &Graph, pin: u8) -> Option<InPath> {
+    let mut p = Path { len: 0, nid: [0; MAX_PATH], idx: [0; MAX_PATH] };
+    for adc in g.iter().filter(|w| w.kind == Kind::InputConverter) {
+        if dfs_in(g, adc.nid, 0, pin, &mut p) {
+            return Some(InPath(p));
+        }
+    }
+    None
+}
+
+/// The input pin to record from: a microphone jack, else a built-in
+/// microphone, else a line in, each only if some ADC reaches it.
+#[must_use]
+pub fn pick_input(g: &Graph) -> Option<(InputRole, InPath)> {
+    let rank = |w: &Widget| match (w.input_role(), w.is_fixed()) {
+        (Some(InputRole::Mic), false) => Some(0),
+        (Some(InputRole::Mic), true) => Some(1),
+        (Some(InputRole::LineIn), _) => Some(2),
+        (None, _) => None,
+    };
+    let mut best: Option<(u8, InputRole, InPath)> = None;
+    for w in g.iter() {
+        let Some(r) = rank(w) else { continue };
+        if best.as_ref().is_some_and(|b| b.0 <= r) {
+            continue;
+        }
+        if let (Some(role), Some(path)) = (w.input_role(), find_input_path(g, w.nid)) {
+            best = Some((r, role, path));
+        }
+    }
+    best.map(|(_, role, path)| (role, path))
+}
+
+/// Verbs that make `path` record: power, connection selects, every amplifier
+/// on the route unmuted at 0 dB, then the pin switched to input (with the
+/// microphone bias when `role` is [`InputRole::Mic`]).
+pub fn input_path_verbs(g: &Graph, path: &InPath, role: InputRole, out: &mut VerbList) {
+    let p = &path.0;
+    let last = usize::from(p.len) - 1;
+    for i in (0..=last).rev() {
+        let Some(w) = g.get(p.nid[i]) else { continue };
+        if w.has_power_ctl() {
+            out.push(verb::set_power(w.nid, 0));
+        }
+        if i < last {
+            if w.nconn > 1 && w.kind != Kind::Mixer {
+                out.push(verb::set_conn_sel(w.nid, p.idx[i]));
+            }
+            if w.has_in_amp() {
+                out.push(verb::set_amp(w.nid, AmpSet::inp(p.idx[i], false, w.amp_in.zero_db())));
+            }
+        } else if w.has_in_amp() {
+            // The pin's own input amp is its boost; 0 dB.
+            out.push(verb::set_amp(w.nid, AmpSet::inp(0, false, w.amp_in.zero_db())));
+        }
+        if w.has_out_amp() && i != 0 {
+            out.push(verb::set_amp(w.nid, AmpSet::out(false, w.amp_out.zero_db())));
+        }
+    }
+    if let Some(pin) = g.get(path.pin()) {
+        let vref = if role == InputRole::Mic { pin.mic_vref() } else { 0 };
+        out.push(verb::set_pin_ctrl(pin.nid, pinctl::IN_EN | vref));
+    }
+}
+
 /// Builders for other modules' tests.
 #[cfg(test)]
 pub(crate) mod tests_support {
@@ -555,6 +720,88 @@ mod tests {
                 _ => Some(0),
             }
         }
+    }
+
+    /// A capture side shaped like a laptop codec: ADC 0x08 behind mixer 0x23
+    /// (mic jack 0x18, line in 0x1a), ADC 0x09 behind selector 0x22 (line in
+    /// 0x1a, internal mic 0x12), and a microphone with no physical connection.
+    fn capture_graph() -> Graph {
+        let mut g = Graph { afg: 1, first: 2, count: 0x30, widgets: [Widget::ABSENT; MAX_WIDGETS] };
+        let mut put = |w: Widget| g.widgets[usize::from(w.nid - 2)] = w;
+        let conn = |c: &[u8]| {
+            let mut a = [0u8; MAX_CONN];
+            a[..c.len()].copy_from_slice(c);
+            a
+        };
+        let input = (1 << 5) | (1 << (8 + 4)) | (1 << (8 + 1)); // IN, VRef 80 % and 50 %
+        let pin = |nid, cfg, caps| Widget { nid, kind: Kind::Pin, caps: 1 << 10, pin_caps: caps, pin_cfg: cfg, ..Widget::ABSENT };
+        put(Widget { nid: 0x08, kind: Kind::InputConverter, caps: (1 << 1) | (1 << 8), nconn: 1, conn: conn(&[0x23]), amp_in: AmpCaps((0x3F << 8) | 0x17), ..Widget::ABSENT });
+        put(Widget { nid: 0x09, kind: Kind::InputConverter, caps: 1 << 8, nconn: 1, conn: conn(&[0x22]), ..Widget::ABSENT });
+        put(Widget { nid: 0x23, kind: Kind::Mixer, caps: (1 << 1) | (1 << 8), nconn: 2, conn: conn(&[0x18, 0x1a]), amp_in: AmpCaps((0x1F << 8) | 0x17), ..Widget::ABSENT });
+        put(Widget { nid: 0x22, kind: Kind::Selector, caps: 1 << 8, nconn: 2, conn: conn(&[0x1a, 0x12]), ..Widget::ABSENT });
+        put(pin(0x18, 0x02A1_9020, input));
+        put(pin(0x1a, 0x0181_3030, 1 << 5));
+        put(pin(0x12, 0x90A6_0130, 1 << 5));
+        put(pin(0x19, 0x41A1_1040, input)); // a mic, but "no physical connection"
+        g
+    }
+
+    #[test]
+    fn input_roles_are_the_connected_input_capable_ones() {
+        let g = capture_graph();
+        let roles: Vec<(u8, InputRole, bool)> =
+            g.iter().filter_map(|w| w.input_role().map(|r| (w.nid, r, w.is_fixed()))).collect();
+        assert_eq!(roles, vec![(0x12, InputRole::Mic, true), (0x18, InputRole::Mic, false), (0x1a, InputRole::LineIn, false)]);
+        assert_eq!(g.get(0x18).unwrap().mic_vref(), pinctl::VREF_80);
+        assert_eq!(g.get(0x12).unwrap().mic_vref(), 0);
+    }
+
+    #[test]
+    fn input_paths_run_from_the_adc_to_the_pin() {
+        let g = capture_graph();
+        let p = find_input_path(&g, 0x12).unwrap();
+        assert_eq!((p.adc(), p.pin(), p.0.len), (0x09, 0x12, 3));
+        assert_eq!(&p.0.nid[..3], &[0x09, 0x22, 0x12]);
+        assert_eq!(&p.0.idx[..2], &[0, 1]);
+        // The line in is reachable from both ADCs; the lower-numbered one wins.
+        assert_eq!(find_input_path(&g, 0x1a).unwrap().adc(), 0x08);
+        assert!(find_input_path(&g, 0x14).is_none());
+    }
+
+    #[test]
+    fn the_mic_jack_outranks_the_internal_mic_and_line_in() {
+        let mut g = capture_graph();
+        let (role, p) = pick_input(&g).unwrap();
+        assert_eq!((role, p.pin(), p.adc()), (InputRole::Mic, 0x18, 0x08));
+        // Without the jack, the built-in microphone.
+        g.widgets[0x18 - 2].pin_cfg = 0x4000_0000;
+        let (role, p) = pick_input(&g).unwrap();
+        assert_eq!((role, p.pin()), (InputRole::Mic, 0x12));
+        // Without either, the line in.
+        g.widgets[0x12 - 2].pin_cfg = 0x4000_0000;
+        assert_eq!(pick_input(&g).map(|(r, p)| (r, p.pin())), Some((InputRole::LineIn, 0x1a)));
+    }
+
+    #[test]
+    fn input_verbs_select_unmute_and_bias_the_route() {
+        let g = capture_graph();
+        let (role, p) = pick_input(&g).unwrap();
+        let mut l = VerbList::new();
+        input_path_verbs(&g, &p, role, &mut l);
+        let v = l.as_slice();
+        // The mixer's input from the jack unmuted at 0 dB, the ADC's input amp too.
+        assert!(v.contains(&verb::set_amp(0x23, AmpSet::inp(0, false, 0x17))));
+        assert!(v.contains(&verb::set_amp(0x08, AmpSet::inp(0, false, 0x17))));
+        // A mixer sums: no connection select on it.
+        assert!(!v.iter().any(|&x| x == verb::set_conn_sel(0x23, 0)));
+        // The pin switched to input with an 80 % bias, last.
+        assert_eq!(*v.last().unwrap(), verb::set_pin_ctrl(0x18, pinctl::IN_EN | pinctl::VREF_80));
+        // The selector route selects its second input.
+        let q = find_input_path(&g, 0x12).unwrap();
+        let mut l = VerbList::new();
+        input_path_verbs(&g, &q, InputRole::Mic, &mut l);
+        assert!(l.as_slice().contains(&verb::set_conn_sel(0x22, 1)));
+        assert_eq!(*l.as_slice().last().unwrap(), verb::set_pin_ctrl(0x12, pinctl::IN_EN));
     }
 
     #[test]
