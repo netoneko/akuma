@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1829
-- **Docs contributing at least one fix:** 561
+- **Total distinct fixes counted:** 1831
+- **Docs contributing at least one fix:** 562
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -31,10 +31,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | VFS & Filesystem | 157 | 8.6% | 52 |
 | Boot & Drivers | 177 | 9.7% | 40 |
 | Signals & Exceptions | 51 | 2.8% | 21 |
-| Misc / Cross-cutting | 102 | 5.6% | 30 |
+| Misc / Cross-cutting | 104 | 5.7% | 31 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1829** | **100.0%** | **561** |
+| **Total** | **1831** | **100.0%** | **562** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2630,7 +2630,11 @@ aren't recorded anywhere else.)
 ### docs/archive/DENVER_SCALA_CLI_CRASHES.md
 - The fault-signal `rt_sigreturn` resumed through `sysretq`, which loads `rcx`/`r11` with `rip`/`rflags` (`0x246`), so HotSpot read `0x246` as an object reference after a null-check or safepoint SIGSEGV in compiled code; the exit now leaves by `iretq` with the interrupted `rcx`/`r11`.
 
-## Misc / Cross-cutting (102 fixes, 30 docs)
+## Misc / Cross-cutting (104 fixes, 31 docs)
+
+### docs/archive/QEMU_KVM_ACCEL.md
+- `/dev/kvm`'s idle vCPU parked for up to a tick and nothing woke it when the VMM posted an interrupt, so each of a guest's disk completions waited ~10 ms; `SIGNAL_MSI`, `IRQ_LINE` and `INTERRUPT` now kick the idle vCPU's thread and core (`kick_idle`).
+- An offered LAPIC vector was acknowledged (IRR to ISR) only after the exit, but the guest runs its handler inside the entry, so a `SIGNAL_MSI` for the same vector posted meanwhile was cleared by the late acknowledge and lost; it is acknowledged at injection and `Lapic::unacknowledge` restores it if the guest did not take it.
 
 ### docs/archive/AKUMA_KVM.md
 (The SVM phases — trivial guest, permission maps + AP hook, the 12-probe consistency ladder, the long-mode metal PASS, the two-level translation phase — are capability, not fixes; the ladder is an instrument, not a defect. These are the two defects the phases surfaced.)
@@ -3056,6 +3060,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-24 (merging `yoga7-vm-boxes`: Linux, NetBSD, FreeBSD and OpenBSD as herd VM boxes, QEMU's `-accel kvm` on `/dev/kvm`, the amd64 wake targeting, the slirp socket bugs). Counted above: YOGA7_VM_BOXES (Memory & Virtual Memory, 6), SCHED_WAKE_TARGETING (Scheduler, 2), MSG_ERRQUEUE_ATE_DATAGRAMS (Networking, 3), QEMU_KVM_ACCEL (Misc / Cross-cutting, 2: the idle-vCPU kick and the late-acknowledge lost MSI). QEMU_KVM_ACCEL's other content is capability (split irqchip, runtime memslots, vCPU state, the I/O APIC EOI exit, `GET_TSC_KHZ`); its atomic `SET_GSI_ROUTING` was written that way from the start, not fixed. Its § 6 open items (the guest LAPIC timer served at the host tick, `kvm0`'s run loop acknowledging after the exit, EXITINTINFO not re-injected) are open. No counted fix: QEMU_ON_AKUMA's new section (a run log; the `/var/tmp` note is a workaround). Commits `49836ef9`, `0f3a4303` and `f4086ca9` are counted through YOGA7_VM_BOXES; `7f37efb4` and `8483baab` are features.
 
 Also scanned 2026-12-23 (merging `deploy-to-aws` and `yoga7-stutter-dcfclk`: the EC2 AMIs, ENA, Denver and Taoxichuan on two vCPUs, the yoga7 display clock). Counted above: AWS_ENA_EC2_ISSUES (Networking, 4), AKUMA_KERNEL_AMIS (Boot & Drivers, 8), YOGA7_STUTTER_DCFCLK_FLICKER (Boot & Drivers, 2). No counted fix: OPENCODE_ISSUES (a diagnosis of the missing io_uring family; its workarounds are on-box, not code), QEMU_ON_AKUMA (a run log; the `TMPDIR` change is a workaround), AWS_ENA_DRIVER (a status update), and YOGA7_STUTTER_BLACKOUT and POWER_EXPERIMENT_YOGA7 (measurements added). Uncounted, commit message only: `ee18889d` (ENA `write_submission` call sites fixed after a by-ref change, in code no kernel linked yet).
 
