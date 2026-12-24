@@ -235,6 +235,16 @@ Denver and Taoxichuan run on both vCPUs of a `t3a.micro`; Denver builds Rust and
 | EC4 | `cargo build -j2` on Denver took 4m33s against 3m28s for `-j1` on the same tree | two vCPUs make a toolchain build slower | a `trace-err`/BKL hold-time profile of two concurrent `rustc`s (`docs/archive/TAOXICHUAN_J4_BKL_CONVOY.md` is the precedent) |
 | EC5 | Under QEMU at SMP=2, Denver prints `[BKL] cpu N stuck: owner cpu M` after `all programs done` | a shutdown path holds the BKL with the other core spinning; harmless now, a hang if anything runs after | find the holder on the halt path and release before parking |
 
+### Microphone (added 2026-12-24, `docs/archive/AKUMA_MICROPHONE.md` § Open)
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| M1 | **yoga7's internal microphone** is a PDM microphone on the ACP 7.x (`c1:00.5`, `1022:15e2`), not on the ALC287 | no recording on the one laptop | an observation run on yoga7's Pop!_OS (`arecord -l`, `mmiotrace` of the ACP BAR during `arecord`, `lspci -vvv`), then a PDM capture backend; SOF (BSD-3) covers the DSP side of the PDM block only |
+| M2 | No capture gain control | a quiet microphone stays quiet | `SOUND_MIXER_MIC`/`IGAIN` on `/dev/mixer`, onto the ADC/pin input amps |
+| M3 | No capture resampler on HDA (`SPEED` reads back 48000) | programs that insist on 16 kHz refuse | `akuma-vmix`'s rate converter run on the capture side |
+| M4 | Two device-side split-queue walkers (`akuma-svm-amd64`'s virtio-blk, `akuma-virtio-mic`) | the second copy drifts | one device-side queue in `akuma-virtqueue` |
+| M5 | `akuma-virtio-mic` is not wired into the wasm kernel's page | live.akuma.sh has no microphone | a slot in the wasm kernel's virtio-mmio window; `getUserMedia` -> `AudioWorklet` -> `feed_f32` |
+
 ### Wasm kernel, parked (`docs/reference/subsystems/wasm.md` § Not done)
 
 Merged 2026-11-28 as a proof of concept (`akuma-kernel-wasm`, `akuma-kernel-wasm-core`, on unkernel's kwemu); work is paused. The list in the reference doc is the specification; the items that cut across other crates:

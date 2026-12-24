@@ -47,6 +47,7 @@ the pattern to copy.
 | ~~`llama.cpp`~~ | **Removed 2026-12-11** in favour of Alpine's `llama.cpp` package (edge/community: `apk add llama-server llama-cli`). On a CPU with AVX-512 keep ggml on its AVX2 backend until the kernel enables AVX-512 state. History: [`../archive/LLAMA_CPP_PORT_REMOVAL.md`](../archive/LLAMA_CPP_PORT_REMOVAL.md) |
 | `rumpkernel` | NetBSD rump kernel port — real network stack (DHCP/HTTP/HTTPS) |
 | `wavplay` | Streams a WAV file to `/dev/dsp` (VirtIO-sound); fixed-footprint, file-backed |
+| `wavrec` | Records `/dev/dsp` to a WAV (`-r`, `-c`, `-d`, `-p` to `ppoll` first); prints frames, peak and a zero-crossing frequency |
 | `forktest` | Go fork/clone stress-testing harness; `forktest/c_stress/` holds pure-C musl-static control binaries (mmap/fault/futex/thread-spawn probes) used to disambiguate kernel bugs from Go-runtime bugs |
 | `hiss` | New/WIP crate, not yet a `userspace/Cargo.toml` workspace member — audio-related, reuses `wavplay`'s playback logic |
 | `echo2`, `elftest`, `hello`, `stackstress`, `termtest`, `allocstress` | Small repro/stress/example programs (echo loop, ELF-load + subprocess-spawn check, long-running argv/streaming test, exception-stack-overflow stress, terminal-attribute test, allocator-stress test) |

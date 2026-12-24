@@ -103,7 +103,7 @@ the `akuma_vfs` crate.
 | `UnixSocket { rx, tx }` | AF_UNIX socketpair = two unidirectional kernel pipes (peer has rx/tx swapped) |
 | `EventFd(u32)` | eventfd |
 | `DevNull` / `DevUrandom` / `DevZero` | device nodes |
-| `DevDsp` | virtio-sound PCM output (`/dev/dsp`) |
+| `DevDsp { capture }` | virtio-sound `/dev/dsp`; `capture` = this open claimed the microphone ([drivers/microphone.md](drivers/microphone.md)) |
 | `TapDevice` | `/dev/net/tap0` raw L2 frames (rump feature) |
 
 **Shared FD tables:** `CLONE_FILES` shares the table across threads
