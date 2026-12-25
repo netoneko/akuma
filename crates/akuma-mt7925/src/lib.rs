@@ -42,7 +42,7 @@
 //!
 //! # mt76's notice (BSD-3-Clause-Clear)
 //!
-//! Copyright (C) 2016 Felix Fietkau <nbd@nbd.name>; Copyright (C) 2019
+//! Copyright (C) 2016, 2018 Felix Fietkau <nbd@nbd.name>; Copyright (C) 2019
 //! Lorenzo Bianconi <lorenzo.bianconi83@gmail.com>; Copyright (C) 2020, 2023
 //! MediaTek Inc. All rights reserved. Redistribution and use in source and
 //! binary forms, with or without modification, are permitted (subject to the
