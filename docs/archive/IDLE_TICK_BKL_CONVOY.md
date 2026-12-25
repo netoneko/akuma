@@ -90,6 +90,12 @@ idle clocks, and a fault on the one busy core queued behind it.
   0.32 s with either switch on (3 runs each of `anonfault`/`filebatch` = 01, 11, 10; 0.31-0.33),
   0.33-0.42 s with both off; prefill/decode unchanged. 191 309 faults took the unlocked path and
   174 052 pages the batch. With both switches on: `mem_suite` 15/15, `fpcpoison` 3x20 rounds,
-  `fpcoherent`, `mmaplazy`, `bssfork`, `grandfork` pass, model md5 stable. Yoga timings remain open.
+  `fpcoherent`, `mmaplazy`, `bssfork`, `grandfork` pass, model md5 stable. **Yoga7, entry 0 (12 threads), same session, median `load_s` of 3-6 `gym speed`
+  runs:** previous kernel (`f230d49d`) 0.374 s at t=1 / 0.372 s at t=12; new kernel with both switches
+  off 0.361 / 0.361 (the always-on changes), `filebatch` only (the default) 0.357 / 0.348, both on
+  **0.340** / 0.345, `anonfault` only 0.349 / 0.340. Prefill and decode unchanged (~158 / ~600 tok/s,
+  ~42 / ~73 tok/s). Linux was 0.261 s, so 34 ms of the 111 ms gap is closed with both switches on.
+  526 495 unlocked faults, 847 932 batched pages, no panic. `anonfault` stays opt-in until an SMP
+  stress gate (fork/exit races, memory pressure) has run with it on.
 - Load is still ~0.11 s behind Linux on the yoga7; with ~60 ms of it BKL wait in faults,
   the rest is per-page fault service (file pages ~0.6 us against Linux's 0.26).
