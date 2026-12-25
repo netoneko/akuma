@@ -40,8 +40,9 @@ pub const MAX_KNOBS: Knobs = Knobs { deadline_bsp: 0, idlesleep: 0, netpark_ms: 
 pub const FCLK_MAX: u64 = 2000;
 /// CPPC preference under `policy=max`: 0, all performance (what Linux's `performance` EPP writes).
 pub const EPP_MAX: u8 = 0;
-/// CPPC ceiling under `policy=max` (`cppc_max=`), in the CPU's performance units: the yoga7's
-/// thermal limit. Uncapped (196), 12-thread prefill held the package at ~42 W and ran the cores
+/// CPPC ceiling under `policy=max` (`cppc_max=`), in the CPU's performance units.
+///
+/// The yoga7's thermal limit. Uncapped (196), 12-thread prefill held the package at ~42 W and ran the cores
 /// from 45 to over 95 C in about a minute; Linux settles at 35-37 W. Capped here it holds ~37 W for
 /// 5% of prefill throughput (docs/archive/YOGA7_THERMAL_RUN.md).
 pub const CPPC_MAX_CAP: u8 = 160;
@@ -184,12 +185,19 @@ pub fn dram_mbs(metrics_line: &str) -> Option<u64> {
     Some(r.parse::<u64>().ok()?.saturating_add(w.parse::<u64>().ok()?))
 }
 
-/// The core temperature at which [`FanGuard`] runs the fans at full speed, C: the user's choice,
-/// 3 C under Tjmax (100 C). The EC's own curve holds ~4300 rpm whatever the core does.
-pub const FAN_HOT_C: f64 = 97.0;
-/// Back to the EC's curve once the hottest core is under this, C; the 12 C gap keeps one
-/// heavy burst from flapping the fans.
-pub const FAN_COOL_C: f64 = 85.0;
+/// The core temperature at which [`FanGuard`] runs the fans at full speed, C.
+///
+/// 13 C of runway under Tjmax (100 C). The EC's own curve tops out near 4300 rpm whatever the core does; full speed
+/// (5700) is reachable only by an explicit target.
+pub const FAN_HOT_C: f64 = 87.0;
+/// Back to the EC's curve once the hottest core is under this, C, and [`FAN_HOLD_MS`] has passed.
+pub const FAN_COOL_C: f64 = 75.0;
+/// Least time at full speed since the last hot lap, for the temperature to settle.
+///
+/// The hottest
+/// core swings 10-15 C within seconds under load (full fans pulled it from 98 to 84 C in one lap
+/// on the yoga7, then it climbed straight back), so a temperature gap alone flapped the fans.
+pub const FAN_HOLD_MS: u64 = 20_000;
 /// `fan_rpm=` for full speed: the yoga7's first fan maximum (5700; the second's is 5400 and the
 /// EC holds it there).
 pub const FAN_FULL_RPM: u64 = 5700;
@@ -204,21 +212,29 @@ pub fn core_max_c(thermal_line: &str) -> Option<f64> {
 /// Independent of the policy: it runs every lap where the kernel can set the fans.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FanGuard {
-    pub forced: bool,
+    /// When the fans went to full (`now_ms`), while they are there.
+    pub forced_at: Option<u64>,
 }
 
 impl FanGuard {
     /// The `fan_rpm=` to write this lap, if the state changes. No reading changes nothing.
-    pub fn step(&mut self, core_c: Option<f64>) -> Option<u64> {
+    pub fn step(&mut self, now_ms: u64, core_c: Option<f64>) -> Option<u64> {
         let c = core_c?;
-        if !self.forced && c >= FAN_HOT_C {
-            self.forced = true;
-            Some(FAN_FULL_RPM)
-        } else if self.forced && c < FAN_COOL_C {
-            self.forced = false;
-            Some(0)
-        } else {
-            None
+        match self.forced_at {
+            None if c >= FAN_HOT_C => {
+                self.forced_at = Some(now_ms);
+                Some(FAN_FULL_RPM)
+            }
+            // A hot lap while held restarts the hold.
+            Some(_) if c >= FAN_HOT_C => {
+                self.forced_at = Some(now_ms);
+                None
+            }
+            Some(t) if c < FAN_COOL_C && now_ms.saturating_sub(t) >= FAN_HOLD_MS => {
+                self.forced_at = None;
+                Some(0)
+            }
+            _ => None,
         }
     }
 }
@@ -228,19 +244,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fans_full_at_97_auto_under_85() {
+    fn fans_full_at_87_auto_under_75_after_20s() {
         let line = "soc_c:89.12 gfx_c:80.00 skin_c:0.00 core_max_c:97.25 stapm:51 throttle:prochot:0";
         assert_eq!(core_max_c(line), Some(97.25));
         assert_eq!(core_max_c("soc_c:1"), None);
         let mut g = FanGuard::default();
-        assert_eq!(g.step(None), None);
-        assert_eq!(g.step(Some(96.9)), None);
-        assert_eq!(g.step(Some(97.0)), Some(FAN_FULL_RPM));
-        assert_eq!(g.step(Some(99.0)), None, "already full");
-        assert_eq!(g.step(Some(86.0)), None, "inside the gap");
-        assert_eq!(g.step(None), None, "a lost reading keeps the fans up");
-        assert_eq!(g.step(Some(84.9)), Some(0));
-        assert_eq!(g.step(Some(84.0)), None);
+        assert_eq!(g.step(0, None), None);
+        assert_eq!(g.step(1_000, Some(86.9)), None);
+        assert_eq!(g.step(2_000, Some(87.0)), Some(FAN_FULL_RPM));
+        assert_eq!(g.step(3_000, Some(70.0)), None, "cool, but inside the hold (the yoga7's flap)");
+        assert_eq!(g.step(10_000, Some(99.0)), None, "already full; restarts the hold");
+        assert_eq!(g.step(10_000 + FAN_HOLD_MS - 1, Some(60.0)), None);
+        assert_eq!(g.step(10_000 + FAN_HOLD_MS, Some(76.0)), None, "held long enough, not cool enough");
+        assert_eq!(g.step(10_000 + FAN_HOLD_MS, None), None, "a lost reading keeps the fans up");
+        assert_eq!(g.step(10_000 + FAN_HOLD_MS, Some(74.9)), Some(0));
+        assert_eq!(g.step(10_000 + FAN_HOLD_MS + 1_000, Some(74.0)), None);
     }
     #[test]
     fn input_and_compile_override_battery() {

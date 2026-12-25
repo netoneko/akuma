@@ -188,12 +188,12 @@ pub extern "C" fn main() {
                     if target > powersaved::policy::FCLK_IDLE { write_control("smu_metrics=1\n")?; }
                 }
             }
-            // Fans: full from 97 C until under 85 C, on every policy. The reading is last lap's
+            // Fans: full from 87 C until under 75 C and 20 s past the last hot lap, on every policy. The reading is last lap's
             // (`smu_metrics=1` refreshes `smu_thermal=`); only where the EC can set the fans
             // (`fans_rpm=` shows once a `fans=1` has answered) and the GPU power driver is up.
             if fact(&text, "fclk_max").is_some() {
                 if fact(&text, "fans_rpm").is_some()
-                    && let Some(rpm) = fans.step(fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c)) {
+                    && let Some(rpm) = fans.step(libakuma::uptime() / 1000, fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c)) {
                     write_control(&format!("fan_rpm={rpm}\n"))?;
                     print(&format!("[powersaved] core {}: fan_rpm={rpm}\n", fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c).unwrap_or(0.0)));
                 }
