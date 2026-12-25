@@ -277,19 +277,19 @@ pub const fn next_deliverable(pending: u64, mask: u64) -> Option<u64> {
 /// (`docs/archive/KILL_GROUP_SIGNAL_ONE_THREAD.md`). Fatal defaults, `SIGKILL` and `SIGSTOP` are
 /// not routed here: those end the whole group anyway, and every thread taking it is how they do.
 #[must_use]
-pub const fn group_handler_thread(masks: &[u64], sig: u64) -> Option<usize> {
-    if masks.is_empty() {
+pub fn group_handler_thread(masks: &[u64], sig: u64) -> Option<usize> {
+    group_handler_thread_by(masks.iter().copied(), sig)
+}
+
+/// Same selection with masks read on demand. Avoids a second per-thread
+/// snapshot on the kernel stack when the caller already holds thread refs.
+#[must_use]
+pub fn group_handler_thread_by(mut masks: impl ExactSizeIterator<Item = u64>, sig: u64) -> Option<usize> {
+    if masks.len() == 0 {
         return None;
     }
     let b = bit(sig) & !UNBLOCKABLE;
-    let mut i = 0;
-    while i < masks.len() {
-        if masks[i] & b == 0 {
-            return Some(i);
-        }
-        i += 1;
-    }
-    Some(0)
+    Some(masks.position(|mask| mask & b == 0).unwrap_or(0))
 }
 
 // ── tkill's decision ─────────────────────────────────────────────────────────

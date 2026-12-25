@@ -539,11 +539,8 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // ran the handler once per thread, and also cost every other thread a spurious `EINTR`.
     // SIGKILL/SIGSTOP and defaults keep the group-wide pend below: those end the whole group.
     let all_tids = if matches!(handler, Some(crate::process::types::SignalHandler::UserFn(_))) && sig != 9 && sig != 19 {
-        let mut masks = [0u64; table::MAX_PROCESSES];
-        for (m, r) in masks.iter_mut().zip(all_tids) {
-            *m = threading::thread_signal_mask_of(r.tid());
-        }
-        match akuma_syscalls_signal::group_handler_thread(&masks[..all_tids.len()], u64::from(sig)) {
+        let masks = all_tids.iter().map(|r| threading::thread_signal_mask_of(r.tid()));
+        match akuma_syscalls_signal::group_handler_thread_by(masks, u64::from(sig)) {
             Some(i) => &all_tids[i..=i],
             None => all_tids,
         }

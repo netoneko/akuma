@@ -21,9 +21,7 @@ fn check_is_exhaustively_the_old_inline_rule() {
     for sig in 0..=70u64 {
         for has_act in [false, true] {
             for size in [0u64, 7, 8, 16] {
-                let old = if size != 8 || sig == 0 || sig > 64 {
-                    Err(SigError::Inval)
-                } else if has_act && (sig == 9 || sig == 19) {
+                let old = if size != 8 || sig == 0 || sig > 64 || (has_act && (sig == 9 || sig == 19)) {
                     Err(SigError::Inval)
                 } else {
                     Ok(())
@@ -337,6 +335,14 @@ fn next_deliverable_is_the_lowest_unblocked() {
     assert_eq!(next_deliverable(bit(2), bit(2)), None);
     // SIGKILL ignores the mask.
     assert_eq!(next_deliverable(bit(SIGKILL), u64::MAX), Some(SIGKILL));
+}
+
+#[test]
+fn group_selection_stops_reading_masks_after_the_first_match() {
+    let mut reads = 0;
+    let masks = [bit(15), 0, 0].into_iter().inspect(|_| reads += 1);
+    assert_eq!(group_handler_thread_by(masks, 15), Some(1));
+    assert_eq!(reads, 2);
 }
 
 #[test]

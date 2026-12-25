@@ -16,22 +16,23 @@ use akuma_net_nic::ExternalDevice;
 pub fn init(enable_dhcp: bool) -> Result<(), &'static str> {
     crate::safe_print!(64, "[SmolNet] Initializing network stack...\n");
 
-    let mut found_device: Option<NetRaw> = None;
-    if let Some((i, transport)) = akuma_virtio::probe::probe(akuma_virtio::device_id::NET) {
-        crate::safe_print!(64, "[SmolNet] Found virtio-net at slot {i}\n");
-        if let Ok(dev) = NetRaw::new(transport) {
-            // Record the slot and its MMIO base for the IRQ handler before the
-            // device is moved into `NETWORK` — afterwards it is only reachable
-            // under the lock, which IRQ context must not take.
-            akuma_net_nic::irq::bind(i as u32, dev.transport().interrupt_ack());
-            found_device = Some(dev);
-        }
-    }
-
-    let device = ExternalDevice::Virtio(VirtioSmoltcpDevice::new(Nic::new(
-        found_device.ok_or("No virtio-net device found")?,
-    )));
+    let dev = probe_virtio()?;
+    let device = ExternalDevice::Virtio(VirtioSmoltcpDevice::new(Nic::new(dev)));
     build(enable_dhcp, device, Some(StaticIpv4::QEMU_USER))
+}
+
+// Keep probe scratch space separate from the full ExternalDevice.
+#[inline(never)]
+fn probe_virtio() -> Result<NetRaw, &'static str> {
+    let (i, transport) =
+        akuma_virtio::probe::probe(akuma_virtio::device_id::NET).ok_or("No virtio-net device found")?;
+    crate::safe_print!(64, "[SmolNet] Found virtio-net at slot {i}\n");
+    let dev = NetRaw::new(transport).map_err(|_| "No virtio-net device found")?;
+    // Record the slot and its MMIO base for the IRQ handler before the
+    // device is moved into `NETWORK` — afterwards it is only reachable
+    // under the lock, which IRQ context must not take.
+    akuma_net_nic::irq::bind(i as u32, dev.transport().interrupt_ack());
+    Ok(dev)
 }
 
 /// Bring the stack up with **no wire** — loopback only.
