@@ -193,7 +193,7 @@ thread from another core.** `sys_kill` decodes the `pid_t` (`> 0`, `0` own
 group, `-1` everyone but init and the caller, `< -1` a group — the decode is
 `akuma_exec::process::kill_target`, host-tested) and calls
 `pend_signal_to_group` for every signal, 9 included: pend on each thread of the
-group, raise the interrupt bit so a parked thread's wait returns `EINTR`, and
+group (one thread for a caught signal, below), raise the interrupt bit so a parked thread's wait returns `EINTR`, and
 let the dying thread take the default action at its own return to user mode —
 AArch64's syscall return or hooked IRQ return, amd64's `deliver_pending` /
 `deliver_pending_on_tick`. `pidfd_send_signal` pends the same way.
@@ -203,6 +203,12 @@ marking every sibling `TERMINATED` from the caller's core after a 2 s grace) is
 reached only by `kill_foreground_group` (console Ctrl-C) now. amd64 cannot
 survive it at all: it has no consumer for the deferred kill that path posts
 ([`../../../archive/AKUMA_AMD64_SIGKILL_NATIVE_PATH.md`](../../../archive/AKUMA_AMD64_SIGKILL_NATIVE_PATH.md)).
+
+**A caught signal goes to one thread.** For a user-handler disposition (not `SIGKILL`/`SIGSTOP`),
+`pend_signal_to_group` interrupts and pends exactly the thread `akuma_syscalls_signal::group_handler_thread`
+names: the target's own thread unless it blocks the signal, else the first sibling that does not, else (all
+block) the target's own. Never pend a caught signal on every thread; the handler would run once per thread
+([`../../../archive/KILL_GROUP_SIGNAL_ONE_THREAD.md`](../../../archive/KILL_GROUP_SIGNAL_ONE_THREAD.md)).
 
 **One teardown per thread group.** A group-wide pend makes every thread take
 the fatal default at once, and each one calls `sys_exit_group`. The first

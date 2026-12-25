@@ -46,6 +46,8 @@ bkl-smp = ["akuma-primitives/bkl-smp", "akuma-bkl/bkl-smp", "akuma-mmu/bkl-smp",
 debug-info = ["akuma-mmu/debug-info"]
 
 [dependencies]
+# Which thread takes a caught process-directed signal (`group_handler_thread`).
+akuma-syscalls-signal = { path = "../akuma-syscalls-signal" }
 # The fd table's state machine: lowest-free allocation, the dup/dup2/dup3/
 # F_DUPFD numbering rules, the close-on-exec sweep and fork's copy (epoll
 # stripping as a stated policy, not an accident), host-tested with their

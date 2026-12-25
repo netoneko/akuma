@@ -370,6 +370,7 @@ dependencies = [
  "akuma-slot-table",
  "akuma-syscalls-linux",
  "akuma-syscalls-log",
+ "akuma-syscalls-signal",
  "akuma-threading",
  "akuma-tty",
  "akuma-user-access",
