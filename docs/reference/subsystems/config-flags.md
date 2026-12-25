@@ -199,6 +199,22 @@ as a kill switch — `set_fault_bkl_drop_enabled()`, `set_exec_bkl_drop_enabled(
 latch the toggle at construction and must never re-read it in `drop()` (that
 unbalances the BKL ticket FIFO).
 
+On amd64, write one line per switch to `/dev/power`. Each fault samples
+the setting once. See [memory](memory.md) for eligibility.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `anonfault=0\|1` | 0 | Let eligible private anonymous demand faults skip the BKL. Independent of the file I/O switch. |
+| `filebatch=0\|1` | 1 | Pin and install a complete read-only cache window in one batch under the BKL. |
+
+The 30 s sweep prints both settings and cumulative `[FAULTSTAT]` counts
+of successful unlocked faults, newly batched pages and virtual pages
+skipped by `MADV_WILLNEED`. `[MUNMAPSTAT]` splits direct calls into
+writeback and region detach, page-table walk including ledger and TLB
+flush, and frame release. The first bucket includes any shared writable
+unmap. The release count covers last-VA references from the main walk.
+`[BKLHOLD]` reports cumulative waiter spins by holder tag.
+
 ## Env vars (runtime — read by `scripts/cargo_runner.sh`)
 
 ### Memory / disk / instance

@@ -577,7 +577,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
+            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
@@ -597,6 +597,8 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
             Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
+            Parsed::Ok(Ctl::AnonFault(on)) => akuma_bkl::policy::set_anon_fault_bkl_drop_enabled(on),
+            Parsed::Ok(Ctl::FileBatch(on)) => crate::mm::set_file_batch(on),
             Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),
             Parsed::Ok(Ctl::IdleMwait(on)) => {
                 // Checked above; a `false` here only means the CPU lost MWAIT.

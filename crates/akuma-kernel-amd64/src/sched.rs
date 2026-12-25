@@ -1187,6 +1187,22 @@ pub fn idle_loop() -> ! {
                             us(crate::idt::FAULT_MAX[0].swap(0, Ordering::Relaxed)),
                             us(crate::idt::FAULT_MAX[1].swap(0, Ordering::Relaxed)),
                             h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8), h(9), h(10), h(11), h(12), h(13), h(14), h(15));
+                        akuma_primitives::safe_print!(160,
+                            "[FAULTSTAT] anonfault={} filebatch={} anon_unlocked={} file_batch_pages={} willneed_skipped_pages={}\n",
+                            u8::from(akuma_bkl::policy::anon_fault_bkl_drop_enabled()),
+                            u8::from(crate::mm::file_batch_enabled()),
+                            crate::idt::PRIVATE_FAULTS.load(Ordering::Relaxed),
+                            crate::mm::FILE_BATCH_PAGES.load(Ordering::Relaxed),
+                            akuma_syscalls_glue::mem::WILLNEED_SKIPPED_PAGES.load(Ordering::Relaxed));
+                        let m = |i: usize| akuma_syscalls_glue::mem::MUNMAP_STATS[i].load(Ordering::Relaxed);
+                        akuma_primitives::safe_print!(160,
+                            "[MUNMAPSTAT] n={} releases={} detach_us={} walk_us={} free_us={}\n",
+                            m(0), m(1), us(m(2)), us(m(3)), us(m(4)));
+                        use akuma_bkl::sync::{HOLD_TAG_FAULT, HOLD_TAG_IDLE, HOLD_TAG_IRQ, wait_by_holder};
+                        akuma_primitives::safe_print!(128,
+                            "[BKLHOLD] spins fault={} irq={} idle={}\n",
+                            wait_by_holder(HOLD_TAG_FAULT as usize), wait_by_holder(HOLD_TAG_IRQ as usize),
+                            wait_by_holder(HOLD_TAG_IDLE as usize));
                         let nf = crate::mm::FILE_DEMAND_FAULTS.load(Ordering::Relaxed);
                         if nf > 0 {
                             let fc = crate::mm::FILE_FAULT_CYCLES.load(Ordering::Relaxed);

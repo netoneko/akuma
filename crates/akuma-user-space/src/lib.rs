@@ -62,7 +62,7 @@ extern crate alloc;
 
 use akuma_mmap::PhysFrame;
 use akuma_primitives::irq::IrqGuard;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, btree_map::Entry};
 use alloc::vec::Vec;
 use spinning_top::Spinlock;
 
@@ -152,11 +152,18 @@ impl FrameLedger {
     pub fn adopt_user_frame(&self, frame: PhysFrame, caller_holds_ref: bool) -> bool {
         let _irq = IrqGuard::new();
         let mut uf = self.user_frames.lock();
-        let first_va_here = !uf.contains_key(&frame.addr);
-        if first_va_here {
-            instr::uf_insert();
-        }
-        *uf.entry(frame.addr).or_insert(0) += 1;
+        // One tree descent per cached page, including the first mapping.
+        let first_va_here = match uf.entry(frame.addr) {
+            Entry::Vacant(slot) => {
+                slot.insert(1);
+                instr::uf_insert();
+                true
+            }
+            Entry::Occupied(mut slot) => {
+                *slot.get_mut() += 1;
+                false
+            }
+        };
         match (caller_holds_ref, first_va_here) {
             // The caller's reference becomes this address space's one reference.
             (true, true) => false,
@@ -193,10 +200,10 @@ impl FrameLedger {
     pub fn remove_user_frame(&self, frame: PhysFrame) -> bool {
         let _irq = IrqGuard::new();
         let mut frames = self.user_frames.lock();
-        if let Some(count) = frames.get_mut(&frame.addr) {
-            *count -= 1;
-            if *count == 0 {
-                frames.remove(&frame.addr);
+        if let Entry::Occupied(mut slot) = frames.entry(frame.addr) {
+            *slot.get_mut() -= 1;
+            if *slot.get() == 0 {
+                slot.remove();
                 instr::uf_removed();
                 return true; // last reference dropped — caller owns the free
             }

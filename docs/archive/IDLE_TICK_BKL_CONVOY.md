@@ -81,5 +81,15 @@ idle clocks, and a fault on the one busy core queued behind it.
   none was present and needs no shootdown; letting that arm run unlocked would remove the
   fault wait outright, but `fault_in`'s region and ledger state has never been audited
   for running without the lock.
+  **2026-12-25 follow-up.** The [owner-only path](../reference/subsystems/memory.md)
+  now has an opt-in `anonfault=1` switch, beside an on-by-default `filebatch` (one cache lookup
+  and one address-space hold per complete 16-page read-only window), a single-descent frame ledger,
+  no per-leaf `invlpg` in `unmap_present` (its closing range flush covers them), a `MADV_WILLNEED`
+  that skips file-only ranges, and no zero-fill of a page a full read overwrites. KVM, SMP=12,
+  `gym speed q.gguf 12`, same binary: median `load_s` 0.342 s on the previous kernel (6 runs),
+  0.32 s with either switch on (3 runs each of `anonfault`/`filebatch` = 01, 11, 10; 0.31-0.33),
+  0.33-0.42 s with both off; prefill/decode unchanged. 191 309 faults took the unlocked path and
+  174 052 pages the batch. With both switches on: `mem_suite` 15/15, `fpcpoison` 3x20 rounds,
+  `fpcoherent`, `mmaplazy`, `bssfork`, `grandfork` pass, model md5 stable. Yoga timings remain open.
 - Load is still ~0.11 s behind Linux on the yoga7; with ~60 ms of it BKL wait in faults,
   the rest is per-page fault service (file pages ~0.6 us against Linux's 0.26).

@@ -118,7 +118,7 @@
   "akuma_exceptions::deliver_signal_frame": 2704,
   "akuma_exceptions::do_rt_sigreturn": 2416,
   "akuma_exceptions::emulate_dc_zva": 2096,
-  "akuma_exceptions::rust_sync_el0_handler_inner": 3184,
+  "akuma_exceptions::rust_sync_el0_handler_inner": 3200,
   "akuma_exceptions::sync_el1": 2160,
   "akuma_exec::process::fork_process_into": 5728,
   "akuma_exec::process::make_test_process": 3040,

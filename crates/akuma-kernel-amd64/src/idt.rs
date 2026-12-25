@@ -96,9 +96,10 @@ static COPY_FIXUPS: AtomicUsize = AtomicUsize::new(0);
 /// (`mm::demand_paging_report`), which is what stops "lazy mmap" quietly
 /// regressing to "every mapping happened to be small".
 pub static USER_DEMAND_FAULTS: AtomicU64 = AtomicU64::new(0);
+pub static PRIVATE_FAULTS: AtomicU64 = AtomicU64::new(0);
 
 /// Ring-3 demand-fault cost, in TSC cycles, for the `[FAULTSTAT]` line the
-/// 30 s sweep prints: `[0]` faults serviced by `mm::fault_in`, `[1]` cycles
+/// 30 s sweep prints: `[0]` serviced demand faults, `[1]` cycles
 /// spent acquiring the BKL for them, `[2]` cycles in `fault_in` itself. Relaxed
 /// adds, three per fault — the question this answers (what does a fault cost,
 /// and how much of it is waiting for the lock) had no instrument.
@@ -113,6 +114,14 @@ pub static FAULT_MAX: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// us (bucket 0 below 1 us), the last bucket everything from `2^(N-2)` us up.
 pub const FAULT_HIST_BUCKETS: usize = 16;
 pub static FAULT_SERVICE_HIST: [AtomicU64; FAULT_HIST_BUCKETS] = [const { AtomicU64::new(0) }; FAULT_HIST_BUCKETS];
+
+fn record_demand_fault(wait: u64, service: u64) {
+    FAULT_STATS[0].fetch_add(1, Ordering::Relaxed);
+    FAULT_STATS[1].fetch_add(wait, Ordering::Relaxed);
+    FAULT_STATS[2].fetch_add(service, Ordering::Relaxed);
+    note_fault_cost(wait, service);
+    USER_DEMAND_FAULTS.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Record one demand fault's lock wait and service, in TSC cycles, into [`FAULT_MAX`] and [`FAULT_SERVICE_HIST`].
 fn note_fault_cost(wait: u64, service: u64) {
@@ -602,6 +611,17 @@ fn page_fault_trap(t: &mut Trap<'_>) {
         }
     }
 
+    // Latch once. A successful fill never enters the BKL and returns
+    // directly. On a miss charge the probe to service, not lock wait.
+    let started = tsc();
+    let probe = code.not_present() && t.from_ring3() && code.is_user_mode()
+        && !code.reserved_bit() && akuma_bkl::policy::anon_fault_bkl_drop_enabled();
+    if probe && crate::mm::try_private_fault(akuma_primitives::addr::VirtAddr::new(addr as usize)) {
+        record_demand_fault(0, tsc().wrapping_sub(started));
+        PRIVATE_FAULTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+
     // The two arms below service the fault, and servicing it can **flush** —
     // a CoW break rewrites a live PTE and `akuma_mmu`'s `AllCores` flush then
     // broadcasts a shootdown IPI whose acknowledgement wait assumes every
@@ -612,7 +632,7 @@ fn page_fault_trap(t: &mut Trap<'_>) {
     // the syscall path runs its own memory syscalls under. A fault from ring
     // 0 already holds it; `enter_kernel` is reentrant by owner core and this
     // leaves the hold alone.
-    let t_wait = tsc();
+    let t_wait = if probe { tsc() } else { started };
     let took_bkl = !crate::smp::bkl_held();
     if took_bkl {
         crate::smp::bkl_enter();
@@ -644,12 +664,8 @@ fn page_fault_trap(t: &mut Trap<'_>) {
     // be confused with a user region) and before the CoW arm: a page has to be
     // *populated* before anyone can ask whether it is shared.
     if code.not_present() && crate::mm::fault_in(addr) {
-        let t_done = tsc();
-        FAULT_STATS[0].fetch_add(1, Ordering::Relaxed);
-        FAULT_STATS[1].fetch_add(t_held.wrapping_sub(t_wait), Ordering::Relaxed);
-        FAULT_STATS[2].fetch_add(t_done.wrapping_sub(t_held), Ordering::Relaxed);
-        note_fault_cost(t_held.wrapping_sub(t_wait), t_done.wrapping_sub(t_held));
-        USER_DEMAND_FAULTS.fetch_add(1, Ordering::Relaxed);
+        let wait = t_held.wrapping_sub(t_wait);
+        record_demand_fault(wait, tsc().wrapping_sub(started).wrapping_sub(wait));
         if took_bkl {
             crate::smp::bkl_leave();
         }

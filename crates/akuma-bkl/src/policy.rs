@@ -35,6 +35,18 @@
 use akuma_syscalls_linux::nr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+/// Opt in until the amd64 owner-only fault path has passed the SMP gate.
+static ANON_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn anon_fault_bkl_drop_enabled() -> bool {
+    ANON_FAULT_BKL_DROP.load(Ordering::Relaxed)
+}
+
+pub fn set_anon_fault_bkl_drop_enabled(on: bool) {
+    ANON_FAULT_BKL_DROP.store(on, Ordering::Relaxed);
+}
+
 /// Runtime toggle (default on) for the M5b Stage 4a optimization: drop the BKL around a
 /// file-backed fault's block-I/O fill pass so peer cores can enter the kernel while this
 /// core waits on disk. Exposed so a boot self-test can A/B-measure its effect on
@@ -394,6 +406,16 @@ mod tests {
         // to notice. `nr::SOCKET` is Phase 7f tranche 1.
         assert!(syscall_bkl_optout(nr::SOCKET), "seeded entry must be live at boot");
         assert!(syscall_bkl_optout(nr::FUTEX), "seeded entry must be live at boot");
+    }
+
+    #[test]
+    fn anon_fault_opt_in_is_independent_of_file_io() {
+        assert!(!anon_fault_bkl_drop_enabled());
+        set_anon_fault_bkl_drop_enabled(true);
+        assert!(anon_fault_bkl_drop_enabled());
+        set_anon_fault_bkl_drop_enabled(false);
+        assert!(!anon_fault_bkl_drop_enabled());
+        assert!(fault_bkl_drop_enabled());
     }
 
     #[test]

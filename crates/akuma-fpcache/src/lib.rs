@@ -350,6 +350,50 @@ pub fn lookup_and_ref(
     Some((PhysFrame::new(hit.pa), want_exec && !hit.icache_done))
 }
 
+/// A complete read-ahead window in one tree descent. Only for callers
+/// with coherent instruction caches. A gap returns no references, so a
+/// mixed window can still use the ordinary per-page path unchanged.
+#[cfg(target_arch = "x86_64")]
+#[must_use]
+pub fn lookup_run_and_ref<const N: usize>(key: FileKey, file_off: usize) -> Option<[PhysFrame; N]> {
+    if !enabled() {
+        return None;
+    }
+    const { assert!(N > 0 && N <= 32) };
+    let run = {
+        let pages = PAGES.lock();
+        let run = cached_run::<N>(&pages, key, file_off)?;
+        // As in lookup_and_ref, eviction must not slip between lookup
+        // and pin. No AS lock, PTE edit or frame disposal under PAGES.
+        for frame in &run {
+            akuma_pmm::cow_ref_inc(frame.addr);
+        }
+        run
+    };
+    HITS.fetch_add(N, Ordering::Relaxed);
+    Some(run)
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn cached_run<const N: usize>(
+    pages: &BTreeMap<(u32, u32, usize), Entry>,
+    key: FileKey,
+    file_off: usize,
+) -> Option<[PhysFrame; N]> {
+    let (mount, inode) = key.parts();
+    let mut entries = pages.range((inode, mount, file_off)..);
+    let mut run = [PhysFrame::new(0); N];
+    for (i, frame) in run.iter_mut().enumerate() {
+        let off = file_off.checked_add(i.checked_mul(akuma_primitives::addr::PAGE_SIZE)?)?;
+        let (&k, entry) = entries.next()?;
+        if k != (inode, mount, off) {
+            return None;
+        }
+        *frame = PhysFrame::new(entry.pa);
+    }
+    Some(run)
+}
+
 /// Record that `frame` has had I-cache maintenance, so later `RX` mappers can skip it.
 pub fn mark_icache_clean(key: FileKey, file_off: usize, frame: PhysFrame) {
     let (mount_id, inode) = key.parts();
@@ -556,4 +600,53 @@ pub fn stats_line(w: &mut dyn core::fmt::Write) {
         EVICTIONS_MAPPED.load(Ordering::Relaxed),
         INVALIDATIONS.load(Ordering::Relaxed),
     );
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn missing_tail_pins_nothing_and_complete_run_survives_invalidation() {
+        akuma_pmm::register_config(akuma_pmm::PmmConfig {
+            cow_ref_ledger: false,
+            pmm_uaf_quarantine: false,
+            pmm_premature_free_check: false,
+        });
+        init(1 << 30);
+        let key = FileKey::try_from_raw(3, 19).unwrap();
+        let frames = [PhysFrame::new(0x3000), PhysFrame::new(0x8000)];
+        insert(key, 0, frames[0], false);
+        assert!(lookup_run_and_ref::<2>(key, 0).is_none());
+        assert_eq!(akuma_pmm::cow_ref_get(frames[0].addr), 2);
+        insert(key, 4096, frames[1], false);
+        assert_eq!(lookup_run_and_ref(key, 0), Some(frames));
+        invalidate_inode(19);
+        assert!(lookup_run_and_ref::<2>(key, 0).is_none());
+        for frame in frames {
+            // The original mapper and the run pin remain after eviction.
+            assert_eq!(akuma_pmm::cow_ref_get(frame.addr), 2);
+            assert!(!akuma_pmm::cow_ref_dec(frame.addr));
+            assert!(akuma_pmm::cow_ref_dec(frame.addr));
+        }
+    }
+
+    #[test]
+    fn run_requires_exact_offsets_and_identity_but_not_contiguous_frames() {
+        let key = FileKey::try_from_raw(2, 7).unwrap();
+        let mut pages = BTreeMap::new();
+        let a = Entry { pa: 0x9000, icache_done: false };
+        let b = Entry { pa: 0x3000, icache_done: true };
+        pages.insert((7, 2, 4096), a);
+        pages.insert((7, 3, 8192), b);
+        pages.insert((8, 2, 8192), b);
+        assert!(cached_run::<2>(&pages, key, 4096).is_none());
+        pages.insert((7, 2, 12288), b);
+        assert!(cached_run::<2>(&pages, key, 4096).is_none());
+        pages.insert((7, 2, 8192), b);
+        assert_eq!(cached_run(&pages, key, 4096), Some([PhysFrame::new(a.pa), PhysFrame::new(b.pa)]));
+        pages.insert((7, 2, usize::MAX), a);
+        assert!(cached_run::<2>(&pages, key, usize::MAX).is_none());
+    }
 }
