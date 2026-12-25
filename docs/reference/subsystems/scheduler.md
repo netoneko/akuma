@@ -67,9 +67,17 @@ the CPU.
   architectures; each thread resumes with the mask it yielded with.
 - **The timer tick preempts.** AArch64: `akuma_exceptions::irq_hooked` yields on the timer
   PPI (or a scheduler SGI from a peer) when the IRQ came from EL0, or from EL1 and
-  `threading::el1_preemptible()` holds. amd64: `sched::preempt_if_needed` switches ring 3
-  and the idle loop, and with `ring0-preempt` kernel code outside the BKL
-  (`../../archive/AMD64_RING0_PREEMPTION.md`).
+  `threading::el1_preemptible()` holds. amd64: `sched::preempt_if_needed` switches ring 3,
+  and with `ring0-preempt` kernel code outside the BKL
+  (`../../archive/AMD64_RING0_PREEMPTION.md`). **Not an idle task**: a tick reaches one
+  only inside its `sti; hlt`, and `idle_loop` runs its own `try_yield` next.
+- **An amd64 idle core takes the BKL only when it has something to do.** `idle_loop`'s
+  lockless lap readies due sleepers, publishes `set_halted(true)`, rechecks
+  `runnable_exists` and halts again; the BKL-held lap (reclaim, reap, `[PSTATS]`,
+  `try_yield`) runs when something is runnable, a reclaim is requested, or 10 ms have
+  passed. Every idle wake taking the lock made the idle cores the BKL's busiest users and
+  cost a single-threaded workload ~1 us per page fault on a 12-core box
+  (`../../archive/IDLE_TICK_BKL_CONVOY.md`).
 - **`el1_preemptible`**: the running thread's preemption count is zero (`PreemptGuard`,
   `disable_preemption`), `POOL` is free (a spinlock that does not mask interrupts, which
   the switch takes for CPU-time accounting), and the thread is `RUNNING` (not half-way into
@@ -284,3 +292,4 @@ BKL carve-outs.
   `-t N` 22x decode collapse: the per-switch full-TLB-flush fix, the
   displacement-bypass and wake-hint experiments (one landed, one reverted),
   and the open sync-exception-storm / FPCACHE-thrash items.
+- `archive/IDLE_TICK_BKL_CONVOY.md` — idle cores queued on the BKL every tick (amd64, 2026-12-25).
