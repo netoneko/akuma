@@ -42,6 +42,23 @@ of inventing energy. On AC at BTST 0 the pack's own power is near zero and the
 number honestly says so — it answers "how much came out of the pack", which is
 what a before/after power comparison reads.
 
+With an amdgpu power driver, `echo smu_metrics=1 > /dev/power` copies the power firmware's
+metrics table (`akuma_amdgpu::metrics`, `SmuMetrics_t`) and `/proc/power` gains `smu_metrics=`
+(clocks, package power, DRAM traffic), `smu_core_c0=` and `smu_thermal=`:
+
+```
+smu_thermal=soc_c:45.62 gfx_c:45.50 skin_c:0.00 core_max_c:50.88 stapm:51 throttle:prochot:0,spl:0,fppt:0,sppt:0,thm_core:0,thm_gfx:0,thm_soc:0
+```
+
+Temperatures are degrees C as the firmware measures them (`core_max_c`: the hottest of eight
+cores). `skin_c` is 0 on the yoga7, whose firmware reports no skin sensor. `stapm` is the
+sustained power limit in force, in watts (the header's "mW" does not match the value). The
+throttle counters only grow; a sample's throttling is its difference from the previous one.
+The copy is as fresh as the last `smu_metrics=1` (`powersaved` sends one a second while busy).
+The file renders into a static 2 KiB buffer (`akuma-vfs-glue` `POWER_BUF`); a render past it is
+cut short, so keep new lines compact. Behaviour under sustained full load:
+[`archive/YOGA7_THERMAL_RUN.md`](../../archive/YOGA7_THERMAL_RUN.md).
+
 ## The idle wake budget (`idlesleep`)
 
 An idle amd64 core wakes every periodic tick (10 ms) and, finding nothing,

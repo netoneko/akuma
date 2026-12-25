@@ -132,6 +132,15 @@ pub mod metrics {
     // Byte offsets in `SmuMetrics_t` (16 cores of u16 first; the u32 block is 4-aligned at 180).
     pub const CORE_FREQUENCY: usize = 0;
     pub const CORE_POWER: usize = 32;
+    /// `CoreTemperature[16]`, then `GfxTemperature`, `SocTemperature`: centi-degrees C.
+    pub const CORE_TEMPERATURE: usize = 64;
+    pub const GFX_TEMPERATURE: usize = 96;
+    pub const SOC_TEMPERATURE: usize = 98;
+    /// `StapmCurrentLimit`: the time-filtered STAPM power limit. The header says mW; the yoga7's
+    /// firmware reports 51 at boot, which can only be watts, so it is rendered without a unit.
+    pub const STAPM_CURRENT_LIMIT: usize = 102;
+    /// `SkinTemp`: the hottest of the APU's and the chassis' skin sensors, centi-degrees C.
+    pub const SKIN_TEMP: usize = 108;
     pub const GFXCLK: usize = 110;
     pub const FCLK: usize = 112;
     pub const SOCCLK: usize = 116;
@@ -144,6 +153,11 @@ pub mod metrics {
     pub const ALL_CORE_POWER: usize = 196;
     pub const METRICS_COUNTER: usize = 204;
     pub const MEMCLK: usize = 208;
+    /// `ThrottleResidency_PROCHOT`, `_SPL`, `_FPPT`, `_SPPT`, `_THM_CORE`, `_THM_GFX`, `_THM_SOC`:
+    /// seven u32 counters, each bumped on every table update while that limit was engaged.
+    pub const THROTTLE_RESIDENCY: usize = 216;
+    /// The names `/proc/power` gives the seven counters, in the struct's order.
+    pub const THROTTLE_NAMES: [&str; 7] = ["prochot", "spl", "fppt", "sppt", "thm_core", "thm_gfx", "thm_soc"];
     pub const PSYS: usize = 244;
 
     /// The fields `/proc/power` reports.
@@ -164,6 +178,14 @@ pub mod metrics {
         pub core_mhz: [u16; 8],
         pub core_mw: [u16; 8],
         pub core_c0: [u16; 8],
+        /// Centi-degrees C, as the firmware reports them.
+        pub core_temp_cc: [u16; 8],
+        pub gfx_temp_cc: u16,
+        pub soc_temp_cc: u16,
+        pub skin_temp_cc: u16,
+        pub stapm_limit: u16,
+        /// Cumulative throttle residencies, [`THROTTLE_NAMES`] order.
+        pub throttle: [u32; 7],
     }
 
     fn u16_at(b: &[u8; SIZE], o: usize) -> u16 {
@@ -195,18 +217,38 @@ pub mod metrics {
                 core_mhz: per_core(CORE_FREQUENCY),
                 core_mw: per_core(CORE_POWER),
                 core_c0: per_core(CORE_C0),
+                core_temp_cc: per_core(CORE_TEMPERATURE),
+                gfx_temp_cc: u16_at(b, GFX_TEMPERATURE),
+                soc_temp_cc: u16_at(b, SOC_TEMPERATURE),
+                skin_temp_cc: u16_at(b, SKIN_TEMP),
+                stapm_limit: u16_at(b, STAPM_CURRENT_LIMIT),
+                throttle: core::array::from_fn(|i| u32_at(b, THROTTLE_RESIDENCY + 4 * i)),
             }
         }
     }
 
-    /// `/proc/power`'s `smu_metrics=` and `smu_core_c0=` lines, from the last `smu_metrics=1`.
+    /// A centi-degree reading as `47.12`.
+    struct Centi(u16);
+
+    impl core::fmt::Display for Centi {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            write!(f, "{}.{:02}", self.0 / 100, self.0 % 100)
+        }
+    }
+
+    /// `/proc/power`'s `smu_metrics=`, `smu_core_c0=` and `smu_thermal=` lines, from the last
+    /// `smu_metrics=1`.
+    ///
+    /// `smu_thermal=` gives degrees C (`core_max_c` is the hottest of the eight
+    /// cores), the STAPM limit in force and the throttle counters, which only grow: a sample's
+    /// throttling is its difference from the previous one.
     pub fn render(out: &mut [u8], m: Option<Metrics>) -> usize {
         use akuma_primitives::console::FmtBuf;
         use core::fmt::Write;
         let Some(m) = m else { return 0 };
         let mut pos = 0;
         let mut w = FmtBuf { buf: out, pos: &mut pos };
-        // Two lines: /proc/power renders into a 1 KiB stack buffer.
+        // Compact lines: /proc/power renders into a 2 KiB buffer (akuma-vfs-glue POWER_BUF).
         let _ = writeln!(
             w,
             "smu_metrics=fclk:{} socclk:{} memclk:{} gfxclk:{} socket_mw:{} gfx_mw:{} cores_mw:{} dram_mbs:{}/{}",
@@ -216,6 +258,16 @@ pub mod metrics {
         let _ = write!(w, "smu_core_c0=");
         for (i, x) in m.core_c0.iter().enumerate() {
             let _ = write!(w, "{}{x}", if i == 0 { "" } else { "," });
+        }
+        let _ = writeln!(w);
+        let core_max = m.core_temp_cc.iter().copied().max().unwrap_or(0);
+        let _ = write!(
+            w,
+            "smu_thermal=soc_c:{} gfx_c:{} skin_c:{} core_max_c:{} stapm:{} throttle:",
+            Centi(m.soc_temp_cc), Centi(m.gfx_temp_cc), Centi(m.skin_temp_cc), Centi(core_max), m.stapm_limit
+        );
+        for (i, (name, n)) in THROTTLE_NAMES.iter().zip(m.throttle).enumerate() {
+            let _ = write!(w, "{}{name}:{n}", if i == 0 { "" } else { "," });
         }
         let _ = writeln!(w);
         pos

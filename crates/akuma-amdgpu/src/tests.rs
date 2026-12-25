@@ -212,6 +212,15 @@ fn metrics_offsets_follow_the_struct() {
     assert_eq!(MEMCLK, METRICS_COUNTER + 4);
     // MEMCLK..IpuWrites (4 x u16 = 8), 7 throttle u32s (28): Psys at 216 + 28.
     assert_eq!(PSYS, MEMCLK + 8 + 28);
+    assert_eq!(THROTTLE_RESIDENCY, MEMCLK + 8);
+    // CoreFrequency, CorePower, CoreTemperature; then GfxTemperature, SocTemperature,
+    // StapmOpnLimit, StapmCurrentLimit, InfrastructureCpuMaxFreq, InfrastructureGfxMaxFreq, SkinTemp.
+    assert_eq!(CORE_TEMPERATURE, 2 * 32);
+    assert_eq!(GFX_TEMPERATURE, CORE_TEMPERATURE + 32);
+    assert_eq!(SOC_TEMPERATURE, GFX_TEMPERATURE + 2);
+    assert_eq!(STAPM_CURRENT_LIMIT, SOC_TEMPERATURE + 4);
+    assert_eq!(SKIN_TEMP, STAPM_CURRENT_LIMIT + 6);
+    assert_eq!(SKIN_TEMP + 2, GFXCLK);
     // Psys, spare1, spare[6].
     assert_eq!(SIZE, PSYS + 4 + 24);
 }
@@ -223,15 +232,27 @@ fn metrics_decode_and_render() {
     b[FCLK..FCLK + 2].copy_from_slice(&400u16.to_le_bytes());
     b[SOCKET_POWER..SOCKET_POWER + 4].copy_from_slice(&3300u32.to_le_bytes());
     b[CORE_C0 + 2..CORE_C0 + 4].copy_from_slice(&7u16.to_le_bytes());
+    b[SOC_TEMPERATURE..SOC_TEMPERATURE + 2].copy_from_slice(&4712u16.to_le_bytes());
+    b[GFX_TEMPERATURE..GFX_TEMPERATURE + 2].copy_from_slice(&4505u16.to_le_bytes());
+    b[SKIN_TEMP..SKIN_TEMP + 2].copy_from_slice(&3810u16.to_le_bytes());
+    b[STAPM_CURRENT_LIMIT..STAPM_CURRENT_LIMIT + 2].copy_from_slice(&51u16.to_le_bytes());
+    b[CORE_TEMPERATURE + 6..CORE_TEMPERATURE + 8].copy_from_slice(&9507u16.to_le_bytes());
+    b[CORE_TEMPERATURE..CORE_TEMPERATURE + 2].copy_from_slice(&5000u16.to_le_bytes());
+    // Core 8 is past the yoga7's eight and must not win the maximum.
+    b[CORE_TEMPERATURE + 16..CORE_TEMPERATURE + 18].copy_from_slice(&9999u16.to_le_bytes());
+    b[THROTTLE_RESIDENCY + 16..THROTTLE_RESIDENCY + 20].copy_from_slice(&12u32.to_le_bytes());
     let m = Metrics::from_bytes(&b);
     assert_eq!((m.fclk, m.socket_mw, m.core_c0[1]), (400, 3300, 7));
+    assert_eq!((m.soc_temp_cc, m.core_temp_cc[3], m.throttle[4]), (4712, 9507, 12));
     let mut out = [0u8; 512];
     let n = render(&mut out, Some(m));
     let s = core::str::from_utf8(&out[..n]).unwrap();
     assert_eq!(
         s,
         "smu_metrics=fclk:400 socclk:0 memclk:0 gfxclk:0 socket_mw:3300 gfx_mw:0 cores_mw:0 dram_mbs:0/0\n\
-         smu_core_c0=0,7,0,0,0,0,0,0\n"
+         smu_core_c0=0,7,0,0,0,0,0,0\n\
+         smu_thermal=soc_c:47.12 gfx_c:45.05 skin_c:38.10 core_max_c:95.07 stapm:51 \
+         throttle:prochot:0,spl:0,fppt:0,sppt:0,thm_core:12,thm_gfx:0,thm_soc:0\n"
     );
     assert_eq!(render(&mut out, None), 0);
 }

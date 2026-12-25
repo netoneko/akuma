@@ -1754,6 +1754,14 @@ pub(crate) const DISKSTAT_BUF: usize = 32 * 1024;
 pub(crate) static DISKSTAT_SCRATCH: spinning_top::Spinlock<[u8; DISKSTAT_BUF]> =
     spinning_top::Spinlock::new([0; DISKSTAT_BUF]);
 
+/// `/proc/power`'s render buffer: the battery block, the kernel's idle and C-state facts,
+/// the `cppc_*` lines and (with an amdgpu power driver) the `smu_*` lines filled the old
+/// 1 KiB stack buffer exactly on the yoga7 and cut `smu_thermal=` short. Static for the
+/// same reason as [`DISKSTAT_SCRATCH`]; a render that outgrows it is cut short, not refused.
+pub(crate) const POWER_BUF: usize = 2048;
+pub(crate) static POWER_SCRATCH: spinning_top::Spinlock<[u8; POWER_BUF]> =
+    spinning_top::Spinlock::new([0; POWER_BUF]);
+
 /// Times thread `tid` has been switched in, where the kernel counts it
 /// (`/proc/<pid>/status`'s `switch_ins:`).
 pub type ThreadSwitchIns = fn(usize) -> Option<u64>;

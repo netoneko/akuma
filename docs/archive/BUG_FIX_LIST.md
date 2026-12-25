@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1850
-- **Docs contributing at least one fix:** 574
+- **Total distinct fixes counted:** 1851
+- **Docs contributing at least one fix:** 575
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.2% | 15 |
 | SSH | 56 | 3.0% | 23 |
 | VFS & Filesystem | 158 | 8.5% | 53 |
-| Boot & Drivers | 181 | 9.8% | 42 |
+| Boot & Drivers | 182 | 9.8% | 43 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1849** | **100.0%** | **573** |
+| **Total** | **1851** | **100.0%** | **575** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2295,7 +2295,10 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (181 fixes, 42 docs)
+## Boot & Drivers (182 fixes, 43 docs)
+
+### docs/archive/YOGA7_THERMAL_RUN.md
+- `/proc/power` rendered into a 1 KiB stack buffer that the yoga7's lines already filled exactly: `smu_last=` was silently dropped and the new `smu_thermal=` cut mid-field; now a static 2 KiB buffer.
 
 ### docs/archive/MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH.md
 - MT7925 Block Ack never started: the RX parser dropped every frame with a cipher-mismatch flag, which on a keyed link is every unprotected management frame from the AP, ADDBA included; now passed up undecrypted, as mt76 does.
