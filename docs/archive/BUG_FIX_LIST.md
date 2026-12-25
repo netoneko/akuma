@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1845
-- **Docs contributing at least one fix:** 570
+- **Total distinct fixes counted:** 1846
+- **Docs contributing at least one fix:** 571
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -28,13 +28,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
 | SSH | 56 | 3.0% | 23 |
-| VFS & Filesystem | 157 | 8.5% | 52 |
+| VFS & Filesystem | 158 | 8.6% | 53 |
 | Boot & Drivers | 181 | 9.8% | 42 |
 | Signals & Exceptions | 56 | 3.0% | 23 |
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1845** | **100.0%** | **570** |
+| **Total** | **1846** | **100.0%** | **571** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2024,7 +2024,10 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (157 fixes, 52 docs)
+## VFS & Filesystem (158 fixes, 53 docs)
+
+### docs/archive/EXT2_SYNC_WRITE_COST.md
+- Every ext2 file write flushed its data and inode-table blocks to the device before returning (132 µs for an 80-byte append on the yoga7's NVMe against 1.3 µs on Linux), so a program logging to a file on the root crawled; `/dev/power` `ext2_flush_ms` defers data writes to a periodic flusher (off by default; `fsync`/`sync`/`reboot` still flush at once)
 
 ### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
 - `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`
@@ -3093,6 +3096,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-25 (merging `llama-perf-sched`: the microphone, AVX-512 state, select with no fds, the core-aware scheduler, per-core CPPC, powersaved policies, the idle-tick BKL convoy, the model-load fault paths, procfs threads, signal restart, zero-length I/O, MT7925 HT20 and Block Ack). Counted above: EXT2_SYNC_WRITE_COST (VFS & Filesystem, 1), MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH (Boot & Drivers, 2); already counted on the branch: AMD64_AVX512_STATE, SELECT_NFDS0_NO_SLEEP, KILL_GROUP_SIGNAL_ONE_THREAD, CPPC_PER_CORE_REQUEST, IDLE_TICK_BKL_CONVOY, SIGNAL_RESTART_AND_ENTRY_EINTR, ZERO_LENGTH_IO_EFAULT, PROC_THREADS_LISTED_AS_PROCESSES. No counted fix: AKUMA_MICROPHONE (a feature; its bugs never shipped), AKUMA_SCHED_CORE_AWARE (a placement policy), LLAMA_SLOWDOWN_THEORIES and WIFI_THROUGHPUT_THEORIES (read-only theories). The model-load fault paths (`787237f3`) and MT7925 HT20 (`74504723`) are performance and capability, not fixes; `49381f7c` brought three stack frames back under budget.
 
 Also scanned 2026-12-24 (merging `yoga7-vm-boxes`: Linux, NetBSD, FreeBSD and OpenBSD as herd VM boxes, QEMU's `-accel kvm` on `/dev/kvm`, the amd64 wake targeting, the slirp socket bugs). Counted above: YOGA7_VM_BOXES (Memory & Virtual Memory, 6), SCHED_WAKE_TARGETING (Scheduler, 2), MSG_ERRQUEUE_ATE_DATAGRAMS (Networking, 3), QEMU_KVM_ACCEL (Misc / Cross-cutting, 2: the idle-vCPU kick and the late-acknowledge lost MSI). QEMU_KVM_ACCEL's other content is capability (split irqchip, runtime memslots, vCPU state, the I/O APIC EOI exit, `GET_TSC_KHZ`); its atomic `SET_GSI_ROUTING` was written that way from the start, not fixed. Its § 6 open items (the guest LAPIC timer served at the host tick, `kvm0`'s run loop acknowledging after the exit, EXITINTINFO not re-injected) are open. No counted fix: QEMU_ON_AKUMA's new section (a run log; the `/var/tmp` note is a workaround). Commits `49836ef9`, `0f3a4303` and `f4086ca9` are counted through YOGA7_VM_BOXES; `7f37efb4` and `8483baab` are features.
 
