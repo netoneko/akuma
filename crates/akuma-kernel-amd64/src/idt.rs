@@ -614,11 +614,18 @@ fn page_fault_trap(t: &mut Trap<'_>) {
     // Latch once. A successful fill never enters the BKL and returns
     // directly. On a miss charge the probe to service, not lock wait.
     let started = tsc();
-    let probe = code.not_present() && t.from_ring3() && code.is_user_mode()
-        && !code.reserved_bit() && akuma_bkl::policy::anon_fault_bkl_drop_enabled();
-    if probe && crate::mm::try_private_fault(akuma_primitives::addr::VirtAddr::new(addr as usize)) {
+    let user_np = code.not_present() && t.from_ring3() && code.is_user_mode() && !code.reserved_bit();
+    let anon = user_np && akuma_bkl::policy::anon_fault_bkl_drop_enabled();
+    let file = user_np && akuma_bkl::policy::file_fault_bkl_drop_enabled();
+    let probe = anon || file;
+    let va = akuma_primitives::addr::VirtAddr::new(addr as usize);
+    if anon && crate::mm::try_private_fault(va) {
         record_demand_fault(0, tsc().wrapping_sub(started));
         PRIVATE_FAULTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if file && crate::mm::try_private_file_fault(va) {
+        record_demand_fault(0, tsc().wrapping_sub(started));
         return;
     }
 

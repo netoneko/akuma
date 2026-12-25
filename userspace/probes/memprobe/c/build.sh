@@ -18,7 +18,10 @@ cd "$(dirname "$0")"
 # one thing neither can see — how the cost of a call scales with how many
 # mappings the process already holds. Mixing any two would put one's variance on
 # top of the other's measurement.
-PROBES="mem_op_cost mem_fault_cost mmap_scale"
+# `pagewalk` times walking a 1 GiB file or anonymous mapping one page at a time
+# (the model-load fault path) and checks 2 MiB-span correctness across fork,
+# mprotect, munmap and DONTNEED.
+PROBES="mem_op_cost mem_fault_cost mmap_scale pagewalk"
 # Both architectures, on the `userspace/probes/ext2probe/c/build.sh` pattern and for the
 # same reason: the amd64 kernel is the one these were written to measure, and a
 # probe that only builds for aarch64 cannot be run against it. aarch64 binaries

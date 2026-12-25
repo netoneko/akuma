@@ -15,6 +15,21 @@ pub fn anonymous_protection(region: &MmapRegion) -> Option<Prot> {
     .then_some(prot)
 }
 
+/// The file and window index of a complete `count`-page window starting at
+/// `page` in a private file mapping with an explicit protection, or `None`.
+/// The caller still checks that the protection maps read-only to ring 3, and
+/// asks the cache for the run: this decides only that the window is wholly
+/// inside the region, so read-ahead never crosses into a neighbour.
+pub fn file_window(region: &MmapRegion, page: VirtAddr, count: usize) -> Option<(FileBacking, usize, Prot)> {
+    let file = region.file?;
+    let prot = region.recorded_prot()?;
+    if region.shared_anon || region.shared_write.is_some() || prot.is_none() {
+        return None;
+    }
+    let first = page.get().checked_sub(region.start_va)? / PAGE_SIZE;
+    (first.checked_add(count)? <= region.pages).then_some((file, first, prot))
+}
+
 /// A short final page needs a private zero tail. Never run past the
 /// region, into ELF padding, or around the end of the offset space.
 pub fn window_offset(file: FileBacking, first: usize, count: usize) -> Option<usize> {
@@ -74,6 +89,24 @@ mod tests {
             MmapRegion::demand_paged(0, 1, None),
         ] {
             assert!(anonymous_protection(&region).is_none());
+        }
+    }
+
+    #[test]
+    fn file_window_stays_inside_a_private_file_region() {
+        let file = || MmapRegion::demand_paged(0x10000, 32, Some(Prot::RO)).file_backed(FILE);
+        let at = |pages: usize| VirtAddr::new(0x10000 + pages * PAGE_SIZE);
+        assert_eq!(file_window(&file(), at(0), 16), Some((FILE, 0, Prot::RO)));
+        assert_eq!(file_window(&file(), at(16), 16).map(|w| w.1), Some(16));
+        assert_eq!(file_window(&file(), at(17), 16), None);
+        assert_eq!(file_window(&file(), VirtAddr::new(0x0f000), 1), None);
+        for region in [
+            MmapRegion::demand_paged(0x10000, 32, Some(Prot::RO)),
+            file().shared_anon(),
+            MmapRegion::demand_paged(0x10000, 32, Some(Prot::NONE)).file_backed(FILE),
+            MmapRegion::demand_paged(0x10000, 32, None).file_backed(FILE),
+        ] {
+            assert!(file_window(&region, at(0), 16).is_none());
         }
     }
 

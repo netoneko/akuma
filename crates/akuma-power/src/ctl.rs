@@ -31,6 +31,8 @@ pub enum Ctl {
     IdleSleep(u8),
     /// Allow a private anonymous demand fault to skip the BKL on amd64.
     AnonFault(bool),
+    /// Allow a complete read-only cached file window to be mapped without the BKL on amd64.
+    FileFault(bool),
     /// Look up a whole window of read-only cached pages on amd64.
     FileBatch(bool),
     /// `idlemwait=0|1` — wait in `mwait` instead of `hlt` in the idle bracket.
@@ -164,6 +166,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"anonfault" => match value {
             b"0" => Parsed::Ok(Ctl::AnonFault(false)),
             b"1" => Parsed::Ok(Ctl::AnonFault(true)),
+            _ => Parsed::Invalid,
+        },
+        b"filefault" => match value {
+            b"0" => Parsed::Ok(Ctl::FileFault(false)),
+            b"1" => Parsed::Ok(Ctl::FileFault(true)),
             _ => Parsed::Invalid,
         },
         b"filebatch" => match value {
@@ -339,6 +346,9 @@ mod tests {
     fn fault_switches_accept_only_boolean_values() {
         assert_eq!(parse(b"anonfault=1\n"), Parsed::Ok(Ctl::AnonFault(true)));
         assert_eq!(parse(b"anonfault=0"), Parsed::Ok(Ctl::AnonFault(false)));
+        assert_eq!(parse(b"filefault=1\n"), Parsed::Ok(Ctl::FileFault(true)));
+        assert_eq!(parse(b"filefault=0"), Parsed::Ok(Ctl::FileFault(false)));
+        assert_eq!(parse(b"filefault=2"), Parsed::Invalid);
         assert_eq!(parse(b"filebatch=1"), Parsed::Ok(Ctl::FileBatch(true)));
         assert_eq!(parse(b"filebatch=0"), Parsed::Ok(Ctl::FileBatch(false)));
         assert_eq!(parse(b"anonfault=2"), Parsed::Invalid);

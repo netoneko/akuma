@@ -348,6 +348,45 @@ pub fn try_private_fault(addr: VirtAddr) -> bool {
     true
 }
 
+/// [`try_private_fault`] for a **read-only private file** page whose whole
+/// 16-page window is already in the file page cache: pin the run and map it
+/// without the BKL. Anything else (a miss, a partial window, a writable or
+/// shared mapping, a shared-writable writer anywhere, a view) returns `false`
+/// and the ordinary path serves the fault under the lock.
+///
+/// The one race the BKL used to close is a shared-writable fill of the same
+/// file landing between the `shm::active` check and the install. It leaves
+/// this mapping on the cached frame, the state of any reader that mapped the
+/// page before a writer existed: it sees the file's bytes until the writer
+/// flushes, which the shared-write design already allows.
+pub fn try_private_file_fault(addr: VirtAddr) -> bool {
+    if !file_batch_enabled() || akuma_fpcache::cap() == 0 {
+        return false;
+    }
+    let Some(owner) = usermode::current_process() else { return false };
+    if !sole_owner(owner) {
+        return false;
+    }
+    let page = addr.align_down();
+    let (file, first, prot) = {
+        let Some(regions) = owner.mmap_regions.try_lock() else { return false };
+        let Some(window) = akuma_mmap::region_index_containing(&regions, page.get())
+            .and_then(|i| fast::file_window(&regions[i], page, READAHEAD_PAGES)) else { return false };
+        window
+    };
+    let pte = PteProt::from_region(prot);
+    if pte.write || owner_cached_window(owner, page, pte, file, first).is_none() {
+        return false;
+    }
+    FILE_DEMAND_FAULTS.fetch_add(1, Ordering::Relaxed);
+    FILE_UNLOCKED.fetch_add(1, Ordering::Relaxed);
+    owner.syscall_stats.inc_pagefault(1);
+    true
+}
+
+/// Faults served by [`try_private_file_fault`] (each maps up to 16 pages).
+pub static FILE_UNLOCKED: AtomicU64 = AtomicU64::new(0);
+
 /// Allocate, zero, map and record one anonymous page at `va`.
 ///
 /// Common fallback for anonymous faults and prefaults.
@@ -744,10 +783,29 @@ pub fn set_file_batch(on: bool) {
 /// Return None to retry the ordinary path, including when the first
 /// page needs an ancestor widened. All unused pins are back by then.
 fn cached_window(page: VirtAddr, pte: PteProt, file: FileBacking, first: usize) -> Option<()> {
+    let owner = usermode::current_process()?;
+    if !crate::smp::bkl_held() {
+        return None;
+    }
+    owner_cached_window(owner, page, pte, file, first)
+}
+
+/// [`cached_window`] for a caller that has established, with or without the
+/// BKL, that `owner` is the running sole owner ([`sole_owner`] is checked again
+/// here). Nothing below needs the BKL: the cache's `PAGES` and the owner's
+/// address-space lock are the only holds, in that order and never nested, and
+/// no peer can reshape this owner's regions or page tables while it is taking
+/// this fault (`try_private_fault`'s argument).
+fn owner_cached_window(
+    owner: &akuma_exec::process::Process,
+    page: VirtAddr,
+    pte: PteProt,
+    file: FileBacking,
+    first: usize,
+) -> Option<()> {
     let offset = fast::window_offset(file, first, READAHEAD_PAGES)?;
     let key = akuma_primitives::FileKey::try_from_raw(file.mount_id, file.inode)?;
-    let owner = usermode::current_process()?;
-    if !crate::smp::bkl_held() || !sole_owner(owner) || akuma_exec::shm::active() {
+    if !sole_owner(owner) || akuma_exec::shm::active() {
         return None;
     }
     let frames = akuma_fpcache::lookup_run_and_ref::<READAHEAD_PAGES>(key, offset)?;

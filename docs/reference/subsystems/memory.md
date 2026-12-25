@@ -27,7 +27,11 @@ lock covers the presence check, ledger adoption and PTE publication.
 A fresh zeroed frame has one implicit owner. A live PTE always wins.
 
 A full 16-page read-only cache hit can use the same owner restriction
-under the BKL. Pin all frames under `PAGES` before taking the address-space
+under the BKL, and with `filefault=1` without it (`mm::try_private_file_fault`):
+the region try-lock decides the window, `PAGES` pins it, the address-space
+lock installs it, and a miss or partial window falls back to the locked path.
+A shared-writable fill racing the install leaves the reader on the cached
+frame, the state of a reader that mapped before any writer existed. Pin all frames under `PAGES` before taking the address-space
 lock. Skip batching when shared writable mappings or fills are active.
 Return every surplus pin after unlocking, including pins for aliases,
 already-present pages and an unattempted tail. A vacant leaf under unchanged

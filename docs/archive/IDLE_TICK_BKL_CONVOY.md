@@ -97,5 +97,13 @@ idle clocks, and a fault on the one busy core queued behind it.
   ~42 / ~73 tok/s). Linux was 0.261 s, so 34 ms of the 111 ms gap is closed with both switches on.
   526 495 unlocked faults, 847 932 batched pages, no panic. `anonfault` stays opt-in until an SMP
   stress gate (fork/exit races, memory pressure) has run with it on.
+  **filefault (2026-12-25, later).** The cached-window batch now has an unlocked twin behind
+  `filefault=1` (opt-in, same gate). KVM on the workstation, SMP=8, 12 GB (the cache's base cap is
+  RAM/8; at 6 GB it held 768 MB and a quarter of every walk re-read ext2), Sol's `pagewalk file
+  /model.gguf plain` over the 1.1 GB LFM3 Q4_K_M, same boot, 6 runs an arm: quiet, 0.08-0.17 s
+  locked against 0.13-0.18 s unlocked (the BKL is free); with two `while :; do /bin/true; done`
+  loops in the kernel, **0.65-0.76 s locked against 0.13-0.24 s unlocked**. Mean BKL wait per fault
+  4.4 us against 23 us service over that boot; `file_unlocked=98 303` windows; every walk's
+  checksum identical.
 - Load is still ~0.11 s behind Linux on the yoga7; with ~60 ms of it BKL wait in faults,
   the rest is per-page fault service (file pages ~0.6 us against Linux's 0.26).

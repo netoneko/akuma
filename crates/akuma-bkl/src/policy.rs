@@ -47,6 +47,18 @@ pub fn set_anon_fault_bkl_drop_enabled(on: bool) {
     ANON_FAULT_BKL_DROP.store(on, Ordering::Relaxed);
 }
 
+/// Opt in until the amd64 owner-only read-only file window has passed the SMP gate.
+static FILE_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn file_fault_bkl_drop_enabled() -> bool {
+    FILE_FAULT_BKL_DROP.load(Ordering::Relaxed)
+}
+
+pub fn set_file_fault_bkl_drop_enabled(on: bool) {
+    FILE_FAULT_BKL_DROP.store(on, Ordering::Relaxed);
+}
+
 /// Runtime toggle (default on) for the M5b Stage 4a optimization: drop the BKL around a
 /// file-backed fault's block-I/O fill pass so peer cores can enter the kernel while this
 /// core waits on disk. Exposed so a boot self-test can A/B-measure its effect on
@@ -414,6 +426,10 @@ mod tests {
         set_anon_fault_bkl_drop_enabled(true);
         assert!(anon_fault_bkl_drop_enabled());
         set_anon_fault_bkl_drop_enabled(false);
+        assert!(!file_fault_bkl_drop_enabled());
+        set_file_fault_bkl_drop_enabled(true);
+        assert!(file_fault_bkl_drop_enabled() && !anon_fault_bkl_drop_enabled());
+        set_file_fault_bkl_drop_enabled(false);
         assert!(!anon_fault_bkl_drop_enabled());
         assert!(fault_bkl_drop_enabled());
     }

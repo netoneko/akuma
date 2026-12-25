@@ -1187,11 +1187,13 @@ pub fn idle_loop() -> ! {
                             us(crate::idt::FAULT_MAX[0].swap(0, Ordering::Relaxed)),
                             us(crate::idt::FAULT_MAX[1].swap(0, Ordering::Relaxed)),
                             h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8), h(9), h(10), h(11), h(12), h(13), h(14), h(15));
-                        akuma_primitives::safe_print!(160,
-                            "[FAULTSTAT] anonfault={} filebatch={} anon_unlocked={} file_batch_pages={} willneed_skipped_pages={}\n",
+                        akuma_primitives::safe_print!(200,
+                            "[FAULTSTAT] anonfault={} filefault={} filebatch={} anon_unlocked={} file_unlocked={} file_batch_pages={} willneed_skipped_pages={}\n",
                             u8::from(akuma_bkl::policy::anon_fault_bkl_drop_enabled()),
+                            u8::from(akuma_bkl::policy::file_fault_bkl_drop_enabled()),
                             u8::from(crate::mm::file_batch_enabled()),
                             crate::idt::PRIVATE_FAULTS.load(Ordering::Relaxed),
+                            crate::mm::FILE_UNLOCKED.load(Ordering::Relaxed),
                             crate::mm::FILE_BATCH_PAGES.load(Ordering::Relaxed),
                             akuma_syscalls_glue::mem::WILLNEED_SKIPPED_PAGES.load(Ordering::Relaxed));
                         let m = |i: usize| akuma_syscalls_glue::mem::MUNMAP_STATS[i].load(Ordering::Relaxed);

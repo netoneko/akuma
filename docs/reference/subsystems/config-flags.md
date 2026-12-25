@@ -205,6 +205,7 @@ the setting once. See [memory](memory.md) for eligibility.
 | Setting | Default | Effect |
 |---|---|---|
 | `anonfault=0\|1` | 0 | Let eligible private anonymous demand faults skip the BKL. Independent of the file I/O switch. |
+| `filefault=0\|1` | 0 | Let a sole owner's read-only private file fault whose whole 16-page window is cached map it without the BKL (needs `filebatch=1`). |
 | `filebatch=0\|1` | 1 | Pin and install a complete read-only cache window in one batch under the BKL. |
 
 The 30 s sweep prints both settings and cumulative `[FAULTSTAT]` counts
