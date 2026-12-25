@@ -506,9 +506,26 @@ pub fn sys_nanosleep(a0: u64, a1: u64) -> u64 {
     };
     if total_us == 0 { return 0; }
     let deadline = uptime_us().saturating_add(total_us);
+    // The libakuma spelling has no `rem` (its `a1` is nanoseconds).
+    let rem = if a0 >= 4096 { a1 } else { 0 };
+    sleep_until(deadline, rem)
+}
+
+/// Park until `deadline` (uptime, µs). On a signal, answer `EINTR` and write the time left into
+/// the `timespec` at `rem` (when non-zero), as `nanosleep(2)` specifies: musl's `sleep(3)` returns
+/// `rem.tv_sec`, so an interrupted `sleep(5)` used to return whatever was on the caller's stack.
+fn sleep_until(deadline: u64, rem: u64) -> u64 {
     loop {
-        if uptime_us() >= deadline { return 0; }
+        let now = uptime_us();
+        if now >= deadline { return 0; }
         if akuma_exec::process::should_interrupt_blocking_syscall() {
+            if rem != 0 {
+                let left = deadline - now;
+                let ts = Timespec::from_bits(left / 1_000_000, (left % 1_000_000) * 1000);
+                if write_user_val(rem, &ts).is_err() {
+                    return EFAULT;
+                }
+            }
             return akuma_primitives::errno::negated::EINTR;
         }
         akuma_exec::threading::schedule_blocking(deadline);
@@ -536,7 +553,6 @@ pub fn sys_clock_nanosleep(clock_id: u32, flags: i32, request: UserAddr, remain:
     let request_ptr = request.get();
     let remain_ptr = remain.get();
     const TIMER_ABSTIME: i32 = 1;
-    let _ = remain_ptr; // Linux only fills this on an interrupted *relative* sleep; sys_nanosleep doesn't either.
 
     let mut ts = Timespec::default();
     if read_user_into(&mut ts, request_ptr).is_err() {
@@ -569,14 +585,8 @@ pub fn sys_clock_nanosleep(clock_id: u32, flags: i32, request: UserAddr, remain:
         if req_us == 0 { return 0; }
         uptime_us().saturating_add(req_us)
     };
-
-    loop {
-        if uptime_us() >= deadline { return 0; }
-        if akuma_exec::process::should_interrupt_blocking_syscall() {
-            return akuma_primitives::errno::negated::EINTR;
-        }
-        akuma_exec::threading::schedule_blocking(deadline);
-    }
+    // `clock_nanosleep(2)`: `remain` is written only for an interrupted *relative* sleep.
+    sleep_until(deadline, if flags & TIMER_ABSTIME != 0 { 0 } else { remain_ptr })
 }
 
 /// CPU time, in microseconds, of the calling process: every thread in its group

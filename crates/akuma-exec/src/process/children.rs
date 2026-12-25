@@ -505,12 +505,12 @@ pub fn interrupt_thread(thread_id: usize) {
 /// blocked, and carrying a userspace handler. Two deliberate exclusions:
 ///
 /// - **Blocked signals** stay pending silently and interrupt nothing.
-/// - **`SA_RESTART` handlers** get the syscall transparently restarted instead.
-///   Every caller of this helper is a "retry until the predicate holds" loop, so
-///   *not reporting* the interrupt makes the loop take another pass — which is
-///   exactly a restart. (Go installs its SIGURG preemption handler with
-///   `SA_RESTART`; reporting `EINTR` for it would break every blocking syscall a
-///   Go program makes.)
+/// - **`SA_RESTART` handlers** interrupt the wait only while their signal is
+///   pending: the kernel's syscall return enters the handler and re-issues a call
+///   on `signal(7)`'s restartable list (`akuma_syscalls::interrupt`), so a Go
+///   program's `SA_RESTART` `SIGURG` does not surface as `EINTR` from `read` or
+///   `futex`. Only kernels whose return path rewinds turn this helper on
+///   (`pthread_kill_eintr_enabled`: the two main kernels, not the tokio ones).
 ///
 /// A `Default`-disposition signal needs no check here: `sys_tkill` applies a
 /// fatal default action inline and only pends it when blocked — and blocked is
@@ -562,8 +562,18 @@ pub fn current_thread_has_pending_interrupt() -> bool {
             continue;
         }
         let action = actions[idx];
+        // An `SA_RESTART` handler interrupts the wait too, **when its signal is still pending**:
+        // the handler then runs at the syscall return and the call is re-issued after it
+        // (`akuma_syscalls::interrupt::restarts_after_handler`, the rewind in each kernel's
+        // return path), or answers `EINTR` if `signal(7)` never restarts it. Until 2026-12-25 it
+        // was not reported at all, so the wait went on and the handler ran only when the call
+        // returned by itself: an `alarm()` timeout around a blocking `recv` never fired
+        // (`docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`). A signal that is only in the
+        // *delivered* record keeps the old rule: its handler has already run, nothing is left to
+        // deliver at the return, so an `EINTR` would reach the program with no handler entered.
+        let restart_pending = action.flags & SA_RESTART != 0 && pending & (1u64 << idx) != 0;
         if matches!(action.handler, crate::process::SignalHandler::UserFn(_))
-            && action.flags & SA_RESTART == 0
+            && (action.flags & SA_RESTART == 0 || restart_pending)
         {
             // Consume the delivered record for THIS signal only, and only once
             // we have decided it produces an EINTR — otherwise a single delivery

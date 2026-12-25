@@ -540,7 +540,7 @@ pub fn deliver_seccomp_trap(info: akuma_syscalls::seccomp::Trap, nr: u64) -> boo
 ///
 /// Returns early, and the early returns are the cheap path: one relaxed load of
 /// this thread's pending word for the overwhelmingly common "nothing pending".
-pub fn deliver_pending(syscall_result: u64) -> u64 {
+pub fn deliver_pending(syscall_result: u64, call: Restartable) -> u64 {
     // The running task's own `UserCtx` is reached only through short
     // `read_current_uctx`/`with_current_uctx` borrows, never held across the
     // exit calls below: those set `leave` through the same cell.
@@ -614,7 +614,12 @@ pub fn deliver_pending(syscall_result: u64) -> u64 {
         return syscall_result;
     };
 
-    let next = next_delivery(proc, tid, &cur, restore);
+    // A call that ended in `EINTR` and is on `signal(7)`'s restartable list is re-issued after an
+    // `SA_RESTART` handler: the handler's frame records the `syscall` instruction itself as the
+    // place to return to (`Restartable::rewound`). Not after `rt_sigreturn` (`restored`): that
+    // return carries the interrupted context's `rax`, not this call's result.
+    let call = (!restored && syscall_result == EINTR_RESULT).then_some(call);
+    let next = next_delivery(proc, tid, &cur, restore, call);
     if !matches!(next, Next::Handler(_)) {
         unsuspend();
     }
@@ -918,12 +923,52 @@ enum Next {
     Fatal(u32),
 }
 
+/// `-EINTR` as the syscall return word.
+const EINTR_RESULT: u64 = 4u64.wrapping_neg();
+
+/// The syscall a return is leaving, as much of it as the restart decision needs: its raw x86_64
+/// number (what a re-issue puts back in `rax`), the asm-generic number it is decided by, and its
+/// second argument (`fcntl`'s command, `futex`'s op).
+#[derive(Clone, Copy)]
+pub struct Restartable {
+    pub nr: u64,
+    pub generic_nr: u64,
+    pub arg1: u64,
+}
+
+impl Restartable {
+    /// Does a handler with these `sa_flags` re-issue this call (`signal(7)`, `SA_RESTART`)?
+    fn restarts(self, sa_flags: u64) -> bool {
+        akuma_syscalls::interrupt::restarts_after_handler(
+            self.generic_nr,
+            self.arg1,
+            sa_flags & akuma_syscalls::interrupt::SA_RESTART != 0,
+        )
+    }
+
+    /// `cur` moved back onto the `syscall` instruction (two bytes, `0f 05`) with the call's number
+    /// in `rax` again. The argument registers were never written by the call, so `rt_sigreturn`
+    /// into this file executes the same call again; `rcx`/`r11` are what `syscall` overwrites.
+    fn rewound(self, cur: &Regs) -> Regs {
+        let mut r = *cur;
+        r.rip = cur.rip.wrapping_sub(2);
+        r.rax = self.nr;
+        r
+    }
+}
+
 /// Drain this thread's pending set until one signal produces a handler frame, a
 /// fatal default is reached, or the set is empty.
 ///
 /// Consumes ignored and non-fatal-default signals on the way, which is what
 /// keeps the pending word from filling up with `SIGCHLD`s nobody asked for.
-fn next_delivery(proc: &akuma_exec::process::Process, tid: usize, cur: &Regs, restore: Option<u64>) -> Next {
+fn next_delivery(
+    proc: &akuma_exec::process::Process,
+    tid: usize,
+    cur: &Regs,
+    restore: Option<u64>,
+    interrupted: Option<Restartable>,
+) -> Next {
     while let Some(sig) = threading::take_pending_signal(threading::thread_signal_mask()) {
         let idx = (sig as usize).wrapping_sub(1);
         if idx >= akuma_exec::process::MAX_SIGNALS {
@@ -933,7 +978,11 @@ fn next_delivery(proc: &akuma_exec::process::Process, tid: usize, cur: &Regs, re
         match action.handler {
             SignalHandler::Ignore => {}
             SignalHandler::UserFn(entry) => {
-                if let Some(next) = build_frame(cur, sig, entry, &action, tid, Cause::User, restore) {
+                let resume = match interrupted {
+                    Some(call) if call.restarts(action.flags) => call.rewound(cur),
+                    _ => *cur,
+                };
+                if let Some(next) = build_frame(&resume, sig, entry, &action, tid, Cause::User, restore) {
                     enter_handler(sig, idx, &action, proc, tid);
                     return Next::Handler(next);
                 }
@@ -1047,7 +1096,7 @@ pub fn deliver_pending_on_tick(
         return TickOutcome::Unchanged;
     };
     let cur = Regs::from_trap(frame, regs);
-    match next_delivery(proc, tid, &cur, None) {
+    match next_delivery(proc, tid, &cur, None, None) {
         Next::Nothing => TickOutcome::Unchanged,
         Next::Handler(next) => {
             install_handler_frame(frame, regs, &next);

@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1835
-- **Docs contributing at least one fix:** 565
+- **Total distinct fixes counted:** 1840
+- **Docs contributing at least one fix:** 567
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 289 | 15.7% | 60 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
-| Scheduler & Process Management | 168 | 9.2% | 60 |
-| SMP & Locking | 144 | 7.8% | 63 |
+| Scheduler & Process Management | 168 | 9.1% | 60 |
+| SMP & Locking | 145 | 7.9% | 64 |
 | Networking | 136 | 7.4% | 49 |
-| Userspace Apps & Libraries | 67 | 3.7% | 27 |
+| Userspace Apps & Libraries | 67 | 3.6% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
-| SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 157 | 8.6% | 52 |
-| Boot & Drivers | 179 | 9.8% | 41 |
-| Signals & Exceptions | 52 | 2.8% | 22 |
+| SSH | 56 | 3.0% | 23 |
+| VFS & Filesystem | 157 | 8.5% | 52 |
+| Boot & Drivers | 179 | 9.7% | 41 |
+| Signals & Exceptions | 56 | 3.0% | 23 |
 | Misc / Cross-cutting | 104 | 5.7% | 31 |
-| Console & Terminal | 67 | 3.7% | 25 |
+| Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1835** | **100.0%** | **565** |
+| **Total** | **1840** | **100.0%** | **567** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1092,7 +1092,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/AMD64_AVX512_STATE.md
 - amd64 left AVX-512 state off in `XCR0` (0x7) while cpuid advertised AVX-512F, so ggml's `zen4` backend took `#UD` on its first `zmm` instruction on the yoga7; `XCR0` now adds opmask/`ZMM_Hi256`/`Hi16_ZMM` when the CPU can save them, and the per-thread FP area, signal frames and the KVM vCPU's host area carry the cpuid-sized image (2,432 bytes on Zen 5) instead of a fixed 832.
 
-## SMP & Locking (144 fixes, 63 docs)
+## SMP & Locking (145 fixes, 64 docs)
+
+### docs/archive/IDLE_TICK_BKL_CONVOY.md
+- amd64 idle cores queued on the BKL on every 1 ms tick (the tick's preemption path and the idle loop's housekeeping each took it), so a woken user thread waited behind a convoy of idle cores: `preempt_if_needed` no longer takes the BKL for an idle core, and the idle loop halts without it unless housekeeping is due (every 10 ms); `usleep(100)` 190 -> 125 us and thread create+join 160 -> 38 us under KVM.
 
 ### docs/archive/AKUMA_EXEC_AUDIT.md
 (The `akuma-exec` -> `#![forbid(unsafe_code)]` campaign is a refactor and is not counted — see `AKUMA_EXEC_FORBID_UNSAFE.md`; these are the soundness defects it surfaced and fixed. §5b's triplicated `FrameSource` enum + converters is a duplication cleanup with no bug and is not counted; §6.E group 3 turned out to be non-problems and is not counted.)
@@ -2544,7 +2547,13 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (52 fixes, 22 docs)
+## Signals & Exceptions (56 fixes, 23 docs)
+
+### docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md
+- An `SA_RESTART` handler never ran while its thread was blocked (`alarm()` around a blocking `read`/`recv` hung forever); the wait now ends, the syscall return enters the handler and re-issues a call on `signal(7)`'s restartable list (`akuma_syscalls::interrupt::restarts_after_handler`), on amd64 and AArch64.
+- glue's prologue answered `EINTR` to every syscall off a denylist while the interrupt bit was up (`close`, `fstat`, `lseek`, `dup`, `fcntl` ...); now only calls that wait (`interruptible_at_entry`).
+- AArch64's `SA_RESTART` rewind in `deliver_signal_frame` re-ran the call with its `-EINTR` result in `x0` (`nanosleep(-4)` slept forever) and rewound restored contexts on the `rt_sigreturn` path; removed.
+- `nanosleep`/`clock_nanosleep` never wrote `rem`, so an interrupted `sleep(3)` returned stack garbage; written on `EINTR`.
 
 ### docs/archive/KILL_GROUP_SIGNAL_ONE_THREAD.md
 - `kill` of a process with a user `SIGTERM` handler ran the handler on every thread and gave every parked thread a spurious `EINTR` (llama-server: "second interrupt" x20, never exited); `pend_signal_to_group` now pends a caught signal on one thread, chosen by `akuma_syscalls_signal::group_handler_thread`.

@@ -611,43 +611,19 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         crate::utils::read_profile::F_LAP_IDENT,
     );
 
-    // The signal-state calls never answer `EINTR` (Linux never does), and do not
-    // consume the flag: they are how a program unblocks the very signal that set
-    // it. musl's `fork` child restores its mask with `rt_sigprocmask` after
-    // blocking app signals; a `SIGTERM` landing in between made that restore
-    // fail, the signal stayed blocked, and the child slept on forever
-    // (`docs/archive/SIGNAL_FATAL_DEFAULT_LINUX.md`).
-    //
-    // Nor do the signal-*sending* calls: they never block, and Linux's `kill(2)`
-    // has no `EINTR` at all. Answering it here meant a `kill` that ran while a
-    // signal to the caller was landing on another core did nothing and failed:
-    // the amd64 `sigregs` probe's `kill(child, SIGKILL)` was dropped that way and
-    // left the child orphaned, once `kill` came through glue
-    // (`docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md` "Slice 3: signals").
-    let never_interrupted = matches!(
-        syscall_num,
-        nr::RT_SIGPROCMASK | nr::RT_SIGACTION | nr::RT_SIGPENDING | nr::RT_SIGRETURN | nr::SIGALTSTACK
-            | nr::KILL | nr::TKILL | nr::TGKILL | nr::AKUMA_KILL | nr::PIDFD_SEND_SIGNAL
-            | nr::CLOCK_GETTIME | nr::CLOCK_GETRES | nr::GETPID | nr::GETPPID | nr::GETTID
-            | nr::GETUID | nr::GETEUID | nr::GETGID | nr::GETEGID | nr::UNAME | nr::SYSINFO
-            | nr::GETRANDOM | nr::GETRLIMIT | nr::PRLIMIT64 | nr::GETRUSAGE | nr::TIMES
-            | nr::SCHED_YIELD | nr::SCHED_GETAFFINITY | nr::SET_TID_ADDRESS
-            | nr::MMAP | nr::MUNMAP | nr::MPROTECT | nr::MREMAP | nr::MADVISE | nr::BRK
-    );
-    // The second list is the calls that **cannot block** and that Linux never
-    // answers `EINTR`. `is_current_interrupted` *consumes* the flag, so a
-    // non-blocking call landing between a signal being posted and its delivery
-    // took the `EINTR` meant for a blocking wait and handed it to a program
-    // that cannot handle it: Rust's `Instant::now()` unwraps `clock_gettime`,
-    // so codex's TUI panicked ("Interrupted system call", std `time.rs`) on
-    // the first terminal resize under herdr
-    // (`docs/archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`).
-    //
-    // The memory calls are on it for the same reason: musl's `mmap` does not
-    // retry, so an `EINTR` there is a NULL from `malloc`, and hx aborted with
-    // "memory allocation of N bytes failed" at 14 GiB free; a raw `brk` answers
-    // a break, not an errno, so `-4` there is worse
-    // (`docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md`).
+    // **Only a call that waits answers `EINTR` at entry** (`akuma_syscalls::interrupt`): the
+    // read/write, socket, wait, lock and futex-wait calls and the never-restarted waits. The flag
+    // means "break the blocking wait this thread is in or about to enter"; `is_current_interrupted`
+    // *consumes* it, so a non-blocking call that took it handed the `EINTR` meant for a wait to a
+    // program that cannot handle it. That was a denylist for two years, and each miss cost a
+    // program: musl's `fork` child failing its `rt_sigprocmask` restore and sleeping forever
+    // (`docs/archive/SIGNAL_FATAL_DEFAULT_LINUX.md`), a `kill` that did nothing
+    // (`docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md` "Slice 3: signals"), codex's `Instant::now()`
+    // panic (`docs/archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`), hx's `malloc` abort
+    // (`docs/archive/HX_MMAP_EINTR_ALLOC_ABORT.md`). An allowlist cannot miss that way
+    // (`docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`). A call that is not on it leaves the flag
+    // up for a wait to read, and the handler frame clears it (`signal_frame_installed`).
+    let never_interrupted = !akuma_syscalls::interrupt::interruptible_at_entry(syscall_num, args[1]);
     if !never_interrupted && akuma_exec::process::is_current_interrupted() {
         // **`EINTR`, and nothing else.**
         //

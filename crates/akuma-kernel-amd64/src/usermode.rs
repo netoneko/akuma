@@ -765,7 +765,11 @@ extern "C" fn syscall_handler(
     //
     // Costs one relaxed load of this thread's pending word when nothing is
     // pending, which is every syscall but a handful per boot.
-    let r = if trap_delivered { r } else { crate::signal::deliver_pending(r) };
+    let r = if trap_delivered {
+        r
+    } else {
+        crate::signal::deliver_pending(r, crate::signal::Restartable { nr, generic_nr: snr, arg1: a2 })
+    };
     crate::sched::note_syscall_exit();
     let leaving = crate::sched::read_current_uctx(|u| u.leave != 0).unwrap_or(false);
     if !leaving {
