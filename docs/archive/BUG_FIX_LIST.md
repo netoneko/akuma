@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1832
-- **Docs contributing at least one fix:** 563
+- **Total distinct fixes counted:** 1835
+- **Docs contributing at least one fix:** 565
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 289 | 15.8% | 60 |
+| Syscall / ABI Compatibility Audits | 289 | 15.7% | 60 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
 | Scheduler & Process Management | 168 | 9.2% | 60 |
-| SMP & Locking | 144 | 7.9% | 63 |
+| SMP & Locking | 144 | 7.8% | 63 |
 | Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.7% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
 | SSH | 56 | 3.1% | 23 |
 | VFS & Filesystem | 157 | 8.6% | 52 |
-| Boot & Drivers | 177 | 9.7% | 40 |
-| Signals & Exceptions | 51 | 2.8% | 21 |
+| Boot & Drivers | 179 | 9.8% | 41 |
+| Signals & Exceptions | 52 | 2.8% | 22 |
 | Misc / Cross-cutting | 104 | 5.7% | 31 |
 | Console & Terminal | 67 | 3.7% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1832** | **100.0%** | **563** |
+| **Total** | **1835** | **100.0%** | **565** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2279,7 +2279,11 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (177 fixes, 40 docs)
+## Boot & Drivers (179 fixes, 41 docs)
+
+### docs/archive/CPPC_PER_CORE_REQUEST.md
+- amd64 CPPC: `set_epp` built one request from the serving core's capabilities and every core wrote it, so a write served on a compact core (HighestPerf 144) capped the full cores (196); each core now builds its request from its own `CppcCaps1`.
+- amd64 CPPC: the BSP, whose boot task parks in `allow_tick` rather than `idle_loop`, never applied the EPP request (`cppc_cores=11`); `allow_tick`'s halt calls `cppc_apply_local` too.
 
 ### docs/archive/PCI_CONFIG_WORD_WRITE.md
 - amd64 PCI config 16-bit writes were a dword read-modify-write through `0xCFC`, so writing Link Control (`aspm=`), Command or PMCSR wrote back the neighbouring half and cleared its write-1-to-clear status bits; `akuma_port::PciConfigPorts::{read_word, write_word}` now write the word alone.
@@ -2540,7 +2544,10 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (51 fixes, 21 docs)
+## Signals & Exceptions (52 fixes, 22 docs)
+
+### docs/archive/KILL_GROUP_SIGNAL_ONE_THREAD.md
+- `kill` of a process with a user `SIGTERM` handler ran the handler on every thread and gave every parked thread a spurious `EINTR` (llama-server: "second interrupt" x20, never exited); `pend_signal_to_group` now pends a caught signal on one thread, chosen by `akuma_syscalls_signal::group_handler_thread`.
 
 ### docs/archive/CTRL_C_SIGINT_DELIVERY.md
 - Ctrl-C never interrupted a foreground child over `ssh -tt` (repro: `tail -f`): **no line discipline in the tree generated `SIGINT` at all**. Fixed in the kernel as a process-group broadcast; the first attempt — patching sshd to target `foreground_pgid` as a single pid — was wrong and is recorded as such
