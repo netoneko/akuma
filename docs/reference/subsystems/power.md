@@ -59,6 +59,27 @@ The file renders into a static 2 KiB buffer (`akuma-vfs-glue` `POWER_BUF`); a re
 cut short, so keep new lines compact. Behaviour under sustained full load:
 [`archive/YOGA7_THERMAL_RUN.md`](../../archive/YOGA7_THERMAL_RUN.md).
 
+### Thermal levers: the CPPC cap and the fans
+
+- **`cppc_max=<0..=255>`** caps every core's CPPC request at that performance level, in the same
+  units as `cppc_caps=` (`akuma_cppc_amd64::Request::capped`; `0` removes the cap). It is applied
+  with `epp=`'s preference, each core from its own idle loop, and `/proc/power` reports it as
+  `cppc_max=`. **`epp=` does not lower power under full load** (there is no idle to trade); the cap
+  does. powersaved's `policy=max` (on the charger) writes `cppc_max=160`: on the yoga7, 12-thread
+  prefill then draws ~37 W instead of 42 W, for 5 % of its throughput.
+- **Fans**, where the EC has the `ecmm` layout: `fans=1` asks the EC for both speeds and
+  `/proc/power` gains `fans_rpm=<fan1>/<fan2>`; `fan_rpm=<n>` holds both fans at `n` rpm and
+  `fan_rpm=0` hands them back to the EC's own curve. Both go through the EC's command mailbox at
+  `base + EMCD` (`akuma_power::ecmm::mailbox`, the DSDT's `ERCD`), command `0x46` as the firmware's
+  own WMI code sends it. **The EC's curve tops out near 4300 rpm under any load**; full speed is
+  reached only by a target. The firmware reports 5700 / 5400 rpm as the fans' maximums (Lenovo
+  publishes no figure); the EC accepts more, and nothing should send it.
+- **powersaved's fan rule**, on every policy: full speed (5700) once the hottest core reaches
+  87 °C; back to the EC's curve under 75 °C, and not before 20 s have passed since the last hot
+  lap. The hottest core swings 10-15 °C within seconds under load, so a temperature gap alone
+  flaps the fans. powersaved also refreshes `smu_thermal=` and `fans_rpm=` every lap, which is
+  what `/bin/powerbar` (herdr's bar line) reads.
+
 ## The idle wake budget (`idlesleep`)
 
 An idle amd64 core wakes every periodic tick (10 ms) and, finding nothing,
