@@ -297,8 +297,13 @@ umount2".
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
 - **Growing a file with `truncate` leaves a hole.** Only an existing partial last block has its bytes past the old EOF zeroed; no
   block is allocated, and a hole reads as zeros on every read path. A write into the hole allocates its block. Every ext2 write is
-  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is why memfds live on `/dev/shm`:
+  synchronous by default (`flush_meta` per call), which is why memfds live on `/dev/shm`:
   [`../../archive/MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md).
+- **Deferred ext2 flushing is a knob, off by default** (amd64 `/dev/power` `ext2_flush_ms=<ms>`). On, file data
+  writes stay dirty in the write-back cache and a kernel flusher runs `sync_all_filesystems` every `ms` when one is
+  pending; `fsync`/`syncfs`/`sync`/`reboot` still flush at once, metadata operations and journaled mounts still flush
+  per call, and a crash loses at most one period of data writes. Never make a write path skip `flush_meta` except
+  through `Ext2Filesystem::defers_flush`: [`../../archive/EXT2_SYNC_WRITE_COST.md`](../../archive/EXT2_SYNC_WRITE_COST.md).
 
 ### Indexed directories (`dir_index`)
 
