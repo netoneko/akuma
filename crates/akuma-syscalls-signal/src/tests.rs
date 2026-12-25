@@ -382,3 +382,30 @@ fn handler_pick_folds_to_group_handler_thread() {
     assert!(pick.offer(u64::MAX));
     assert_eq!(pick.finish(), Some(0));
 }
+#[test]
+fn sigchld_wait_uses_the_temporary_mask_and_defers_restore_only_for_delivery() {
+    let chld = bit(17);
+    let wait = WaitMask::new(chld, 0);
+    assert_eq!(wait.saved, chld);
+    assert_eq!(wait.effective, 0);
+    assert!(wait.defer_restore(true, chld));
+    assert!(!wait.defer_restore(false, chld)); // ready/timeout/error
+    assert!(!wait.defer_restore(true, 0)); // external interruption, no handler
+    let blocked = WaitMask::new(0, chld);
+    assert!(!blocked.defer_restore(true, chld));
+    assert!(blocked.defer_restore(true, chld | bit(10)));
+}
+
+#[test]
+fn wait_masks_cannot_block_kill_or_stop_and_wakes_use_the_effective_mask() {
+    let wait = WaitMask::new(0, u64::MAX);
+    assert_eq!(wait.effective & UNBLOCKABLE, 0);
+    assert!(wait.defer_restore(true, bit(SIGKILL)));
+    assert!(wait.defer_restore(true, bit(SIGSTOP)));
+    assert!(!wait.defer_restore(true, bit(17)));
+    for sig in 1..=NSIG {
+        let pending = bit(sig);
+        assert_eq!(next_deliverable(pending, 0), Some(sig));
+        assert_eq!(next_deliverable(pending, pending).is_some(), pending & UNBLOCKABLE != 0);
+    }
+}

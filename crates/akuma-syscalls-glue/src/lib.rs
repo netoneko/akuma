@@ -816,7 +816,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         nr::RESOLVE_HOST => net_enetdown(),
         nr::GETDENTS64 => fs::sys_getdents64(args[0] as u32, UserAddr::new(args[1]), args[2] as usize),
         nr::PSELECT6 => flat(poll::sys_pselect6(args[0] as usize, UserAddr::new(args[1]), UserAddr::new(args[2]), UserAddr::new(args[3]), UserAddr::new(args[4]), UserAddr::new(args[5]))),
-        nr::PPOLL => flat(poll::sys_ppoll(UserAddr::new(args[0]), args[1] as usize, UserAddr::new(args[2]), args[3])),
+        nr::PPOLL => flat(poll::sys_ppoll(UserAddr::new(args[0]), args[1] as usize, UserAddr::new(args[2]), UserAddr::new(args[3]), args[4])),
         nr::MKDIRAT => flat(fs::sys_mkdirat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
         nr::MKNODAT => flat(fifo::sys_mknodat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32, args[3])),
         nr::UNLINKAT => flat(fs::sys_unlinkat(args[0] as i32, UserAddr::new(args[1]), args[2] as u32)),
@@ -1103,7 +1103,10 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
             if akuma_config::SYSCALL_DEBUG_NET_ENABLED && (args[4] != 0 || args[5] != 0) {
                 akuma_primitives::safe_print!(128, "[epoll_pwait] sigmask=0x{:x} sigsetsize={}\n", args[4], args[5]);
             }
-            poll::sys_epoll_pwait(args[0] as u32, UserAddr::new((args[1] as usize) as u64), args[2] as i32, args[3] as i32)
+            flat(signal::read_wait_mask(UserAddr::new(args[4]), args[5]).and_then(|mask| signal::with_wait_mask(mask, || {
+                let rc = poll::sys_epoll_pwait(args[0] as u32, UserAddr::new(args[1]), args[2] as i32, args[3] as i32);
+                match Errno::from_negated(rc) { Some(e) => Err(e), None => Ok(rc) }
+            })))
         }
         #[cfg(feature = "sc-timerfd")]
         nr::TIMERFD_CREATE => timerfd::sys_timerfd_create(args[0] as i32, args[1] as i32),

@@ -1310,7 +1310,7 @@ pub fn sys_epoll_pwait(epfd: u32, events_ptr: UserAddr, maxevents: i32, timeout:
 /// failed with `[7] Could not connect to server` about one RTT into a connection
 /// that had in fact succeeded. `poll(2)` callers were unaffected, which is why
 /// apk cargo and `/bin/curl` always worked.
-pub fn sys_pselect6(nfds: usize, readfds_ptr: UserAddr, writefds_ptr: UserAddr, exceptfds_ptr: UserAddr, timeout_ptr: UserAddr, _sigmask_ptr: UserAddr) -> SysResult {
+pub fn sys_pselect6(nfds: usize, readfds_ptr: UserAddr, writefds_ptr: UserAddr, exceptfds_ptr: UserAddr, timeout_ptr: UserAddr, sigmask_ptr: UserAddr) -> SysResult {
     let readfds_ptr = readfds_ptr.get();
     let writefds_ptr = writefds_ptr.get();
     let exceptfds_ptr = exceptfds_ptr.get();
@@ -1318,13 +1318,22 @@ pub fn sys_pselect6(nfds: usize, readfds_ptr: UserAddr, writefds_ptr: UserAddr, 
     // Timeout first, for [`sys_ppoll`]'s reason: it is Linux's order and it is
     // what lets `select(2)`'s own `struct timeval` spelling — the amd64 kernel's
     // x86_64 `23` — share this loop through [`pselect6_timeout_us`].
-    pselect6_timeout_us(
+    let timeout = time::read_timeout_us(UserAddr::new(timeout_ptr))?;
+    let mask = if sigmask_ptr.get() == 0 { None } else {
+        let mut words = [0u64; 2];
+        read_user_into(&mut words, sigmask_ptr.get())?;
+        match akuma_syscalls_poll::sigmask::address(words)? {
+            Some(addr) => super::signal::read_wait_mask(UserAddr::new(addr), words[1])?,
+            None => None,
+        }
+    };
+    super::signal::with_wait_mask(mask, || pselect6_timeout_us(
         nfds,
         UserAddr::new(readfds_ptr),
         UserAddr::new(writefds_ptr),
         UserAddr::new(exceptfds_ptr),
-        time::read_timeout_us(UserAddr::new(timeout_ptr))?,
-    )
+        timeout,
+    ))
 }
 
 /// [`sys_pselect6`] with the timeout already decoded: `None` blocks forever.
@@ -1765,7 +1774,7 @@ pub fn run_pselect6_eintr_test() {
     }
 }
 
-pub fn sys_ppoll(fds_ptr: UserAddr, nfds: usize, timeout_ptr: UserAddr, _sigmask: u64) -> SysResult {
+pub fn sys_ppoll(fds_ptr: UserAddr, nfds: usize, timeout_ptr: UserAddr, sigmask: UserAddr, sigsetsize: u64) -> SysResult {
     let fds_ptr = fds_ptr.get();
     let timeout_ptr = timeout_ptr.get();
     // The timeout is read **first**, before `fds_ptr` is validated and before
@@ -1776,7 +1785,9 @@ pub fn sys_ppoll(fds_ptr: UserAddr, nfds: usize, timeout_ptr: UserAddr, _sigmask
     // `int` of milliseconds and has no `struct timespec` to point at — reaches
     // the loop through [`ppoll_timeout_us`] without fabricating a user pointer
     // for one. Both spellings then share one wait loop.
-    ppoll_timeout_us(UserAddr::new(fds_ptr), nfds, time::read_timeout_us(UserAddr::new(timeout_ptr))?)
+    let timeout = time::read_timeout_us(UserAddr::new(timeout_ptr))?;
+    let mask = super::signal::read_wait_mask(sigmask, sigsetsize)?;
+    super::signal::with_wait_mask(mask, || ppoll_timeout_us(UserAddr::new(fds_ptr), nfds, timeout))
 }
 
 /// [`sys_ppoll`] with the timeout already decoded: `None` blocks forever.

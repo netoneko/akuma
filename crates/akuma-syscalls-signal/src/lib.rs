@@ -261,6 +261,31 @@ pub const fn next_deliverable(pending: u64, mask: u64) -> Option<u64> {
     if ready == 0 { None } else { Some(ready.trailing_zeros() as u64 + 1) }
 }
 
+/// The mask in effect throughout a signal-aware wait.
+///
+/// The original mask must survive until the handler's sigreturn when the wait ends for a signal;
+/// restoring it before delivery can block the very signal that ended the wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitMask {
+    pub saved: u64,
+    pub effective: u64,
+}
+
+impl WaitMask {
+    #[must_use]
+    pub const fn new(saved: u64, temporary: u64) -> Self {
+        Self { saved, effective: temporary & !UNBLOCKABLE }
+    }
+
+    /// Only an interrupted wait with a still-deliverable signal needs the
+    /// syscall epilogue to restore via the handler frame. Timeouts, readiness,
+    /// errors and external interrupts with no signal restore immediately.
+    #[must_use]
+    pub const fn defer_restore(self, interrupted: bool, pending: u64) -> bool {
+        interrupted && next_deliverable(pending, self.effective).is_some()
+    }
+}
+
 // ── kill's choice of thread ──────────────────────────────────────────────────
 
 /// Which thread of a group takes a process-directed signal that a **handler** will catch.

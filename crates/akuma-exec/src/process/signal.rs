@@ -494,7 +494,9 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     };
     let interrupts = handler.is_none_or(|h| signal_can_act(h, sig));
     let interrupt = |r: threading::ThreadRef| {
-        if interrupts {
+        if interrupts && akuma_syscalls_signal::next_deliverable(
+            akuma_syscalls_signal::bit(u64::from(sig)), threading::thread_signal_mask_of(r.tid()),
+        ).is_some() {
             let _ = r.with_live(crate::process::interrupt_thread);
         }
     };

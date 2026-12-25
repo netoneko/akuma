@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1846
-- **Docs contributing at least one fix:** 571
+- **Total distinct fixes counted:** 1849
+- **Docs contributing at least one fix:** 573
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -22,19 +22,19 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
 | Memory & Virtual Memory | 213 | 11.5% | 76 |
 | Scheduler & Process Management | 170 | 9.2% | 61 |
-| SMP & Locking | 145 | 7.9% | 64 |
+| SMP & Locking | 145 | 7.8% | 64 |
 | Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.6% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.3% | 15 |
+| Toolchain & Self-Hosting | 97 | 5.2% | 15 |
 | SSH | 56 | 3.0% | 23 |
-| VFS & Filesystem | 158 | 8.6% | 53 |
+| VFS & Filesystem | 158 | 8.5% | 53 |
 | Boot & Drivers | 181 | 9.8% | 42 |
-| Signals & Exceptions | 56 | 3.0% | 23 |
+| Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1846** | **100.0%** | **571** |
+| **Total** | **1849** | **100.0%** | **573** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2561,7 +2561,11 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (56 fixes, 23 docs)
+## Signals & Exceptions (58 fixes, 24 docs)
+
+### docs/archive/SIGCHLD_WAIT_MASK_WAKE.md
+- `pselect6`, `ppoll` and `epoll_pwait` discarded their temporary signal masks, so make slept through child exits with SIGCHLD pending but blocked; apply the mask throughout the wait, wake according to it and restore through the handler frame on EINTR.
+- Process-directed caught signals raised the unconditional interrupt flag even while blocked, so an explicit blocked SIGCHLD interrupted unrelated pipe reads; both the pending wake and flag now respect the effective per-thread mask.
 
 ### docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md
 - An `SA_RESTART` handler never ran while its thread was blocked (`alarm()` around a blocking `read`/`recv` hung forever); the wait now ends, the syscall return enters the handler and re-issues a call on `signal(7)`'s restartable list (`akuma_syscalls::interrupt::restarts_after_handler`), on amd64 and AArch64.

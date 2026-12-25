@@ -3771,6 +3771,11 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                 // to discard; just return normally.
             }
 
+            // A wait's temporary mask may still be armed when no handler was
+            // entered (ignored/re-pended signal). Never leak it into userspace.
+            if let Some(saved) = akuma_exec::threading::take_restore_sigmask() {
+                akuma_exec::threading::set_thread_signal_mask(saved);
+            }
             ret
         }
         esr::EC_DATA_ABORT_LOWER => {

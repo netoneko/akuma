@@ -1,7 +1,7 @@
 # poll syscalls
 
 poll (via `ppoll`) / `pselect6` / `epoll_create1` / `epoll_ctl` / `epoll_pwait`.
-Source: `src/syscall/poll.rs`. `epoll_*` is gated behind the `sc-epoll`
+Source: `crates/akuma-syscalls-glue/src/poll.rs`. `epoll_*` is gated behind the `sc-epoll`
 feature — Tier 2 in [`../syscalls.md`](../syscalls.md)'s "Feature gates &
 ExecRuntime stubs" table, meaning turning it off requires the no-op
 `ExecRuntime` stub (`epoll_destroy: noop_u32`, `src/main.rs:451`) rather than
@@ -80,7 +80,6 @@ proves the probe is asking the right question).
 | `poll(2)` asked for `POLLRDHUP` | reports a half-close | dropped in both directions, though `epoll` on the same socket reports `EPOLLRDHUP` | `pollrdhup_and_pollpri_are_dropped_in_both_directions` |
 | `select(2)` with a high `nfds` | no limit | `nfds > 1024` is `EINVAL`, a cap `ppoll`/`epoll` do not have | `nfds_above_the_hard_cap_is_rejected` |
 | more ready fds than `maxevents` | a ready-list rotation, so nobody starves | the interest list is walked in ascending fd order and truncated, deterministically | `the_interest_list_is_walked_in_ascending_fd_order` |
-| `epoll_pwait`/`ppoll`/`pselect6` `sigmask` | applied for the duration of the wait | accepted and discarded (see "Argument validation" below) | — |
 | an fd `close()`d while still in an interest list | dropped implicitly by `eventpoll_release_file` | pruned lazily, on the next `epoll_pwait` scan | `pruning_a_closed_fd_is_what_stops_a_synthetic_hup_err` |
 | a stdin (or `/dev/tty`) whose channel is closed | `POLLIN\|POLLHUP` | `POLLIN` only: glue maps "closed" to `FdState::Stdin { has_data: true }`, which is what makes `read`'s `0` reachable for a program that polls first | amd64 boot suite `closed stdin: the parked shell saw EOF and exited` |
 | `EPOLL_CTL_ADD` of an epoll into another that is a loop, or nests deeper than 4 | `ELOOP` / `EINVAL` at the ADD | accepted; the readiness probe stops descending at depth 4 and reports that level not ready | `nested_epoll_readable_only_while_inner_ready` covers the ordinary case only |
@@ -140,14 +139,9 @@ Unknown `op` → `EINVAL`.
 validated for `maxevents * 16` bytes → `EFAULT` if it doesn't fit. `timeout`
 follows the standard three-way convention: `> 0` real timeout (ms→µs),
 `== 0` a single non-blocking poll, `< 0` infinite wait. `is_current_interrupted()`
-→ `EINTR`. **The `sigmask`/`sigsetsize` arguments (args 4/5) are accepted and
-logged when `SYSCALL_DEBUG_NET_ENABLED`, but never applied** — `epoll_pwait`
-does not actually mask signals for the duration of the wait, unlike real
-Linux `pwait` semantics. Same gap in `ppoll`'s `_sigmask` and `pselect6`'s
-`_sigmask_ptr` — both parameters are received and discarded (see the
-leading underscore in their signatures).
+→ `EINTR`. The temporary signal mask follows the shared rule below.
 
-**`sys_ppoll`**: `nfds == 0` → `0` immediately (no error). Buffer sized
+**`sys_ppoll`**: `nfds == 0` waits for a signal or timeout. Buffer sized
 `nfds * size_of::<PollFd>()` is validated → `EFAULT`. A null `timeout_ptr`
 means infinite wait; otherwise it's read as a 16-byte `timespec` → `EFAULT`
 on a bad pointer.
@@ -163,7 +157,7 @@ on a bad pointer.
 > [`time.md`](time.md) § "the timespec-to-timeout conversion". Negative `fd` entries in the array are skipped (matches
 POSIX `poll()`: negative fd means "ignore this slot").
 
-**`sys_pselect6`**: `nfds == 0` → `0`. `nfds > 1024` (`MAX_FDS`) → `EINVAL` —
+**`sys_pselect6`**: `nfds == 0` waits for a signal or timeout. `nfds > 1024` (`MAX_FDS`) → `EINVAL` —
 this is a **hard cap** not present in the epoll/ppoll paths; a caller
 `select()`-ing on a very high fd number will get `EINVAL` where `ppoll`/
 `epoll` would work fine. `readfds_ptr`/`writefds_ptr`, when non-null, are
@@ -182,6 +176,36 @@ that branch places in `exceptfds`. The stale set made libcurl synthesise
 reached `Established` with `SO_ERROR == 0`. See
 [`../../../archive/CARGO_CANNOT_REACH_CRATES_IO.md`](../../../archive/CARGO_CANNOT_REACH_CRATES_IO.md).
 Regression: `run_pselect6_exceptfds_test` (`[PASS] pselect6_clears_exceptfds`).
+
+## Temporary signal masks
+
+`pselect6`, `ppoll` and `epoll_pwait` install a non-null supplied mask in the
+calling thread's **effective per-thread mask** before checking readiness or
+pending signals. SIGKILL/SIGSTOP remain unblocked. `ppoll`/`epoll_pwait` take
+a direct sigset pointer and length; `pselect6` takes a pointer to the two-word
+`{ sigset_pointer, sigset_length }` descriptor. A non-null sigset requires length
+8 (`EINVAL` otherwise); inaccessible descriptor/sigset memory gives `EFAULT`.
+A null sigset leaves the mask alone and ignores the length. Wire decoding and
+validation live in `akuma-syscalls-poll::sigmask`.
+
+The same effective mask governs target selection, the pending signal's wake,
+and the wait loop's `EINTR` decision. A blocked signal stays pending and does
+not interrupt the wait. An unblocked pending handler ends the wait with `EINTR`,
+including with `SA_RESTART`: these waits are never restarted. This also holds
+when the signal was already pending before entry.
+
+Readiness, timeout and errors restore the original mask before returning. On
+interruption for a deliverable signal, `signal::with_wait_mask` leaves the
+temporary mask installed and the original mask in threading's saved-mask slot:
+the syscall return path enters the handler under the temporary mask and puts
+the original mask in its frame for `rt_sigreturn`. Both kernel epilogues restore
+an unused saved mask if no handler is entered. Never restore a mask that blocks
+the interrupting signal before giving delivery a chance to run.
+
+Host coverage: `akuma-syscalls-poll`, `akuma-syscalls-signal` and
+`akuma-threading`. Live probe: `userspace/probes/sigchld_wait.c` (static musl,
+both architectures); incident and evidence:
+[`SIGCHLD_WAIT_MASK_WAKE.md`](../../../archive/SIGCHLD_WAIT_MASK_WAKE.md).
 
 ## epoll interest-list semantics
 

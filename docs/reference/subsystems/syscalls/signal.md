@@ -267,7 +267,16 @@ Repro: `userspace/probes/forktest/c_stress/abortsig.c`
 
 ### EINTR from a pended signal (`pthread_kill`)
 
-A pended signal wakes its target's waker, but waking is not interrupting. Every
+A pended signal wakes its target's waker only when the target's effective
+per-thread mask permits delivery (SIGKILL/SIGSTOP bypass the mask). A temporary
+`pselect6`/`ppoll`/`epoll_pwait`/`sigsuspend` mask occupies this same word;
+blocked signals remain pending without waking the sleeper. Process-directed
+signals also check this mask before raising the unconditional interrupt flag.
+SIGCHLD never raises that flag: its wake and `EINTR` decision use the pending
+set and effective mask. See [temporary wait masks](poll.md#temporary-signal-masks)
+and [`SIGCHLD_WAIT_MASK_WAKE.md`](../../../archive/SIGCHLD_WAIT_MASK_WAKE.md).
+
+Waking is not interrupting. Every
 blocking loop re-tests its own predicate on wake, so until 2026-08-04 they all
 asked only `is_current_interrupted()` — a `ProcessChannel` flag set solely by
 Ctrl-C and `sys_kill`. A `tkill`-pended signal therefore woke the thread, failed

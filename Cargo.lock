@@ -1426,6 +1426,7 @@ dependencies = [
  "akuma-sigframe-aarch64",
  "akuma-stack",
  "akuma-switch",
+ "akuma-syscalls-signal",
  "akuma-trap-aarch64",
  "spinning_top 0.3.0",
 ]

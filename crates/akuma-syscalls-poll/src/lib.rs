@@ -87,6 +87,7 @@ pub mod fdset;
 pub mod interest;
 pub mod pollfd;
 pub mod readiness;
+pub mod sigmask;
 
 pub use ctl::{Ctl, CtlOutcome, decode};
 pub use edge::{Scan, scan};

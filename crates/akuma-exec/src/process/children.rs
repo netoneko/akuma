@@ -123,11 +123,10 @@ fn sigchld_target_thread(tgid: Pid) -> Option<crate::threading::ThreadRef> {
 /// Records `exit_code` in the per-thread SIGCHLD siginfo side-channel so an
 /// `SA_SIGINFO` handler reads a real `si_pid`/`si_status` instead of zeros.
 ///
-/// Never sets the interrupted flag (`interrupt_thread`) — that is Ctrl+C's
-/// channel and would turn every child exit into a spurious `EINTR` storm across
-/// the parent's unrelated blocking syscalls. Pending + wake is enough: the
-/// pending bit is what `sys_rt_sigsuspend` polls, and delivery happens at the
-/// parent's next syscall-return boundary.
+/// Never sets the unconditional interrupted flag (`interrupt_thread`). The
+/// pending path wakes only under the target's effective mask; blocking waits
+/// test deliverable pending handlers, and the syscall epilogue delivers them.
+/// A blocked SIGCHLD stays pending without interrupting unrelated syscalls.
 pub fn raise_sigchld_for_parent(child_pid: Pid, exit_code: i32) {
     const SIGCHLD: u32 = 17;
     let Some(ppid) = parent_pid_of(child_pid) else { return };

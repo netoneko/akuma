@@ -7,6 +7,34 @@ use super::*;
 // through `use super::*`; only the two handler sentinels are named here.
 use akuma_syscalls_linux::signal::{SIG_DFL, SIG_IGN};
 
+/// Read ppoll/epoll_pwait's direct sigset pointer after checking its wire size.
+pub(super) fn read_wait_mask(ptr: UserAddr, size: u64) -> Result<Option<u64>, Errno> {
+    let Some(addr) = akuma_syscalls_poll::sigmask::address([ptr.get(), size])? else { return Ok(None) };
+    let mut mask = 0u64;
+    read_user_into(&mut mask, addr)?;
+    Ok(Some(mask))
+}
+
+/// Run a wait with a temporary signal mask, using sigsuspend's saved-mask slot.
+///
+/// The mask stays effective through the interrupted syscall's delivery, and
+/// sigreturn restores the original one.
+/// All other outcomes restore here, including user-copy/validation errors.
+pub(super) fn with_wait_mask(mask: Option<u64>, wait: impl FnOnce() -> SysResult) -> SysResult {
+    let Some(mask) = mask else { return wait() };
+    let state = akuma_syscalls_signal::WaitMask::new(akuma_exec::threading::thread_signal_mask(), mask);
+    akuma_exec::threading::set_restore_sigmask(state.saved);
+    akuma_exec::threading::set_thread_signal_mask(state.effective);
+    let result = wait();
+    let pending = akuma_exec::threading::pending_signals_raw(akuma_exec::threading::current_thread_id());
+    if !state.defer_restore(result == Err(Errno::EINTR), pending)
+        && let Some(saved) = akuma_exec::threading::take_restore_sigmask()
+    {
+        akuma_exec::threading::set_thread_signal_mask(saved);
+    }
+    result
+}
+
 pub(super) fn sys_rt_sigaction(sig: u32, act_ptr: UserAddr, oldact_ptr: UserAddr, sigsetsize: usize) -> u64 {
     let act_ptr = act_ptr.get() as usize;
     let oldact_ptr = oldact_ptr.get() as usize;

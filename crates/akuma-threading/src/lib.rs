@@ -4815,8 +4815,8 @@ pub fn current_thread_id() -> usize {
 
 /// Pend a signal on the given thread slot.
 /// The signal will be delivered at the next syscall return for that thread.
-/// Overwrites any previously pending signal (only one pending signal supported).
-/// Also wakes the thread if it is sleeping (e.g. in FUTEX_WAIT).
+/// Coalesces standard signals in the pending bitset. Wakes the thread only
+/// when its effective mask allows delivery (including a temporary wait mask).
 /// sig=0 clears all pending signals (used by tests and cleanup).
 pub fn pend_signal_for_thread(tid: usize, sig: u32) {
     if tid >= MAX_THREADS { return; }
@@ -4832,7 +4832,9 @@ pub fn pend_signal_for_thread(tid: usize, sig: u32) {
         // scheduler had a run-next hint for this (`SIGNAL_WAKE_PREEMPT`,
         // docs/archive/PTHREAD_KILL_EINTR_DELIVERY_STARVATION.md); the hint went
         // with that scheduler, see docs/archive/SGI_SCHEDULER_RESIDUE.md.
-        get_waker_for_thread(tid).wake();
+        if akuma_syscalls_signal::next_deliverable(bit, thread_signal_mask_of(tid)).is_some() {
+            get_waker_for_thread(tid).wake();
+        }
     }
 }
 
@@ -5505,6 +5507,35 @@ mod signal_mask_tests {
     fn signal_mask_out_of_range_is_zero() {
         assert_eq!(thread_signal_mask_of(MAX_THREADS), 0);
         assert_eq!(thread_signal_mask_of(usize::MAX), 0);
+    }
+
+    #[test]
+    fn sigchld_pends_without_waking_a_blocked_thread_then_wakes_under_its_wait_mask() {
+        crate::test_support::ensure_test_runtime();
+        // Slot 34 is disjoint from state_transition_guard_tests (35..40),
+        // per-thread masks (40/41), pending kills and park/wake tests (42..50).
+        let tid = 34;
+        let chld = 1u64 << 16;
+        seed_thread_signal_mask(tid, chld);
+        THREAD_STATES[tid].store(thread_state::WAITING, Ordering::SeqCst);
+        WOKEN_STATES[tid].store(false, Ordering::SeqCst);
+        pend_signal_for_thread(tid, 17);
+        assert_eq!(pending_signals_raw(tid), chld);
+        assert!(!get_woken_state(tid));
+        assert_eq!(get_thread_state(tid), thread_state::WAITING);
+        assert!(!take_thread_interrupted(tid));
+
+        // A temporary mask is published in the same per-thread word. Pending
+        // before entry is visible to the loop; another exit during it wakes.
+        seed_thread_signal_mask(tid, 0);
+        assert!(akuma_syscalls_signal::next_deliverable(pending_signals_raw(tid), thread_signal_mask_of(tid)).is_some());
+        pend_signal_for_thread(tid, 17);
+        assert!(get_woken_state(tid));
+        assert_eq!(get_thread_state(tid), thread_state::READY);
+        assert!(!take_thread_interrupted(tid));
+        pend_signal_for_thread(tid, 0);
+        WOKEN_STATES[tid].store(false, Ordering::SeqCst);
+        THREAD_STATES[tid].store(thread_state::FREE, Ordering::SeqCst);
     }
 }
 
