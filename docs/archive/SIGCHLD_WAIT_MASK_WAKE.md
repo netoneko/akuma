@@ -69,6 +69,11 @@ The two-second SIGALRM watchdog turns a lost indefinite wait into a failure.
 | Akuma amd64, QEMU/KVM, 4 vCPUs, headless | 9/14 core cases fail; unblocked waits need watchdog, inverse masks interrupt incorrectly | all 19 cases pass |
 | Akuma AArch64, QEMU/TCG, 4 vCPUs | same 9/14 core failures | all 19 cases pass |
 
+The expanded amd64 baseline fails 10/19: its additional failure is the
+explicit blocked SIGCHLD interrupting the pipe read. The read checks use the
+returned byte and handler count, not a minimum latency: AArch64's emulated
+short sleeps can round down while fork/scheduling already advances the writer.
+
 In the fixed guests, child-during-wait returns EINTR with the handler run in
 about 50 ms; already-pending delivery is immediate. Blocked waits last about
 300 ms. Both ordinary pipe reads return their byte without EINTR or handler
@@ -81,6 +86,7 @@ for amd64 headless and AArch64; `scripts/premerge_build.sh --fast` passes all
 nine builds. The first build pass lacked the Spleen font submodule; initializing
 the existing pinned submodule made the matrix green. Readiness uses
 `scripts/vm_ready.py`'s SSH round trip; only task-owned QEMU PIDs are stopped.
+The repository-wide pre-commit clippy, platform checks and host tests also pass.
 
 ## Still open
 
