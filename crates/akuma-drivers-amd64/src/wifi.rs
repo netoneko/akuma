@@ -117,9 +117,10 @@ struct Slot {
     buf: [u8; SNAP],
 }
 
-const EMPTY_SLOT: Slot = Slot { tgid: 0, fd: 0, used: false, len: 0, pos: 0, stamp: 0, buf: [0; SNAP] };
-
-static CURSORS: Spinlock<([Slot; SLOTS], u64)> = Spinlock::new(([EMPTY_SLOT; SLOTS], 0));
+static CURSORS: Spinlock<([Slot; SLOTS], u64)> = Spinlock::new((
+    [const { Slot { tgid: 0, fd: 0, used: false, len: 0, pos: 0, stamp: 0, buf: [0; SNAP] } }; SLOTS],
+    0,
+));
 
 /// Register the backend the command line asks for. With none, `/dev/wifi0`
 /// does not exist. `wifisim` is the deterministic radio; `wifisim=lossy` the
@@ -203,7 +204,7 @@ pub fn read(tgid: u32, fd: u32, buf: u64, len: usize) -> u64 {
             .iter()
             .position(|s| !s.used)
             .unwrap_or_else(|| slots.iter().enumerate().min_by_key(|(_, s)| s.stamp).map_or(0, |(i, _)| i));
-        // Field by field: `Slot { .., ..EMPTY_SLOT }` builds the whole buffer
+        // Field by field: a new `Slot` builds the whole buffer
         // as a temporary first. The stale bytes are never read: `len` is 0.
         let s = &mut slots[i];
         (s.tgid, s.fd, s.used, s.len, s.pos, s.stamp) = (tgid, fd, true, 0, 0, 0);
@@ -284,7 +285,7 @@ fn refusal(e: CmdError) -> u64 {
 pub fn release(tgid: u32, fd: u32) {
     let mut g = CURSORS.lock();
     for s in g.0.iter_mut().filter(|s| s.used && s.tgid == tgid && s.fd == fd) {
-        // Not `*s = EMPTY_SLOT`, which may stage 48 KiB on the stack.
+        // Not a whole-slot assignment, which may stage 48 KiB on the stack.
         (s.tgid, s.fd, s.used, s.len, s.pos, s.stamp) = (0, 0, false, 0, 0, 0);
     }
 }

@@ -11,6 +11,8 @@ pub const TYPE_DATA: u8 = 2;
 pub mod mgmt {
     pub const ASSOC_REQ: u8 = 0;
     pub const ASSOC_RESP: u8 = 1;
+    pub const REASSOC_REQ: u8 = 2;
+    pub const REASSOC_RESP: u8 = 3;
     pub const PROBE_REQ: u8 = 4;
     pub const PROBE_RESP: u8 = 5;
     pub const BEACON: u8 = 8;

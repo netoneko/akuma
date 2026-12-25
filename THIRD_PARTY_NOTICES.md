@@ -10,6 +10,7 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 | Where | Derived from | Licence | Notice |
 |---|---|---|---|
 | `crates/akuma-seccomp/src/bpf.rs` | NetBSD `sys/net/bpf.h` | BSD-3-Clause | Below |
+| `crates/akuma-mt7925`, `crates/akuma-ieee80211`, `crates/akuma-drivers-amd64/src/mt7925*` | FreeBSD `sys/contrib/dev/mediatek/mt76/` | BSD-3-Clause-Clear | Below and in `crates/akuma-mt7925/src/lib.rs` |
 | `crates/akuma-rtw89` | Linux `drivers/net/wireless/realtek/rtw89/` (v6.17) | GPL-2.0 OR BSD-3-Clause, used as BSD-3-Clause | In `crates/akuma-rtw89/src/lib.rs` |
 | `crates/akuma-bt-mtk` | Linux `drivers/bluetooth/btmtk.{c,h}` (v6.18) — only those two files, which carry an ISC SPDX line | ISC | `crates/akuma-bt-mtk/PROVENANCE.md` |
 | `userspace/bt/src/headset.rs` (pairing/streaming policy: grace period, PnP record, page and supervision timeouts, SBC frame packing) | bt-classic-rs's ESP32 A2DP-source example | MIT OR Apache-2.0 | Crate docs |
@@ -20,6 +21,25 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 
 The NetBSD rump kernel sources themselves are the `userspace/rumpkernel/src-netbsd`
 submodule and keep their own per-file notices.
+
+### MediaTek mt76 (MT7925)
+
+The MT7925 port uses the BSD-3-Clause-Clear files in FreeBSD's copy of
+`sys/contrib/dev/mediatek/mt76/`. The copyright notice, redistribution
+conditions and disclaimer are in [akuma-mt7925](crates/akuma-mt7925/src/lib.rs).
+The HT20 and Block Ack work uses the following parts.
+
+| Files within mt76 | Facts used |
+|---|---|
+| `mac80211.c`, `mt7925/init.c` | HT stream masks, short GI, TX MCS definition, 64 KiB A-MPDU support and MPDU density choices |
+| `mt76_connac_mcu.c`, `mt76_connac_mcu.h` | PHY mode and PHY type bitmaps, NIC capability and STA record tags, HT, PHY and RA layouts, BA direction codes |
+| `mt7925/mcu.c`, `mt7925/mcu.h` | PHY capability NSS, BSS mode and 20 MHz RLM stream counts, STA TLV order, HT capabilities, A-MPDU factor and density, rate mask, UNI BA record layout, TID enable bitmap, SSN and window |
+| `mt7925/mac.c`, `mt76_connac3_mac.h` | QoS aggregation trigger, ADDBA management TID, fixed-rate and host-status BA exclusion, TX status framing, format, PID, WCID and sequence fields, RX aggregate indication and QoS reorder eligibility |
+| `mt7925/main.c`, `tx.c` | Host TX start and operational phases, BA stop and RX start, tracking the next QoS sequence |
+| `agg-rx.c` | Host receive window, pre-start, No Ack and duplicate handling, BAR and timeout release, priority timeouts and teardown |
+
+The management frame formats follow IEEE 802.11. Akuma uses fixed receive
+slots and samples the hardware TX sequence before requesting Block Ack.
 
 ### Tokyo Night colour palette (Folke Lemaitre; Enkia)
 

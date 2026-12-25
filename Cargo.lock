@@ -898,6 +898,7 @@ dependencies = [
 name = "akuma-mt7925"
 version = "0.1.0"
 dependencies = [
+ "akuma-ieee80211",
  "akuma-wifi",
 ]
 

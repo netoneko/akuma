@@ -2,13 +2,9 @@
 //! `STA_REC_UPDATE`, `ROC` and the key — as mt76 builds them for a station
 //! interface `idx` 0, and the join's order.
 //!
-//! The station joins as a **legacy** one (802.11a/g rates, 20 MHz, WMM for
-//! QoS data but no HT/VHT/HE): its association request advertises nothing
-//! else, so the STA record describes the access point with the same subset
-//! (`mt7925_mcu_sta_cmd` with no HT/VHT/HE capabilities). Everything else is
-//! what Linux sent on yoga7 joining the same network (W0 join run), field for
-//! field; the tests check the layout against those bodies with the addresses
-//! replaced.
+//! Before auth use the legacy records. After association use the confirmed
+//! HT20 subset for both connected and keyed records, following mt7925/mcu.c
+//! and the two distinct PHY encodings in mt76_connac_mcu.{c,h}.
 //!
 //! | step | records |
 //! |---|---|
@@ -18,6 +14,8 @@
 //! | 4-way handshake done | [`bss_info`] `Phase::Keyed`, [`key`] pairwise then group |
 
 use crate::mcu::tlv;
+use akuma_ieee80211::ba::Agreement;
+use akuma_ieee80211::beacon::Ht20;
 
 /// `MCU_UNI_EVENT_ROC`: the channel is ours (`UNI_EVENT_ROC_GRANT`).
 pub const EID_ROC: u8 = 0x27;
@@ -104,6 +102,7 @@ pub struct Ap {
     /// `link_conf->basic_rates`: bit `i` = the band's `i`th legacy rate
     /// (2.4 GHz: 1, 2, 5.5, 11, 6, ... 54; 5 GHz: 6, 9, ... 54).
     pub basic_rates: u16,
+    pub ht: Option<Ht20>,
 }
 
 impl Ap {
@@ -168,6 +167,9 @@ pub fn bss_info(out: &mut [u8], ap: &Ap, mac: &[u8; 6], phase: Phase) -> Option<
     le16(o, at + 22, ap.beacon_interval);
     o[at + 24] = dtim;
     o[at + 25] = band.phymode();
+    if rlm && ap.ht.is_some() {
+        o[at + 25] |= if band == Band::G2 { 1 << 3 } else { 1 << 4 }; // GN / AN
+    }
     le16(o, at + 26, AP_WCID); // sta_idx
     le16(o, at + 28, band.nonht_basic_phy());
     at += 32;
@@ -212,8 +214,9 @@ pub fn bss_info(out: &mut [u8], ap: &Ap, mac: &[u8; 6], phase: Phase) -> Option<
         o[at + 4] = ap.channel; // control_channel
         o[at + 5] = ap.channel; // center_chan
         o[at + 7] = 0; // bw = CMD_CBW_20MHZ
-        o[at + 8] = 2; // tx_streams
-        o[at + 9] = 2; // rx_streams
+        let streams = ap.ht.map_or(2, |ht| ht.nss);
+        o[at + 8] = streams; // tx_streams
+        o[at + 9] = streams; // rx_streams
         o[at + 12] = band.num();
     }
     Some(len)
@@ -270,14 +273,15 @@ fn sta_hdr(o: &mut [u8], wcid: u16, ntlv: u16, muar: u8) {
     o[6] = (wcid >> 8) as u8; // wlan_idx_hi
 }
 
-/// `mt7925_mcu_sta_update` for the access point (WTBL [`AP_WCID`]), as a
-/// legacy peer: BASIC, PHY, RA, STATE, HDR_TRANS (receive header translation
+/// `mt7925_mcu_sta_update` for the access point (WTBL [`AP_WCID`]), following
+/// mt7925/mcu.c: BASIC, PHY, optional HT, RA, STATE, HDR_TRANS (receive header translation
 /// **off**, so frames arrive as 802.11).
 pub fn sta_rec(out: &mut [u8], ap: &Ap, state: StaState) -> Option<usize> {
-    let len = 8 + 20 + 12 + 16 + 16 + 8;
+    let ht = if state == StaState::None { None } else { ap.ht };
+    let len = 8 + 20 + 12 + 16 + 16 + 8 + if ht.is_some() { 8 } else { 0 };
     let o = put(out, len)?;
     let band = ap.band();
-    sta_hdr(o, AP_WCID, 5, 0);
+    sta_hdr(o, AP_WCID, 5 + u16::from(ht.is_some()), 0);
     let mut at = 8;
     // STA_REC_BASIC
     tlv(&mut o[at..], 0, 20);
@@ -296,10 +300,23 @@ pub fn sta_rec(out: &mut [u8], ap: &Ap, state: StaState) -> Option<usize> {
     tlv(&mut o[at..], 0x15, 12);
     le16(o, at + 4, ap.basic_rates);
     o[at + 6] = band.phy_type();
-    at += 12;
+    if let Some(ht) = ht {
+        o[at + 6] |= 1 << 4; // PHY_TYPE_BIT_HT
+        o[at + 7] = ht.ampdu;
+        o[at + 10] = ht.ampdu & 3; // max_ampdu_len exponent
+        at += 12;
+        tlv(&mut o[at..], 9, 8); // STA_REC_HT
+        le16(o, at + 4, ht.peer_cap);
+        at += 8;
+    } else {
+        at += 12;
+    }
     // STA_REC_RA
     tlv(&mut o[at..], 0x01, 16);
     le16(o, at + 4, band.ra_legacy());
+    if let Some(ht) = ht {
+        le16(o, at + 6, ht.tx_mcs); // low 16 of the 10-byte rx_mcs_bitmask
+    }
     at += 16;
     // STA_REC_STATE
     tlv(&mut o[at..], 0x07, 16);
@@ -314,6 +331,24 @@ pub fn sta_rec(out: &mut [u8], ap: &Ap, state: StaState) -> Option<usize> {
     o[at + 5] = 1; // to_ds
     o[at + 6] = 1; // dis_rx_hdr_tran
     Some(len)
+}
+
+/// mt7925/mcu.c mt7925_mcu_sta_ba, sta_rec_ba_uni in mt7925/mcu.h.
+/// One AP STA_REC_UPDATE per direction and TID. No A-MSDU or RRO offload.
+#[must_use]
+pub fn sta_ba(a: Agreement, tx: bool, enable: bool) -> Option<[u8; 24]> {
+    if a.tid >= 8 || a.ssn >= 4096 || !(1..=akuma_ieee80211::ba::WINDOW).contains(&a.size) {
+        return None;
+    }
+    let mut o = [0; 24];
+    sta_hdr(&mut o, AP_WCID, 1, 0);
+    tlv(&mut o[8..], 6, 16); // STA_REC_BA, mt76_connac_mcu.h
+    o[12] = a.tid;
+    o[13] = if tx { 1 } else { 2 }; // ORIGINATOR / RECIPIENT
+    o[15] = u8::from(enable) << a.tid;
+    le16(&mut o, 16, a.ssn);
+    le16(&mut o, 18, a.size);
+    Some(o)
 }
 
 /// The interface's own entry's HDR_TRANS, as Linux sends it once associated
@@ -439,7 +474,44 @@ mod tests {
         assert_eq!(beacon_rx_filter(false), expected);
     }
 
-    const AP60: Ap = Ap { bssid: BSS, channel: 60, beacon_interval: 100, basic_rates: 0x15 };
+    const AP60: Ap = Ap { bssid: BSS, channel: 60, beacon_interval: 100, basic_rates: 0x15, ht: None };
+
+    #[test]
+    fn ba_records_are_per_direction_and_tid() {
+        let a = Agreement { tid: 7, ssn: 0xabc, size: 32, timeout: 99 };
+        let rx = sta_ba(a, false, true).unwrap();
+        assert_eq!(&rx[..12], &[0, 1, 1, 0, 1, 0, 0, 0, 6, 0, 16, 0]);
+        assert_eq!(&rx[12..], &[7, 2, 0, 128, 0xbc, 10, 32, 0, 0, 0, 0, 0]);
+        assert_eq!(&sta_ba(a, true, false).unwrap()[12..16], &[7, 1, 0, 0]);
+        assert_eq!(&sta_ba(Agreement { tid: 0, ..a }, true, true).unwrap()[12..16], &[0, 1, 0, 1]);
+        assert!(sta_ba(Agreement { tid: 8, ..a }, true, true).is_none());
+        assert!(sta_ba(Agreement { size: 65, ..a }, false, true).is_none());
+    }
+
+    #[test]
+    fn ht_only_after_auth_on_both_bands() {
+        let ht = Ht20 { nss: 1, peer_cap: 0x2c, ampdu: 0x12, tx_mcs: 0x7f };
+        let mut b = [0xaa; 128];
+        for (channel, mode, phy) in [(6, 0x0e, 0x13), (60, 0x11, 0x18)] {
+            let ap = Ap { channel, ht: Some(ht), ..AP60 };
+            bss_info(&mut b, &ap, &STA, Phase::Prepare).unwrap();
+            assert_eq!(b[29], ap.band().phymode());
+            for phase in [Phase::Connected { dtim: 2 }, Phase::Keyed { dtim: 2 }] {
+                bss_info(&mut b, &ap, &STA, phase).unwrap();
+                assert_eq!(b[29], mode);
+                assert_eq!(&b[112..118], &[channel, channel, 0, 0, 1, 1]);
+            }
+            assert_eq!(sta_rec(&mut b, &ap, StaState::None), Some(80));
+            assert_eq!(b[34], ap.band().phy_type());
+            assert_eq!(sta_rec(&mut b, &ap, StaState::Assoc { aid: 8 }), Some(88));
+            assert_eq!(b[2], 6);
+            assert_eq!(&b[34..40], &[phy, 0x12, 0, 0, 2, 0]);
+            assert_eq!(&b[40..52], &[9, 0, 8, 0, 0x2c, 0, 0, 0, 1, 0, 16, 0]);
+            assert_eq!(&b[54..64], &[0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(b[68], 2);
+            assert_eq!(b[86], 1);
+        }
+    }
 
     /// Linux's pre-authentication BSS_INFO, addresses replaced.
     #[test]

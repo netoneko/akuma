@@ -347,6 +347,8 @@ pub struct Frame<'a> {
     /// **gone** from `body` (the Protected bit is still set), and this is
     /// what the header said. `None` for a frame the card did not decrypt.
     pub decrypted: Option<Decrypted>,
+    /// RXD2_NORMAL_NON_AMPDU clear (mt7925/mac.c, mt76_connac3_mac.h).
+    pub ampdu: bool,
 }
 
 /// What the stripped CCMP header of a decrypted frame said.
@@ -380,7 +382,7 @@ pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     if sec_mode != 0 && d1 & (RXD1_CM | RXD1_CLM | RXD1_ICV_ERR) != 0 {
         return None;
     }
-    let len = ((d0 & 0xffff) as usize).min(buf.len());
+    let len = (d0 & 0xffff) as usize; // reject truncated MPDUs
     let mut at = 32;
     if d1 & RXD1_GROUP_4 != 0 {
         at += 16;
@@ -410,7 +412,15 @@ pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     let remove_pad = ((d2 >> 13) & 7) as usize;
     at += 2 * remove_pad;
     let body = buf.get(at..len)?;
-    (body.len() >= 24).then_some(Frame { body, channel: ((d3 >> 8) & 0xff) as u8, rcpi, decrypted })
+    // A compressed single-TID BAR is only 20 bytes without FCS.
+    let min = if body.first() == Some(&0x84) { 20 } else { 24 };
+    (body.len() >= min).then_some(Frame {
+        body,
+        channel: ((d3 >> 8) & 0xff) as u8,
+        rcpi,
+        decrypted,
+        ampdu: d1 & RXD1_GROUP_2 != 0 && d2 & (1 << 30) == 0,
+    })
 }
 
 #[cfg(test)]
@@ -545,6 +555,29 @@ mod tests {
         assert!(fence.begin(true));
         assert!(fence.begin(false));
         assert_eq!(cancel_request(0, 0x81), [1, 0, 0, 0, 2, 0, 8, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn bar_is_shorter_than_a_data_header() {
+        let mut b = [0; 52];
+        b[..4].copy_from_slice(&((2u32 << 27) | 0x34).to_le_bytes());
+        b[32] = 0x84;
+        assert_eq!(frame(&b).unwrap().body.len(), 20);
+        assert!(frame(&b[..51]).is_none());
+        b[32] = 0x88;
+        assert!(frame(&b).is_none());
+    }
+
+    #[test]
+    fn ampdu_indication_requires_timestamp_group() {
+        let mut b = [0; 74];
+        b[..4].copy_from_slice(&((2u32 << 27) | 0x4a).to_le_bytes());
+        b[48] = 0x88;
+        assert!(!frame(&b).unwrap().ampdu);
+        b[4..8].copy_from_slice(&RXD1_GROUP_2.to_le_bytes());
+        assert!(frame(&b).unwrap().ampdu);
+        b[11] = 0x40;
+        assert!(!frame(&b).unwrap().ampdu);
     }
 
     /// A probe response from the W0 join run, as the event ring delivered

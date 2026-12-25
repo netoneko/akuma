@@ -3,6 +3,7 @@
 //! (and room for a CCMP header the card fills in).
 
 use crate::Addr;
+use crate::beacon::Ht20;
 use crate::frame::{FC_PROTECTED, FC_TO_DS, Fc, HDR_LEN, Hdr, TYPE_DATA, TYPE_MGMT, mgmt};
 
 /// The RSN element this station sends.
@@ -39,8 +40,7 @@ pub const ASSOC_TAIL_2G: [u8; 122] = [
 /// The elements after the SSID for a **legacy** 5 GHz station.
 ///
 /// No HT, VHT or HE: the eight OFDM rates, power capability, [`RSN_IE`], WMM
-/// information. What the MT7925 station sends (it joins as an 802.11a
-/// station; `akuma_mt7925::join`). The rates and power capability are the
+/// information. Also the base of the MT7925 HT20 request. The rates and power capability are the
 /// ones Linux's mt7925 sent from that card.
 #[rustfmt::skip]
 pub const ASSOC_TAIL_5G_LEGACY: [u8; 45] = [
@@ -113,6 +113,56 @@ pub fn assoc_request(out: &mut [u8], bssid: &Addr, sta: &Addr, ssid: &[u8], tail
     Some(len)
 }
 
+/// WPA2/WMM association on either band. Insert HT Capabilities before the
+/// vendor WMM element. Keep the RSN element identical to handshake message 2.
+pub fn assoc_wmm(
+    out: &mut [u8],
+    bssid: &Addr,
+    sta: &Addr,
+    ssid: &[u8],
+    five_ghz: bool,
+    ht: Option<Ht20>,
+) -> Option<usize> {
+    let tail: &[u8] = if five_ghz { &ASSOC_TAIL_5G_LEGACY } else { &ASSOC_TAIL_2G_LEGACY };
+    let n = assoc_request(out, bssid, sta, ssid, tail)?;
+    let cap: u16 = if five_ghz { 0x0011 } else { 0x0431 };
+    out[24..26].copy_from_slice(&cap.to_le_bytes());
+    let Some(ht) = ht else { return Some(n) };
+    let f = out.get_mut(..n + 28)?;
+    let at = n - 9;
+    f.copy_within(at..n, at + 28);
+    let ie = &mut f[at..at + 28];
+    ie.fill(0);
+    ie[..2].copy_from_slice(&[crate::frame::eid::HT_CAP, 26]);
+    ie[2..4].copy_from_slice(&Ht20::LOCAL_CAP.to_le_bytes());
+    // mt76 mac80211.c advertises 64 KiB and one mask byte per stream.
+    // Akuma uses 2 us spacing on both bands (one of the settings in
+    // mt7925/init.c), TX set equal to RX.
+    ie[4] = 3 | (4 << 2);
+    ie[5..7].copy_from_slice(&ht.rx_mcs().to_le_bytes());
+    ie[17] = 1;
+    Some(f.len())
+}
+
+/// Reassociation adds the current AP address after the listen interval.
+/// A fresh join after deauthentication uses [`assoc_wmm`] instead.
+pub fn reassoc_wmm(
+    out: &mut [u8],
+    bssid: &Addr,
+    sta: &Addr,
+    current: &Addr,
+    ssid: &[u8],
+    five_ghz: bool,
+    ht: Option<Ht20>,
+) -> Option<usize> {
+    let n = assoc_wmm(out, bssid, sta, ssid, five_ghz, ht)?;
+    let f = out.get_mut(..n + 6)?;
+    f[0] = mgmt::REASSOC_REQ << 4;
+    f.copy_within(28..n, 34);
+    f[28..34].copy_from_slice(current);
+    Some(f.len())
+}
+
 /// What an authentication frame says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Auth {
@@ -150,7 +200,10 @@ impl AssocResp {
     #[must_use]
     pub fn parse(f: &[u8]) -> Option<Self> {
         let h = Hdr::parse(f)?;
-        if h.fc.ty() != TYPE_MGMT || !matches!(h.fc.subtype(), mgmt::ASSOC_RESP | 3) || f.len() < HDR_LEN + 6 {
+        if h.fc.ty() != TYPE_MGMT
+            || !matches!(h.fc.subtype(), mgmt::ASSOC_RESP | mgmt::REASSOC_RESP)
+            || f.len() < HDR_LEN + 6
+        {
             return None;
         }
         let w = |at: usize| u16::from_le_bytes([f[at], f[at + 1]]);
@@ -268,6 +321,17 @@ impl<'a> Data<'a> {
     #[must_use]
     pub fn parse(f: &'a [u8], fcs: bool) -> Option<Self> {
         let f = if fcs { f.get(..f.len().checked_sub(4)?)? } else { f };
+        Self::parse_body(f, false)
+    }
+
+    /// MT7925 hardware already stripped the CCMP header and MIC. Preserve
+    /// the Protected bit for the caller's key and replay checks.
+    #[must_use]
+    pub fn parse_stripped(f: &'a [u8]) -> Option<Self> {
+        Self::parse_body(f, true)
+    }
+
+    fn parse_body(f: &'a [u8], stripped: bool) -> Option<Self> {
         let h = Hdr::parse(f)?;
         if h.fc.ty() != TYPE_DATA || h.fc.to_ds() || !h.fc.from_ds() {
             return None;
@@ -288,7 +352,7 @@ impl<'a> Data<'a> {
         }
         let protected = h.fc.protected();
         let mut end = f.len();
-        if protected {
+        if protected && !stripped {
             at += CCMP_HDR_LEN;
             end = end.checked_sub(CCMP_MIC_LEN)?;
         }
@@ -337,6 +401,17 @@ impl<'a> Amsdu<'a> {
     #[must_use]
     pub fn parse(f: &'a [u8], fcs: bool) -> Option<Self> {
         let f = if fcs { f.get(..f.len().checked_sub(4)?)? } else { f };
+        Self::parse_body(f, false)
+    }
+
+    /// MT7925 hardware already stripped the CCMP header and MIC. Preserve
+    /// the Protected bit for the caller's key and replay checks.
+    #[must_use]
+    pub fn parse_stripped(f: &'a [u8]) -> Option<Self> {
+        Self::parse_body(f, true)
+    }
+
+    fn parse_body(f: &'a [u8], stripped: bool) -> Option<Self> {
         let h = Hdr::parse(f)?;
         if h.fc.ty() != TYPE_DATA || h.fc.to_ds() || !h.fc.from_ds() {
             return None;
@@ -351,7 +426,7 @@ impl<'a> Amsdu<'a> {
         }
         let protected = h.fc.protected();
         let mut end = f.len();
-        if protected {
+        if protected && !stripped {
             at += CCMP_HDR_LEN;
             end = end.checked_sub(CCMP_MIC_LEN)?;
         }
@@ -396,6 +471,52 @@ mod tests {
 
     const AP: Addr = [0x02, 1, 2, 3, 4, 5];
     const ME: Addr = [0x02, 9, 8, 7, 6, 5];
+
+    #[test]
+    fn ht20_association_and_legacy_fallback() {
+        let mut ies = [0u8; 52];
+        ies[..7].copy_from_slice(&[45, 26, 0xff, 0xff, 0xf6, 0xff, 0x3f]);
+        ies[28..32].copy_from_slice(&[61, 22, 60, 5]);
+        let ht = Ht20::negotiate(&ies, 60, 2).unwrap();
+        assert_eq!((ht.tx_mcs, ht.peer_cap, ht.ampdu), (0x3fff, 0x2c, 0x16));
+        assert_eq!(Ht20::negotiate(&ies, 60, 1).unwrap().tx_mcs, 255);
+        assert!(Ht20::negotiate(&ies, 60, 0).is_none());
+        assert!(Ht20::negotiate(&ies, 36, 2).is_none());
+        for n in 0..ies.len() {
+            assert!(Ht20::negotiate(&ies[..n], 60, 2).is_none());
+        }
+        assert!(ht.confirm(&[], 60).is_none());
+        let mut reply = ies;
+        reply[2] = 0x0c;
+        reply[4] = 1;
+        reply[6] = 0xf0;
+        let confirmed = ht.confirm(&reply, 60).unwrap();
+        assert_eq!((confirmed.tx_mcs, confirmed.peer_cap, confirmed.ampdu), (0x30ff, 0x0c, 0x15));
+        ies[37] = 1; // basic MCS 8
+        assert!(Ht20::negotiate(&ies, 60, 1).is_none());
+        ies[2] = 0;
+        assert_eq!(Ht20::negotiate(&ies, 60, 2).unwrap().tx_mcs, 255);
+        ies[5] = 0;
+        assert!(Ht20::negotiate(&ies, 60, 2).is_none());
+        let mut f = [0xaa; 160];
+        for five in [true, false] {
+            let tail: &[u8] = if five { &ASSOC_TAIL_5G_LEGACY } else { &ASSOC_TAIL_2G_LEGACY };
+            let n = assoc_wmm(&mut f, &AP, &ME, b"x", five, None).unwrap();
+            assert_eq!(&f[31..n], tail);
+            assert!(assoc_wmm(&mut f[..n + 27], &AP, &ME, b"x", five, Some(ht)).is_none());
+            let len = assoc_wmm(&mut f, &AP, &ME, b"x", five, Some(ht)).unwrap();
+            assert_eq!(len, n + 28);
+            assert_eq!(&f[n - 31..n - 9], &RSN_IE);
+            assert_eq!(&f[n - 9..n - 2], &[45, 26, 0x2c, 0, 19, 255, 255]);
+            assert_eq!(f[n + 8], 1);
+            assert_eq!(&f[len - 9..len], &tail[tail.len() - 9..]);
+            let mut re = [0; 160];
+            assert_eq!(reassoc_wmm(&mut re, &AP, &ME, &AP, b"x", five, Some(ht)), Some(len + 6));
+            assert_eq!(re[0], 0x20);
+            assert_eq!(&re[28..34], &AP);
+            assert_eq!(&re[34..len + 6], &f[28..len]);
+        }
+    }
 
     /// An A-MSDU of two MSDUs (the first padded to 4), as an access point
     /// sends it: from-DS QoS data with the A-MSDU bit, CCMP header and MIC
