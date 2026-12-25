@@ -2121,6 +2121,11 @@ fn allow_tick_masked() {
             }
         }
         ALLOW_TICK_HALTS.fetch_add(1, Ordering::Relaxed);
+        // A core whose only idle is this halt (the BSP, whose boot task parks here rather than
+        // in `idle_loop`) must still pick up an `epp=` request: `set_epp` kicks every core and
+        // each applies the request for itself before halting. Without it the BSP kept the
+        // firmware's P-state whenever the `epp=` write ran on another core (`cppc_cores=11`).
+        crate::power::cppc_apply_local();
         // Release the BKL across the halt. Every caller sits in a loop that
         // re-checks its own exit condition after this returns (the futex
         // wait's membership test, `schedule_blocking`'s deadline/wake
