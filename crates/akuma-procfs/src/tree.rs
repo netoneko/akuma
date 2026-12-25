@@ -542,6 +542,23 @@ pub fn visible<M: ProcModel + ?Sized>(m: &M, pid: Pid) -> bool {
     }
 }
 
+/// Whether `pid` gets a directory in the root listing.
+///
+/// A thread-group leader does, a `CLONE_THREAD` thread does not — it is listed
+/// under `<tgid>/task/` and still *resolves* as `<tid>/`, which is what Linux does.
+/// Listing every thread made `top` and `ps` show each worker as a process of
+/// its own, beside a leader that read idle.
+///
+/// A thread whose leader has no row left is listed, so a group that outlived
+/// its leader does not vanish from `ls /proc`.
+#[must_use]
+pub fn listed_at_root<M: ProcModel + ?Sized>(m: &M, pid: Pid) -> bool {
+    match m.process(pid) {
+        Some(p) => p.tgid == pid || m.process(p.tgid).is_none(),
+        None => false,
+    }
+}
+
 /// Whether `tid` is a live member of thread group `tgid` (the leader counts).
 #[must_use]
 pub fn is_live_member<M: ProcModel + ?Sized>(m: &M, tgid: Pid, tid: Pid) -> bool {
@@ -766,7 +783,7 @@ pub fn list_node<M: ProcModel + ?Sized>(
     match node {
         Node::Root => {
             m.for_each_pid(&mut |pid| {
-                if visible(m, pid) {
+                if visible(m, pid) && listed_at_root(m, pid) {
                     emit(Num::new(pid).as_str(), Kind::Dir);
                 }
             });

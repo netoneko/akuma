@@ -450,20 +450,42 @@ fn proc_stat_of<'a>(
     creds: &'a process::Creds,
 ) -> akuma_procfs::ProcStat<'a> {
     use akuma_procfs::{ProcStat, ProcState as PS};
+    let tid = p.thread_id.get_live();
     let state = match p.state.load() {
         ProcessState::Zombie(code) => PS::Zombie(code),
         ProcessState::Blocked => PS::Sleeping,
-        ProcessState::Ready | ProcessState::Running => PS::Running,
+        // The process state says only that it has not exited; a thread parked
+        // in a blocking syscall is `WAITING` in the scheduler, and that is what
+        // `ps`/`top` mean by `S`.
+        ProcessState::Ready | ProcessState::Running => {
+            if tid.is_some_and(|t| threading::get_thread_state(t) == threading::types::thread_state::WAITING) {
+                PS::Sleeping
+            } else {
+                PS::Running
+            }
+        }
     };
+    // A leader answers for its group, as `/proc/<tgid>/stat` does on Linux
+    // (`akuma_procfs::ProcStat::cpu_time_us`); a non-leader row is one thread.
+    // The renderer cannot tell `<tgid>/task/<tgid>/` from `<tgid>/` (the tree
+    // folds both to one path), so the leader's per-thread view reads the group too.
+    let leader = p.pid == p.tgid;
+    let cpu_time_us = if leader {
+        process::group_cpu_time_us(p.tgid)
+    } else {
+        tid.map_or(0, threading::get_thread_cpu_time)
+    };
+    let num_threads = u32::try_from(1 + process::live_group_threads(p.tgid)).unwrap_or(u32::MAX);
     ProcStat {
         pid: p.pid,
         ppid: p.parent_pid.get(),
         state,
         name,
-        // The same per-thread microsecond counter `top`'s CORE column reads via
-        // `sys_get_cpu_stats`. We do not split user from system time, so all of
-        // it lands in `utime` and `stime` stays 0.
-        cpu_time_us: p.thread_id.get_live().map_or(0, threading::get_thread_cpu_time),
+        // The per-thread microsecond counter `top`'s CORE column reads via
+        // `sys_get_cpu_stats`, summed over the group for a leader. We do not split
+        // user from system time, so all of it lands in `utime` and `stime` stays 0.
+        cpu_time_us,
+        num_threads,
         uid: creds.uid(),
         gid: creds.gid(),
         groups: creds.groups(),

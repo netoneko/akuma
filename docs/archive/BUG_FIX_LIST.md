@@ -13,15 +13,15 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1841
-- **Docs contributing at least one fix:** 568
+- **Total distinct fixes counted:** 1843
+- **Docs contributing at least one fix:** 569
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.8% | 61 |
+| Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
-| Scheduler & Process Management | 168 | 9.1% | 60 |
+| Scheduler & Process Management | 170 | 9.2% | 61 |
 | SMP & Locking | 145 | 7.9% | 64 |
 | Networking | 136 | 7.4% | 49 |
 | Userspace Apps & Libraries | 67 | 3.6% | 27 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1841** | **100.0%** | **568** |
+| **Total** | **1843** | **100.0%** | **569** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -801,7 +801,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/APK_STATIC_PIE_LOADER.md
 - The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
-## Scheduler & Process Management (168 fixes, 60 docs)
+## Scheduler & Process Management (170 fixes, 61 docs)
+
+### docs/archive/PROC_THREADS_LISTED_AS_PROCESSES.md
+- `/proc` listed every thread as a top-level pid and a leader's `stat` carried only its own thread's CPU and `num_threads` 1, so busybox `top` showed workers as separate processes beside an idle leader: the root now lists group leaders, a leader reports the group's CPU and live thread count.
+- `/proc/<pid>/stat` `State` read `R` for sleeping processes: `S` now when the row's thread is `WAITING`.
 
 ### docs/archive/SCHED_WAKE_TARGETING.md
 - amd64: an event wake rang the first halted core rather than the woken thread's own, so a thread pinned to a reserved core woke at its core's next tick (6.8 ms); `wake_core` now calls `smp::kick_if_halted(LAST_CORE)`.

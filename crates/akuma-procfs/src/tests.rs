@@ -14,7 +14,7 @@ use std::format;
 use super::*;
 
 fn stat_of(pid: u32, ppid: u32, name: &str, state: ProcState, us: u64) -> ProcStat<'_> {
-    ProcStat { pid, ppid, state, name, cpu_time_us: us, uid: 0, gid: 0, groups: &[], processor: 0, switch_ins: None }
+    ProcStat { pid, ppid, state, name, cpu_time_us: us, num_threads: 1, uid: 0, gid: 0, groups: &[], processor: 0, switch_ins: None }
 }
 
 fn render_stat_str(p: &ProcStat) -> String {
@@ -403,4 +403,22 @@ fn syscall_file_fits_its_buffer() {
     let line = render_syscall_str(Some((u64::MAX - 1, [u64::MAX; 6])));
     assert!(line.ends_with('\n'), "{line:?}");
     assert!(line.len() <= SYSCALL_MAX);
+}
+
+#[test]
+fn stat_and_status_report_the_thread_count() {
+    let mut p = stat_of(9, 1, "spin3", ProcState::Running, 3_000_000);
+    p.num_threads = 4;
+    let mut b = [0u8; STAT_LINE_MAX];
+    let n = render_pid_stat(&p, &mut b);
+    let line = core::str::from_utf8(&b[..n]).unwrap();
+    let f: Vec<&str> = line.split(' ').collect();
+    assert_eq!(f[13], "300", "utime in jiffies: {line}");
+    assert_eq!(f[19], "4", "num_threads is field 20: {line}");
+    let mut s = [0u8; STATUS_MAX];
+    let n = render_status(&p, &mut s);
+    assert!(core::str::from_utf8(&s[..n]).unwrap().contains("Threads:\t4\n"));
+    p.num_threads = 0;
+    let n = render_pid_stat(&p, &mut b);
+    assert_eq!(core::str::from_utf8(&b[..n]).unwrap().split(' ').nth(19), Some("1"), "never fewer than 1");
 }

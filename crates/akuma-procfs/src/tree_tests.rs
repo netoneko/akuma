@@ -570,3 +570,26 @@ fn listing_a_file_is_not_a_directory_and_a_missing_path_is_not_found() {
     assert_eq!(list(&m, "999", &mut sink), Err(ListError::NotFound));
     assert_eq!(list(&m, "10/nope", &mut sink), Err(ListError::NotFound));
 }
+
+/// `top` on Akuma showed each worker thread as a process of its own and the
+/// leader idle: the root listed every row. Linux lists only group leaders; a
+/// thread is listed under `<tgid>/task/` and still resolves as `<tid>/`.
+#[test]
+fn the_root_lists_leaders_not_threads() {
+    let m = machine();
+    let names: Vec<String> = listing(&m, "").into_iter().map(|(n, _)| n).collect();
+    assert!(names.contains(&"10".to_string()), "{names:?}");
+    for tid in ["11", "12"] {
+        assert!(!names.contains(&tid.to_string()), "thread {tid} listed at the root: {names:?}");
+        assert!(resolve(&m, tid).is_some(), "thread {tid} must still resolve");
+    }
+    let task: Vec<String> = listing(&m, "10/task").into_iter().map(|(n, _)| n).collect();
+    assert!(task.contains(&"11".to_string()) && task.contains(&"12".to_string()), "{task:?}");
+}
+
+#[test]
+fn a_thread_whose_leader_row_is_gone_is_still_listed() {
+    let m = Fake::new(vec![Row::leader(1), Row::thread(61, 60)]);
+    let names: Vec<String> = listing(&m, "").into_iter().map(|(n, _)| n).collect();
+    assert!(names.contains(&"61".to_string()), "{names:?}");
+}

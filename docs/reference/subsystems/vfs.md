@@ -361,10 +361,19 @@ time lands in `utime`/the `user` field; `idle` is derived as
 with suspicion**: it is attributed by `LAST_CORE` (the core a thread last ran
 on), so a migrating thread's whole total jumps between rows and a delta can go
 negative; the aggregate `cpu` line is the trustworthy one. `loadavg` is a hard
-`0.00`, and the `State` field in `/proc/<pid>/stat` reads `R` for nearly every
-process, so neither says anything about contention
-(`syscalls/time.md` § "times / getrusage / wait4 `rusage`" for what is and is not
-accounted). Before 2026-08-25 neither
+`0.00`, so it says nothing about contention.
+
+**`/proc` is organized by thread group, as on Linux**: the root lists group
+leaders only (`akuma_procfs::tree::listed_at_root`; a thread is listed under
+`<tgid>/task/` and still resolves as `<tid>/`), and a leader's `stat`/`status`
+answer for the group — `utime` is the sum over its live threads, `num_threads` /
+`Threads:` the live count. A non-leader `<tid>/stat` is that thread alone. The
+renderer cannot tell `<tgid>/task/<tgid>/` from `<tgid>/` (the tree folds both
+to one path), so the leader's per-thread view reads the group too — a pinned
+divergence. `State` is `S` when the row's thread is `WAITING` in the scheduler
+(`archive/PROC_THREADS_LISTED_AS_PROCESSES.md`). See
+`syscalls/time.md` § "times / getrusage / wait4 `rusage`" for what is and is not
+accounted. Before 2026-08-25 neither
 file existed at all: busybox `free` errored `can't open '/proc/meminfo'` and
 busybox `top` errored `can't open 'stat'` — not a parsing bug, the files were
 simply missing.
