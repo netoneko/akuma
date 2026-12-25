@@ -84,7 +84,17 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | P4 | `dcfclk_min=960` makes the fabric ceiling ineffective, `200` lets it work, and the firmware reports a different floor than the one asked (960 at boot for 200, later 436) | the floor message's meaning is guessed from behaviour | the display mailbox's floor semantics from the MIT `dcn35_clk_mgr.c` flow; log every value the firmware returns |
 | P5 | A memory-bound job shorter than ~3 s never reaches the 1200 MHz level (single `dd` stream: 3.42 s vs 2.67 s uncapped) | short bandwidth bursts run at the 1000 MHz level | sample DRAM traffic every lap while open, or shorten the widen dwell, and measure |
 | P6 | `idlemwait=1` spins: MWAIT returns at once and the package draws 30 W | the deepest idle instruction is unusable | the `MONITOR` address and hint, or `MWAITX`, against AMD's manual |
-| P7 | `/proc/power` renders into a 1 KiB buffer and is ~990 bytes on the yoga7 | the next fact appended cuts the metrics lines | a bigger render buffer off the stack, or the diagnostic lines in their own file |
+| P8 | **Why the EC's own fan curve stops near 4300 rpm** (Linux reached 4700 under `balanced`) | without powersaved's target the fans never reach full speed on Akuma | find which Lenovo WMI power mode selects the EC's table, from the yoga's SSDTs (`docs/archive/YOGA7_THERMAL_RUN.md`) |
+
+### Kernel address randomization (added 2026-12-26)
+
+Userspace has ASLR (`akuma_primitives::aslr`, on from init unless `aslr=0`); the kernels load and map themselves at
+fixed addresses on both architectures, so one leaked kernel pointer locates every kernel object for good.
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| K1 | **KASLR**: randomize the kernel's virtual base (and the direct map) at boot, from the hardware RNG (`akuma_cpu::rng::rdrand` on amd64, `RNDR` or the DTB's `kaslr-seed` on AArch64) | an exploit needs no address leak today | a relocatable kernel image (PIE + relocation at early boot) or a randomized higher-half slide, with `nokaslr` for debugging; the boot suite asserts two boots differ |
+| K2 | Stale comments say "Akuma has no ASLR" (`crates/akuma-syscalls-sync/src/{key,table,lib}.rs`) | they explain the futex key choice by a fact that changed | reword them: userspace is randomized now, the `(tgid, uaddr)` key is still right because two processes can map one address |
 
 ### Bluetooth (`docs/archive/AKUMA_BLUETOOTH.md` § Open)
 
@@ -219,6 +229,7 @@ It was found only by sampling per-thread CPU by hand (`/proc/*/task/*/stat`), an
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
 | O1 | **Why did the pipeline outlive the shell?** On Linux an agent's timeout kills the tool's process group (or the shell's session), and `head` closing makes the writers die of `SIGPIPE`. Check which of these goose does on Akuma, and whether the amd64 kernel delivers `kill(-pgid)`, `setsid`/`setpgid` and `SIGPIPE` on a closed pipe as Linux does (glue's `kill` decodes `pid < -1` in `crates/akuma-syscalls-glue/src/signal.rs`; the amd64 kernel's path is unchecked) | every timed-out agent command can leave work burning a core, on battery and unseen | a probe in `userspace/probes/` run on Akuma and real Linux: spawn `sh -c 'yes \| cat \| head -1; sleep 100'` in a new group, kill the group, and assert that no member survives; the same with `strace -f goose` on Linux for which signal it sends |
+| O3 | **Orphans are never reaped**: a process whose parent dies before `wait` stays a zombie (`Z`, `ppid 0`) until reboot; Linux reparents it to pid 1 (or a subreaper), which reaps it. Seen on the yoga7 2026-12-26: a second `herd` died on `SIGPIPE` and left four zombies (`docs/archive/YOGA7_THERMAL_RUN.md`) | zombies pile up under any supervisor that dies; `ps` fills with dead entries | reparent to init in exit teardown on both kernels (`akuma-syscalls-proc`'s exit decision), and a probe that forks a grandchild, kills the middle process and waits for init to reap |
 | O2 | **Make runaways visible: herd's half.** busybox `top`/`ps` now show per-process CPU correctly (`docs/archive/PROC_THREADS_LISTED_AS_PROCESSES.md`), but herd does not report the orphans it inherits, and CPU of threads that already exited is dropped from the group total | the power gauge was the only symptom | herd logs a reparented child that runs over N s of CPU, or `/proc/power`/powersaved names the top CPU consumer when the package power stays high; keep an exited thread's CPU on its group |
 
 ### Tokio kernels on EC2 (added 2026-12-23, `docs/archive/AKUMA_KERNEL_AMIS.md`)
