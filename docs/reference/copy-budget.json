@@ -23,7 +23,7 @@
   "crates/akuma-scheduler": 1,
   "crates/akuma-svm-switch-amd64": 1,
   "crates/akuma-syscalls": 1,
-  "crates/akuma-syscalls-glue": 92,
+  "crates/akuma-syscalls-glue": 93,
   "crates/akuma-syscalls-glue-amd64": 1,
   "crates/akuma-syscalls-ipc": 2,
   "crates/akuma-tokio-kernel-aarch64": 2,
