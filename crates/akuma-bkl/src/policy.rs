@@ -35,8 +35,9 @@
 use akuma_syscalls_linux::nr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Opt in until the amd64 owner-only fault path has passed the SMP gate.
-static ANON_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(false);
+/// On since the amd64 owner-only fault path passed the SMP stress gate
+/// (docs/archive/IDLE_TICK_BKL_CONVOY.md); `anonfault=0` in `/dev/power` turns it off.
+static ANON_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(true);
 
 #[inline]
 pub fn anon_fault_bkl_drop_enabled() -> bool {
@@ -47,8 +48,9 @@ pub fn set_anon_fault_bkl_drop_enabled(on: bool) {
     ANON_FAULT_BKL_DROP.store(on, Ordering::Relaxed);
 }
 
-/// Opt in until the amd64 owner-only read-only file window has passed the SMP gate.
-static FILE_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(false);
+/// On since the amd64 owner-only read-only file window passed the SMP stress gate
+/// (docs/archive/IDLE_TICK_BKL_CONVOY.md); `filefault=0` in `/dev/power` turns it off.
+static FILE_FAULT_BKL_DROP: AtomicBool = AtomicBool::new(true);
 
 #[inline]
 pub fn file_fault_bkl_drop_enabled() -> bool {
@@ -421,16 +423,18 @@ mod tests {
     }
 
     #[test]
-    fn anon_fault_opt_in_is_independent_of_file_io() {
-        assert!(!anon_fault_bkl_drop_enabled());
-        set_anon_fault_bkl_drop_enabled(true);
+    fn unlocked_fault_switches_default_on_and_are_independent() {
+        // The only test that touches these two, so it cannot race another.
         assert!(anon_fault_bkl_drop_enabled());
+        assert!(file_fault_bkl_drop_enabled());
         set_anon_fault_bkl_drop_enabled(false);
-        assert!(!file_fault_bkl_drop_enabled());
-        set_file_fault_bkl_drop_enabled(true);
-        assert!(file_fault_bkl_drop_enabled() && !anon_fault_bkl_drop_enabled());
+        assert!(!anon_fault_bkl_drop_enabled() && file_fault_bkl_drop_enabled());
         set_file_fault_bkl_drop_enabled(false);
-        assert!(!anon_fault_bkl_drop_enabled());
+        assert!(!file_fault_bkl_drop_enabled() && !anon_fault_bkl_drop_enabled());
+        set_anon_fault_bkl_drop_enabled(true);
+        assert!(anon_fault_bkl_drop_enabled() && !file_fault_bkl_drop_enabled());
+        set_file_fault_bkl_drop_enabled(true);
+        assert!(file_fault_bkl_drop_enabled());
         assert!(fault_bkl_drop_enabled());
     }
 

@@ -107,3 +107,22 @@ idle clocks, and a fault on the one busy core queued behind it.
   checksum identical.
 - Load is still ~0.11 s behind Linux on the yoga7; with ~60 ms of it BKL wait in faults,
   the rest is per-page fault service (file pages ~0.6 us against Linux's 0.26).
+
+## Stress gate and default on (2026-12-25)
+
+Both switches passed the SMP stress gate on the leak-fixed kernel (ef68fe57; the first attempt ran the heap out
+through `AMD64_EXIT_GROUP_MEMBERS_LEAK.md`, not through either switch). KVM, SMP 8, 12 GiB, `anonfault=1
+filefault=1`, two fork/exec loops contending throughout:
+
+| probe | result |
+|---|---|
+| `fpcpoison /model.gguf 20` × 3 (20 rounds × 4 processes vs `read()`) | ALL PASS |
+| `fpcoherent`, `bssfork`, `grandfork` × 3 | PASS |
+| `pagewalk correctness` × 3 (2 MiB spans across fork, mprotect, munmap, DONTNEED) | PASS |
+| model md5 after the run | `dfa2e5d679b76850444951bf15403fbb`, unchanged |
+| `MemFree` after each round | 10 424 172 / 10 424 888 / 10 423 080 kB |
+| `[FAULTSTAT]` | `anon_unlocked=2358681 file_unlocked=3641801`, no OOM, no panic |
+
+`anon_unlocked` stayed at 3 through the first three probes, whose anonymous faults are all on forked or
+shared memory and correctly take the locked path; `hugestream` and `pagewalk anon` supplied the 2.4 M owner-only
+faults. Both now default on (`akuma_bkl::policy`); `anonfault=0` / `filefault=0` in `/dev/power` turn them off.
