@@ -209,9 +209,25 @@ pub struct Placement {
     /// picker can take it without displacing work if its caller is parking
     /// or idle. The peer must be nudged if it might be asleep.
     pub defer: fn(slot: usize, displacing: bool) -> bool,
+    /// The running `slot` yielded and this core has nothing else to run. True
+    /// when a strictly better idle peer could run it instead; the callback has
+    /// already nudged that peer, and the yield switches to this core's idle
+    /// task so the slot is left READY for the peer's claim. Placement happens
+    /// only at a wake otherwise, so a thread that never blocks would keep the
+    /// core it was forked on for its whole life.
+    pub migrate: fn(slot: usize) -> bool,
 }
 
 static PLACEMENT: OnceCopy<Placement> = OnceCopy::new();
+
+/// Yields that handed the running thread to a better idle core (`Placement::migrate`).
+static MIGRATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Running threads handed to a better idle core since boot.
+#[must_use]
+pub fn placement_migrations() -> u64 {
+    MIGRATIONS.load(Ordering::Relaxed)
+}
 
 pub fn register_placement(placement: Placement) {
     PLACEMENT.set(placement);
@@ -3329,6 +3345,16 @@ fn yield_switch() -> bool {
 
     let next = match pick_next(cur, hooks, cur_runnable) {
         Some(n) if n != cur => n,
+        // Nothing else here, but a better idle core can take this thread over
+        // (`Placement::migrate`): run the idle task meanwhile; the peer claims
+        // `cur` once this switch clears its `ON_CPU`.
+        _ if cur_runnable
+            && cur != (hooks.idle_slot)()
+            && PLACEMENT.get().is_some_and(|p| (p.migrate)(cur)) =>
+        {
+            MIGRATIONS.fetch_add(1, Ordering::Relaxed);
+            (hooks.idle_slot)()
+        }
         // Nothing to switch to and this thread can carry on.
         _ if cur_runnable => return false,
         _ => {

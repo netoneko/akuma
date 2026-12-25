@@ -56,6 +56,29 @@ core. Include even disallowed siblings when determining occupancy.
    might pick a different slot. Retry after releasing the kernel lock if
    work remains. The BSP's boot driver doubles as its idle task, so its
    parked `allow_tick` path also announces the halt and rechecks for work.
+4. **Upgrade on yield** (added 2026-12-25). Rules 1 to 3 place a thread only
+   when it becomes READY, so a thread that never blocks kept the core it was
+   forked on. gym's 1-thread benchmark computes on its main thread and ran on
+   a compact core for its whole life: 118 against llama-bench's 151 tokens/s.
+   When a yield (every tick) finds nothing else to run, `Placement::migrate`
+   asks `preferred_peer` with this core counted free. If a strictly better
+   peer is idle, the peer is nudged, and this core switches to its idle task
+   so the peer claims the slot. A tie keeps the thread where it is, so it
+   cannot bounce back. `threading::placement_migrations` counts these.
+
+   On the yoga7 (policy=max), with gym speed and llama-bench zen4:
+
+   | Cell | Before | After |
+   |---|---:|---:|
+   | gym prefill, 1 thread | 118 | 153 |
+   | gym prefill, 2 threads | 223 | 277 |
+   | gym prefill, 6 threads | 436 | 546 |
+   | pp512, 2 threads | 222 | 280 |
+   | pp512, 6 threads | 500 | 576 |
+   | tg128, 2 threads | 45.8 | 51.9 |
+
+   Pop!_OS Balanced, same machine: 162, 286, 519, and 516 at pp512 with
+   6 threads.
 
 The table holds a rank and sibling index per CPU. The hot path uses masks,
 atomic reads and the existing IPI mechanism. No allocation, hardware

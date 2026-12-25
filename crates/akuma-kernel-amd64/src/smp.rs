@@ -710,6 +710,7 @@ fn install_placement(online: usize) {
     akuma_threading::register_placement(akuma_threading::Placement {
         wake: wake_ready,
         defer: defer_ready,
+        migrate: migrate_running,
     });
 }
 
@@ -767,6 +768,30 @@ fn defer_ready(slot: usize, displacing: bool) -> bool {
         return true;
     }
     false
+}
+
+/// The running `slot` yielded with nothing else to run on this core: hand it to a
+/// strictly better idle peer, if there is one ([`Topology::preferred_peer`] with this
+/// core counted free, so a tie keeps it here and it cannot bounce back).
+fn migrate_running(slot: usize) -> bool {
+    let Some(t) = topology() else { return false };
+    let me = cpu_index();
+    let mut idle = 0;
+    for i in 0..t.online() {
+        if i != me && running_idle(i) && (i != 0 || akuma_threading::slot_is_waiting(0)) {
+            idle |= 1 << i;
+        }
+    }
+    if idle == 0 {
+        return false;
+    }
+    match t.preferred_peer(idle, me, false, |i| sched::can_run_on(slot, i)) {
+        Some(i) => {
+            kick_if_halted(i);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The wake IPI: its handler only acknowledges it. Arriving is the whole

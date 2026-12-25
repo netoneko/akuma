@@ -2518,6 +2518,7 @@ pub fn smoke_test(t: &mut Suite) {
     );
     t.note("sched: tick-driven yields", TICK_YIELDS.load(Ordering::Relaxed) - tick_yields_before);
     t.note("sched: preemptions", preemptions());
+    t.note("sched: placement migrations", threading::placement_migrations());
 }
 
 // ---------------------------------------------------------------------------
