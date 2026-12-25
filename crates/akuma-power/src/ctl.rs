@@ -76,6 +76,10 @@ pub enum Ctl {
     /// performance, `255` all efficiency (`crate::cppc::Request::autonomous`).
     /// `EINVAL` where the CPU has no CPPC.
     Epp(u8),
+    /// `cppc_max=<0..=255>` — cap every core's CPPC request at this performance
+    /// level (`akuma_cppc_amd64::Request::capped`; `0`: no cap). Lowers clocks and so
+    /// package power under full load, where `epp=` has no idle to trade.
+    CppcMax(u8),
     /// `gfxoff=0|1` — allow (`1`) or forbid the GPU's power-management firmware to
     /// power the idle graphics engine off. `EINVAL` where no GPU power driver is up.
     Gfxoff(bool),
@@ -96,6 +100,13 @@ pub enum Ctl {
     /// `smu_metrics=1` — ask the power firmware for its metrics table; `/proc/power`'s
     /// `smu_*` lines show the copy.
     SmuMetrics,
+    /// `fans=1` — ask the EC for both fan speeds through its command mailbox
+    /// (`crate::ecmm::mailbox`); `/proc/power`'s `fans_rpm=` shows the answer.
+    /// `EINVAL` where the EC is not the `ecmm` layout.
+    Fans,
+    /// `fan_rpm=<0..=25500>` — hold both fans at this speed through the same mailbox; `0`
+    /// hands them back to the EC's own curve.
+    FanRpm(u16),
     /// `dcfclk_min=<MHz>` — the display clock's hard floor, through the power firmware's
     /// display mailbox (`akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK`); the boot
     /// firmware's floor keeps the fabric and memory clocks at their maximum.
@@ -205,6 +216,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"smu" => parse_smu(value).map_or(Parsed::Invalid, Parsed::Ok),
         b"smu_metrics" if value == b"1" => Parsed::Ok(Ctl::SmuMetrics),
+        b"fans" if value == b"1" => Parsed::Ok(Ctl::Fans),
+        b"fan_rpm" => match parse_u16(value) {
+            Some(rpm) if rpm <= 25_500 => Parsed::Ok(Ctl::FanRpm(rpm)),
+            _ => Parsed::Invalid,
+        },
         b"dcn_wm_ranges" if value == b"1" => Parsed::Ok(Ctl::DcnWmRanges),
         b"dcn_peek" | b"dcn_poke" => {
             let mut it = value.split(|&c| c == b':');
@@ -244,6 +260,10 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"epp" => match parse_u8(value) {
             Some(epp) => Parsed::Ok(Ctl::Epp(epp)),
+            None => Parsed::Invalid,
+        },
+        b"cppc_max" => match parse_u8(value) {
+            Some(cap) => Parsed::Ok(Ctl::CppcMax(cap)),
             None => Parsed::Invalid,
         },
         b"idleio" => match parse_u16(value) {
@@ -386,6 +406,14 @@ mod tests {
         assert_eq!(parse(b"pumppark_ms=99999999"), Parsed::Invalid);
         assert_eq!(parse(b"pumppark_ms=-1"), Parsed::Invalid);
         assert_eq!(parse(b"epp=0"), Parsed::Ok(Ctl::Epp(0)));
+        assert_eq!(parse(b"cppc_max=120\n"), Parsed::Ok(Ctl::CppcMax(120)));
+        assert_eq!(parse(b"cppc_max=0"), Parsed::Ok(Ctl::CppcMax(0)));
+        assert_eq!(parse(b"fans=1\n"), Parsed::Ok(Ctl::Fans));
+        assert_eq!(parse(b"fans=0"), Parsed::Invalid);
+        assert_eq!(parse(b"fan_rpm=5700\n"), Parsed::Ok(Ctl::FanRpm(5700)));
+        assert_eq!(parse(b"fan_rpm=0"), Parsed::Ok(Ctl::FanRpm(0)));
+        assert_eq!(parse(b"fan_rpm=30000"), Parsed::Invalid);
+        assert_eq!(parse(b"cppc_max=256"), Parsed::Invalid);
         assert_eq!(parse(b"epp=255\n"), Parsed::Ok(Ctl::Epp(255)));
         assert_eq!(parse(b"epp=256"), Parsed::Invalid);
         assert_eq!(parse(b"epp="), Parsed::Invalid);

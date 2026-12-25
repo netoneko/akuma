@@ -172,6 +172,8 @@ static CPPC_OK: AtomicBool = AtomicBool::new(false);
 static CPPC_GEN: AtomicU32 = AtomicU32::new(0);
 /// The last `epp=`, for `/proc/power`.
 static CPPC_EPP: AtomicU8 = AtomicU8::new(0);
+/// The last `cppc_max=` (`0`: no cap), applied with the preference by [`cppc_apply_local`].
+static CPPC_MAX: AtomicU8 = AtomicU8::new(0);
 /// Per core: the [`CPPC_GEN`] it last applied.
 static CPPC_APPLIED: [AtomicU32; crate::smp::MAX_CPUS] = [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
 
@@ -201,10 +203,23 @@ pub fn local_cppc_caps() -> Option<akuma_cppc_amd64::Caps> {
 /// cores' highest performance.
 #[must_use]
 pub fn set_epp(epp: u8) -> bool {
+    CPPC_EPP.store(epp, Ordering::Relaxed);
+    cppc_republish()
+}
+
+/// `/dev/power`'s `cppc_max=<n>`: every core's request capped at level `n` (`0`: no cap),
+/// published like [`set_epp`]. With no `epp=` yet the preference is CPPC_EPP's 0.
+#[must_use]
+pub fn set_cppc_max(cap: u8) -> bool {
+    CPPC_MAX.store(cap, Ordering::Relaxed);
+    cppc_republish()
+}
+
+/// Turn CPPC on and have every core rebuild its request from [`CPPC_EPP`] and [`CPPC_MAX`].
+fn cppc_republish() -> bool {
     if !CPPC_OK.load(Ordering::Acquire) || akuma_cpu::msr::enable_cppc().is_err() {
         return false;
     }
-    CPPC_EPP.store(epp, Ordering::Relaxed);
     CPPC_GEN.fetch_add(1, Ordering::Release);
     cppc_apply_local();
     for cpu in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
@@ -227,7 +242,9 @@ pub fn cppc_apply_local() {
     // This core's capabilities, read after enabling: FreeBSD notes the register
     // can still hold its reset value before (`Caps::window` falls back then).
     let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
-    let req = akuma_cppc_amd64::Request::autonomous(caps, CPPC_EPP.load(Ordering::Relaxed)).to_msr() as u32;
+    let req = akuma_cppc_amd64::Request::autonomous(caps, CPPC_EPP.load(Ordering::Relaxed))
+        .capped(CPPC_MAX.load(Ordering::Relaxed))
+        .to_msr() as u32;
     if akuma_cpu::msr::set_cppc_request(req).is_ok() {
         CPPC_APPLIED[cpu].store(g, Ordering::Relaxed);
     }
@@ -247,6 +264,7 @@ fn cppc_report() -> Option<akuma_cppc_amd64::Report> {
         request: akuma_cppc_amd64::Request::from_msr(read(Msr::CppcRequest)),
         cores_applied: if g == 0 { 0 } else { (0..online).filter(|&c| CPPC_APPLIED[c].load(Ordering::Relaxed) == g).count() },
         epp: (g != 0).then(|| CPPC_EPP.load(Ordering::Relaxed)),
+        cap: CPPC_MAX.load(Ordering::Relaxed),
     })
 }
 
@@ -390,6 +408,98 @@ fn read_bytes(at: usize, out: &mut [u8]) {
     for (i, slot) in out.iter_mut().enumerate() {
         *slot = w.try_read::<u8>(at + i).unwrap_or(0);
     }
+}
+
+/// The last `fans=1` answer per fan, rpm; `u32::MAX` before the first.
+static FAN_RPM: [AtomicU32; 2] = [const { AtomicU32::new(u32::MAX) }; 2];
+/// One mailbox transaction at a time: the flags byte is read-modify-written.
+static FAN_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// One `ecmm` command-mailbox transaction (`akuma_power::ecmm::mailbox`, the DSDT's `ERCD`):
+/// the eight answer bytes, or `None` without a mailbox or when the EC does not answer. Polls
+/// finer than `ERCD`'s 10 ms within the same total, lock-free and with IRQs on (the window
+/// handle is a copy).
+fn ec_command(w: akuma_primitives::mmio::MmioWindow, at: usize, cmd: u8, args: [u8; 6]) -> Option<[u8; 8]> {
+    use akuma_power::ecmm::mailbox as mb;
+    let flags = w.try_read::<u8>(at + mb::FLAGS).unwrap_or(0);
+    let _ = w.try_write::<u8>(at + mb::FLAGS, flags | mb::ECTB);
+    let _ = w.try_write::<u8>(at + mb::COMMAND, cmd);
+    for (k, arg) in args.into_iter().enumerate() {
+        let _ = w.try_write::<u8>(at + mb::ARGS + k, arg);
+    }
+    let _ = w.try_write::<u8>(at + mb::FLAGS, flags | mb::ECTB | mb::ECTE);
+    let mut done = false;
+    for _ in 0..mb::POLLS * 50 {
+        if w.try_read::<u8>(at + mb::FLAGS).unwrap_or(mb::ECTE) & mb::ECTE == 0 {
+            done = true;
+            break;
+        }
+        crate::polltime::spin_us(mb::POLL_US / 50);
+    }
+    let mut answer = [0u8; 8];
+    for (k, b) in answer.iter_mut().enumerate() {
+        *b = w.try_read::<u8>(at + mb::ANSWER + k).unwrap_or(0);
+    }
+    let flags = w.try_read::<u8>(at + mb::FLAGS).unwrap_or(0);
+    let _ = w.try_write::<u8>(at + mb::FLAGS, flags & !mb::ECTB);
+    done.then_some(answer)
+}
+
+/// Run `f` against the `ecmm` mailbox, one caller at a time; `false` without an `ecmm`
+/// window or mailbox, when another transaction is running, or when `f` fails.
+fn with_mailbox(f: impl FnOnce(akuma_primitives::mmio::MmioWindow, usize) -> bool) -> bool {
+    if MODE.load(Ordering::Acquire) != MODE_ECMM {
+        return false;
+    }
+    let Some(w) = *EC_WIN.lock() else { return false };
+    if FAN_BUSY.swap(true, Ordering::Acquire) {
+        return false;
+    }
+    let mut header = [0u8; ecmm::HEADER_LEN];
+    for (i, b) in header.iter_mut().enumerate() {
+        *b = w.try_read::<u8>(i).unwrap_or(0);
+    }
+    let ok = ecmm::mailbox_at(&header).is_some_and(|at| f(w, at));
+    FAN_BUSY.store(false, Ordering::Release);
+    ok
+}
+
+/// `/dev/power`'s `fans=1`: each fan's speed into [`FAN_RPM`].
+fn query_fans() -> bool {
+    use akuma_power::ecmm::mailbox as mb;
+    with_mailbox(|w, at| {
+        mb::FAN_IDS.iter().enumerate().all(|(fan, id)| match ec_command(w, at, mb::FAN_QUERY, [*id, 0, 0, 0, 0, 0]) {
+            Some(a) => {
+                FAN_RPM[fan].store(u32::from(mb::fan_rpm(&a)), Ordering::Relaxed);
+                true
+            }
+            None => false,
+        })
+    })
+}
+
+/// `/dev/power`'s `fan_rpm=<n>`: both fans held at `n` rpm, or (`0`) back on the EC's curve.
+fn set_fans(rpm: u16) -> bool {
+    use akuma_power::ecmm::mailbox as mb;
+    with_mailbox(|w, at| {
+        mb::fan_set_args(rpm)
+            .into_iter()
+            .filter(|a| a[0] != 0)
+            .all(|a| ec_command(w, at, mb::FAN_QUERY, a).is_some())
+    })
+}
+
+/// `/proc/power`'s `fans_rpm=<fan1>/<fan2>`, once a `fans=1` has answered.
+fn render_fans(out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let (a, b) = (FAN_RPM[0].load(Ordering::Relaxed), FAN_RPM[1].load(Ordering::Relaxed));
+    if a == u32::MAX {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = writeln!(w, "fans_rpm={a}/{b}");
+    pos
 }
 
 /// An `ecmm` sample: the header, then the battery block and the `ADPT` byte it
@@ -579,14 +689,15 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
         match parse(line) {
             Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
-            Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
+            Parsed::Ok(Ctl::Epp(_) | Ctl::CppcMax(_)) if CPPC_OK.load(Ordering::Acquire) => {}
+            Parsed::Ok(Ctl::Fans | Ctl::FanRpm(_)) if MODE.load(Ordering::Acquire) == MODE_ECMM => {}
             Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
             Parsed::Ok(Ctl::IdleIo(_)) if cstate_io().is_some() => {}
             Parsed::Ok(Ctl::NvmeApstMs(0)) => {}
             Parsed::Ok(Ctl::NvmeApstMs(_)) if crate::diskstat::apst_possible() => {}
             Parsed::Ok(Ctl::IdleMwait(true)) if core::arch::x86_64::__cpuid(1).ecx & (1 << 3) != 0 => {}
             Parsed::Ok(Ctl::Backlight(_)) if user_backlight().is_some() => {}
-            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_)
+            Parsed::Ok(Ctl::Backlight(_) | Ctl::IdleMwait(true) | Ctl::IdleIo(_) | Ctl::NvmeApstMs(_) | Ctl::Epp(_) | Ctl::CppcMax(_) | Ctl::Fans | Ctl::FanRpm(_)
                 | Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. })
             | Parsed::Invalid => {
                 return crate::fd::errno::EINVAL;
@@ -697,6 +808,21 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                     return crate::fd::errno::EIO;
                 }
             }
+            Parsed::Ok(Ctl::FanRpm(rpm)) => {
+                if !set_fans(rpm) {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::Fans) => {
+                if !query_fans() {
+                    return crate::fd::errno::EIO;
+                }
+            }
+            Parsed::Ok(Ctl::CppcMax(cap)) => {
+                if !set_cppc_max(cap) {
+                    return crate::fd::errno::EIO;
+                }
+            }
             Parsed::Ok(Ctl::Epp(epp)) => {
                 // Checked above; `false` only if the enable write was refused.
                 if !set_epp(epp) {
@@ -769,6 +895,7 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let n = n + akuma_amdgpu::dcn36::render(&mut out[n..], crate::drivers::gpu_power_dcn());
     let m = *SMU_METRICS.lock();
     let n = n + akuma_amdgpu::metrics::render(&mut out[n..], m);
+    let n = n + render_fans(&mut out[n..]);
     n + render_smu_last(&mut out[n..])
 }
 

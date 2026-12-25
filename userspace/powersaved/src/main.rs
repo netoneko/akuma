@@ -121,6 +121,7 @@ pub extern "C" fn main() {
     let mut last_error = None;
     let mut previous = None;
     let mut fabric = powersaved::policy::Fabric::default();
+    let mut fans = powersaved::policy::FanGuard::default();
     // Pipe 0's sticky underflow flag (`dcn_underflow=`), last lap: logged once when it rises,
     // with the clocks it rose under, so a display that blinks under stutter shows in the log.
     let mut underflow = false;
@@ -186,6 +187,20 @@ pub extern "C" fn main() {
                     // message; the copy lands in /proc/power's `smu_metrics=`).
                     if target > powersaved::policy::FCLK_IDLE { write_control("smu_metrics=1\n")?; }
                 }
+            }
+            // Fans: full from 97 C until under 85 C, on every policy. The reading is last lap's
+            // (`smu_metrics=1` refreshes `smu_thermal=`); only where the EC can set the fans
+            // (`fans_rpm=` shows once a `fans=1` has answered) and the GPU power driver is up.
+            if fact(&text, "fclk_max").is_some() {
+                if fact(&text, "fans_rpm").is_some()
+                    && let Some(rpm) = fans.step(fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c)) {
+                    write_control(&format!("fan_rpm={rpm}\n"))?;
+                    print(&format!("[powersaved] core {}: fan_rpm={rpm}\n", fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c).unwrap_or(0.0)));
+                }
+                // Both refresh /proc/power for the next lap; a kernel without the fan mailbox
+                // refuses `fans=1`, which is not an error here.
+                write_control("smu_metrics=1\n")?;
+                let _ = write_control("fans=1\n");
             }
             if let Some(target) = step(current, idle_ms, &cfg.stages, cfg.base_pct) {
                 set_dim(target)?;

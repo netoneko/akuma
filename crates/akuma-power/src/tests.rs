@@ -431,3 +431,25 @@ fn diskstat_short_buffer_keeps_counters_and_newest_whole_lines() {
     assert!(trace.ends_with('\n'));
     assert!(trace.lines().last().unwrap().starts_with("50 "), "{trace}");
 }
+
+#[test]
+fn ecmm_mailbox_from_the_header_and_fan_rpm() {
+    use crate::ecmm::{mailbox, mailbox_at, HEADER_LEN, WINDOW_LEN};
+    let mut h = [0u8; HEADER_LEN];
+    assert_eq!(mailbox_at(&h), None, "EMCD unset");
+    h[0x18..0x1A].copy_from_slice(&0x0300u16.to_le_bytes());
+    assert_eq!(mailbox_at(&h), Some(0x300));
+    // A block that would run past the page is refused.
+    let last = (WINDOW_LEN - mailbox::LEN + 1) as u16;
+    h[0x18..0x1A].copy_from_slice(&last.to_le_bytes());
+    assert_eq!(mailbox_at(&h), None);
+    // ECCD's layout: flags at +2, ERN1..8 at +3, ECMD at +11, EDT1..6 at +12.
+    assert_eq!((mailbox::ANSWER + 8, mailbox::ARGS, mailbox::LEN), (mailbox::COMMAND, 12, 18));
+    // ERN1 * 100 + ERN2: 46 and 50 are 4650 rpm.
+    assert_eq!(mailbox::fan_rpm(&[46, 50, 0, 0, 0, 0, 0, 0]), 4650);
+    assert_eq!(mailbox::fan_rpm(&[0; 8]), 0);
+    // fan_rpm=: 0 is one auto request (the second slot empty), else rpm/100 per fan.
+    assert_eq!(mailbox::fan_set_args(0), [[0x84, 0, 0, 0, 0, 0], [0; 6]]);
+    assert_eq!(mailbox::fan_set_args(5700), [[0x85, 57, 0, 0, 0, 0], [0x86, 57, 0, 0, 0, 0]]);
+    assert_eq!(mailbox::fan_set_args(u16::MAX)[0][1], 255);
+}

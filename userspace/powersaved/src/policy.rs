@@ -40,11 +40,16 @@ pub const MAX_KNOBS: Knobs = Knobs { deadline_bsp: 0, idlesleep: 0, netpark_ms: 
 pub const FCLK_MAX: u64 = 2000;
 /// CPPC preference under `policy=max`: 0, all performance (what Linux's `performance` EPP writes).
 pub const EPP_MAX: u8 = 0;
+/// CPPC ceiling under `policy=max` (`cppc_max=`), in the CPU's performance units: the yoga7's
+/// thermal limit. Uncapped (196), 12-thread prefill held the package at ~42 W and ran the cores
+/// from 45 to over 95 C in about a minute; Linux settles at 35-37 W. Capped here it holds ~37 W for
+/// 5% of prefill throughput (docs/archive/YOGA7_THERMAL_RUN.md).
+pub const CPPC_MAX_CAP: u8 = 160;
 
 /// The `/dev/power` lines `policy=max` still has to write, given `/proc/power` as it stands.
 ///
 /// Each knob that differs, `fclk_max=` where the GPU power driver is up (`fclk_max=` present),
-/// and `epp=` where CPPC is (`cppc=` present). Nothing once everything holds.
+/// and `epp=` and `cppc_max=` where CPPC is (`cppc=` present). Nothing once everything holds.
 pub fn max_writes(text: &str, mut write: impl FnMut(&str, u64)) {
     let value = |key| crate::fact(text, key).and_then(|v| v.parse::<u64>().ok());
     let k = MAX_KNOBS;
@@ -58,6 +63,9 @@ pub fn max_writes(text: &str, mut write: impl FnMut(&str, u64)) {
     }
     if crate::fact(text, "cppc").is_some() && value("epp") != Some(u64::from(EPP_MAX)) {
         write("epp", u64::from(EPP_MAX));
+    }
+    if crate::fact(text, "cppc").is_some() && value("cppc_max") != Some(u64::from(CPPC_MAX_CAP)) {
+        write("cppc_max", u64::from(CPPC_MAX_CAP));
     }
 }
 
@@ -176,9 +184,64 @@ pub fn dram_mbs(metrics_line: &str) -> Option<u64> {
     Some(r.parse::<u64>().ok()?.saturating_add(w.parse::<u64>().ok()?))
 }
 
+/// The core temperature at which [`FanGuard`] runs the fans at full speed, C: the user's choice,
+/// 3 C under Tjmax (100 C). The EC's own curve holds ~4300 rpm whatever the core does.
+pub const FAN_HOT_C: f64 = 97.0;
+/// Back to the EC's curve once the hottest core is under this, C; the 12 C gap keeps one
+/// heavy burst from flapping the fans.
+pub const FAN_COOL_C: f64 = 85.0;
+/// `fan_rpm=` for full speed: the yoga7's first fan maximum (5700; the second's is 5400 and the
+/// EC holds it there).
+pub const FAN_FULL_RPM: u64 = 5700;
+
+/// `core_max_c:<c>` out of `/proc/power`'s `smu_thermal=` line.
+#[must_use]
+pub fn core_max_c(thermal_line: &str) -> Option<f64> {
+    thermal_line.split(' ').find_map(|f| f.strip_prefix("core_max_c:"))?.parse().ok()
+}
+
+/// Fans at full speed from [`FAN_HOT_C`] until under [`FAN_COOL_C`], the EC's curve otherwise.
+/// Independent of the policy: it runs every lap where the kernel can set the fans.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FanGuard {
+    pub forced: bool,
+}
+
+impl FanGuard {
+    /// The `fan_rpm=` to write this lap, if the state changes. No reading changes nothing.
+    pub fn step(&mut self, core_c: Option<f64>) -> Option<u64> {
+        let c = core_c?;
+        if !self.forced && c >= FAN_HOT_C {
+            self.forced = true;
+            Some(FAN_FULL_RPM)
+        } else if self.forced && c < FAN_COOL_C {
+            self.forced = false;
+            Some(0)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fans_full_at_97_auto_under_85() {
+        let line = "soc_c:89.12 gfx_c:80.00 skin_c:0.00 core_max_c:97.25 stapm:51 throttle:prochot:0";
+        assert_eq!(core_max_c(line), Some(97.25));
+        assert_eq!(core_max_c("soc_c:1"), None);
+        let mut g = FanGuard::default();
+        assert_eq!(g.step(None), None);
+        assert_eq!(g.step(Some(96.9)), None);
+        assert_eq!(g.step(Some(97.0)), Some(FAN_FULL_RPM));
+        assert_eq!(g.step(Some(99.0)), None, "already full");
+        assert_eq!(g.step(Some(86.0)), None, "inside the gap");
+        assert_eq!(g.step(None), None, "a lost reading keeps the fans up");
+        assert_eq!(g.step(Some(84.9)), Some(0));
+        assert_eq!(g.step(Some(84.0)), None);
+    }
     #[test]
     fn input_and_compile_override_battery() {
         assert_eq!(choose(0, 10, 0.0).deadline_bsp, 0);
@@ -234,10 +297,11 @@ mod tests {
     fn max_writes_only_what_differs() {
         // Boot state on the yoga7: deadline tick on, fabric never set, CPPC untouched.
         let boot = "deadline_bsp=1\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=boot\ncppc=0\nepp=none\n";
-        let want = [("deadline_bsp", 0), ("fclk_max", FCLK_MAX), ("epp", 0)].map(|(k, v)| (k.to_string(), v));
+        let want = [("deadline_bsp", 0), ("fclk_max", FCLK_MAX), ("epp", 0), ("cppc_max", u64::from(CPPC_MAX_CAP))]
+            .map(|(k, v)| (k.to_string(), v));
         assert_eq!(writes(boot), want);
         // Once applied, nothing.
-        assert!(writes("deadline_bsp=0\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=2000\ncppc=1\nepp=0\n").is_empty());
+        assert!(writes("deadline_bsp=0\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=2000\ncppc=1\nepp=0\ncppc_max=160\n").is_empty());
         // No GPU power driver and no CPPC (QEMU, Firecracker): only the knobs.
         assert_eq!(writes("deadline_bsp=0\nidlesleep=1\nnetpark_ms=10\npumppark_ms=10\n"), [("idlesleep".to_string(), 0)]);
     }

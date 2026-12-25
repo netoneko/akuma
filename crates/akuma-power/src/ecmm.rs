@@ -54,8 +54,10 @@ pub const WINDOW_LEN: usize = 0x1000;
 
 const OFF_ENVS: usize = 0x10;
 const OFF_ETBY: usize = 0x12;
-/// Header bytes a reader needs: through `ETBY`.
-pub const HEADER_LEN: usize = 0x14;
+/// `EMCD`: offset of the command mailbox (`ECCD` in the DSDT), after `EEPM` and `EMUI`.
+const OFF_EMCD: usize = 0x18;
+/// Header bytes a reader needs: through `EMCD`.
+pub const HEADER_LEN: usize = 0x1A;
 
 /// Where the battery block sits inside the battery section.
 pub const BATTERY_AT: usize = 0x40;
@@ -82,6 +84,63 @@ pub fn sections(header: &[u8; HEADER_LEN]) -> Option<(usize, usize)> {
         return None;
     }
     Some((battery, adpt))
+}
+
+/// The EC command mailbox at `base + EMCD`: `ECCD` and the DSDT's `ERCD` method.
+///
+/// The firmware's own Lenovo WMI code calls it to read and set fan speeds: set `ECTB`, write the
+/// command and six argument bytes, set `ECTE`; the EC clears `ECTE` when the eight answer
+/// bytes are in (`ERCD` polls 100 times, 10 ms apart), then the caller clears `ECTB`.
+pub mod mailbox {
+    /// The flags byte: bit 0 `ECTB` (transaction open), bit 1 `ECTE` (execute; the EC clears it).
+    pub const FLAGS: usize = 2;
+    pub const ECTB: u8 = 1;
+    pub const ECTE: u8 = 2;
+    /// `ERN1..8`.
+    pub const ANSWER: usize = 3;
+    /// `ECMD`, then `EDT1..6`.
+    pub const COMMAND: usize = 11;
+    pub const ARGS: usize = 12;
+    /// Bytes of the block a transaction touches.
+    pub const LEN: usize = ARGS + 6;
+    /// Polls before giving up, and the wait between them, as `ERCD`.
+    pub const POLLS: u32 = 100;
+    pub const POLL_US: u64 = 10_000;
+
+    /// The fan-speed query (`0x46`) and its argument per fan: `0x81` for the first,
+    /// `0x82` for the second (the firmware's `Fan1S` / `Fan2S`).
+    pub const FAN_QUERY: u8 = 0x46;
+    pub const FAN_IDS: [u8; 2] = [0x81, 0x82];
+    /// Same command, setting: `0x85`/`0x86` with `rpm / 100` set a fan's target, `0x84` hands
+    /// both back to the EC's own curve (the firmware's WMI set path, what Linux's
+    /// `fanN_target` reaches).
+    pub const FAN_SET_IDS: [u8; 2] = [0x85, 0x86];
+    pub const FAN_AUTO: u8 = 0x84;
+
+    /// The mailbox arguments for `fan_rpm=<rpm>`: `0` is one auto request, anything else one
+    /// target per fan in hundreds of rpm (saturating at 25 500).
+    #[must_use]
+    pub fn fan_set_args(rpm: u16) -> [[u8; 6]; 2] {
+        if rpm == 0 {
+            return [[FAN_AUTO, 0, 0, 0, 0, 0], [0; 6]];
+        }
+        let h = u8::try_from(rpm / 100).unwrap_or(u8::MAX);
+        FAN_SET_IDS.map(|id| [id, h, 0, 0, 0, 0])
+    }
+
+    /// The answer's first two bytes as rpm: the firmware computes `ERN1 * 100 + ERN2`.
+    #[must_use]
+    pub fn fan_rpm(answer: &[u8; 8]) -> u16 {
+        u16::from(answer[0]) * 100 + u16::from(answer[1])
+    }
+}
+
+/// Where the command mailbox sits in the window, from the header; `None` when `EMCD`
+/// is unset or the block would run past the page.
+#[must_use]
+pub fn mailbox_at(header: &[u8; HEADER_LEN]) -> Option<usize> {
+    let emcd = usize::from(u16::from_le_bytes([header[OFF_EMCD], header[OFF_EMCD + 1]]));
+    (emcd != 0 && emcd + mailbox::LEN <= WINDOW_LEN).then_some(emcd)
 }
 
 fn u16_at(b: &[u8; SAMPLE_LEN], off: usize) -> u16 {
