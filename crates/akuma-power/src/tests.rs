@@ -327,13 +327,13 @@ fn regions_real_table() {
 fn cpu_facts_lines() {
     use crate::render::{render_cpu_facts, CStates, Tuning};
     let mut out = [0u8; 320];
-    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, deadline_bsp: true, idleio: 2, aspm: "l1" };
+    let t = Tuning { idlesleep: 100, idlemwait: true, netpark_ms: 250, pumppark_ms: 100, ext2_flush_ms: 5000, deadline_bsp: true, idleio: 2, aspm: "l1" };
     let c = CStates { io_base: 0x413, config: 0x2020_2020 };
     let n = render_cpu_facts(&mut out, Some(123), 4567, Some((321, 9)), 89, 8, Some(c), t);
     let s = core::str::from_utf8(&out[..n]).unwrap();
     assert_eq!(
         s,
-        "pkg_energy_uj=123\nhalted_ms=4567\nall_idle_ms=321\nall_idle_spells=9\ncpu_irqs=89\nonline_cpus=8\ncstate_io_base=0x413\ncstate_config=0x20202020\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\ndeadline_bsp=1\nidleio=2\naspm=l1\n"
+        "pkg_energy_uj=123\nhalted_ms=4567\nall_idle_ms=321\nall_idle_spells=9\ncpu_irqs=89\nonline_cpus=8\ncstate_io_base=0x413\ncstate_config=0x20202020\nidlesleep=100\nidlemwait=1\nnetpark_ms=250\npumppark_ms=100\next2_flush_ms=5000\ndeadline_bsp=1\nidleio=2\naspm=l1\n"
     );
     let n = render_cpu_facts(&mut out, None, 0, None, 0, 1, None, t);
     let s = core::str::from_utf8(&out[..n]).unwrap();

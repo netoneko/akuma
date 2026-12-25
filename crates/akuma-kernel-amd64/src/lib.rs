@@ -123,6 +123,7 @@ mod phys;
 #[cfg(target_arch = "x86_64")]
 mod cpuinfo;
 mod diskstat;
+mod fsflush;
 mod power;
 #[cfg(target_arch = "x86_64")]
 mod pipe;

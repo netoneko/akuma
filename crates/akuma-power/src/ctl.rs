@@ -41,6 +41,10 @@ pub enum Ctl {
     /// it back to one tick. Bounds the latency of the first key (or touch)
     /// after a quiet spell, since the keyboard and touchpad are polled.
     PumpParkMs(u16),
+    /// `ext2_flush_ms=<ms>`, `0..=60000` — `0`: every ext2 file write reaches the device
+    /// before it returns (the default). Otherwise writes stay in the write-back cache and a
+    /// kernel flusher syncs every `ms`; `fsync`/`sync` still flush at once.
+    Ext2FlushMs(u16),
     /// `deadline_bsp=0|1` — `1`: only the boot core wakes for parked threads'
     /// deadlines; the other idle cores no longer all wake at the machine-wide
     /// earliest one.
@@ -229,6 +233,10 @@ pub fn parse(line: &[u8]) -> Parsed {
             Some(ms) if (PARK_MIN_MS..=PARK_MAX_MS).contains(&ms) => Parsed::Ok(Ctl::NetParkMs(ms)),
             _ => Parsed::Invalid,
         },
+        b"ext2_flush_ms" => match parse_u16(value) {
+            Some(ms) if ms <= 60_000 => Parsed::Ok(Ctl::Ext2FlushMs(ms)),
+            _ => Parsed::Invalid,
+        },
         b"pumppark_ms" => match parse_u16(value) {
             Some(ms) if (PARK_MIN_MS..=PARK_MAX_MS).contains(&ms) => Parsed::Ok(Ctl::PumpParkMs(ms)),
             _ => Parsed::Invalid,
@@ -333,6 +341,9 @@ mod tests {
         assert_eq!(parse(b"nvme_apst_ms=60001"), Parsed::Invalid);
         assert_eq!(parse(b"deadline_bsp=1"), Parsed::Ok(Ctl::DeadlineBsp(true)));
         assert_eq!(parse(b"deadline_bsp=yes"), Parsed::Invalid);
+        assert_eq!(parse(b"ext2_flush_ms=0"), Parsed::Ok(Ctl::Ext2FlushMs(0)));
+        assert_eq!(parse(b"ext2_flush_ms=5000"), Parsed::Ok(Ctl::Ext2FlushMs(5000)));
+        assert_eq!(parse(b"ext2_flush_ms=60001"), Parsed::Invalid);
         assert_eq!(parse(b"netpark_ms=10"), Parsed::Ok(Ctl::NetParkMs(10)));
         assert_eq!(parse(b"netpark_ms=1000"), Parsed::Ok(Ctl::NetParkMs(1000)));
         assert_eq!(parse(b"netpark_ms=9"), Parsed::Invalid);

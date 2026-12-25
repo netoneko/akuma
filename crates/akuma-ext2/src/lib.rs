@@ -24,6 +24,7 @@ pub use ext2::{
     DEFERRED_DRAIN_CALLS, DEFERRED_DRAIN_FREED, DEFERRED_DRAIN_SKIPPED, DEFERRED_FREE_LEAKED,
     DEFERRED_FREE_PENDING, Ext2Filesystem, cache_occupancy, cache_stats, deferred_free_pending,
     AuditReport, MountMode, init_inode_freed_hook, set_cache_cap_bytes,
+    deferred_flush, set_deferred_flush, take_flush_pending,
 };
 #[cfg(feature = "ext3")]
 pub use ext2::RecoveryDevice;

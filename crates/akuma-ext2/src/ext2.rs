@@ -86,6 +86,36 @@ const DEFAULT_CACHE_CAP_BYTES: usize = 16 * 1024 * 1024;
 static CACHE_CAP_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_CACHE_CAP_BYTES);
 
 /// Cache instrumentation for the boot self-test (cache_hit_test) and PSTATS.
+/// **Deferred flushing** (`/dev/power` `ext2_flush_ms`, off by default). Off, every file
+/// `write` ends with [`Ext2Filesystem::flush_meta`]: data and inode-table blocks reach the
+/// device before the syscall returns, ~130 us per `write` on the yoga7's NVMe, so a program
+/// logging 1,100 lines to a file paid 150 ms for it. On, the write leaves its blocks dirty in the
+/// write-back cache and raises [`FLUSH_PENDING`]; the kernel's flusher runs `sync` on its period,
+/// and `fsync`/`syncfs`/`sync`/`reboot` flush as before. A crash then loses at most one period
+/// of writes, the class of a default (non-`sync`) Linux ext2 mount. Journaled (ext4) mounts keep
+/// the per-op flush. `docs/archive/EXT2_SYNC_WRITE_COST.md`.
+static DEFERRED_FLUSH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// A deferred write left dirty blocks since the flusher last looked.
+static FLUSH_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Turn deferred flushing on or off for every ext2 mount. Turning it off does not flush by
+/// itself: the caller syncs once afterwards.
+pub fn set_deferred_flush(on: bool) {
+    DEFERRED_FLUSH.store(on, Ordering::Release);
+}
+
+/// Is deferred flushing on?
+#[must_use]
+pub fn deferred_flush() -> bool {
+    DEFERRED_FLUSH.load(Ordering::Acquire)
+}
+
+/// Did a deferred write leave dirty blocks since the last call? Clears the flag; the caller
+/// then syncs. A write racing the sync raises it again, so at worst one extra sync runs.
+pub fn take_flush_pending() -> bool {
+    FLUSH_PENDING.swap(false, Ordering::AcqRel)
+}
+
 static CACHE_HITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static CACHE_MISSES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -1344,6 +1374,9 @@ pub struct Ext2Filesystem<B: BlockDevice> {
     dev: B,
     mode: MountMode,
     journal_writes: bool,
+    /// Per-mount override of [`DEFERRED_FLUSH`]: 0 follows the global, 1 forces the per-op
+    /// flush, 2 forces deferral. Host tests use it; a `static` would race their threads.
+    defer_flush_local: core::sync::atomic::AtomicU8,
     write_epoch: AtomicU64,
     time_fn: fn() -> u64,
     /// Internal state behind the recoverable reader/writer lock. Reads proceed
@@ -1609,6 +1642,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             dev,
             mode,
             journal_writes: allow_validated_journal_writes,
+            defer_flush_local: core::sync::atomic::AtomicU8::new(0),
             write_epoch: AtomicU64::new(0),
             time_fn: utc_time_us,
             state: Box::new(RecoverableCell::new(state)),
@@ -3939,6 +3973,22 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
     /// works on an unlinked inode whose free is still deferred by a pin, which
     /// is the case it exists for (a shared mapping's write-back after the
     /// name is gone). A free inode is `NotFound`, not a resurrection.
+    /// Does a file write on this mount leave its blocks for the flusher ([`DEFERRED_FLUSH`])?
+    fn defers_flush(&self) -> bool {
+        let on = match self.defer_flush_local.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => DEFERRED_FLUSH.load(Ordering::Acquire),
+        };
+        on && !self.journal_writes
+    }
+
+    /// Override deferred flushing for this mount only (`None` follows the global knob).
+    pub fn set_deferred_flush_local(&self, on: Option<bool>) {
+        let v = match on { None => 0, Some(false) => 1, Some(true) => 2 };
+        self.defer_flush_local.store(v, Ordering::Relaxed);
+    }
+
     pub fn write_at_by_inode(&self, inode_num: u32, offset: usize, data: &[u8]) -> Result<usize, FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
@@ -4156,7 +4206,13 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
         }
         inode.modification_time = self.current_time();
         self.write_inode(state, inode_num, &inode)?;
-        self.flush_meta(state)?;
+        // Under the state write lock, after every block above is in the cache: a flusher
+        // that took the flag before this store syncs under the same lock and sees them.
+        if self.defers_flush() {
+            FLUSH_PENDING.store(true, Ordering::Release);
+        } else {
+            self.flush_meta(state)?;
+        }
 
         Ok((offset, written))
     }

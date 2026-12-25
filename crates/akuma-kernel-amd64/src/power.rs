@@ -294,6 +294,7 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         idlemwait: crate::sched::idle_mwait(),
         netpark_ms: crate::net::park_max_ms(),
         pumppark_ms: crate::console::pump_park_max_ms(),
+        ext2_flush_ms: crate::fsflush::period_ms(),
         deadline_bsp: crate::lapic::deadline_bsp_only(),
         idleio: crate::sched::idle_io(),
         aspm: crate::pci::aspm_mode(),
@@ -576,7 +577,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
+            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
@@ -603,6 +604,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             }
             Parsed::Ok(Ctl::NetParkMs(ms)) => crate::net::set_park_max_ms(ms),
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
+            Parsed::Ok(Ctl::Ext2FlushMs(ms)) => crate::fsflush::set_period_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
             Parsed::Ok(Ctl::Gfxoff(allow)) => {
