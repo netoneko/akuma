@@ -21,7 +21,10 @@ cd "$(dirname "$0")"
 # `pagewalk` times walking a 1 GiB file or anonymous mapping one page at a time
 # (the model-load fault path) and checks 2 MiB-span correctness across fork,
 # mprotect, munmap and DONTNEED.
-PROBES="mem_op_cost mem_fault_cost mmap_scale pagewalk"
+# `hugestream` streams a 1 GiB anonymous buffer with MADV_HUGEPAGE or NOHUGEPAGE
+# (`hugestream <huge 0|1> <threads>`): the page-size question in one number
+# (docs/archive/AMD64_2MIB_PAGES_EVALUATION.md).
+PROBES="mem_op_cost mem_fault_cost mmap_scale pagewalk hugestream"
 # Both architectures, on the `userspace/probes/ext2probe/c/build.sh` pattern and for the
 # same reason: the amd64 kernel is the one these were written to measure, and a
 # probe that only builds for aarch64 cannot be run against it. aarch64 binaries
