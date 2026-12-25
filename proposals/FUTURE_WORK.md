@@ -86,6 +86,16 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | P6 | `idlemwait=1` spins: MWAIT returns at once and the package draws 30 W | the deepest idle instruction is unusable | the `MONITOR` address and hint, or `MWAITX`, against AMD's manual |
 | P8 | **Why the EC's own fan curve stops near 4300 rpm** (Linux reached 4700 under `balanced`) | without powersaved's target the fans never reach full speed on Akuma | find which Lenovo WMI power mode selects the EC's table, from the yoga's SSDTs (`docs/archive/YOGA7_THERMAL_RUN.md`) |
 
+### llama.cpp decode on the yoga7 (added 2026-12-26, `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md`)
+
+Under KVM on equal cores Akuma decodes as fast as Linux; the yoga7's gap is in how its two core types and its 12th CPU are used.
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| L1 | Linux's 48.7 tok/s on the yoga7 has no recorded thread count; Akuma is 45.1 at 10 threads and 25.7 at 12 | the remaining ~7 % may be a like-for-unlike comparison | `llama-bench -p 0 -n 128 -t {8,10,12}` under Pop |
+| L2 | Which threads belong on the Zen 5 cores | decode is a barrier per step; the slowest core sets the pace | llama.cpp `--cpu-mask`/`--cpu-strict` with a Zen 5 / Zen 5c split, now that pinning is verified |
+| L3 | libgomp prints "Affinity not supported on this configuration" on Akuma and ignores `GOMP_CPU_AFFINITY`/`OMP_PROC_BIND` | OpenMP programs cannot pin themselves | run the same binary under Alpine Linux; if it pins there, find what Akuma reports differently (observe only: libgomp is GPL) |
+
 ### Kernel address randomization (added 2026-12-26)
 
 Userspace has ASLR (`akuma_primitives::aslr`, on from init unless `aslr=0`); the kernels load and map themselves at

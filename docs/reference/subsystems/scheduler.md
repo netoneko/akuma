@@ -147,6 +147,12 @@ tick that lands while it is held (the switch would spin on this core's own hold)
   [Discovery and dispatch](../../archive/AKUMA_SCHED_CORE_AWARE.md).
 - **Pinning** is the target's `can_run` hook: the boot thread runs on the boot core, each
   idle thread on its own core.
+- **User affinity** (`sched_setaffinity`, amd64): the mask is decoded and clipped to online CPUs by
+  `akuma-affinity`, stored per slot by `sched::set_affinity`, and enforced by the same `can_run`
+  check; it is inherited across `clone` and `exec`. Verified on the yoga7 with a sampling probe:
+  a pinned thread is seen only on its CPUs. libgomp's `GOMP_CPU_AFFINITY`/`OMP_PROC_BIND` do not
+  pin on Akuma ("Affinity not supported on this configuration"); set the mask before `exec`
+  instead ([affinity verified](../../archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md)).
 - **Wake pass.** Before each pick, `wake_pass` readies every `WAITING` thread whose
   deadline has passed (CAS, so a racing wake or kill wins).
 - **Idle threads** halt only when `runnable_exists()` finds nothing; a wake that lands

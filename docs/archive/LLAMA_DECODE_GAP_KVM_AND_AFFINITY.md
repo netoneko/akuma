@@ -1,0 +1,95 @@
+# llama.cpp decode gap: the kernel matches Linux under KVM; the yoga7's 12-thread cliff; affinity verified (2026-12-26)
+
+## Question
+
+On the yoga7 (Ryzen AI 7 445: 4 Zen 5 + 8 Zen 5c, no SMT exposed as 12 CPUs) LFM3 1.7B Q4_K_M
+decoded at 43.6 tok/s on Akuma against 48.7 on Linux (Pop) with repack on, 40.8 vs 42.4 with
+it off. Is the gap in the kernel (per-token overhead: futex, ticks, faults) or in this machine
+(core placement over two core types, clocks)?
+
+## KVM A/B on ryzen: same cores, same binary, same disk
+
+Both guests booted on the 8845HS workstation (homogeneous Zen 4) from one `qemu-system-x86_64
+-M microvm -accel kvm -cpu host -smp 8 -m 6144` command, vCPUs pinned with `taskset` to the 8
+physical cores (host CPUs 0,2,..,14, one SMT sibling each), the same ext2 image read with
+`snapshot=on`, the same musl `llama-bench` and its libraries copied from the yoga7, `-t 8 -p 256
+-n 128 -r 5`. Linux guest: the host's own kernel (7.2.15, extracted from apt's cached package),
+THP `madvise`, `AnonHugePages: 0` after the run. Akuma guest: the `headless` amd64 kernel (lfm3-yoga
+branch, 4db40469), `init=/bin/busybox initargs=sh,/bench/run.sh`.
+
+| tok/s | Akuma run 1 | Akuma run 2 | Linux run 1 | Linux run 2 |
+|---|---|---|---|---|
+| pp256, repack | 396.7 ± 5.9 | 387.4 ± 2.9 | 422.6 ± 2.0 | 348.0 ± 0.8 |
+| tg128, repack | 39.32 ± 0.33 | 39.08 ± 0.36 | 37.99 ± 0.81 | 37.90 ± 0.31 |
+| pp256, no repack | 575.8 ± 2.8 | 571.5 ± 3.9 | 607.1 ± 7.2 | 530.9 ± 3.0 |
+| tg128, no repack | 39.37 ± 0.32 | 39.44 ± 0.36 | 38.75 ± 0.77 | 38.24 ± 0.05 |
+
+Decode on Akuma is 1-4 % **faster** than Linux here; prefill varies more between Linux runs than
+between kernels. Whatever per-token cost Akuma's kernel adds, it does not show at 8 threads on
+equal cores. The gap is in how the yoga7's cores are used.
+
+## The yoga7: decode against thread count
+
+Akuma on the yoga7 (kernel `yoga-akuma-fanset`, `powersaved` running, `llama-server` idle in the
+background), `llama-bench -p 0 -n 128 -r 5`:
+
+| threads | 4 | 6 | 8 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|
+| tg128 tok/s | 43.09 | 44.18 | 44.86 | 45.07 | 45.01 | **25.77** |
+
+Twelve threads on twelve CPUs halve decode; 8-11 are flat at ~45. A decode step ends in a barrier
+every thread must reach, so one thread losing its CPU to anything else (powersaved's lap, herd,
+the console, a tick's work) stalls all of them; with a CPU to spare the scheduler has somewhere
+to put that work. `bench/serve-q.sh` already decodes on 8 threads (`-t 8 -tb 12`), so the agent
+runs never paid this.
+
+Against Linux's 48.7 the best Akuma figure (45.1 at 10 threads) leaves ~7 %, not 12 %. The Linux
+number's thread count is not recorded; repeat it under Pop at 8, 10 and 12 threads before reading
+more into the rest.
+
+## CPU 0 off-limits does not help
+
+With every thread masked off CPU 0 (`pin ffe`, below), same command:
+
+| threads | free | CPUs 1-11 |
+|---|---|---|
+| 10 | 45.20 ± 0.32 | 43.80 ± 0.45 |
+| 11 | 44.99 ± 0.46 | 42.92 ± 0.40 |
+| 12 | 25.66 ± 0.58 | 24.37 ± 0.12 |
+
+Keeping the boot core free costs 3-5 %: it is one of the four Zen 5 cores, and the cliff at 12
+follows the thread count, not CPU 0 (12 threads on 11 CPUs fall off the same way).
+
+## Affinity: verified
+
+Before trusting a pinned number, a probe checked that pinning takes effect. `pinprobe` (an
+OpenMP program; each thread spins 2 s, sampling `sched_getcpu()`, and reports
+`sched_getaffinity()`) and `pin MASK CMD` (sets the mask with `sched_setaffinity`, then
+`execvp`); sources in the gym repo, `experiments/affinity/`. Results on the yoga7:
+
+- **Free**: masks `0xfff`, threads seen on several CPUs each (they migrate).
+- **Each thread `sched_setaffinity` to CPU `me+1`**: masks `0x002`..`0x010`, every sample on the
+  requested CPU (~240 000 samples each).
+- **`pin ffe ./pinprobe`**: all four threads inherit `0xffe` across `exec` and `clone`, and no
+  sample lands on CPU 0.
+- **libgomp's own pinning does nothing**: `GOMP_CPU_AFFINITY=1-4` leaves masks at `0xfff`, and
+  `OMP_PROC_BIND=true OMP_PLACES={1}:4` prints `libgomp: Affinity not supported on this
+  configuration` and reports `affinity 0-11`. So the earlier `GOMP_CPU_AFFINITY=1-11` run
+  (44.47 tok/s) was not pinned at all. Why libgomp refuses is open (observed behaviour only; the
+  source is GPL); the same binary under Alpine Linux would say whether it is libgomp's musl build
+  or something Akuma reports.
+
+The kernel side: `sched_setaffinity`/`sched_getaffinity` (`crates/akuma-kernel-amd64/src/usermode.rs`,
+decoded by `akuma-affinity`, stored and enforced by `sched::set_affinity` / `can_run`).
+
+## Still open
+
+- Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
+- Which threads should go on the Zen 5 cores: llama.cpp's own `--cpu-mask`/`--cpu-strict` with
+  a Zen 5 / Zen 5c split, now that pinning is known to work.
+- libgomp's "Affinity not supported on this configuration" on Akuma.
+
+## Background
+
+- `docs/archive/LLAMA_CPP_MMAP_PATCH.md` (the 43.6 tok/s figure), `docs/archive/YOGA7_THERMAL_RUN.md`.
+- `docs/archive/AKUMA_SCHED_CORE_AWARE.md` (placement over core types).
