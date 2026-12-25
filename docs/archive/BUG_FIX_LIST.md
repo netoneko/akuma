@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1840
-- **Docs contributing at least one fix:** 567
+- **Total distinct fixes counted:** 1841
+- **Docs contributing at least one fix:** 568
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 289 | 15.7% | 60 |
+| Syscall / ABI Compatibility Audits | 290 | 15.8% | 61 |
 | Memory & Virtual Memory | 213 | 11.6% | 76 |
 | Scheduler & Process Management | 168 | 9.1% | 60 |
 | SMP & Locking | 145 | 7.9% | 64 |
@@ -31,10 +31,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | VFS & Filesystem | 157 | 8.5% | 52 |
 | Boot & Drivers | 179 | 9.7% | 41 |
 | Signals & Exceptions | 56 | 3.0% | 23 |
-| Misc / Cross-cutting | 104 | 5.7% | 31 |
+| Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1840** | **100.0%** | **567** |
+| **Total** | **1841** | **100.0%** | **568** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (289 fixes, 60 docs)
+## Syscall / ABI Compatibility Audits (290 fixes, 61 docs)
+
+### docs/archive/ZERO_LENGTH_IO_EFAULT.md
+- A zero-length `write`/`pwrite`/datagram `send`/`recv`/`getdents64`/`getcwd` with Rust's empty-slice pointer (address 1) answered `EFAULT` where Linux returns 0 (or the call's own errno): `validate_user_range` judged the pointer of a zero-length range; now a zero-length range is always valid.
 
 ### docs/archive/AKUMA_NAMED_PIPES.md
 - `mkfifo` answered `Function not implemented`: Akuma had no `mknod`/`mknodat` at all; glue gained `sys_mknodat` (FIFO, regular file and socket nodes; device nodes `EPERM`) and opening a FIFO node, sessions built on the pipe code.

@@ -154,7 +154,7 @@ Found 2026-11-23 from the ryzen box's lost codex sessions and the ecosystem-demo
 
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
-| K3 | `sys_getrandom` is fixed for `len == 0`, but other syscalls that validate `buf` before checking `len == 0` (read/write/recv/send families) may return `EFAULT` where Linux returns 0 | Rust passes a dangling pointer (address 1) for every empty slice | grep for `validate_user_ptr`/`validate_user_range` ahead of a length test in `crates/akuma-syscalls-glue`, with a probe per call |
+| K5 | **Calls the zero-length probe found missing on amd64** (`userspace/probes/forktest/c_stress/zerolen.c`, 2026-12-25): `socketpair(AF_UNIX, SOCK_DGRAM)` answers `EAFNOSUPPORT`, and `preadv`/`pwritev` (x86_64 295/296) and `copy_file_range` are `ENOSYS` | a program using any of them fails outright on amd64; the dgram pair is how some runtimes build a wakeup channel | wire each through glue (the AF_UNIX datagram path already exists for named sockets), then rerun `zerolen` against Linux |
 | K4 | No regression test for the pipe/AF_UNIX `EPOLLOUT` short-write re-arm; `epoll_edge_rearm_symmetry` covers TCP only | codex's code-mode host stalled mid-request on this for weeks (`docs/archive/PIPE_EPOLLOUT_EDGE_NEVER_REARMED.md`) | a boot-suite case: fill a pipe to within one write of full, write once (short), drain some, expect `EPOLLOUT` from an `EPOLLET` instance; the same for a socketpair |
 
 ### Kernel stack frames (`docs/archive/KERNEL_STACK_FRAMES.md`)
