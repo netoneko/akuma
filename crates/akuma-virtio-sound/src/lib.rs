@@ -1,28 +1,21 @@
-//! VirtIO Sound Output Driver
+//! `/dev/dsp`: the OSS layer over whichever sound hardware the platform has.
 //!
-//! Wraps `virtio_drivers`' `VirtIOSound` device to expose a single PCM **output**
-//! stream to userspace via `/dev/dsp` (OSS-style). Modeled structurally on
-//! `src/block.rs`: probe the shared 8-slot virtio-mmio scan for device id 25,
-//! build an `MmioTransport`, and drive the crate.
+//! * **virtio-snd** (`sound` feature): the in-tree driver `akuma_virtio::sound`
+//!   (playback and capture; it replaced `virtio-drivers` 2026-12-24 because that
+//!   crate has no capture path). Playback is one stream with the three classic
+//!   parameter ioctls; the capture stream registers as the capture backend.
+//! * **A registered backend** ([`hda_backend`]): amd64's HDA, with per-open
+//!   virtual playback channels and the software mixer ([`oss`]).
+//! * **Capture** ([`capture`]): `read` on `/dev/dsp`, from whichever capture
+//!   backend registered (HDA's input stream or virtio-snd's capture stream).
 //!
-//! Memory model: DMA stays bounded. `pcm_xfer` shares the caller's PCM buffer in
-//! place (no megabyte-sized device buffer), and we pick small period/buffer
-//! sizes so the driver stays small. The userspace player (`wavplay`) streams the
-//! file through a small fixed buffer, so end-to-end RAM is independent of song
-//! length.
-//!
-//! I/O model: polling (the crate's `pcm_xfer` is blocking), matching block/rng.
-//! The whole module is gated behind the `sound` Cargo feature; when off, the
-//! public API degrades to "not available" stubs so the syscall layer compiles
-//! and `/dev/dsp` simply does not open.
+//! With `sound` off the virtio half degrades to "not available" stubs, so the
+//! syscall layer compiles and `/dev/dsp` opens only for a registered backend.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 extern crate alloc;
 pub use akuma_primitives::safe_print;
-#[cfg(all(feature = "sound", not(feature = "platform-firecracker")))]
-mod hal;
-#[cfg(all(feature = "sound", not(feature = "platform-firecracker")))]
-pub mod transport;
 macro_rules! impl_display {
     ($ty:ty { $($variant:ident => $msg:literal),+ $(,)? }) => {
         impl core::fmt::Display for $ty {
@@ -84,219 +77,93 @@ pub const AFMT_S24_LE: i32 = 0x00010000;
 pub const AFMT_S32_LE: i32 = 0x01000000;
 
 // ============================================================================
-// Feature ON: real driver
+// Feature ON: the in-tree virtio-snd driver (`akuma_virtio::sound`)
 // ============================================================================
 
 #[cfg(all(feature = "sound", not(feature = "platform-firecracker")))]
 mod imp {
-    use super::{AudioError, AFMT_S16_LE, AFMT_U8};
+    use super::AudioError;
+    use akuma_oss::{AFMT_S16_LE, AFMT_U8};
+    use akuma_virtio::sound::{self as dev, Out};
+    use akuma_virtqueue::snd::{self, Want, fmt};
 
-    use spinning_top::Spinlock;
-    use virtio_drivers::device::sound::{PcmFeatures, PcmFormat, PcmRate, VirtIOSound};
-    use crate::transport::SteppedMmioTransport;
-
-    use crate::hal::VirtioHal;
-    use akuma_virtio::probe;
-
-
-
-    /// Bytes per PCM period. Small + bounded so total in-flight DMA stays well
-    /// under ~128 KB even with the crate's 32-entry tx queue. This is the kernel's
-    /// contract for `wavplay`'s read-buffer size.
-    const PERIOD_BYTES: u32 = 8 * 1024;
-    /// Ring buffer size advertised to the device: a few periods.
-    const BUFFER_BYTES: u32 = PERIOD_BYTES * 4;
-
-    /// Cached PCM parameters set via ioctl, applied lazily on first `play`.
-    #[derive(Clone, Copy)]
-    struct Params {
-        channels: u8,
-        format: PcmFormat,
-        rate: PcmRate,
-    }
-
-    impl Default for Params {
-        fn default() -> Self {
-            Self { channels: 2, format: PcmFormat::S16, rate: PcmRate::Rate44100 }
-        }
-    }
-
-    /// VirtIO sound device wrapper.
-    ///
-    /// Like `VirtioBlockDevice`, all access is serialized through the global
-    /// `SOUND_DEVICE` Spinlock, which hands out the `&mut`.
-    pub struct VirtioSoundDevice {
-        inner: VirtIOSound<VirtioHal, SteppedMmioTransport<'static>>,
-        out_stream: u32,
-        params: Params,
-        /// True once set_params+prepare+start have run for the current params.
-        prepared: bool,
-    }
-
-    impl VirtioSoundDevice {
-        /// Update one cached PCM field; invalidates the prepared stream so the
-        /// next `play` re-applies the full parameter set. OSS apps set format,
-        /// channels, and rate via independent ioctls, so each is applied alone
-        /// against the retained defaults.
-        fn update_params<F: FnOnce(&mut Params)>(&mut self, f: F) {
-            f(&mut self.params);
-            self.prepared = false;
-        }
-
-        /// Ensure the stream is configured + started for the current params.
-        fn ensure_prepared(&mut self) -> Result<(), AudioError> {
-            if self.prepared {
-                return Ok(());
-            }
-            let p = self.params;
-            let dev = &mut self.inner;
-            dev.pcm_set_params(
-                self.out_stream,
-                BUFFER_BYTES,
-                PERIOD_BYTES,
-                PcmFeatures::empty(),
-                p.channels,
-                p.format,
-                p.rate,
-            )
-            .map_err(|_| AudioError::InvalidParam)?;
-            dev.pcm_prepare(self.out_stream).map_err(|_| AudioError::IoError)?;
-            dev.pcm_start(self.out_stream).map_err(|_| AudioError::IoError)?;
-            self.prepared = true;
-            Ok(())
-        }
-
-        /// Play (blocking) a buffer of PCM frames matching the current params.
-        fn play(&mut self, frames: &[u8]) -> Result<usize, AudioError> {
-            if frames.is_empty() {
-                return Ok(0);
-            }
-            self.ensure_prepared()?;
-            self.inner
-                .pcm_xfer(self.out_stream, frames)
-                .map_err(|_| AudioError::IoError)?;
-            Ok(frames.len())
-        }
-
-        /// Stop + release the stream so the next file starts clean.
-        fn stop(&mut self) {
-            if self.prepared {
-                let dev = &mut self.inner;
-                let _ = dev.pcm_stop(self.out_stream);
-                let _ = dev.pcm_release(self.out_stream);
-                self.prepared = false;
-            }
-        }
-    }
-
-    static SOUND_DEVICE: Spinlock<Option<VirtioSoundDevice>> = Spinlock::new(None);
-
-    /// Initialize the sound driver: scan for virtio-snd (id 25), pick the first
-    /// output stream. Non-fatal: returns Err if no device / no output stream.
+    /// Find the device. If it has a capture stream, it becomes the capture
+    /// backend unless the platform registered another (HDA) first.
     pub fn init() -> Result<(), AudioError> {
-        // `probe_with` keeps scanning when a matching slot does not yield a
-        // usable device, which is what the hand-rolled loop did.
-        let device = probe::probe_with(probe::device_id::SOUND, |i, transport| {
-            crate::safe_print!(48, "[SND] Found virtio-snd at slot {}\n", i);
-
-            let transport = SteppedMmioTransport::over(&transport)?;
-            let Ok(mut snd) = VirtIOSound::<VirtioHal, SteppedMmioTransport<'static>>::new(transport) else {
-                akuma_primitives::console::print_str("[SND] Failed to init virtio-snd device\n");
-                return None;
-            };
-
-            let Ok(outputs) = snd.output_streams() else {
-                akuma_primitives::console::print_str("[SND] Failed to query output streams\n");
-                return None;
-            };
-
-            let Some(&out_stream) = outputs.first() else {
-                akuma_primitives::console::print_str("[SND] No output streams advertised\n");
-                return None;
-            };
-
-            crate::safe_print!(
-                96,
-                "[SND] jacks={} streams={} chmaps={} output_stream={}\n",
-                snd.jacks(),
-                snd.streams(),
-                snd.chmaps(),
-                out_stream
-            );
-
-            Some(VirtioSoundDevice {
-                inner: snd,
-                out_stream,
-                params: Params::default(),
-                prepared: false,
-            })
-        });
-
-        let Some(device) = device else { return Err(AudioError::NotFound) };
-        *SOUND_DEVICE.lock() = Some(device);
+        dev::init().map_err(|_| AudioError::NotFound)?;
+        if dev::with(|s| s.input().is_some()) == Some(true) && crate::capture::backend::ops().is_none() {
+            crate::capture::backend::register(crate::capture::backend::Ops {
+                negotiate,
+                start: capture_start,
+                read: |buf| dev::with(|s| s.capture_read(buf)).unwrap_or(0),
+                avail: || dev::with(|s| s.capture_avail()).unwrap_or(0),
+                stop: || {
+                    let _ = dev::with(dev::Sound::capture_stop);
+                },
+            });
+        }
         Ok(())
     }
 
-    /// True once a sound device has been found and initialized.
+    fn negotiate(rate: u32, channels: u8) -> (u32, u8) {
+        dev::with(|s| s.input().and_then(|(_, info)| snd::choose(&info, Want { rate, channels })))
+            .flatten()
+            .map_or((rate, channels), |c| (c.hz(), c.channels))
+    }
+
+    fn capture_start(rate: u32, channels: u8) -> Option<(u32, u8)> {
+        dev::with(|s| s.capture_start(Want { rate, channels }).ok()).flatten().map(|c| (c.hz(), c.channels))
+    }
+
+    /// A device with a stream in either direction makes `/dev/dsp`.
     pub fn is_available() -> bool {
-        SOUND_DEVICE.lock().is_some()
+        dev::present()
+    }
+
+    fn update(f: impl FnOnce(&mut Out)) -> Result<(), AudioError> {
+        dev::with(|s| {
+            let mut o = s.output_params();
+            f(&mut o);
+            s.set_output(o)
+        })
+        .ok_or(AudioError::NotInitialized)?
+        .then_some(())
+        .ok_or(AudioError::InvalidParam)
     }
 
     /// OSS `SNDCTL_DSP_SETFMT`: set sample format from an AFMT_* code.
-    pub fn set_format_oss(fmt: i32) -> Result<(), AudioError> {
-        let format = match fmt {
-            AFMT_S16_LE => PcmFormat::S16,
-            AFMT_U8 => PcmFormat::U8,
+    pub fn set_format_oss(code: i32) -> Result<(), AudioError> {
+        let format = match code {
+            AFMT_S16_LE => fmt::S16,
+            AFMT_U8 => fmt::U8,
             _ => return Err(AudioError::InvalidParam),
         };
-        let mut guard = SOUND_DEVICE.lock();
-        let dev = guard.as_mut().ok_or(AudioError::NotInitialized)?;
-        dev.update_params(|p| p.format = format);
-        Ok(())
+        update(|o| o.format = format)
     }
 
     /// OSS `SNDCTL_DSP_CHANNELS`: set channel count.
     pub fn set_channels(channels: i32) -> Result<(), AudioError> {
-        if !(1..=8).contains(&channels) {
-            return Err(AudioError::InvalidParam);
-        }
-        let mut guard = SOUND_DEVICE.lock();
-        let dev = guard.as_mut().ok_or(AudioError::NotInitialized)?;
-        dev.update_params(|p| p.channels = channels as u8);
-        Ok(())
+        let channels = u8::try_from(channels).map_err(|_| AudioError::InvalidParam)?;
+        update(|o| o.channels = channels)
     }
 
     /// OSS `SNDCTL_DSP_SPEED`: set sample rate in Hz.
     pub fn set_rate(rate_hz: i32) -> Result<(), AudioError> {
-        let rate = match rate_hz {
-            8000 => PcmRate::Rate8000,
-            11025 => PcmRate::Rate11025,
-            16000 => PcmRate::Rate16000,
-            22050 => PcmRate::Rate22050,
-            32000 => PcmRate::Rate32000,
-            44100 => PcmRate::Rate44100,
-            48000 => PcmRate::Rate48000,
-            _ => return Err(AudioError::InvalidParam),
-        };
-        let mut guard = SOUND_DEVICE.lock();
-        let dev = guard.as_mut().ok_or(AudioError::NotInitialized)?;
-        dev.update_params(|p| p.rate = rate);
-        Ok(())
+        let rate = u32::try_from(rate_hz).map_err(|_| AudioError::InvalidParam)?;
+        update(|o| o.rate = rate)
     }
 
     /// Play (blocking) a buffer of PCM frames matching the current params.
     pub fn play(frames: &[u8]) -> Result<usize, AudioError> {
-        let mut guard = SOUND_DEVICE.lock();
-        let dev = guard.as_mut().ok_or(AudioError::NotInitialized)?;
-        dev.play(frames)
+        if frames.is_empty() {
+            return Ok(0);
+        }
+        dev::with(|s| s.play(frames)).ok_or(AudioError::NotInitialized)?.map_err(|_| AudioError::IoError)
     }
 
-    /// Stop + release the current stream (called on `/dev/dsp` close).
+    /// Stop + release the playback stream (called on `/dev/dsp` close).
     pub fn stop() {
-        let mut guard = SOUND_DEVICE.lock();
-        if let Some(dev) = guard.as_mut() {
-            dev.stop();
-        }
+        let _ = dev::with(dev::Sound::stop_output);
     }
 }
 
@@ -336,6 +203,7 @@ pub use imp::init;
 // Backend override: a platform whose sound hardware is not virtio-snd
 // ============================================================================
 
+pub mod capture;
 pub mod oss;
 
 /// A `/dev/dsp` backend registered by the platform, in place of virtio-snd.
@@ -445,7 +313,17 @@ pub fn play(frames: &[u8]) -> Result<usize, AudioError> {
     }
 }
 
-/// Stop playback (`close` on `/dev/dsp`).
+/// A `/dev/dsp` descriptor was released: a recording open gives the microphone
+/// up, any other stops playback.
+pub fn close(capture: bool) {
+    if capture {
+        capture::release(capture::DSP_ID);
+    } else {
+        stop();
+    }
+}
+
+/// Stop playback.
 pub fn stop() {
     match hda_backend::ops() {
         Some(b) => (b.stop)(),

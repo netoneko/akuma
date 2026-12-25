@@ -19,6 +19,10 @@ const DEV_POWER: &str = "/dev/power";
 struct Config {
     stages: Vec<Stage>,
     trial: bool,
+    /// `policy=max`: every knob at its fastest, held (`policy::max_writes`).
+    max: bool,
+    /// `policy=auto`: `max` on the charger, `trial` on battery (`policy::auto_mode`).
+    auto: bool,
     period_ms: u64,
     /// Brightness while nobody is idle: what a keystroke restores to.
     base_pct: u8,
@@ -27,6 +31,8 @@ struct Config {
 /// `key=value` argv, akuma command-line style (`ecram=0x…`, `idlesleep=<n>`).
 fn apply_arg(cfg: &mut Config, a: &str) -> Result<(), String> {
     if a == "policy=trial" { cfg.trial = true; return Ok(()); }
+    if a == "policy=max" { cfg.max = true; return Ok(()); }
+    if a == "policy=auto" { cfg.auto = true; return Ok(()); }
     if let Some(v) = a.strip_prefix("after_ms=") {
         let ms = parse_ms(v).filter(|ms| *ms < DEFAULT_STAGES[1].after_ms)
             .ok_or_else(|| format!("bad after_ms: {a}"))?;
@@ -79,7 +85,7 @@ fn write_control(line: &str) -> Result<(), String> {
 fn config() -> Result<Config, String> {
     let args: Vec<&str> = (1..libakuma::argc()).filter_map(libakuma::arg).collect();
     let stages: Vec<&str> = args.iter().filter_map(|a| a.strip_prefix("stage=")).collect();
-    let mut cfg = Config { stages: DEFAULT_STAGES.to_vec(), period_ms: 1000, base_pct: RESTORE_PCT, trial: false };
+    let mut cfg = Config { stages: DEFAULT_STAGES.to_vec(), period_ms: 1000, base_pct: RESTORE_PCT, trial: false, max: false, auto: false };
     if !stages.is_empty() {
         if args.iter().any(|a| a.starts_with("after_ms=")) {
             return Err(String::from("after_ms cannot be combined with custom stages"));
@@ -94,7 +100,10 @@ fn config() -> Result<Config, String> {
     }
     // `policy=trial` holds the panel at 100 % of the user's level unless `stage=` asks for a
     // staircase: the power experiment measured at one luminance, everyday use dims.
-    if cfg.trial {
+    if u8::from(cfg.trial) + u8::from(cfg.max) + u8::from(cfg.auto) > 1 {
+        return Err(String::from("policy=trial, policy=max and policy=auto are exclusive"));
+    }
+    if cfg.trial || cfg.max || cfg.auto {
         if stages.is_empty() { cfg.stages.clear(); }
         cfg.base_pct = 100;
         cfg.period_ms = cfg.period_ms.min(100);
@@ -108,13 +117,15 @@ pub extern "C" fn main() {
         print(&format!("[powersaved] {e}\n"));
         libakuma::exit(2);
     });
-    print(&format!("[powersaved] rev {} watching idle\n", libakuma::GIT_REV));
+    print(&format!("[powersaved] rev {} watching idle{}\n", libakuma::GIT_REV, if cfg.max { " (policy=max)" } else if cfg.auto { " (policy=auto)" } else { "" }));
     let mut last_error = None;
     let mut previous = None;
     let mut fabric = powersaved::policy::Fabric::default();
     // Pipe 0's sticky underflow flag (`dcn_underflow=`), last lap: logged once when it rises,
     // with the clocks it rose under, so a display that blinks under stutter shows in the log.
     let mut underflow = false;
+    // `policy=auto`'s mode last lap, to log each switch once.
+    let mut last_mode = None;
     loop {
         let result = snapshot().and_then(|text| {
             let value = |key| fact(&text,key).and_then(|v| v.parse::<u64>().ok());
@@ -127,7 +138,33 @@ pub extern "C" fn main() {
                     f("stutter"),f("fclk_max"),f("dcfclk_min")));
             }
             underflow = uf;
-            if cfg.trial {
+            use powersaved::policy::Mode;
+            let mode = if cfg.auto {
+                Some(powersaved::policy::auto_mode(&text))
+            } else if cfg.max {
+                Some(Mode::Max)
+            } else if cfg.trial {
+                Some(Mode::Trial)
+            } else {
+                None
+            };
+            if cfg.auto && mode != last_mode {
+                print(&format!("[powersaved] ac={}: policy {}\n", fact(&text, "ac").unwrap_or("?"),
+                    if mode == Some(Mode::Max) { "max" } else { "trial" }));
+                last_mode = mode;
+            }
+            if cfg.auto && mode == Some(Mode::Trial) && fact(&text, "cppc").is_some()
+                && let Some(epp) = powersaved::policy::battery_epp(&text) {
+                write_control(&format!("epp={epp}\n"))?;
+            }
+            if mode == Some(Mode::Max) {
+                let mut failed = Ok(());
+                powersaved::policy::max_writes(&text, |key, target| {
+                    if failed.is_ok() { failed = write_control(&format!("{key}={target}\n")); }
+                });
+                failed?;
+            }
+            if mode == Some(Mode::Trial) {
                 let now = libakuma::uptime();
                 let halted = value("halted_ms").ok_or_else(|| String::from("missing halted_ms"))?;
                 let cores = value("online_cpus").filter(|n| *n>0).ok_or_else(|| String::from("missing online_cpus"))?;

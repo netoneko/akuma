@@ -825,8 +825,17 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
             }
         },
         #[cfg(feature = "sound")]
-        akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => {
-            FdState::DevDsp { can_write: akuma_virtio_sound::oss::can_write(channel) }
+        akuma_exec::process::FileDescriptor::DevVmix { channel, .. } => FdState::DevDsp {
+            can_read: requested & ep::EPOLLIN != 0 && akuma_virtio_sound::capture::readable(channel),
+            can_write: akuma_virtio_sound::oss::can_write(channel),
+        },
+        // The single virtio-snd stream: a write waits for its own period, so it
+        // is always writable; readable when this open is recording and audio waits.
+        #[cfg(feature = "sound")]
+        akuma_exec::process::FileDescriptor::DevDsp { .. } => FdState::DevDsp {
+            can_read: requested & ep::EPOLLIN != 0
+                && akuma_virtio_sound::capture::readable(akuma_virtio_sound::capture::DSP_ID),
+            can_write: true,
         },
         _ => FdState::Unmodelled,
     };
@@ -1332,7 +1341,12 @@ pub fn pselect6_timeout_us(
     let readfds_ptr = readfds_ptr.get();
     let writefds_ptr = writefds_ptr.get();
     let exceptfds_ptr = exceptfds_ptr.get();
-    if nfds == 0 { return Ok(0); }
+    // nfds == 0 is NOT "nothing to do", here as in `ppoll_timeout_us`: Linux sleeps out
+    // the timeout (or until a signal; forever with a NULL timeout). `select(0, NULL,
+    // NULL, NULL, &tv)` is the portable sub-second sleep (Perl's 4-argument `select`,
+    // older C), and returning at once turned every such wait into a busy loop
+    // (docs/archive/SELECT_NFDS0_NO_SLEEP.md). The loop below handles an empty set:
+    // no interests, no readiness, park to the deadline, the sets copied are 0 bytes.
     // The cap, the word arithmetic and the bit marshalling are
     // `akuma_syscalls_poll::fdset` — pure, and untested until it existed. The
     // buffers stay here: they are stack storage the copy-in/copy-out below

@@ -12,6 +12,7 @@
 //! | [`queue`] | the split virtqueue: layout, descriptor free list, available ring, used ring |
 //! | [`blk`] | the virtio-blk request header, status byte and config offsets |
 //! | [`net`] | the virtio-net header length and config offsets |
+//! | [`snd`] | the virtio-snd messages, shared with the device model in `akuma-virtio-mic` |
 //!
 //! `akuma-virtio` performs it: the register window, the DMA statics the rings live
 //! in, the busy-wait for completion. It replaced the external `virtio-drivers`
@@ -29,6 +30,7 @@ pub mod features;
 pub mod mmio;
 pub mod net;
 pub mod queue;
+pub mod snd;
 pub mod status;
 
 pub use queue::{Buf, Layout, QueueMem, SplitQueue};

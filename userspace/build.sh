@@ -210,6 +210,7 @@ MEMBERS=(
     "tar"
     "sshd"
     "wavplay"
+    "wavrec"
     "scratch"
     )
 

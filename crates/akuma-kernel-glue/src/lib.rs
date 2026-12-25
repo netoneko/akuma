@@ -364,8 +364,8 @@ pub(crate) fn build_exec_runtime(
         #[cfg(not(feature = "sc-pidfd"))]
         pidfd_close: noop_u32,
         dsp_close: {
-            #[cfg(feature = "sound")] { akuma_virtio_sound::stop }
-            #[cfg(not(feature = "sound"))] { || {} }
+            #[cfg(feature = "sound")] { akuma_virtio_sound::close }
+            #[cfg(not(feature = "sound"))] { |_| {} }
         },
         pty_clone_ref: crate::syscall::pty::pty_clone_ref,
         pty_close: crate::syscall::pty::pty_close,

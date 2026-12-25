@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use akuma_exec_core::process::UserContext;
-use crate::{FxArea, Machine, Stacks, XCR0_ENABLED, XSAVE_ON};
+use crate::{FxArea, Machine, Stacks, XSAVE_ON, xcr0};
 
 /// "Any core": a `pinned` word with no pin.
 pub const NO_CPU: u32 = u32::MAX;
@@ -212,8 +212,8 @@ pub fn switch_to<P: Platform>(from: usize, to: usize) {
                 "xrstor64 [{inp}]",
                 out = in(reg) fx_out,
                 inp = in(reg) fx_in,
-                in("eax") XCR0_ENABLED as u32,
-                in("edx") 0u32,
+                in("eax") xcr0() as u32,
+                in("edx") (xcr0() >> 32) as u32,
                 options(nostack, preserves_flags)
             );
         } else {
@@ -231,8 +231,13 @@ pub fn switch_to<P: Platform>(from: usize, to: usize) {
 /// `ArchHooks::can_run`: may this core run `slot`? An idle thread is never chosen by the
 /// picker (a core goes idle through `idle_slot`); everything else is the pin / affinity /
 /// reserved-core decision (`akuma_affinity::can_run`).
+#[must_use]
 pub fn can_run<P: Platform>(slot: usize) -> bool {
-    let cpu = P::cpu_index() as u32;
+    can_run_on::<P>(slot, P::cpu_index())
+}
+
+/// The same hard constraints for a prospective wake target.
+pub fn can_run_on<P: Platform>(slot: usize, cpu: usize) -> bool {
     let m = &P::machines()[slot];
     if m.idle.load(Ordering::Relaxed) {
         return false;
@@ -242,7 +247,7 @@ pub fn can_run<P: Platform>(slot: usize) -> bool {
         (pinned != NO_CPU).then_some(pinned),
         m.affinity.load(Ordering::Relaxed),
         RESERVED_CORES.load(Ordering::Relaxed),
-        cpu,
+        cpu as u32,
     )
 }
 
@@ -287,7 +292,7 @@ fn prepare_slot<P: Platform>(slot: usize, large: bool) -> Option<usize> {
     let inherited = table.get(P::current_task()).map_or(0, |c| c.affinity.load(Ordering::Relaxed));
     m.affinity.store(inherited, Ordering::Relaxed);
     m.uctx.set(P::new_user());
-    m.fx.set(FxArea::initial());
+    m.fx.with_mut(FxArea::reset);
     Some(stack_top)
 }
 

@@ -394,8 +394,8 @@ fn runtime() -> ExecRuntime {
         // killed player never reaches `close`: stop the ring when the fd table
         // lets go of the descriptor. A no-op when no backend is registered.
         dsp_close: {
-            #[cfg(feature = "sound")] { akuma_virtio_sound::stop }
-            #[cfg(not(feature = "sound"))] { || {} }
+            #[cfg(feature = "sound")] { akuma_virtio_sound::close }
+            #[cfg(not(feature = "sound"))] { |_| {} }
         },
         // Pseudo-terminals are glue's table on both kernels, like pipes.
         pty_clone_ref: akuma_syscalls_glue::pty::pty_clone_ref,

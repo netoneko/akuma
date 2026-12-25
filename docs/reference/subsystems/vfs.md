@@ -103,7 +103,7 @@ the `akuma_vfs` crate.
 | `UnixSocket { rx, tx }` | AF_UNIX socketpair = two unidirectional kernel pipes (peer has rx/tx swapped) |
 | `EventFd(u32)` | eventfd |
 | `DevNull` / `DevUrandom` / `DevZero` | device nodes |
-| `DevDsp` | virtio-sound PCM output (`/dev/dsp`) |
+| `DevDsp { capture }` | virtio-sound `/dev/dsp`; `capture` = this open claimed the microphone ([drivers/microphone.md](drivers/microphone.md)) |
 | `TapDevice` | `/dev/net/tap0` raw L2 frames (rump feature) |
 
 **Shared FD tables:** `CLONE_FILES` shares the table across threads
@@ -297,8 +297,13 @@ umount2".
   [`../../archive/ETXTBSY_TEXT_BUSY.md`](../../archive/ETXTBSY_TEXT_BUSY.md).
 - **Growing a file with `truncate` leaves a hole.** Only an existing partial last block has its bytes past the old EOF zeroed; no
   block is allocated, and a hole reads as zeros on every read path. A write into the hole allocates its block. Every ext2 write is
-  still synchronous (`flush_meta` per call, ~2 ms per 4 KiB on virtio), which is why memfds live on `/dev/shm`:
+  synchronous by default (`flush_meta` per call), which is why memfds live on `/dev/shm`:
   [`../../archive/MEMFD_FTRUNCATE_SPARSE.md`](../../archive/MEMFD_FTRUNCATE_SPARSE.md).
+- **Deferred ext2 flushing is a knob, off by default** (amd64 `/dev/power` `ext2_flush_ms=<ms>`). On, file data
+  writes stay dirty in the write-back cache and a kernel flusher runs `sync_all_filesystems` every `ms` when one is
+  pending; `fsync`/`syncfs`/`sync`/`reboot` still flush at once, metadata operations and journaled mounts still flush
+  per call, and a crash loses at most one period of data writes. Never make a write path skip `flush_meta` except
+  through `Ext2Filesystem::defers_flush`: [`../../archive/EXT2_SYNC_WRITE_COST.md`](../../archive/EXT2_SYNC_WRITE_COST.md).
 
 ### Indexed directories (`dir_index`)
 
@@ -356,10 +361,19 @@ time lands in `utime`/the `user` field; `idle` is derived as
 with suspicion**: it is attributed by `LAST_CORE` (the core a thread last ran
 on), so a migrating thread's whole total jumps between rows and a delta can go
 negative; the aggregate `cpu` line is the trustworthy one. `loadavg` is a hard
-`0.00`, and the `State` field in `/proc/<pid>/stat` reads `R` for nearly every
-process, so neither says anything about contention
-(`syscalls/time.md` § "times / getrusage / wait4 `rusage`" for what is and is not
-accounted). Before 2026-08-25 neither
+`0.00`, so it says nothing about contention.
+
+**`/proc` is organized by thread group, as on Linux**: the root lists group
+leaders only (`akuma_procfs::tree::listed_at_root`; a thread is listed under
+`<tgid>/task/` and still resolves as `<tid>/`), and a leader's `stat`/`status`
+answer for the group — `utime` is the sum over its live threads, `num_threads` /
+`Threads:` the live count. A non-leader `<tid>/stat` is that thread alone. The
+renderer cannot tell `<tgid>/task/<tgid>/` from `<tgid>/` (the tree folds both
+to one path), so the leader's per-thread view reads the group too — a pinned
+divergence. `State` is `S` when the row's thread is `WAITING` in the scheduler
+(`archive/PROC_THREADS_LISTED_AS_PROCESSES.md`). See
+`syscalls/time.md` § "times / getrusage / wait4 `rusage`" for what is and is not
+accounted. Before 2026-08-25 neither
 file existed at all: busybox `free` errored `can't open '/proc/meminfo'` and
 busybox `top` errored `can't open 'stat'` — not a parsing bug, the files were
 simply missing.

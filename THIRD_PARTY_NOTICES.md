@@ -10,6 +10,7 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 | Where | Derived from | Licence | Notice |
 |---|---|---|---|
 | `crates/akuma-seccomp/src/bpf.rs` | NetBSD `sys/net/bpf.h` | BSD-3-Clause | Below |
+| `crates/akuma-mt7925`, `crates/akuma-ieee80211`, `crates/akuma-drivers-amd64/src/mt7925*` | FreeBSD `sys/contrib/dev/mediatek/mt76/` | BSD-3-Clause-Clear | Below and in `crates/akuma-mt7925/src/lib.rs` |
 | `crates/akuma-rtw89` | Linux `drivers/net/wireless/realtek/rtw89/` (v6.17) | GPL-2.0 OR BSD-3-Clause, used as BSD-3-Clause | In `crates/akuma-rtw89/src/lib.rs` |
 | `crates/akuma-bt-mtk` | Linux `drivers/bluetooth/btmtk.{c,h}` (v6.18) — only those two files, which carry an ISC SPDX line | ISC | `crates/akuma-bt-mtk/PROVENANCE.md` |
 | `userspace/bt/src/headset.rs` (pairing/streaming policy: grace period, PnP record, page and supervision timeouts, SBC frame packing) | bt-classic-rs's ESP32 A2DP-source example | MIT OR Apache-2.0 | Crate docs |
@@ -20,6 +21,25 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 
 The NetBSD rump kernel sources themselves are the `userspace/rumpkernel/src-netbsd`
 submodule and keep their own per-file notices.
+
+### MediaTek mt76 (MT7925)
+
+The MT7925 port uses the BSD-3-Clause-Clear files in FreeBSD's copy of
+`sys/contrib/dev/mediatek/mt76/`. The copyright notice, redistribution
+conditions and disclaimer are in [akuma-mt7925](crates/akuma-mt7925/src/lib.rs).
+The HT20 and Block Ack work uses the following parts.
+
+| Files within mt76 | Facts used |
+|---|---|
+| `mac80211.c`, `mt7925/init.c` | HT stream masks, short GI, TX MCS definition, 64 KiB A-MPDU support and MPDU density choices |
+| `mt76_connac_mcu.c`, `mt76_connac_mcu.h` | PHY mode and PHY type bitmaps, NIC capability and STA record tags, HT, PHY and RA layouts, BA direction codes |
+| `mt7925/mcu.c`, `mt7925/mcu.h` | PHY capability NSS, BSS mode and 20 MHz RLM stream counts, STA TLV order, HT capabilities, A-MPDU factor and density, rate mask, UNI BA record layout, TID enable bitmap, SSN and window |
+| `mt7925/mac.c`, `mt76_connac3_mac.h` | QoS aggregation trigger, ADDBA management TID, fixed-rate and host-status BA exclusion, TX status framing, format, PID, WCID and sequence fields, RX aggregate indication and QoS reorder eligibility, RXD DW1 cipher-mismatch flags withholding "decrypted" rather than dropping, the RXD DW3 FCS-error and DW1 band-index bits |
+| `mt7925/main.c`, `tx.c` | Host TX start and operational phases, BA stop and RX start, tracking the next QoS sequence |
+| `agg-rx.c` | Host receive window, pre-start, No Ack and duplicate handling, BAR and timeout release, priority timeouts and teardown |
+
+The management frame formats follow IEEE 802.11. Akuma uses fixed receive
+slots and samples the hardware TX sequence before requesting Block Ack.
 
 ### Tokyo Night colour palette (Folke Lemaitre; Enkia)
 
@@ -227,6 +247,8 @@ here:
 | Where | The fact | From | Licence |
 |---|---|---|---|
 | `crates/akuma-oss/src/lib.rs` (mixer/PLAYVOL constants) | VOLUME/PCM control indices, support masks, and GET/SETPLAYVOL request number 24 | FreeBSD `sys/sys/soundcard.h` (supplied as `freebsd-soundcard.h`), Hannu Savolainen / 4Front Technologies, Luigi Rizzo | BSD-2-Clause |
+| `crates/akuma-oss/src/capture.rs` | `SNDCTL_DSP_GETISPACE`/`GETIPTR`/`SETDUPLEX` request numbers, `PCM_ENABLE_INPUT`, `DSP_CAP_INPUT`/`DSP_CAP_DUPLEX` | FreeBSD `sys/sys/soundcard.h`, Hannu Savolainen / 4Front Technologies, Luigi Rizzo | BSD-2-Clause |
+| `crates/akuma-virtqueue/src/snd.rs` | virtio-snd request/status codes, format and rate indices and struct sizes, cross-checked against the specification | `virtio-drivers` 0.13 `src/device/sound.rs` (the rcore-os developers) | MIT / Apache-2.0 |
 | `crates/akuma-hda/src/controller.rs` (`AMD_SNOOP_REG`, `amd_snoop`) | AMD HD Audio controllers enable PCIe snoop through config byte `0x42`: mask `0xf8`, enable `0x02` | FreeBSD `sys/dev/sound/pci/hda/hdac.c` (`hdac_pcie_snoop[]`), by Stephane E. Potvin, Ariff Abdullah and Alexander Motin | BSD-2-Clause |
 | `crates/akuma-cppc-amd64` (`Caps::window`, the CPPC field names) | `CPPC_CAPABILITY_1`/`CPPC_REQUEST` field layout, CPUID `8000_0008h` EBX bit 27, the full-range fallback for unsorted capabilities | FreeBSD `sys/x86/cpufreq/hwpstate_amd.c` (Nate Lawson and others, ShengYi Hung, The FreeBSD Foundation) and `sys/x86/include/specialreg.h` | BSD-2-Clause / BSD-3-Clause |
 | `crates/akuma-amdgpu` (`smu14`, `Mailbox`) | SMU 14.0.0 message numbers (`AllowGfxOff` 0x19 and others), MP1 `C2PMSG_66/82/90` mailbox offsets, the send/poll protocol and response codes | OpenBSD's amdgpu import: `sys/dev/pci/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_0_ppsmc.h`, `pm/swsmu/smu14/smu_v14_0_0_ppt.c`, `pm/swsmu/smu_cmn.c`, Copyright Advanced Micro Devices, Inc. | MIT |

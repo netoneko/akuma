@@ -366,8 +366,9 @@ long_mode_start:
      *   CR4.OSFXSR      (bit  9) = 1  — enable SSE + `fxsave`/`fxrstor` layout
      *   CR4.OSXMMEXCPT  (bit 10) = 1  — deliver #XM instead of #UD on an SSE fault
      *
-     * The context switch does save FP/SIMD state now (`sched.rs`'s `FxArea`,
-     * 832 bytes, fxsave/fxrstor — M0), so a second SSE-using task no longer
+     * The context switch does save FP/SIMD state now (`akuma-sched-amd64`'s
+     * `FxArea`, `xsave` of everything `XCR0` enables, or `fxsave` without
+     * XSAVE), so a second SSE-using task no longer
      * clobbers the first's xmm registers; these CR flags remain the thing
      * that makes the instructions legal in the first place. */
     movq %cr0, %rax

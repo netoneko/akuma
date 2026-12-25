@@ -9,6 +9,7 @@ Start from the symptom or task on the left.
 
 | You are... | Read |
 |---|---|
+| Checking CPU placement on the Yoga with `llama-bench` | [Read the boot CPU map and sample stat field 39](../archive/AKUMA_SCHED_CORE_AWARE.md#verify-on-the-yoga) |
 | About to **merge to main**, or a shared crate (`akuma-syscalls-glue`, `akuma-exec`, `akuma-user-access`, `akuma-tokio-kernel-core`) changed | [`merge-gate.md`](merge-gate.md) — `scripts/gate.py`: all 16 kernel builds, every amd64 kernel booted on `gateprobe`, a capability x kernel matrix, ~2-5 min; `xfail.txt` for known failures |
 | Booting a VM and connecting via SSH | [`boot-and-connect.md`](boot-and-connect.md) |
 | Bringing up **Bluetooth** (MT7925 on yoga7, or a controller passed through to QEMU), or pairing headphones with `bt` | [`bluetooth.md`](bluetooth.md) |

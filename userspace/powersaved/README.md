@@ -94,6 +94,21 @@ input inactivity, or 2 s at battery<=20%. Sampling is capped at 100 ms. Other mo
 retain the original dim staircase. No service files are installed or changed.
 The physical first-key check remains blocked; the current derived bound is 20 ms.
 
+`powersaved policy=max` is the benchmark profile: every lap it holds deadline_bsp=0, idlesleep=0,
+pump=10, netpark=10, the fabric ceiling at the firmware's top level (`fclk_max=2000`, where the
+GPU power driver is up) and CPPC at `epp=0` (where CPPC is), whatever the load or input
+(`policy::max_writes`). It trades idle power for results that do not depend on the governor: the
+llama.cpp decode rate on the yoga7 moves 1.45x between `fclk_max=1200` and 2000. Exclusive with
+`policy=trial` and `policy=auto`; dims like them. To switch the yoga7, set `args = policy=max ...` in
+`/etc/herd/enabled/powersave.conf` and restart the service.
+
+`powersaved policy=auto` (the yoga7's service) follows the charger: `policy=max` while
+`/proc/power` says `ac=1`, `policy=trial` otherwise, including when the source is unknown
+(`policy::auto_mode`). Each switch is logged once (`[powersaved] ac=1: policy max`). CPPC cannot be
+handed back to the firmware once `max` has turned it on, so after a charger session battery holds
+`epp=191` (Linux's `balance_power`); a boot on battery writes no `epp=` and keeps the firmware's
+P-state, which is what the trial policy was calibrated in.
+
 `results/yoga7-2026-12-18-sol-run.tar.gz` holds the 2026-12-18 yoga7 run's
 `results/` directory (experiment harnesses, read-only summaries, powerlog windows,
 compile times; `tar xzf` it in `results/` to get the paths the log cites). The four

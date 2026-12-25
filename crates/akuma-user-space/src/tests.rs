@@ -207,3 +207,23 @@ fn a_shared_view_owns_nothing() {
     // The maps still answer honestly; only ownership is disclaimed.
     assert_eq!(l.user_frame_count(), 1);
 }
+
+#[test]
+fn cached_runs_with_aliases_survive_tree_splits_and_merges() {
+    let l = FrameLedger::new(false);
+    for i in 1..=1024 {
+        let f = frame(i * 4096);
+        assert!(!l.adopt_user_frame(f, true));
+        if i % 3 == 0 {
+            assert!(l.adopt_user_frame(f, true));
+        }
+    }
+    for i in (1..=1024).rev() {
+        assert_eq!(l.remove_user_frame(frame(i * 4096)), i % 3 != 0);
+    }
+    assert_eq!(l.user_frame_count(), 1024 / 3);
+    for i in (3..=1024).step_by(3) {
+        assert!(l.remove_user_frame(frame(i * 4096)));
+    }
+    assert_eq!(l.user_frame_total_refs(), 0);
+}

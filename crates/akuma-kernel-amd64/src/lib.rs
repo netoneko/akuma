@@ -123,6 +123,7 @@ mod phys;
 #[cfg(target_arch = "x86_64")]
 mod cpuinfo;
 mod diskstat;
+mod fsflush;
 mod power;
 #[cfg(target_arch = "x86_64")]
 mod pipe;
@@ -298,6 +299,12 @@ pub fn kmain(hvm_start_info: u64, before_main: fn()) -> ! {
     // Block devices, after the heap (the virtio HAL allocates DMA buffers from
     // it) and after the IDT (a bad transport address should fault reportably).
     let have_disk = blk::init(&facts);
+    // virtio-snd, on the slots `blk::init` mapped: playback, and the microphone
+    // when the VMM gives one (`-device virtio-sound-device`). Quiet when absent.
+    #[cfg(feature = "sound")]
+    if akuma_virtio_sound::init().is_ok() {
+        serial::puts("  snd:  virtio-snd ready (/dev/dsp)\n");
+    }
     // The filesystem, on top of that disk. Both are best-effort: a machine with
     // no drive still boots, which is what `DISK=none` and every stage before
     // Stage M did.

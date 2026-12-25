@@ -405,7 +405,7 @@ fn passable(entry: &FileDescriptor) -> bool {
             | FileDescriptor::PidFd(_)
             | FileDescriptor::ChildStdout(_)
             | FileDescriptor::DevVmix { .. }
-            | FileDescriptor::DevDsp
+            | FileDescriptor::DevDsp { .. }
     )
 }
 

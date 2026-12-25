@@ -4130,3 +4130,37 @@ fn ext4_checksummed_indexed_directory_is_scanned_and_verified() {
     let fs = Ext2Filesystem::new_with_options(MemBlockDevice::from_bytes(&bad), || 0, None, MountMode::ReadOnly).unwrap();
     assert!(matches!(fs.read_dir("/"), Err(FsError::Corrupt)));
 }
+
+/// Deferred flushing (`ext2_flush_ms`): a file write leaves its blocks dirty in the
+/// cache (no device write, nothing published), raises the pending flag, reads back
+/// from the cache, and `sync` then pushes everything with the media barrier.
+#[test]
+fn deferred_flush_leaves_writes_for_sync() {
+    let dev = RecordingDevice::from_fixture("test.ext2");
+    let fs = Ext2Filesystem::new(&dev, || 0).unwrap();
+    fs.write_file("/log.txt", b"").unwrap();
+    fs.set_deferred_flush_local(Some(true));
+    let writes = dev.writes.load(AtomicOrdering::Relaxed);
+    for i in 0..100u32 {
+        let line = alloc::format!("line {i:03}\n");
+        fs.write_at("/log.txt", (i * 9) as usize, line.as_bytes()).unwrap();
+    }
+    assert_eq!(dev.writes.load(AtomicOrdering::Relaxed), writes, "a deferred write reached the device");
+    assert!(crate::take_flush_pending(), "a deferred write must raise the pending flag");
+    assert_eq!(fs.read_file("/log.txt").unwrap().len(), 900, "the cache serves the unflushed bytes");
+
+    let flushes = dev.flushes.load(AtomicOrdering::Relaxed);
+    fs.sync().unwrap();
+    assert!(dev.writes.load(AtomicOrdering::Relaxed) > writes, "sync must write the dirty blocks");
+    assert_eq!(dev.flushes.load(AtomicOrdering::Relaxed), flushes + 1, "sync ends with the media barrier");
+    let fs2 = Ext2Filesystem::new(&dev, || 0).unwrap();
+    let got = fs2.read_file("/log.txt").unwrap();
+    assert_eq!(got.len(), 900);
+    assert!(got.starts_with(b"line 000\n") && got.ends_with(b"line 099\n"));
+
+    // Forced off again: the per-op flush is back.
+    fs.set_deferred_flush_local(Some(false));
+    let writes = dev.writes.load(AtomicOrdering::Relaxed);
+    fs.write_at("/log.txt", 900, b"sync\n").unwrap();
+    assert!(dev.writes.load(AtomicOrdering::Relaxed) > writes);
+}

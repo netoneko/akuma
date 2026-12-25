@@ -338,3 +338,47 @@ fn next_deliverable_is_the_lowest_unblocked() {
     // SIGKILL ignores the mask.
     assert_eq!(next_deliverable(bit(SIGKILL), u64::MAX), Some(SIGKILL));
 }
+
+#[test]
+fn group_handler_thread_prefers_the_target_then_the_first_unblocking_sibling() {
+    let term = 15;
+    let blocks_term = bit(term);
+    assert_eq!(group_handler_thread(&[], term), None);
+    assert_eq!(group_handler_thread(&[0, 0, 0], term), Some(0), "target's own thread first");
+    assert_eq!(group_handler_thread(&[blocks_term, blocks_term, 0, 0], term), Some(2), "first sibling that takes it");
+    assert_eq!(group_handler_thread(&[blocks_term, blocks_term], term), Some(0), "all block: wait on the target");
+    // Another signal's block is not this one's.
+    assert_eq!(group_handler_thread(&[bit(10), 0], term), Some(0));
+    // Exactly one index, never more, whatever the masks: the property the bug broke.
+    for m in 0u64..16 {
+        let masks = [m & 1, m & 2, m & 4, m & 8].map(|x| if x != 0 { blocks_term } else { 0 });
+        let i = group_handler_thread(&masks, term).unwrap();
+        assert!(masks[i] == 0 || masks.iter().all(|&x| x != 0));
+    }
+}
+
+#[test]
+fn handler_pick_folds_to_group_handler_thread() {
+    let term = 15;
+    let b = bit(term);
+    let cases: [&[u64]; 6] = [&[], &[0], &[b, 0, 0], &[b, b], &[bit(10), b, 0], &[b, b, b, 0]];
+    for masks in cases {
+        let mut pick = HandlerPick::new(term);
+        let mut stopped_at = None;
+        for (i, &m) in masks.iter().enumerate() {
+            if pick.offer(m) {
+                stopped_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(pick.finish(), group_handler_thread(masks, term), "{masks:?}");
+        if let Some(i) = stopped_at {
+            assert_eq!(pick.finish(), Some(i), "stops at the thread it chose");
+            assert!(pick.offer(0) && pick.finish() == Some(i), "later offers change nothing");
+        }
+    }
+    // SIGKILL cannot be blocked: the target's own thread takes it even with every bit set.
+    let mut pick = HandlerPick::new(9);
+    assert!(pick.offer(u64::MAX));
+    assert_eq!(pick.finish(), Some(0));
+}

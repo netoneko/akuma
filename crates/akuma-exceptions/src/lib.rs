@@ -1382,31 +1382,23 @@ fn ensure_sigreturn_trampoline(pid: u32) -> Option<usize> {
     Some(SIGRETURN_TRAMPOLINE_ADDR)
 }
 
-/// Syscalls Linux never restarts, regardless of `SA_RESTART`. Either the caller
-/// must re-evaluate a predicate the handler just changed (`rt_sigsuspend`/
-/// `pause`), or it was given an explicit timeout that a silent restart would
-/// extend past (`ppoll`/`pselect6`/`epoll_pwait`). AArch64 generic syscall
-/// numbers.
+/// Is `nr` (AArch64 generic) **not** re-issued after an `SA_RESTART` handler?
 ///
-/// Restarting `rt_sigsuspend` after SIGCHLD delivery is precisely fatal for
-/// busybox ash's `wait`: the handler set `got_sigchld`, `rt_sigreturn` re-enters
-/// the `SVC`, the now-consumed pending bit is gone, and the kernel cannot see
-/// the userspace `got_sigchld` flag — so it suspends forever, reproducing the
-/// exact hang SIGCHLD delivery was meant to fix.
+/// A view of the one table, `akuma_syscalls::interrupt::restarts_after_handler` (`signal(7)`'s
+/// list), kept for the boot suite's `rt_sigsuspend` test. Restarting `rt_sigsuspend` after
+/// SIGCHLD delivery is precisely fatal for busybox ash's `wait`: the handler set `got_sigchld`,
+/// `rt_sigreturn` re-enters the `SVC`, the now-consumed pending bit is gone, and the kernel cannot
+/// see the userspace `got_sigchld` flag, so it suspends forever. `futex` is asked as `FUTEX_WAIT`.
+#[must_use]
 pub fn syscall_is_non_restartable(nr: u64) -> bool {
-    matches!(nr,
-        4    /* io_getevents */
-        | 22 /* epoll_pwait */
-        | 72 /* pselect6 */
-        | 73 /* ppoll */
-        | 133 /* rt_sigsuspend */)
+    !akuma_syscalls::interrupt::restarts_after_handler(nr, 0, true)
 }
 
 /// Try to deliver a signal to a userspace handler by setting up an
 /// rt_sigframe on the user stack and redirecting ELR to the handler.
 /// Returns true if delivery succeeded (caller should return signal number as x0).
-fn try_deliver_signal(frame: FrameHandle, signal: u32, fault_addr: u64, is_fault: bool, entry_esr: u64) -> bool {
-    deliver_signal_frame(frame, signal, fault_addr, is_fault, entry_esr, None)
+fn try_deliver_signal(frame: FrameHandle, signal: u32, fault_addr: u64, is_fault: bool) -> bool {
+    deliver_signal_frame(frame, signal, fault_addr, is_fault, None)
 }
 
 fn deliver_signal_frame(
@@ -1414,7 +1406,6 @@ fn deliver_signal_frame(
     signal: u32,
     fault_addr: u64,
     is_fault: bool,
-    entry_esr: u64,
     seccomp: Option<akuma_syscalls::seccomp::Trap>,
 ) -> bool {
     // Record the delivery for the blocking-syscall EINTR path BEFORE anything can
@@ -1463,36 +1454,13 @@ fn deliver_signal_frame(
     // reaches userspace has not answered anything.
     akuma_exec::process::signal_frame_installed(thread_slot);
 
-    // SA_RESTART (ARM64 nr=0x10000000)
-    // If the signal was delivered during a syscall, and SA_RESTART is set,
-    // we want the syscall to be re-executed after the handler returns.
-    // In Linux, this is often done via ERESTARTSYS. Here we do it manually
-    // by backing up ELR to the SVC instruction.
-    //
-    // entry_esr is the ESR snapshotted by the vector asm at exception entry
-    // (while PSTATE.I was still masked), before any preemption could overwrite
-    // ESR_EL1 on the live register.
-    const SA_RESTART: u64 = 0x10000000;
-    if action.flags & SA_RESTART != 0 {
-        // Only if we were in a syscall (EC_SVC_LOWER)
-        if (entry_esr >> 26) == 0x15 { // EC_SVC_LOWER
-            // Only restart the syscall if it was actually interrupted.
-            // SA_RESTART must NOT apply to successful syscalls — backing up ELR
-            // for a completed FUTEX_WAKE (ret=1) causes it to re-execute with
-            // x0=1 (the return value), producing EINVAL (uaddr=1 is unaligned).
-            let ret_val = frame.x0() as i64;
-            // And never restart the non-restartable set (sigsuspend/ppoll/…):
-            // their contract is to return EINTR so the caller re-checks a
-            // predicate the handler changed. frame.x8 still holds the syscall
-            // number at this point.
-            let syscall_nr = frame.x8();
-            if (ret_val == -4 /* EINTR */ || ret_val == -512 /* ERESTARTSYS */)
-                && !syscall_is_non_restartable(syscall_nr)
-            {
-                frame.set_elr(frame.elr() - 4);
-            }
-        }
-    }
+    // **No `SA_RESTART` rewind here.** The re-issue is decided once, at the syscall return that
+    // ends in `EINTR` (`akuma_syscalls::interrupt::restarts_after_handler`), which also puts the
+    // call's first argument back in x0. A rewind in this function moved ELR onto the `svc` and
+    // left the `-EINTR` result in x0, so the call ran again on `-4`: an `SA_RESTART` `SIGALRM`
+    // turned `nanosleep(&ts)` into `nanosleep(-4)` and the thread slept forever, and the
+    // `rt_sigreturn` path's delivery rewound the *restored* context the same way
+    // (`docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`).
 
     // When the process didn't register a restorer (Go on arm64 relies on the
     // vDSO instead of SA_RESTORER), lazily map our kernel-provided trampoline.
@@ -2339,7 +2307,7 @@ fn deliver_on_irq_return(frame: FrameHandle) {
         return;
     }
     akuma_primitives::irq::unmask_irqs_sync();
-    if try_deliver_signal(frame, sig, 0, false, 0) {
+    if try_deliver_signal(frame, sig, 0, false) {
         frame.set_x0(u64::from(sig));
     } else {
         apply_default_signal_action(sig); // diverges if fatal
@@ -3459,7 +3427,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                                 akuma_exec::threading::pend_signal_for_thread(thread_slot, sig);
                             } else {
                                 frame.set_x0(frame_ref.x0);
-                                if try_deliver_signal(frame, sig, 0, false, esr) {
+                                if try_deliver_signal(frame, sig, 0, false) {
                                     return u64::from(sig);
                                 }
                                 apply_default_signal_action(sig); // diverges if fatal
@@ -3585,7 +3553,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                 let elr = frame_ref.elr_el1;
                 crate::safe_print!(128,
                     "[SPURIOUS-SVC] undispatchable phantom SVC at elr={:#x} — delivering SIGILL\n", elr);
-                if try_deliver_signal(frame, 4, elr, true, esr) {
+                if try_deliver_signal(frame, 4, elr, true) {
                     return 4; // signal number in x0 for the handler
                 }
                 if let Some(proc) = akuma_exec::process::current_process_shared() {
@@ -3627,7 +3595,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                     let _held = akuma_exec::bkl::DroppedWindowPause::new();
                     let mask = akuma_exec::threading::thread_signal_mask();
                     if mask & (1u64 << (SIGSYS - 1)) == 0
-                        && deliver_signal_frame(frame, SIGSYS, 0, false, 0, Some(info))
+                        && deliver_signal_frame(frame, SIGSYS, 0, false, Some(info))
                     {
                         return u64::from(SIGSYS);
                     }
@@ -3668,7 +3636,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                             akuma_exec::threading::pend_signal_for_thread(thread_slot, sig);
                         } else {
                             frame.set_x0(saved_x0);
-                            if try_deliver_signal(frame, sig, 0, false, esr) {
+                            if try_deliver_signal(frame, sig, 0, false) {
                                 return u64::from(sig);
                             }
                             apply_default_signal_action(sig); // diverges if fatal
@@ -3753,9 +3721,46 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                     // Store the syscall return value in x0 of the trap frame so that
                     // sigreturn restores it correctly (the signal handler's x0 = sig,
                     // and after sigreturn the caller sees x0 = syscall result).
-                    frame.set_x0(ret);
-                    if try_deliver_signal(frame, sig, 0, false, esr) {
+                    //
+                    // **Unless the call is re-issued after the handler**: one that ended in
+                    // `EINTR`, on `signal(7)`'s restartable list, entering an `SA_RESTART`
+                    // handler. Its frame then records the `svc` itself (ELR - 4) with the
+                    // first argument back in x0 - x1..x5 and x8 were never written - so
+                    // `rt_sigreturn` executes the same call again
+                    // (`docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`).
+                    let elr = frame.elr();
+                    let restart = ret == 4u64.wrapping_neg() && {
+                        let flags = akuma_exec::process::current_process_shared()
+                            .and_then(|p| {
+                                let idx = (sig as usize).wrapping_sub(1);
+                                let actions = p.signal_actions.actions.lock();
+                                actions.get(idx).map(|a| match a.handler {
+                                    akuma_exec::process::SignalHandler::UserFn(_) => Some(a.flags),
+                                    _ => None,
+                                })
+                            })
+                            .flatten();
+                        flags.is_some_and(|f| {
+                            akuma_syscalls::interrupt::restarts_after_handler(
+                                syscall_num,
+                                args[1],
+                                f & akuma_syscalls::interrupt::SA_RESTART != 0,
+                            )
+                        })
+                    };
+                    if restart {
+                        frame.set_x0(args[0]);
+                        frame.set_elr(elr.wrapping_sub(4));
+                    } else {
+                        frame.set_x0(ret);
+                    }
+                    if try_deliver_signal(frame, sig, 0, false) {
                         return u64::from(sig); // x0 = signal number for the handler
+                    }
+                    if restart {
+                        // No handler was entered after all: the call answers `EINTR` as it was.
+                        frame.set_elr(elr);
+                        frame.set_x0(ret);
                     }
                     // No user handler took it — apply the default action, which
                     // for a fatal signal (SIGABRT from abort(), SIGTERM from
@@ -4231,7 +4236,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
             {
                 return frame.x0();
             }
-            if try_deliver_signal(frame, 11, far, true, esr) {
+            if try_deliver_signal(frame, 11, far, true) {
                 return 11; // signal number in x0 for the handler
             }
 
@@ -4412,7 +4417,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
                 let fr = frame.snapshot();
                 maybe_print_sigsegv_syscall_diag(fr.elr_el1, far, &fr);
             }
-            if try_deliver_signal(frame, 11, far, true, esr) {
+            if try_deliver_signal(frame, 11, far, true) {
                 return 11;
             }
 
@@ -4539,7 +4544,7 @@ fn rust_sync_el0_handler_inner(frame: FrameHandle, esr: u64, far: u64) -> u64 {
             // SIGILL when no handler is registered.
             let (elr, spsr) = (frame.elr(), frame.spsr());
             crate::safe_print!(96, "[Exception] Unknown from EL0: EC={:#x}, ISS={:#x} ELR={:#x} — delivering SIGILL\n", ec, iss, elr);
-            if try_deliver_signal(frame, 4, elr, true, esr) {
+            if try_deliver_signal(frame, 4, elr, true) {
                 return 4; // SIGILL delivered to a userspace handler
             }
 

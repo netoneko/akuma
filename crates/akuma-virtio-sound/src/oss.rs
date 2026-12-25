@@ -187,19 +187,25 @@ pub fn retain(id: u64) {
     });
 }
 /// Process teardown cannot wait. The daemon drains and recycles the last reference.
+/// The last reference also gives up capture, after VMIX is dropped (capture
+/// is not ordered against it).
 pub fn release(id: u64) {
-    state(|d| {
-        if let Some(c) = d.mixer.get(id) {
-            c.refs -= 1;
-            if c.refs == 0 {
-                c.begin_drain();
-                let mut t = TAP.lock();
-                if t.owner == Some(id) {
-                    t.owner = None;
-                }
-            }
+    let last = state(|d| {
+        let Some(c) = d.mixer.get(id) else { return false };
+        c.refs -= 1;
+        if c.refs != 0 {
+            return false;
         }
+        c.begin_drain();
+        let mut t = TAP.lock();
+        if t.owner == Some(id) {
+            t.owner = None;
+        }
+        true
     });
+    if last {
+        crate::capture::release(id);
+    }
 }
 /// Explicit close drains the last reference, with every lock dropped at each pause.
 pub fn close(id: u64) {
@@ -273,7 +279,11 @@ pub fn scalar(id: u64, cmd: u32, value: i32) -> Result<i32, AudioError> {
         let c = d.mixer.get(id).ok_or(AudioError::InvalidParam)?;
         let invalid = AudioError::InvalidParam;
         match cmd {
-            abi::GETCAPS => Ok(abi::CAP_TRIGGER | abi::CAP_OUTPUT),
+            // A microphone makes the device duplex (`capture`); the backend
+            // registry is a leaf lock, so taking it under VMIX is fine.
+            abi::GETCAPS => Ok(abi::CAP_TRIGGER
+                | abi::CAP_OUTPUT
+                | if crate::capture::up() { abi::capture::CAP_INPUT | abi::capture::CAP_DUPLEX } else { 0 }),
             abi::GETFMTS => Ok(abi::FORMATS),
             abi::GETPLAYVOL => Ok(pack_volume(c.volume)),
             abi::SETPLAYVOL => {

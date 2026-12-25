@@ -1134,6 +1134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavrec"
+version = "0.1.0"
+dependencies = [
+ "libakuma",
+]
+
+[[package]]
 name = "wifi"
 version = "0.1.0"
 dependencies = [

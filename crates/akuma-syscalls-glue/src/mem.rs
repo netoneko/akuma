@@ -276,7 +276,7 @@ pub fn release_shared_write_mappings(proc: &akuma_exec::process::Process) {
             .collect()
     });
     for (start, end) in extents {
-        unmap_range(proc, start, end);
+        unmap_range::<false>(proc, start, end);
     }
 }
 
@@ -561,7 +561,7 @@ pub(super) fn sys_mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, 
         // Whatever was mapped here goes, exactly as `munmap` would remove
         // it, and a reservation takes its place so the placer cannot hand
         // the range to a sibling while this call fills it.
-        unmap_range(proc, addr, addr + byte_len);
+        unmap_range::<false>(proc, addr, addr + byte_len);
         proc.vm_install_region(reservation());
         addr
     } else if is_fixed_noreplace {
@@ -850,7 +850,7 @@ pub(super) fn sys_mremap(old_addr: usize, old_size: usize, new_size: usize, flag
     }
     // Retire the source. Its present pages are gone already, so this finds
     // only what was never moved, and clips the old record.
-    unmap_range(proc, old_addr, old_end);
+    unmap_range::<false>(proc, old_addr, old_end);
     new_addr as u64
 }
 
@@ -1140,6 +1140,41 @@ fn dontneed_anon(
     }
 }
 
+/// Number of virtual pages the file/hole shortcut avoided probing.
+pub static WILLNEED_SKIPPED_PAGES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// WILLNEED only populates lazy anonymous pages. For a file-only
+/// request (including an entire model), skip the per-page PTE walk
+/// and process/region lookups. Keep the existing mixed-range handling.
+fn has_zero_source(regions: &[MmapRegion], range: core::ops::Range<usize>) -> bool {
+    // Match lazy_lookup's fallback when an eager region may obscure
+    // an earlier lazy record in the binary search.
+    let candidates = if akuma_exec::process::lazy_over_eager_count() == 0 {
+        akuma_mmap::regions_overlapping(regions, range.start, range.end)
+    } else {
+        regions
+    };
+    !range.is_empty() && candidates.iter().any(|r| {
+        r.lazy && r.file.is_none() && r.start_va < range.end
+            && r.start_va.saturating_add(r.len_bytes()) > range.start
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn willneed_skips_files_and_holes_but_keeps_mixed_ranges() {
+    let anon = MmapRegion::demand_paged(0, 1, None);
+    let file = MmapRegion::demand_paged(4096, 64, None).file_backed(akuma_mmap::FileBacking {
+        mount_id: 1, inode: 2, offset: 0, filesz: 16 * 4096, lead: 0,
+    });
+    let regions = [anon, file, MmapRegion::inherited(70 * 4096, 1)];
+    assert!(!has_zero_source(&regions, 4096..72 * 4096));
+    assert!(!has_zero_source(&regions, 65 * 4096..70 * 4096));
+    assert!(has_zero_source(&regions, 0..72 * 4096));
+    assert!(!has_zero_source(&regions, 0..0));
+}
+
 pub(super) fn sys_madvise(addr: usize, len: usize, advice: i32) -> u64 {
     use akuma_syscalls_mem::madvise::Action;
 
@@ -1157,16 +1192,20 @@ pub(super) fn sys_madvise(addr: usize, len: usize, advice: i32) -> u64 {
         Action::Willneed => {
             // Pre-fault pages in lazy regions that aren't yet mapped.
             // This is advisory; OOM during pre-faulting is silently ignored.
-            let current_pid = akuma_exec::process::read_current_pid().unwrap_or(0);
-    let owner_pid = akuma_exec::process::lookup_process_shared(current_pid).map_or(current_pid, |p| p.tgid);
-            let proc = match akuma_exec::process::lookup_process_shared(owner_pid) {
-                Some(p) => p,
-                None => return 0,
-            };
+            let Some(proc) = current_owner() else { return 0 };
             let _mm_window = MmBklGuard::new();
             let aligned_addr = addr & !0xFFF;
             // `range_fits_user_va` bounded `addr + len` above; the checked round-up keeps that true if the order of checks changes.
             let Some(end) = addr.checked_add(len).and_then(akuma_primitives::page_ceil) else { return EINVAL };
+
+            if !proc.vm_with_regions(|regions| has_zero_source(regions, aligned_addr..end)) {
+                #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+                WILLNEED_SKIPPED_PAGES.fetch_add(
+                    ((end - aligned_addr) / akuma_primitives::addr::PAGE_SIZE) as u64,
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+                return 0;
+            }
 
             // Collect (va, flags) pairs for pages in lazy regions not yet mapped.
             //
@@ -1441,6 +1480,12 @@ pub(super) fn current_owner() -> Option<&'static akuma_exec::process::Process> {
     akuma_exec::process::lookup_process_shared(owner_pid)
 }
 
+/// Cumulative direct munmap calls, last-VA releases and TSC cycles in
+/// writeback/detach, walk/ledger/shootdown and post-flush disposal.
+/// Excludes MAP_FIXED, exit and mremap. See the amd64 FAULTSTAT sweep.
+pub static MUNMAP_STATS: [core::sync::atomic::AtomicU64; 5] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 5];
+
 pub(super) fn sys_munmap(addr: usize, len: usize) -> u64 {
     // Linux's order: alignment, then the range, then whether there is anyone
     // to unmap from.
@@ -1456,7 +1501,8 @@ pub(super) fn sys_munmap(addr: usize, len: usize) -> u64 {
     };
     let Some(proc) = current_owner() else { return ESRCH };
     let _mm_window = MmBklGuard::new();
-    unmap_range(proc, addr, end);
+    const PROFILE: bool = cfg!(all(target_arch = "x86_64", target_os = "none"));
+    unmap_range::<PROFILE>(proc, addr, end);
     0
 }
 
@@ -1465,7 +1511,7 @@ pub(super) fn sys_munmap(addr: usize, len: usize) -> u64 {
 /// process. No-op without one.
 pub fn unmap_current(start: usize, end: usize) {
     if let Some(proc) = current_owner() {
-        unmap_range(proc, start, end);
+        unmap_range::<false>(proc, start, end);
     }
 }
 
@@ -1492,10 +1538,12 @@ pub fn unmap_current(start: usize, end: usize) {
 /// began mid-region used to free only the first region's pages
 /// (`docs/archive/CARGO_HEAP_NULL_RC.md`, D8/D9). Both kernels have run this
 /// one body since 2026-11-12 (`docs/archive/AKUMA_ONE_MUNMAP.md`).
-fn unmap_range(proc: &akuma_exec::process::Process, addr: usize, end: usize) {
+fn unmap_range<const PROFILE: bool>(proc: &akuma_exec::process::Process, addr: usize, end: usize) {
     if end <= addr {
         return;
     }
+    let stamp = || if PROFILE { akuma_cpu::tsc::rdtsc() } else { 0 };
+    let start = stamp();
     release_shared_write(proc, addr, end);
     let pieces = akuma_exec::process::detach_regions_in_range(proc, addr, end);
     if akuma_config::TRACE_MUNMAP {
@@ -1506,9 +1554,21 @@ fn unmap_range(proc: &akuma_exec::process::Process, addr: usize, end: usize) {
     }
     drop(pieces);
 
+    let detached = stamp();
     let mut to_free = Vec::new();
     proc.with_address_space(|aspace| aspace.unmap_present(addr, end, &mut to_free));
+    let walked = stamp();
+    let released = to_free.len();
     for frame in to_free {
         akuma_exec::pmm::free_page_at(frame, akuma_pmm::FreeSite::MunmapRegion);
+    }
+    if PROFILE {
+        let times = [
+            1, released as u64, detached.wrapping_sub(start),
+            walked.wrapping_sub(detached), stamp().wrapping_sub(walked),
+        ];
+        for (counter, value) in MUNMAP_STATS.iter().zip(times) {
+            counter.fetch_add(value, core::sync::atomic::Ordering::Relaxed);
+        }
     }
 }

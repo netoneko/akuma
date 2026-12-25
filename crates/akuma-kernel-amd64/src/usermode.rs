@@ -765,7 +765,11 @@ extern "C" fn syscall_handler(
     //
     // Costs one relaxed load of this thread's pending word when nothing is
     // pending, which is every syscall but a handful per boot.
-    let r = if trap_delivered { r } else { crate::signal::deliver_pending(r) };
+    let r = if trap_delivered {
+        r
+    } else {
+        crate::signal::deliver_pending(r, crate::signal::Restartable { nr, generic_nr: snr, arg1: a2 })
+    };
     crate::sched::note_syscall_exit();
     let leaving = crate::sched::read_current_uctx(|u| u.leave != 0).unwrap_or(false);
     if !leaving {
@@ -3435,6 +3439,9 @@ fn console_before_init(_path: &str) {
 /// is a server that never reads the console. Both are the same binaries the
 /// aarch64 devbox runs, compiled for `x86_64-unknown-none` against a ported
 /// `libakuma`.
+/// How often the boot task looks for init's exit.
+const INIT_EXIT_POLL_US: u64 = 100_000;
+
 pub fn run_init(init: akuma_params::init::Init<'_>) {
     let path = init.path;
     // A missing init is reported and the boot halts as before. Resolved first: a
@@ -3508,9 +3515,10 @@ pub fn run_init(init: akuma_params::init::Init<'_>) {
     // condition `console::pump_daemon` carries, for the same reason.
     while !crate::sched::all_user_tasks_finished() {
         if crate::lapic::timer_running() {
-            crate::sched::block_until_deadline(
-                crate::net::uptime_us() + u64::from(crate::lapic::US_PER_TICK_TARGET),
-            );
+            // 100 ms, not a tick: this loop only notices init's exit, and a per-tick
+            // deadline switched the boot core into the boot task and back on every tick
+            // under the BKL (`docs/archive/IDLE_TICK_BKL_CONVOY.md`).
+            crate::sched::block_until_deadline(crate::net::uptime_us() + INIT_EXIT_POLL_US);
         } else {
             crate::sched::yield_now();
         }

@@ -540,7 +540,7 @@ pub fn deliver_seccomp_trap(info: akuma_syscalls::seccomp::Trap, nr: u64) -> boo
 ///
 /// Returns early, and the early returns are the cheap path: one relaxed load of
 /// this thread's pending word for the overwhelmingly common "nothing pending".
-pub fn deliver_pending(syscall_result: u64) -> u64 {
+pub fn deliver_pending(syscall_result: u64, call: Restartable) -> u64 {
     // The running task's own `UserCtx` is reached only through short
     // `read_current_uctx`/`with_current_uctx` borrows, never held across the
     // exit calls below: those set `leave` through the same cell.
@@ -614,7 +614,12 @@ pub fn deliver_pending(syscall_result: u64) -> u64 {
         return syscall_result;
     };
 
-    let next = next_delivery(proc, tid, &cur, restore);
+    // A call that ended in `EINTR` and is on `signal(7)`'s restartable list is re-issued after an
+    // `SA_RESTART` handler: the handler's frame records the `syscall` instruction itself as the
+    // place to return to (`Restartable::rewound`). Not after `rt_sigreturn` (`restored`): that
+    // return carries the interrupted context's `rax`, not this call's result.
+    let call = (!restored && syscall_result == EINTR_RESULT).then_some(call);
+    let next = next_delivery(proc, tid, &cur, restore, call);
     if !matches!(next, Next::Handler(_)) {
         unsuspend();
     }
@@ -918,12 +923,52 @@ enum Next {
     Fatal(u32),
 }
 
+/// `-EINTR` as the syscall return word.
+const EINTR_RESULT: u64 = 4u64.wrapping_neg();
+
+/// The syscall a return is leaving, as much of it as the restart decision needs: its raw x86_64
+/// number (what a re-issue puts back in `rax`), the asm-generic number it is decided by, and its
+/// second argument (`fcntl`'s command, `futex`'s op).
+#[derive(Clone, Copy)]
+pub struct Restartable {
+    pub nr: u64,
+    pub generic_nr: u64,
+    pub arg1: u64,
+}
+
+impl Restartable {
+    /// Does a handler with these `sa_flags` re-issue this call (`signal(7)`, `SA_RESTART`)?
+    fn restarts(self, sa_flags: u64) -> bool {
+        akuma_syscalls::interrupt::restarts_after_handler(
+            self.generic_nr,
+            self.arg1,
+            sa_flags & akuma_syscalls::interrupt::SA_RESTART != 0,
+        )
+    }
+
+    /// `cur` moved back onto the `syscall` instruction (two bytes, `0f 05`) with the call's number
+    /// in `rax` again. The argument registers were never written by the call, so `rt_sigreturn`
+    /// into this file executes the same call again; `rcx`/`r11` are what `syscall` overwrites.
+    fn rewound(self, cur: &Regs) -> Regs {
+        let mut r = *cur;
+        r.rip = cur.rip.wrapping_sub(2);
+        r.rax = self.nr;
+        r
+    }
+}
+
 /// Drain this thread's pending set until one signal produces a handler frame, a
 /// fatal default is reached, or the set is empty.
 ///
 /// Consumes ignored and non-fatal-default signals on the way, which is what
 /// keeps the pending word from filling up with `SIGCHLD`s nobody asked for.
-fn next_delivery(proc: &akuma_exec::process::Process, tid: usize, cur: &Regs, restore: Option<u64>) -> Next {
+fn next_delivery(
+    proc: &akuma_exec::process::Process,
+    tid: usize,
+    cur: &Regs,
+    restore: Option<u64>,
+    interrupted: Option<Restartable>,
+) -> Next {
     while let Some(sig) = threading::take_pending_signal(threading::thread_signal_mask()) {
         let idx = (sig as usize).wrapping_sub(1);
         if idx >= akuma_exec::process::MAX_SIGNALS {
@@ -933,7 +978,11 @@ fn next_delivery(proc: &akuma_exec::process::Process, tid: usize, cur: &Regs, re
         match action.handler {
             SignalHandler::Ignore => {}
             SignalHandler::UserFn(entry) => {
-                if let Some(next) = build_frame(cur, sig, entry, &action, tid, Cause::User, restore) {
+                let resume = match interrupted {
+                    Some(call) if call.restarts(action.flags) => call.rewound(cur),
+                    _ => *cur,
+                };
+                if let Some(next) = build_frame(&resume, sig, entry, &action, tid, Cause::User, restore) {
                     enter_handler(sig, idx, &action, proc, tid);
                     return Next::Handler(next);
                 }
@@ -1047,7 +1096,7 @@ pub fn deliver_pending_on_tick(
         return TickOutcome::Unchanged;
     };
     let cur = Regs::from_trap(frame, regs);
-    match next_delivery(proc, tid, &cur, None) {
+    match next_delivery(proc, tid, &cur, None, None) {
         Next::Nothing => TickOutcome::Unchanged,
         Next::Handler(next) => {
             install_handler_frame(frame, regs, &next);
@@ -1084,7 +1133,7 @@ fn build_frame(
     }
 
     let (alt_sp, alt_size, _) = threading::get_sigaltstack(tid);
-    let on_alt = action.flags & sa::ONSTACK != 0 && alt_sp != 0 && alt_size >= FRAME_FOOTPRINT;
+    let on_alt = action.flags & sa::ONSTACK != 0 && alt_sp != 0 && alt_size >= frame_footprint();
     let top = if on_alt {
         alt_sp + alt_size
     } else {
@@ -1094,7 +1143,7 @@ fn build_frame(
     };
     // Highest, the FPU image: 64-byte aligned, which is what `xsave`'s format
     // asks of it and where Linux puts it. Then the frame below it.
-    let fp_base = top.checked_sub(FxArea::SIZE as u64)? & !0x3F;
+    let fp_base = top.checked_sub(FxArea::len() as u64)? & !0x3F;
     // System V wants `%rsp + 8` 16-byte aligned at a function's first
     // instruction, and the handler is entered as if `call`ed — `pretcode` is the
     // pushed return address. So the frame base must be 16-byte aligned minus 8.
@@ -1103,12 +1152,6 @@ fn build_frame(
     if base < 0x1000 {
         return None;
     }
-
-    // The interrupted FPU/SSE/AVX file, read before anything else happens. The
-    // kernel is soft-float, so the registers still hold what the trap found in
-    // them; a context switch between the trap and here carried them across.
-    let mut fpu = FxArea::zeroed();
-    crate::sched::fpu_save_live(&mut fpu);
 
     let mut frame = RtSigFrame {
         pretcode: action.restorer as u64,
@@ -1147,7 +1190,15 @@ fn build_frame(
         }
     }
 
-    if !crate::uaccess::write_val(fp_base, fpu) || !crate::uaccess::write_val(base, frame) {
+    // The interrupted FPU/SSE/AVX file. The kernel is soft-float, so the registers
+    // still hold what the trap found in them; a context switch between the trap and
+    // here carried them across. Saved into the thread's `sig_fx`, not onto this
+    // stack: with AVX-512 on the image is up to 2,688 bytes.
+    let fpu_written = crate::sched::with_current_sig_fx(|fpu| {
+        crate::sched::fpu_save_live(fpu);
+        crate::uaccess::write_bytes(fp_base, fpu.bytes())
+    });
+    if fpu_written != Some(true) || !crate::uaccess::write_val(base, frame) {
         akuma_primitives::safe_print!(128,
             "[signal] sig {} declined: frame write to {:#x} failed\n", sig, base);
         return None;
@@ -1178,10 +1229,13 @@ fn build_frame(
     })
 }
 
-/// What a delivery puts on the stack, end to end: the FPU image and its 64-byte
-/// alignment slack, the frame and its 16-byte alignment slack plus the 8 for
-/// `pretcode`. An alternate stack smaller than this cannot take a signal.
-const FRAME_FOOTPRINT: u64 = (FxArea::SIZE + 64 + core::mem::size_of::<RtSigFrame>() + 16 + 8) as u64;
+/// What a delivery puts on the stack, end to end: the FPU image ([`FxArea::len`],
+/// larger with AVX-512 on) and its 64-byte alignment slack, the frame and its 16-byte
+/// alignment slack plus the 8 for `pretcode`. An alternate stack smaller than this
+/// cannot take a signal.
+fn frame_footprint() -> u64 {
+    (FxArea::len() + 64 + core::mem::size_of::<RtSigFrame>() + 16 + 8) as u64
+}
 
 /// `uc_flags` bit: `fpstate` carries an `xsave` image, not just the legacy 512.
 const UC_FP_XSTATE: u64 = 1;
@@ -1231,15 +1285,21 @@ pub fn sys_rt_sigreturn() -> u64 {
     if fpstate == 0 {
         crate::sched::fpu_reset_live();
     } else {
-        let image = (fpstate % 64 == 0).then(|| crate::uaccess::read_val::<FxArea>(fpstate)).flatten();
-        let Some(mut fpu) = image else {
+        let restored = fpstate % 64 == 0
+            && crate::sched::with_current_sig_fx(|fpu| {
+                if !crate::uaccess::read_bytes(fpstate, fpu.bytes_mut()) {
+                    return false;
+                }
+                fpu.sanitize();
+                crate::sched::fpu_restore_live(fpu);
+                true
+            }) == Some(true);
+        if !restored {
             akuma_primitives::safe_print!(128,
                 "[signal] rt_sigreturn: bad fpstate {:#x} — killing\n", fpstate);
             crate::usermode::exit_current_from_signal(11);
             return errno::EFAULT;
-        };
-        fpu.sanitize();
-        crate::sched::fpu_restore_live(&fpu);
+        }
     }
 
     // The mask the handler ran under is discarded and the frame's is installed —
@@ -1320,8 +1380,16 @@ pub fn smoke_test(t: &mut akuma_selftest::Suite) {
     // the real Linux figure with AVX state is about 3 KiB; this must stay in
     // that range or `SA_ONSTACK` handlers on small alternate stacks are
     // silently declined.
-    t.check("signal: the frame footprint fits a 4 KiB alternate stack", FRAME_FOOTPRINT <= 4096);
-    t.check_eq("signal: the FPU image is 832 bytes", FxArea::SIZE as u64, 832);
+    t.check("signal: the frame footprint fits a 4 KiB alternate stack", frame_footprint() <= 4096);
+    // The image is what the save instruction writes: 512 bytes of `fxsave`, or the
+    // `xsave` size cpuid reports for the `XCR0` boot set (832 with AVX, 2,432 on Zen
+    // 4/5 and 2,688 on Intel with AVX-512).
+    let want = if crate::smp::XSAVE_ON.load(Ordering::Relaxed) {
+        u64::from(core::arch::x86_64::__cpuid_count(0xD, 0).ebx)
+    } else {
+        512
+    };
+    t.check_eq("signal: the FPU image is the size the save writes", FxArea::len() as u64, want);
     // `sysret` installs ring-3 selectors from `IA32_STAR`; a handler that reads
     // `uc_mcontext.cs` must see what it will be returned to.
     t.check_eq("signal: sigcontext cs is the sysret user selector",

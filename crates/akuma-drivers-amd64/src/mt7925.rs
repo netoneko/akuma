@@ -505,7 +505,8 @@ pub fn init(cmdline: &str) {
                 Ok(()) if keep => {
                     say("station interface up; card kept for the station (mt7925wifi)");
                     *KEPT.lock() = Some((kept_win, dev.addr));
-                    crate::mt7925_sta::adopt(card, r.cap.mac);
+                    let nss = if has("wifi_ht=0") { 0 } else { r.cap.nss.min(2) };
+                    crate::mt7925_sta::adopt(card, r.cap.mac, nss);
                     return;
                 }
                 Ok(()) => {

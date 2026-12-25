@@ -67,9 +67,17 @@ the CPU.
   architectures; each thread resumes with the mask it yielded with.
 - **The timer tick preempts.** AArch64: `akuma_exceptions::irq_hooked` yields on the timer
   PPI (or a scheduler SGI from a peer) when the IRQ came from EL0, or from EL1 and
-  `threading::el1_preemptible()` holds. amd64: `sched::preempt_if_needed` switches ring 3
-  and the idle loop, and with `ring0-preempt` kernel code outside the BKL
-  (`../../archive/AMD64_RING0_PREEMPTION.md`).
+  `threading::el1_preemptible()` holds. amd64: `sched::preempt_if_needed` switches ring 3,
+  and with `ring0-preempt` kernel code outside the BKL
+  (`../../archive/AMD64_RING0_PREEMPTION.md`). **Not an idle task**: a tick reaches one
+  only inside its `sti; hlt`, and `idle_loop` runs its own `try_yield` next.
+- **An amd64 idle core takes the BKL only when it has something to do.** `idle_loop`'s
+  lockless lap readies due sleepers, publishes `set_halted(true)`, rechecks
+  `runnable_exists` and halts again; the BKL-held lap (reclaim, reap, `[PSTATS]`,
+  `try_yield`) runs when something is runnable, a reclaim is requested, or 10 ms have
+  passed. Every idle wake taking the lock made the idle cores the BKL's busiest users and
+  cost a single-threaded workload ~1 us per page fault on a 12-core box
+  (`../../archive/IDLE_TICK_BKL_CONVOY.md`).
 - **`el1_preemptible`**: the running thread's preemption count is zero (`PreemptGuard`,
   `disable_preemption`), `POOL` is free (a spinlock that does not mask interrupts, which
   the switch takes for CPU-time accounting), and the thread is `RUNNING` (not half-way into
@@ -107,6 +115,17 @@ the CPU.
   address space be freed under a live `TTBR0`
   (`../../archive/HOOKED_EL1_PREEMPTION.md`). All address spaces share ASID 0, so a
   cross-space switch flushes the local TLB.
+- **amd64 FP/SIMD state is whatever `XCR0` enables, all of it.** Boot sets `XCR0` to
+  x87/SSE/AVX, plus AVX-512's opmask and `zmm` state when cpuid leaf 7 advertises
+  AVX-512F and leaf `0xD` can save it (`akuma_fpu_amd64::choose_xcr0`); every AP copies
+  the BSP's value. The image size is cpuid's (leaf `0xD`.0 `EBX`: 832 with AVX, 2,432 on
+  Zen 4/5 and 2,688 on Intel with AVX-512), held in `akuma_sched_amd64::image_len`, and
+  every signal frame carries exactly that many bytes. Never advertise a feature in cpuid
+  whose state `XCR0` leaves off: code that dispatches on cpuid alone takes `#UD`. Areas
+  are `FxBuf<N>`; `FxArea` (2,688 bytes) lives per slot (`Machine::fx`, and
+  `Machine::sig_fx` for signal delivery and `rt_sigreturn`) or on the heap, never on a
+  32 KiB kernel stack; a save into an area smaller than `image_len` panics
+  (`../../archive/AMD64_AVX512_STATE.md`).
 
 ## `POOL`
 
@@ -121,6 +140,11 @@ tick that lands while it is held (the switch would spin on this core's own hold)
 - **Round-robin from the current slot** (`pick_next`): the first `READY` or `RUNNING`
   slot after the caller's that is not on a CPU and that this core may run. No weights, no
   priorities.
+- **CPU placement** on the main amd64 kernel can defer a READY slot to an eligible idle
+  peer before the claim. With complete SMT2 and performance data, prefer an empty
+  physical core, then higher performance. The final check before halt ignores this
+  preference. Other kernels keep the original scan and wake paths.
+  [Discovery and dispatch](../../archive/AKUMA_SCHED_CORE_AWARE.md).
 - **Pinning** is the target's `can_run` hook: the boot thread runs on the boot core, each
   idle thread on its own core.
 - **Wake pass.** Before each pick, `wake_pass` readies every `WAITING` thread whose
@@ -248,6 +272,8 @@ BKL carve-outs.
 - `archive/WAIT_QUEUES.md`, `archive/SYSCALL_BLOCKING.md`.
 - `archive/CONTEXT_SWITCH_FIX.md`, `archive/TTBR0_AND_THREADING_FIXES.md`.
 - `archive/CROSS_CORE_THREAD_COLLAPSE.md` — the 2026-08-19 fixes above.
+- `archive/AMD64_AVX512_STATE.md` — AVX-512 state enabled and carried across switches
+  and signals.
 - `archive/SCHED_WAKE_TARGETING.md` — why a wake rings the thread's own core.
 - `archive/AKUMA_SCHEDULING_EXTRACTION.md` — `crates/akuma-scheduler` (policy
   simulator) and `crates/akuma-kacho` (the shared self-tuning primitives).
@@ -266,3 +292,4 @@ BKL carve-outs.
   `-t N` 22x decode collapse: the per-switch full-TLB-flush fix, the
   displacement-bypass and wake-hint experiments (one landed, one reverted),
   and the open sync-exception-storm / FPCACHE-thrash items.
+- `archive/IDLE_TICK_BKL_CONVOY.md` — idle cores queued on the BKL every tick (amd64, 2026-12-25).

@@ -1,6 +1,7 @@
 {
   "forbids": [
     "crates/akuma-affinity",
+    "crates/akuma-amdgpu",
     "crates/akuma-bkl",
     "crates/akuma-boot",
     "crates/akuma-bt-hci",
@@ -119,6 +120,8 @@
     "crates/akuma-vfs",
     "crates/akuma-vfs-glue",
     "crates/akuma-virtio",
+    "crates/akuma-virtio-mic",
+    "crates/akuma-virtio-sound",
     "crates/akuma-virtqueue",
     "crates/akuma-vm-spec",
     "crates/akuma-vmix",
@@ -162,7 +165,6 @@
     "crates/akuma-uart": 1,
     "crates/akuma-user-access": 19,
     "crates/akuma-usermode-amd64": 3,
-    "crates/akuma-vectors-aarch64": 4,
-    "crates/akuma-virtio-sound": 9
+    "crates/akuma-vectors-aarch64": 4
   }
 }

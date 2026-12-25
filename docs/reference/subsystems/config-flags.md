@@ -93,7 +93,7 @@ re-add what they need. `Cargo.toml:361-369`.
 
 | Feature | Effect | Source |
 |---|---|---|
-| `sound` | virtio-sound output (`/dev/dsp`). The only thing that still compiles `virtio-drivers` (and `zerocopy`, `safe-mmio`, `bitflags` 2, `thiserror`): block and net are driven in-tree (`archive/AKUMA_VIRTIO_IN_TREE.md`). | `Cargo.toml` |
+| `sound` | virtio-sound playback and capture (`/dev/dsp`), driven in-tree by `akuma-virtio::sound` like block and net (`archive/AKUMA_VIRTIO_IN_TREE.md`); since 2026-12-24 nothing in the tree compiles `virtio-drivers` (`archive/AKUMA_MICROPHONE.md`). | `Cargo.toml` |
 | (`extreme`) | **Removed 2026-11-11** — it selected the 4 MB-floor constants (stacks, heap seed, socket table, no block cache). The `extreme-size` profile stays, codegen only. [`../../archive/EXTREME_SIZE_BUILD.md`](../../archive/EXTREME_SIZE_BUILD.md). | |
 | (`fs-cache`) | **Folded in 2026-11-11**: the ext2 clock-eviction block cache is on in every build (both kernels, Taoxichuan, host tests). Cap set at mount by `src/fs.rs` as `min(RAM/8, 384 MB)`, 16 MB if the kernel never sets one. Observe it via the `[FSCACHE]` PSTATS line. | `crates/akuma-ext2` |
 | `linux-tid` | User-visible thread ids are pids, as on Linux: a thread's tid is its own `Process::pid`, so the main thread has `gettid() == getpid()`. Off, a tid is the kernel thread slot and never equals the pid. Translated in one place, `akuma_exec::process::user_tid`. **Off by default; the yoga7 image enables it** (winit's main-thread check, SpiderMonkey's stack bounds). [`syscalls/proc.md`](syscalls/proc.md) § "TID vs PID". | `Cargo.toml`, `crates/akuma-exec/src/process/user_tid.rs` |
@@ -198,6 +198,22 @@ as a kill switch — `set_fault_bkl_drop_enabled()`, `set_exec_bkl_drop_enabled(
 `akuma-entry`'s `smp_shared` forwarder. Guards
 latch the toggle at construction and must never re-read it in `drop()` (that
 unbalances the BKL ticket FIFO).
+
+On amd64, write one line per switch to `/dev/power`. Each fault samples
+the setting once. See [memory](memory.md) for eligibility.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `anonfault=0\|1` | 0 | Let eligible private anonymous demand faults skip the BKL. Independent of the file I/O switch. |
+| `filebatch=0\|1` | 1 | Pin and install a complete read-only cache window in one batch under the BKL. |
+
+The 30 s sweep prints both settings and cumulative `[FAULTSTAT]` counts
+of successful unlocked faults, newly batched pages and virtual pages
+skipped by `MADV_WILLNEED`. `[MUNMAPSTAT]` splits direct calls into
+writeback and region detach, page-table walk including ledger and TLB
+flush, and frame release. The first bucket includes any shared writable
+unmap. The release count covers last-VA references from the main walk.
+`[BKLHOLD]` reports cumulative waiter spins by holder tag.
 
 ## Env vars (runtime — read by `scripts/cargo_runner.sh`)
 

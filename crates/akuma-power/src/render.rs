@@ -147,6 +147,8 @@ pub struct Tuning {
     pub idlemwait: bool,
     pub netpark_ms: u16,
     pub pumppark_ms: u16,
+    /// `0` = ext2 writes flush per call; otherwise the flusher's period.
+    pub ext2_flush_ms: u16,
     pub deadline_bsp: bool,
     /// `0` = `hlt`; `n` = C-state entry action `n - 1` before the `hlt`.
     pub idleio: u8,
@@ -201,6 +203,7 @@ pub fn render_cpu_facts(
     let _ = writeln!(w, "idlemwait={}", u8::from(t.idlemwait));
     let _ = writeln!(w, "netpark_ms={}", t.netpark_ms);
     let _ = writeln!(w, "pumppark_ms={}", t.pumppark_ms);
+    let _ = writeln!(w, "ext2_flush_ms={}", t.ext2_flush_ms);
     let _ = writeln!(w, "deadline_bsp={}", u8::from(t.deadline_bsp));
     let _ = writeln!(w, "idleio={}", t.idleio);
     let _ = writeln!(w, "aspm={}", t.aspm);

@@ -12,9 +12,8 @@ akuma-oss = { path = "../akuma-oss" }
 akuma-virtio = { path = "../akuma-virtio" }
 akuma-primitives = { path = "../akuma-primitives" }
 spinning_top = "0.3"
-virtio-drivers = { version = "0.13", default-features = false, optional = true }
-zerocopy = { version = "0.8", default-features = false, optional = true }
+akuma-virtqueue = { path = "../akuma-virtqueue" }
 
 [features]
-sound = ["dep:virtio-drivers", "virtio-drivers/alloc", "dep:zerocopy"]
+sound = []
 platform-firecracker = []

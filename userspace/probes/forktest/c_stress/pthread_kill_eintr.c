@@ -216,19 +216,15 @@ phase2:
                    h.ret, h.err, strerror(h.err));
             failures++;
         }
-        // Informational, deliberately NOT a failure. Akuma delivers pending
-        // signals at *syscall return*, so a handler for an SA_RESTART signal
-        // does not run until the blocking syscall finishes — whereas Linux runs
-        // it immediately and then restarts the syscall. The observable contract
-        // this test guards (no spurious EINTR) holds either way, and nothing in
-        // the tree depends on the stricter timing: jobserver uses no SA_RESTART,
-        // and Go's SIGURG only preempts threads that are *running* Go code.
-        // Implementing the strict form means re-entering blocking syscalls from
-        // scratch, which silently extends nanosleep/ppoll deadlines (the reason
-        // Linux carries a restart_block). Tracked as a known divergence.
+        // Informational, deliberately NOT a failure. Linux runs an SA_RESTART
+        // handler while the call is blocked and then re-issues the call, so the
+        // handler runs once per signal sent; Akuma does the same since 2026-12-25
+        // (docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md). Before that it
+        // deferred the handler to the syscall's own return (0 runs here). The
+        // contract this phase guards - no spurious EINTR - holds either way.
         printf("PHASE2 INFO: handler ran %d times during the blocked read "
-               "(Linux would run it immediately; Akuma defers to syscall "
-               "return — known divergence, not a failure)\n", (int)sig_count);
+               "(Linux runs it once per signal while the call is blocked)\n",
+               (int)sig_count);
     }
     close(pipefd[0]); close(pipefd[1]);
 

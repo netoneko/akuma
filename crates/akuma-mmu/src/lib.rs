@@ -3173,7 +3173,7 @@ const fn x86_entry_span(level: u32) -> usize {
     not(all(target_os = "none", target_arch = "x86_64")),
     allow(unused_variables, unused_assignments)
 )]
-fn x86_walk_leaves(
+fn x86_walk_leaves<const DEFER_UNMAP: bool>(
     root: u64,
     ledger: &FrameLedger,
     start: usize,
@@ -3182,10 +3182,8 @@ fn x86_walk_leaves(
 ) -> usize {
     let mut va = start & !(PAGE_SIZE - 1);
     let mut seen = 0usize;
-    // Whether any leaf was actually edited. The per-leaf `invlpg` in the arms
-    // below is core-local — it cannot reach a peer running this address
-    // space — so one ranged shootdown covers the whole walk when it edited
-    // anything (see `flush_tlb_range_all_asid`'s x86 arm).
+    // One final flush covers all edits on this core and its peers.
+    // Only unmap_present can defer all local invalidations until then.
     let mut edited = false;
     while va < end {
         let step = match x86_walk::lookup::<KernelPhysMap>(root, va) {
@@ -3209,7 +3207,9 @@ fn x86_walk_leaves(
                     LeafAction::Keep => {}
                     LeafAction::Unmap => {
                         slot.set(0);
-                        akuma_cpu::tlb::invlpg(va);
+                        if !DEFER_UNMAP {
+                            akuma_cpu::tlb::invlpg(va);
+                        }
                         edited = true;
                     }
                     LeafAction::Reprotect(prot, cow) => {
@@ -3295,6 +3295,29 @@ pub struct UserAddressSpace {
     /// The AArch64 struct carries the same set (`akuma_user_space::MappingPins`);
     /// the methods are shared ([`Self::pin_mapped_inode`]).
     mapping_pins: MappingPins,
+}
+
+/// Snapshot only. The running owner can use absence of views to rule out
+/// another thread doing VM syscalls: the first clone/vfork must be made by
+/// the owner itself and registers its view before publishing the child.
+/// This is NOT a lifetime pin for inspecting another process.
+#[cfg(target_arch = "x86_64")]
+#[must_use]
+pub fn root_without_views(root: akuma_primitives::addr::PhysAddr) -> bool {
+    SHARED_L0_TABLE.try_lock().is_some_and(|t| !t.contains_key(&root.as_usize()))
+}
+
+/// Disposition of the caller's one reference to a demand-filled page.
+/// Only `Adopted` consumes the reference. `Alias` installed another VA for
+/// the same PA, `Present` left a live PTE alone, `Failed` installed nothing.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum FaultInstall {
+    Adopted,
+    Alias,
+    Present,
+    Failed,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3476,6 +3499,41 @@ impl UserAddressSpace {
     // So this pair takes the x86 triple and the marker directly. Both are
     // x86-only for the same reason the range walks are: the AArch64 side has no
     // marker to pass and no caller that wants one.
+
+    /// Publish a fresh private frame or a pinned read-only cache hit under
+    /// the owner's AS lock. A present leaf (even supervisor-only) wins.
+    /// The common case needs just one descent and no INVLPG: the slot was
+    /// empty and there was no ancestor change. Previous unmaps complete
+    /// their shootdown before releasing this same lock.
+    pub fn install_demand_page(&mut self, page: VirtAddr, frame: PhysFrame, prot: PteProt) -> FaultInstall {
+        use akuma_pte_amd64::{Step, step_down};
+        let va = page.get();
+        if !page.is_page_aligned() || !frame.addr.is_multiple_of(PAGE_SIZE) || va >= USER_HALF_END || !prot.user {
+            return FaultInstall::Failed;
+        }
+        let slot = walk::descend::<KernelPhysMap>(self.root as u64, page, |s, _| {
+            match step_down(s.get(), true) {
+                Step::Table { frame, widened: None } => Some(frame),
+                _ => None,
+            }
+        });
+        // A missing table needs the full mapper's allocation, tracking
+        // and local invalidation. Never widen a live ancestor here.
+        let vacant = match slot {
+            Ok(s) if s.get() == 0 => Some(s),
+            Ok(s) if s.get() & X86_P != 0 => return FaultInstall::Present,
+            Err(stop) if stop.entry == 0 => None,
+            _ => return FaultInstall::Failed,
+        };
+        let surplus = self.ledger.adopt_user_frame(frame, true);
+        if let Some(s) = vacant {
+            s.set(akuma_pte_amd64::leaf(frame.addr as u64, prot, MemAttr::WriteBack, false));
+        } else if !self.map_page_pte(va, frame.addr, prot, false) {
+            let _ = self.ledger.remove_user_frame(frame);
+            return FaultInstall::Failed;
+        }
+        if surplus { FaultInstall::Alias } else { FaultInstall::Adopted }
+    }
 
     /// Map `va` to `pa` with an explicit x86 permission triple and CoW marker.
     ///
@@ -3891,7 +3949,7 @@ impl UserAddressSpace {
     /// builds down to a PT — and reporting one as a 4 KiB leaf would hand the
     /// caller a frame 512 times the size it thinks.
     pub fn for_each_leaf_in_range(&self, start: usize, end: usize, mut f: impl FnMut(Leaf)) {
-        x86_walk_leaves(self.root as u64, &self.ledger, start, end, |_ledger, leaf| {
+        x86_walk_leaves::<false>(self.root as u64, &self.ledger, start, end, |_ledger, leaf| {
             f(leaf);
             LeafAction::Keep
         });
@@ -3945,7 +4003,7 @@ impl UserAddressSpace {
         end: usize,
         f: impl FnMut(&FrameLedger, Leaf) -> LeafAction,
     ) -> usize {
-        x86_walk_leaves(self.root as u64, &self.ledger, start, end, f)
+        x86_walk_leaves::<false>(self.root as u64, &self.ledger, start, end, f)
     }
 
     /// `mremap`'s page half, the AArch64 twin's contract: each present user
@@ -3980,7 +4038,10 @@ impl UserAddressSpace {
     /// absent subtrees cost one read, so a sparse gigabyte is cheap. A leaf the
     /// ledger does not track (a device window) is cleared and not handed back.
     pub fn unmap_present(&mut self, start: usize, end: usize, out: &mut Vec<PhysFrame>) {
-        self.rewrite_leaves_in_range(start, end, |ledger, leaf| {
+        // The callback only collects frames. No reuse or access via the
+        // cleared VAs until the final range flush (local AND remote) has
+        // completed. Keep immediate invalidation for arbitrary callbacks.
+        x86_walk_leaves::<true>(self.root as u64, &self.ledger, start, end, |ledger, leaf| {
             let frame = PhysFrame::new(leaf.pa);
             if ledger.remove_user_frame(frame) {
                 out.push(frame);
@@ -5083,6 +5144,83 @@ mod table_walk_characterization_tests {
         link(l1, 0, l2);
         link(l2, 0, l3);
         (l0, l1)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn demand_install_preserves_present_pages_and_unmaps_aliases_once() {
+        use FaultInstall::{Adopted, Alias, Failed, Present};
+        let root = addr_of(table());
+        let mut space = core::mem::ManuallyDrop::new(UserAddressSpace {
+            root: root as usize,
+            ledger: FrameLedger::new(false),
+            mapping_pins: MappingPins::new(),
+        });
+        let pa = PhysFrame::new(0x4000);
+        let va = VirtAddr::new(0x1000);
+        let ro = PteProt::USER_RO;
+        assert!(x86_walk::map_leaf::<KernelPhysMap>(root, 0, 0, true, || Some(addr_of(table()))));
+        assert_eq!(space.install_demand_page(va, pa, ro), Adopted);
+        assert_eq!(space.install_demand_page(va, PhysFrame::new(0x5000), PteProt::USER_RW), Present);
+        assert_eq!(space.pte_prot(va.get()), Some((ro, false)));
+        assert_eq!(space.translate(va.get()), Some(pa.addr));
+        assert_eq!(space.install_demand_page(VirtAddr::new(0x3000), pa, ro), Alias);
+        assert_eq!(space.install_demand_page(VirtAddr::new(USER_HALF_END), pa, ro), Failed);
+        assert_eq!(space.user_frame_total_refs(), 2);
+        let mut freed = Vec::new();
+        space.unmap_present(0x1000, 0x3000, &mut freed);
+        assert_eq!(freed.len(), 0);
+        assert_eq!(space.translate(0x1000), None);
+        assert_eq!(space.translate(0x3000), Some(pa.addr));
+        space.unmap_present(0x1000, 0x4000, &mut freed);
+        assert_eq!(freed, [pa]);
+        assert_eq!(space.user_frame_count(), 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn any_view_or_busy_registry_blocks_owner_fast_path() {
+        let root = akuma_primitives::addr::PhysAddr::new(addr_of(table()));
+        assert!(root_without_views(root));
+        {
+            let _guard = SHARED_L0_TABLE.lock();
+            assert!(!root_without_views(root));
+        }
+        shared_l0_add_view(root.as_usize());
+        shared_l0_add_view(root.as_usize());
+        assert!(!root_without_views(root));
+        assert!(shared_l0_drop_view(root.as_usize()).is_none());
+        assert!(!root_without_views(root));
+        assert!(shared_l0_drop_view(root.as_usize()).is_none());
+        assert!(root_without_views(root));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn demand_install_leaves_supervisor_and_large_mappings_alone() {
+        use akuma_pte_amd64::{P, PS};
+        let root = table();
+        let mut space = core::mem::ManuallyDrop::new(UserAddressSpace {
+            root: addr_of(root) as usize,
+            ledger: FrameLedger::new(false),
+            mapping_pins: MappingPins::new(),
+        });
+        let va = VirtAddr::new(0);
+        let pa = PhysFrame::new(0x4000);
+        let entry = 0x8000 | P;
+        assert!(x86_walk::map_leaf::<KernelPhysMap>(addr_of(root), 0, entry, true, || Some(addr_of(table()))));
+        assert_eq!(space.install_demand_page(va, pa, PteProt::USER_RW), FaultInstall::Present);
+        assert_eq!(space.read_l3_page_entry(0), Some(entry));
+        let pdpt = table();
+        let parent = akuma_pte_amd64::table_entry(addr_of(pdpt), false);
+        root.set(0, parent);
+        assert_eq!(space.install_demand_page(va, pa, PteProt::USER_RW), FaultInstall::Failed);
+        assert_eq!(root.get(0), parent);
+        root.set(0, akuma_pte_amd64::table_entry(addr_of(pdpt), true));
+        pdpt.set(0, P | PS);
+        assert_eq!(space.install_demand_page(va, pa, PteProt::USER_RW), FaultInstall::Failed);
+        assert_eq!(pdpt.get(0), P | PS);
+        assert_eq!(space.user_frame_count(), 0);
     }
 
     // ── resolve_user_leaf ──────────────────────────────────────────────────

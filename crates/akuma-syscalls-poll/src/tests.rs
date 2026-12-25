@@ -789,9 +789,13 @@ fn a_disarmed_oneshot_entry_is_not_pending_for_a_nested_epoll() {
 
 #[test]
 fn oss_playback_backpressure_is_write_only_and_interest_masked() {
-    assert_eq!(readiness(FdState::DevDsp { can_write: false }, ALL), 0);
-    assert_eq!(readiness(FdState::DevDsp { can_write: true }, ALL), EPOLLOUT);
-    assert_eq!(readiness(FdState::DevDsp { can_write: true }, EPOLLIN), 0);
+    assert_eq!(readiness(FdState::DevDsp { can_read: false, can_write: false }, ALL), 0);
+    assert_eq!(readiness(FdState::DevDsp { can_read: false, can_write: true }, ALL), EPOLLOUT);
+    assert_eq!(readiness(FdState::DevDsp { can_read: false, can_write: true }, EPOLLIN), 0);
+    // Capture: readable only when audio is waiting, and only if asked.
+    assert_eq!(readiness(FdState::DevDsp { can_read: true, can_write: false }, ALL), EPOLLIN);
+    assert_eq!(readiness(FdState::DevDsp { can_read: true, can_write: true }, ALL), EPOLLIN | EPOLLOUT);
+    assert_eq!(readiness(FdState::DevDsp { can_read: true, can_write: false }, EPOLLOUT), 0);
     let mut list = InterestList::new();
     list.apply(Ctl::Add, 1, EPOLLOUT | EPOLLET, 0);
     assert_eq!(list.scan_entry(1, EPOLLOUT).unwrap().report, EPOLLOUT);

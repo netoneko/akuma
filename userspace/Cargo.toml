@@ -29,6 +29,7 @@ members = [
     "tar",
     "sshd",
     "wavplay",
+    "wavrec",
     "devtools/scratch",
     "hget",
     "vol",

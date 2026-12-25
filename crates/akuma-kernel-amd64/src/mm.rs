@@ -116,7 +116,11 @@
 //! answer to the same question, and the two would drift the first time a CoW
 //! break swapped a frame.
 
-use akuma_mmu::{LeafAction, PteProt};
+mod fast;
+
+use akuma_mmu::{FaultInstall, LeafAction, PteProt};
+use akuma_primitives::addr::{PhysAddr, VirtAddr};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::usermode;
 use akuma_mmap::{FileBacking, MmapRegion, PhysFrame, Prot, insert_region_sorted};
@@ -304,10 +308,49 @@ pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64)
     base as u64
 }
 
+/// The owner itself must be running this root. Reject borrowed views,
+/// including a vfork child, and sleeping siblings as well as running ones.
+fn sole_owner(owner: &akuma_exec::process::Process) -> bool {
+    let root = owner.address_space.l0_phys();
+    owner.pid == owner.tgid && !owner.address_space.is_shared()
+        && root != 0 && root == akuma_mmu::get_current_ttbr0()
+        && akuma_mmu::root_without_views(PhysAddr::from_usize(root))
+}
+
+/// Ring 3, IRQs masked. No detached work, I/O, live PTE edits or shootdown.
+/// A view means a sibling could be halfway through mremap or WILLNEED
+/// between its region and AS holds. Even taking both locks here would
+/// not exclude that. Only the running owner can create its first view,
+/// and cannot do so while taking this fault. Never infer this from the
+/// number of CPUs on CR3 (sleeping siblings still count).
+pub fn try_private_fault(addr: VirtAddr) -> bool {
+    let Some(owner) = usermode::current_process() else { return false };
+    if !sole_owner(owner) {
+        return false;
+    }
+    let page = addr.align_down();
+    let prot = {
+        let Some(regions) = owner.mmap_regions.try_lock() else { return false };
+        let Some(prot) = akuma_mmap::region_index_containing(&regions, page.get())
+            .and_then(|i| fast::anonymous_protection(&regions[i])) else { return false };
+        prot
+    };
+    let Some(fresh) = crate::phys::FreshFrame::alloc_zeroed_clean() else { return false };
+    // The fresh frame has no other mapper, so no CoW lookup is needed.
+    let frame = PhysFrame::new(fresh.pa().as_usize());
+    let outcome = owner.address_space.lock().install_demand_page(page, frame, PteProt::from_region(prot));
+    if outcome != FaultInstall::Adopted {
+        // Drop the frame and let the ordinary path handle races and OOM.
+        return false;
+    }
+    let _ = fresh.publish();
+    owner.syscall_stats.inc_pagefault(1);
+    true
+}
+
 /// Allocate, zero, map and record one anonymous page at `va`.
 ///
-/// The single place a frame becomes part of a user address space on this path,
-/// which is why the ledger update is here and not at the three call sites.
+/// Common fallback for anonymous faults and prefaults.
 /// A frame the ledger does not know about is a frame `Process::free` will not
 /// release — the leak that made every post-`fork` `mmap` permanent.
 fn populate_page(va: usize, prot: Prot) -> bool {
@@ -541,8 +584,14 @@ pub fn note_fault_refusal(va: u64, why: &str) {
 /// frame (no stale contents), PTE edit and ledger entry under the
 /// address-space hold, frame freed on a failed map.
 fn populate_file_page_from(va: usize, prot: Prot, src: &[u8]) -> FilledPage {
-    // Zeroed by the allocator, so the tail past `src` is already right.
-    let Some(frame) = akuma_pmm::alloc_page_zeroed() else {
+    // A full page is overwritten before publication. Short pages still
+    // need a zero tail, including a read ending at EOF.
+    let alloc = if src.len() >= PAGE_SIZE as usize {
+        akuma_pmm::alloc_page()
+    } else {
+        akuma_pmm::alloc_page_zeroed()
+    };
+    let Some(frame) = alloc else {
         return FilledPage::Failed;
     };
     // Clamped rather than trusted: the caller slices a chunk buffer, and a page
@@ -563,14 +612,8 @@ fn populate_file_page_from(va: usize, prot: Prot, src: &[u8]) -> FilledPage {
 /// address is not inside any mapping of this process (or is inside a `PROT_NONE`
 /// reservation), and the fault falls through to the handler's remaining arms.
 ///
-/// # Why the region lock is held across the allocation here
-///
-/// [`sys_mmap`] deliberately populates *outside* the lock, because it may map
-/// many pages. This maps exactly one, and holding the lock across it closes the
-/// window where a concurrent `munmap` retires the region between the lookup and
-/// the map — which would leave a page mapped into a range the process has been
-/// told is gone. Lock order is regions → PMM, and nothing takes them the other
-/// way round.
+/// Snapshot the grant under the region lock. The fill happens outside
+/// it, with the final presence check and publication under the AS lock.
 ///
 /// # `PROT_NONE` is a refusal, and it is a *grant* record being read
 ///
@@ -590,9 +633,9 @@ pub fn fault_in(addr: u64) -> bool {
     // -> PMM with nothing else in it; adding a filesystem underneath the region
     // lock would make this the one place where a VFS lock is taken under it, and
     // the `read(2)` path that prefaults a lazy user buffer (`prefault_user_range`
-    // below) arrives with filesystem state of its own. The window the release
-    // opens is closed by the BKL: `idt.rs` takes it for the whole servicing
-    // window, and a peer's `munmap` is a syscall, which cannot run without it.
+    // below) arrives with filesystem state of its own. The BKL serializes
+    // trap handlers, but MmBklGuard can drop it inside a VM syscall.
+    // The new fast paths therefore require an owner without views.
     let Some((prot, file)) = usermode::with_current_regions(|regions| {
         // Binary search, not a scan: this runs once per **page fault**, and a
         // `rustc` mid-build holds ~4 400 regions and takes ~86 000 faults
@@ -684,6 +727,53 @@ pub static FILE_PAGES_SHARED: core::sync::atomic::AtomicU64 =
 /// memcpy performed for nothing. Raise it once pages can be shared.
 const READAHEAD_PAGES: usize = 16;
 
+static FILE_BATCH: AtomicBool = AtomicBool::new(true);
+pub static FILE_BATCH_PAGES: AtomicU64 = AtomicU64::new(0);
+
+pub fn file_batch_enabled() -> bool {
+    FILE_BATCH.load(Ordering::Relaxed)
+}
+
+pub fn set_file_batch(on: bool) {
+    FILE_BATCH.store(on, Ordering::Relaxed);
+}
+
+/// Fast path only for complete read-only hits. Keep the existing window,
+/// but pay for one cache search and one owner hold instead of sixteen.
+/// A writable shared mapping has priority over cached file data.
+/// Return None to retry the ordinary path, including when the first
+/// page needs an ancestor widened. All unused pins are back by then.
+fn cached_window(page: VirtAddr, pte: PteProt, file: FileBacking, first: usize) -> Option<()> {
+    let offset = fast::window_offset(file, first, READAHEAD_PAGES)?;
+    let key = akuma_primitives::FileKey::try_from_raw(file.mount_id, file.inode)?;
+    let owner = usermode::current_process()?;
+    if !crate::smp::bkl_held() || !sole_owner(owner) || akuma_exec::shm::active() {
+        return None;
+    }
+    let frames = akuma_fpcache::lookup_run_and_ref::<READAHEAD_PAGES>(key, offset)?;
+    // If a writer appeared during lookup, return every pin and ask
+    // map_existing about each page on the ordinary path.
+    if akuma_exec::shm::active() {
+        for frame in frames {
+            akuma_pmm::free_page(frame.addr, 0);
+        }
+        return None;
+    }
+    let (adopted, mapped, ok) = {
+        let mut space = owner.address_space.lock();
+        fast::install_window(page, &frames, |va, frame| space.install_demand_page(va, frame, pte))
+    };
+    for (i, frame) in frames.iter().enumerate() {
+        if adopted & (1 << i) == 0 {
+            akuma_pmm::free_page(frame.addr, 0);
+        }
+    }
+    FILE_PAGES_FILLED.fetch_add(u64::from(mapped), Ordering::Relaxed);
+    FILE_PAGES_SHARED.fetch_add(u64::from(mapped), Ordering::Relaxed);
+    FILE_BATCH_PAGES.fetch_add(u64::from(mapped), Ordering::Relaxed);
+    ok.then_some(())
+}
+
 /// Fill the faulting page — and the readahead window after it — from the file.
 ///
 /// Returns `true` when **the faulting page** is present on return; a readahead
@@ -744,6 +834,11 @@ fn fill_file_pages(
     // as CoW-shared to `pte_prot_for` and cost a copy on the first write.
     let region_pte = PteProt::from_region(prot);
     let sharing = !region_pte.write && akuma_fpcache::cap() > 0;
+    if sharing && last - first == READAHEAD_PAGES && file_batch_enabled()
+        && cached_window(VirtAddr::new(page), region_pte, file, first).is_some()
+    {
+        return true;
+    }
 
     let mut faulting_page_ok = false;
     for idx in first..last {

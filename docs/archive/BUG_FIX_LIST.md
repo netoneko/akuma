@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1831
-- **Docs contributing at least one fix:** 562
+- **Total distinct fixes counted:** 1846
+- **Docs contributing at least one fix:** 571
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 288 | 15.7% | 59 |
-| Memory & Virtual Memory | 213 | 11.6% | 76 |
-| Scheduler & Process Management | 167 | 9.1% | 59 |
-| SMP & Locking | 144 | 7.9% | 63 |
+| Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
+| Memory & Virtual Memory | 213 | 11.5% | 76 |
+| Scheduler & Process Management | 170 | 9.2% | 61 |
+| SMP & Locking | 145 | 7.9% | 64 |
 | Networking | 136 | 7.4% | 49 |
-| Userspace Apps & Libraries | 67 | 3.7% | 27 |
+| Userspace Apps & Libraries | 67 | 3.6% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
-| SSH | 56 | 3.1% | 23 |
-| VFS & Filesystem | 157 | 8.6% | 52 |
-| Boot & Drivers | 177 | 9.7% | 40 |
-| Signals & Exceptions | 51 | 2.8% | 21 |
-| Misc / Cross-cutting | 104 | 5.7% | 31 |
-| Console & Terminal | 67 | 3.7% | 25 |
+| SSH | 56 | 3.0% | 23 |
+| VFS & Filesystem | 158 | 8.6% | 53 |
+| Boot & Drivers | 181 | 9.8% | 42 |
+| Signals & Exceptions | 56 | 3.0% | 23 |
+| Misc / Cross-cutting | 104 | 5.6% | 31 |
+| Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1831** | **100.0%** | **562** |
+| **Total** | **1846** | **100.0%** | **571** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -55,7 +55,10 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ---
 
-## Syscall / ABI Compatibility Audits (288 fixes, 59 docs)
+## Syscall / ABI Compatibility Audits (290 fixes, 61 docs)
+
+### docs/archive/ZERO_LENGTH_IO_EFAULT.md
+- A zero-length `write`/`pwrite`/datagram `send`/`recv`/`getdents64`/`getcwd` with Rust's empty-slice pointer (address 1) answered `EFAULT` where Linux returns 0 (or the call's own errno): `validate_user_range` judged the pointer of a zero-length range; now a zero-length range is always valid.
 
 ### docs/archive/AKUMA_NAMED_PIPES.md
 - `mkfifo` answered `Function not implemented`: Akuma had no `mknod`/`mknodat` at all; glue gained `sys_mknodat` (FIFO, regular file and socket nodes; device nodes `EPERM`) and opening a FIFO node, sessions built on the pipe code.
@@ -426,6 +429,9 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 - the MT7925 station cleared its scan results after every failed join, so nothing above it could see what its scans had found; kept after `not-found`
 - a scan that missed every known network at `wifi auto` startup (8 of 44 starts) cost a 10-60 s backoff; the last network joined is now tried first with no scan, and a lost link retries the lost access point directly before scanning
 
+### docs/archive/SELECT_NFDS0_NO_SLEEP.md
+- `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
+
 ## Memory & Virtual Memory (213 fixes, 76 docs)
 
 ### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
@@ -795,7 +801,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/APK_STATIC_PIE_LOADER.md
 - The mmap allocator started at a hard-coded `0x1000_0000`, where static-PIE binaries are loaded, so musl's first `mmap` (TLS) remapped code pages `RW_NO_EXEC` and the process died with an instruction permission fault; `mmap_start` is now placed 256 MB past `code_end`. (Accepting `ET_DYN` in the loader, in the same doc, is a capability, not counted.)
 
-## Scheduler & Process Management (167 fixes, 59 docs)
+## Scheduler & Process Management (170 fixes, 61 docs)
+
+### docs/archive/PROC_THREADS_LISTED_AS_PROCESSES.md
+- `/proc` listed every thread as a top-level pid and a leader's `stat` carried only its own thread's CPU and `num_threads` 1, so busybox `top` showed workers as separate processes beside an idle leader: the root now lists group leaders, a leader reports the group's CPU and live thread count.
+- `/proc/<pid>/stat` `State` read `R` for sleeping processes: `S` now when the row's thread is `WAITING`.
 
 ### docs/archive/SCHED_WAKE_TARGETING.md
 - amd64: an event wake rang the first halted core rather than the woken thread's own, so a thread pinned to a reserved core woke at its core's next tick (6.8 ms); `wake_core` now calls `smp::kick_if_halted(LAST_CORE)`.
@@ -1086,7 +1096,13 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/MICROPYTHON_TLS_ON_AKUMA.md
 - The wasm kernel accepted only `clone(SIGCHLD)`, so musl's `posix_spawn` child (`CLONE_VM | CLONE_VFORK | SIGCHLD` on a new stack) was `ENOSYS` and MicroPython's `os.system` (meow.py's Bash tool) failed; its `fork` now takes `akuma_syscalls_proc::clone::decode`'s `Fork` and `SpawnFork` and serves both with its eager copy on the given stack.
 
-## SMP & Locking (144 fixes, 63 docs)
+### docs/archive/AMD64_AVX512_STATE.md
+- amd64 left AVX-512 state off in `XCR0` (0x7) while cpuid advertised AVX-512F, so ggml's `zen4` backend took `#UD` on its first `zmm` instruction on the yoga7; `XCR0` now adds opmask/`ZMM_Hi256`/`Hi16_ZMM` when the CPU can save them, and the per-thread FP area, signal frames and the KVM vCPU's host area carry the cpuid-sized image (2,432 bytes on Zen 5) instead of a fixed 832.
+
+## SMP & Locking (145 fixes, 64 docs)
+
+### docs/archive/IDLE_TICK_BKL_CONVOY.md
+- amd64 idle cores queued on the BKL on every 1 ms tick (the tick's preemption path and the idle loop's housekeeping each took it), so a woken user thread waited behind a convoy of idle cores: `preempt_if_needed` no longer takes the BKL for an idle core, and the idle loop halts without it unless housekeeping is due (every 10 ms); `usleep(100)` 190 -> 125 us and thread create+join 160 -> 38 us under KVM.
 
 ### docs/archive/AKUMA_EXEC_AUDIT.md
 (The `akuma-exec` -> `#![forbid(unsafe_code)]` campaign is a refactor and is not counted — see `AKUMA_EXEC_FORBID_UNSAFE.md`; these are the soundness defects it surfaced and fixed. §5b's triplicated `FrameSource` enum + converters is a duplication cleanup with no bug and is not counted; §6.E group 3 turned out to be non-problems and is not counted.)
@@ -2008,7 +2024,10 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (157 fixes, 52 docs)
+## VFS & Filesystem (158 fixes, 53 docs)
+
+### docs/archive/EXT2_SYNC_WRITE_COST.md
+- Every ext2 file write flushed its data and inode-table blocks to the device before returning (132 µs for an 80-byte append on the yoga7's NVMe against 1.3 µs on Linux), so a program logging to a file on the root crawled; `/dev/power` `ext2_flush_ms` defers data writes to a periodic flusher (off by default; `fsync`/`sync`/`reboot` still flush at once)
 
 ### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
 - `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`
@@ -2273,7 +2292,15 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (177 fixes, 40 docs)
+## Boot & Drivers (181 fixes, 42 docs)
+
+### docs/archive/MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH.md
+- MT7925 Block Ack never started: the RX parser dropped every frame with a cipher-mismatch flag, which on a keyed link is every unprotected management frame from the AP, ADDBA included; now passed up undecrypted, as mt76 does.
+- The RX FCS check read RXD DW1 bit 27 (the band index) instead of DW3 bit 24.
+
+### docs/archive/CPPC_PER_CORE_REQUEST.md
+- amd64 CPPC: `set_epp` built one request from the serving core's capabilities and every core wrote it, so a write served on a compact core (HighestPerf 144) capped the full cores (196); each core now builds its request from its own `CppcCaps1`.
+- amd64 CPPC: the BSP, whose boot task parks in `allow_tick` rather than `idle_loop`, never applied the EPP request (`cppc_cores=11`); `allow_tick`'s halt calls `cppc_apply_local` too.
 
 ### docs/archive/PCI_CONFIG_WORD_WRITE.md
 - amd64 PCI config 16-bit writes were a dword read-modify-write through `0xCFC`, so writing Link Control (`aspm=`), Command or PMCSR wrote back the neighbouring half and cleared its write-1-to-clear status bits; `akuma_port::PciConfigPorts::{read_word, write_word}` now write the word alone.
@@ -2534,7 +2561,16 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (51 fixes, 21 docs)
+## Signals & Exceptions (56 fixes, 23 docs)
+
+### docs/archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md
+- An `SA_RESTART` handler never ran while its thread was blocked (`alarm()` around a blocking `read`/`recv` hung forever); the wait now ends, the syscall return enters the handler and re-issues a call on `signal(7)`'s restartable list (`akuma_syscalls::interrupt::restarts_after_handler`), on amd64 and AArch64.
+- glue's prologue answered `EINTR` to every syscall off a denylist while the interrupt bit was up (`close`, `fstat`, `lseek`, `dup`, `fcntl` ...); now only calls that wait (`interruptible_at_entry`).
+- AArch64's `SA_RESTART` rewind in `deliver_signal_frame` re-ran the call with its `-EINTR` result in `x0` (`nanosleep(-4)` slept forever) and rewound restored contexts on the `rt_sigreturn` path; removed.
+- `nanosleep`/`clock_nanosleep` never wrote `rem`, so an interrupted `sleep(3)` returned stack garbage; written on `EINTR`.
+
+### docs/archive/KILL_GROUP_SIGNAL_ONE_THREAD.md
+- `kill` of a process with a user `SIGTERM` handler ran the handler on every thread and gave every parked thread a spurious `EINTR` (llama-server: "second interrupt" x20, never exited); `pend_signal_to_group` now pends a caught signal on one thread, chosen by `akuma_syscalls_signal::group_handler_thread`.
 
 ### docs/archive/CTRL_C_SIGINT_DELIVERY.md
 - Ctrl-C never interrupted a foreground child over `ssh -tt` (repro: `tail -f`): **no line discipline in the tree generated `SIGINT` at all**. Fixed in the kernel as a process-group broadcast; the first attempt — patching sshd to target `foreground_pgid` as a single pid — was wrong and is recorded as such
@@ -3060,6 +3096,8 @@ aren't recorded anywhere else.)
 - `mount_setattr` did not exist, so bubblewrap 0.13's read-only binds failed; it now applies `MOUNT_ATTR_RDONLY` to one mount or, with `AT_RECURSIVE`, the tree below it, in the caller's namespace.
 
 ## Files scanned with zero counted fixes (reference docs, open issues, reverted attempts, or pure duplicates of a fix counted elsewhere)
+
+Also scanned 2026-12-25 (merging `llama-perf-sched`: the microphone, AVX-512 state, select with no fds, the core-aware scheduler, per-core CPPC, powersaved policies, the idle-tick BKL convoy, the model-load fault paths, procfs threads, signal restart, zero-length I/O, MT7925 HT20 and Block Ack). Counted above: EXT2_SYNC_WRITE_COST (VFS & Filesystem, 1), MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH (Boot & Drivers, 2); already counted on the branch: AMD64_AVX512_STATE, SELECT_NFDS0_NO_SLEEP, KILL_GROUP_SIGNAL_ONE_THREAD, CPPC_PER_CORE_REQUEST, IDLE_TICK_BKL_CONVOY, SIGNAL_RESTART_AND_ENTRY_EINTR, ZERO_LENGTH_IO_EFAULT, PROC_THREADS_LISTED_AS_PROCESSES. No counted fix: AKUMA_MICROPHONE (a feature; its bugs never shipped), AKUMA_SCHED_CORE_AWARE (a placement policy), LLAMA_SLOWDOWN_THEORIES and WIFI_THROUGHPUT_THEORIES (read-only theories). The model-load fault paths (`787237f3`) and MT7925 HT20 (`74504723`) are performance and capability, not fixes; `49381f7c` brought three stack frames back under budget.
 
 Also scanned 2026-12-24 (merging `yoga7-vm-boxes`: Linux, NetBSD, FreeBSD and OpenBSD as herd VM boxes, QEMU's `-accel kvm` on `/dev/kvm`, the amd64 wake targeting, the slirp socket bugs). Counted above: YOGA7_VM_BOXES (Memory & Virtual Memory, 6), SCHED_WAKE_TARGETING (Scheduler, 2), MSG_ERRQUEUE_ATE_DATAGRAMS (Networking, 3), QEMU_KVM_ACCEL (Misc / Cross-cutting, 2: the idle-vCPU kick and the late-acknowledge lost MSI). QEMU_KVM_ACCEL's other content is capability (split irqchip, runtime memslots, vCPU state, the I/O APIC EOI exit, `GET_TSC_KHZ`); its atomic `SET_GSI_ROUTING` was written that way from the start, not fixed. Its § 6 open items (the guest LAPIC timer served at the host tick, `kvm0`'s run loop acknowledging after the exit, EXITINTINFO not re-injected) are open. No counted fix: QEMU_ON_AKUMA's new section (a run log; the `/var/tmp` note is a workaround). Commits `49836ef9`, `0f3a4303` and `f4086ca9` are counted through YOGA7_VM_BOXES; `7f37efb4` and `8483baab` are features.
 

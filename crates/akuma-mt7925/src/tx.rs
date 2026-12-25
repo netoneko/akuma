@@ -40,6 +40,9 @@ pub struct Txd {
     pub protect: bool,
     /// Ask for a TX status with this PID (at least [`PID_FIRST`]), or none.
     pub pid: Option<u8>,
+    /// Suppress aggregation if HT is up but this TID has no agreement.
+    /// Fixed-rate and TX-status frames always set BA_DISABLE as in mt7925/mac.c.
+    pub disable_ba: bool,
 }
 
 fn put32(o: &mut [u8], i: usize, v: u32) {
@@ -64,7 +67,15 @@ pub fn txwi(frame: &[u8], d: &Txd, token: u16, frame_addr: u32) -> Option<[u8; T
         return None;
     }
     let multicast = frame[4] & 1 != 0;
-    let tid = if qos { u32::from(frame[24] & 7) } else { 0 }; // mgmt: `MT_TX_NORMAL`
+    // mt7925/mac.c mt7925_mac_write_txwi_80211 and mt76_connac3_mac.h:
+    // only an ADDBA request gets MT_TX_ADDBA in the management TID field.
+    let tid = if qos {
+        u32::from(frame[24] & 7)
+    } else if mgmt && st == 13 && frame.get(24..26) == Some(&[3, 0]) {
+        2
+    } else {
+        0 // MT_TX_NORMAL
+    };
     let mut o = [0u8; TXWI_LEN];
     let q = if mgmt { Q_ALTX0 } else { Q_BE };
     // DW0: TX_BYTES, PKT_FMT = CT (0), Q_IDX.
@@ -80,6 +91,9 @@ pub fn txwi(frame: &[u8], d: &Txd, token: u16, frame_addr: u32) -> Option<[u8; T
     put32(&mut o, 2, (ty << 4) | st);
     // DW3: REM_TX_COUNT 15, PROTECT_FRAME, BCM, BA_DISABLE.
     let mut w3 = 15 << 11;
+    if d.disable_ba {
+        w3 |= 1 << 28;
+    }
     if d.protect {
         w3 |= 1 << 1;
     }
@@ -155,6 +169,8 @@ pub struct Status {
     pub wcid: u16,
     /// `MT_TXS0_ACK_ERROR_MASK` clear: the peer acknowledged it.
     pub acked: bool,
+    /// MAC-assigned sequence number (MT_TXS1_SEQNO, mt76_connac3_mac.h).
+    pub seq: u16,
 }
 
 /// The TX statuses in a `PKT_TYPE_TXS` buffer, each passed to `f`.
@@ -164,12 +180,27 @@ pub fn tx_status(buf: &[u8], mut f: impl FnMut(Status)) {
         return;
     }
     let len = (dw(0).unwrap_or(0) & 0xffff) as usize;
-    let end = len.min(buf.len()) / 4;
-    let mut r = 2;
-    while r + 8 <= end {
-        let (Some(s0), Some(s2), Some(s3)) = (dw(r), dw(r + 2), dw(r + 3)) else { break };
-        f(Status { pid: (s3 >> 24) as u8, wcid: ((s2 >> 16) & 0x3ff) as u16, acked: s0 & (7 << 16) == 0 });
-        r += 8;
+    // mt7925/mac.c has two TXS paths: 4 header + 12 words per
+    // status (RX check), or 2 + 8 (queued skb). Lengths are disjoint.
+    if len > buf.len() || !len.is_multiple_of(4) {
+        return;
+    }
+    let end = len / 4;
+    let (mut r, stride) = if end % 12 == 4 {
+        (4, 12)
+    } else if end % 8 == 2 {
+        (2, 8)
+    } else {
+        return;
+    };
+    while r + stride <= end {
+        let (Some(s0), Some(s1), Some(s2), Some(s3)) = (dw(r), dw(r + 1), dw(r + 2), dw(r + 3)) else { break };
+        r += stride;
+        let pid = (s3 >> 24) as u8;
+        if pid < PID_FIRST || (s0 >> 23) & 3 > 1 {
+            continue;
+        }
+        f(Status { pid, wcid: ((s2 >> 16) & 0xfff) as u16, acked: s0 & (7 << 16) == 0, seq: (s1 >> 20) as u16 });
     }
 }
 
@@ -185,7 +216,13 @@ mod tests {
     fn auth_frame_txwi() {
         let mut f = [0u8; 30];
         f[0] = 0xb0; // auth
-        let w = txwi(&f, &Txd { wcid: 1, fixed_rate: Some(15), protect: false, pid: Some(5) }, 7, 0x1234_0040).unwrap();
+        let w = txwi(
+            &f,
+            &Txd { wcid: 1, disable_ba: false, fixed_rate: Some(15), protect: false, pid: Some(5) },
+            7,
+            0x1234_0040,
+        )
+        .unwrap();
         assert_eq!(dw(&w, 0), 0x3e | (0x10 << 25));
         assert_eq!(dw(&w, 1), 1 | (2 << 14) | (0xc << 16) | (1 << 31));
         assert_eq!(dw(&w, 2), 0x0b);
@@ -198,12 +235,48 @@ mod tests {
     }
 
     #[test]
+    fn addba_request_only_uses_special_management_tid() {
+        let mut f = [0; 33];
+        f[0] = 0xd0;
+        f[24] = 3;
+        let d = Txd { wcid: 1, disable_ba: false, fixed_rate: Some(15), protect: false, pid: None };
+        for (code, tid) in [(0, 2), (1, 0), (2, 0)] {
+            f[25] = code;
+            let w = txwi(&f, &d, 0, 0).unwrap();
+            assert_eq!((dw(&w, 1) >> 21) & 7, tid);
+            assert_ne!(dw(&w, 3) & (1 << 28), 0);
+        }
+    }
+
+    #[test]
+    fn tx_status_reports_the_hardware_sequence() {
+        for (start, stride) in [(2, 8), (4, 12)] {
+            let mut b = [0; 112];
+            let len = (start + 2 * stride) * 4;
+            put32(&mut b, 0, len as u32);
+            put32(&mut b, start + 1, 0xfff1_0000);
+            put32(&mut b, start + 2, 1 << 16);
+            put32(&mut b, start + 3, 7 << 24);
+            // Trailing record with no host status PID must not hide ours.
+            let mut got = None;
+            tx_status(&b[..len], |s| got = Some(s));
+            assert_eq!(got, Some(Status { pid: 7, wcid: 1, acked: true, seq: 4095 }));
+            tx_status(&b[..len - 1], |_| panic!());
+            put32(&mut b, start, 2 << 23);
+            tx_status(&b, |_| panic!());
+        }
+    }
+
+    #[test]
     fn protected_qos_data_txwi() {
         let mut f = [0u8; 100];
         f[0] = 0x88; // QoS data
         f[1] = 0x01; // to DS
         f[24] = 0;
-        let w = txwi(&f, &Txd { wcid: 1, fixed_rate: None, protect: true, pid: None }, 0, 0).unwrap();
+        let mut desc = Txd { wcid: 1, disable_ba: true, fixed_rate: None, protect: true, pid: None };
+        assert_ne!(dw(&txwi(&f, &desc, 0, 0).unwrap(), 3) & (1 << 28), 0);
+        desc.disable_ba = false;
+        let w = txwi(&f, &desc, 0, 0).unwrap();
         assert_eq!(dw(&w, 0), 0x84 | (1 << 25));
         assert_eq!(dw(&w, 1), 1 | (2 << 14) | (0xd << 16));
         assert_eq!(dw(&w, 2), 0x28);

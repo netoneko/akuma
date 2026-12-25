@@ -271,6 +271,8 @@ fn render(k: &Kernel, node: Node, out: &mut [u8; FILE_MAX]) -> usize {
                 },
                 name,
                 cpu_time_us: k.cpu_ns(slot_of(k, v.pid)) / 1_000,
+                // The wasm kernel's tasks are single-threaded processes.
+                num_threads: 1,
                 uid: 0,
                 gid: 0,
                 groups: &[],

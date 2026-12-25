@@ -79,6 +79,7 @@ default-members = [
     "crates/akuma-vm-spec",
     "crates/akuma-affinity",
     "crates/akuma-virtqueue",
+    "crates/akuma-virtio-mic",
     "crates/akuma-kvm-abi",
     "crates/akuma-cmos-rtc",
     "crates/akuma-syscalls",

@@ -398,44 +398,78 @@ pub fn group_cpu_time_us(tgid: Pid) -> u64 {
 /// Allocation-free (two stack buffers, 8 bytes and 4 bytes an entry: 6 KiB at 512) and `f` runs
 /// with no lock held, so it may wake or interrupt the thread it is handed.
 pub fn for_each_live_group_thread<F: FnMut(Pid, usize)>(tgid: Pid, mut f: F) -> usize {
-    let mut pids = [0 as Pid; MAX_PROCESSES];
-    let mut n = 0usize;
-    PROCESS_TABLE.for_each_active(|_, p| {
-        if p.tgid == tgid && p.pid != tgid && n < MAX_PROCESSES {
+    // Fixed chunks rather than one `MAX_PROCESSES` buffer: two 512-entry arrays were 6 KiB of a
+    // 32 KiB kernel stack on every group kill and exit drain (`docs/reference/stack-frames.md`).
+    // A group of up to `GROUP_CHUNK` threads is still one table scan and one map pass.
+    let mut pids = [0 as Pid; GROUP_CHUNK];
+    let mut found = [(0 as Pid, 0u32); GROUP_CHUNK];
+    let mut live = 0usize;
+    let mut from = Some(0usize);
+    while let Some(start) = from {
+        let mut n = 0usize;
+        from = find_process_from(start, |i, p| {
+            if p.tgid != tgid || p.pid == tgid {
+                return None;
+            }
+            if n == GROUP_CHUNK {
+                return Some(i);
+            }
             pids[n] = p.pid;
             n += 1;
+            None
+        });
+        if n == 0 {
+            break;
         }
-    });
-    if n == 0 {
-        return 0;
-    }
-    let pids = &mut pids[..n];
-    pids.sort_unstable();
-    // One pass over the map rather than a `thread_for_pid` scan per member: the caller drains
-    // in a loop, and a group can be a hundred threads.
-    // A tid is a thread slot (< `MAX_THREADS`), so `u32` holds it.
-    let mut found = [(0 as Pid, 0u32); MAX_PROCESSES];
-    let mut m = 0usize;
-    with_irqs_disabled(|| {
-        for (&tid, &owner) in THREAD_PID_MAP.lock().iter() {
-            if m < MAX_PROCESSES
-                && pids.binary_search(&owner).is_ok()
-                && let Ok(tid) = u32::try_from(tid)
-            {
-                found[m] = (owner, tid);
-                m += 1;
+        let chunk = &mut pids[..n];
+        chunk.sort_unstable();
+        // One pass over the map per chunk rather than a `thread_for_pid` scan per member: the
+        // caller drains in a loop, and a group can be a hundred threads. A tid is a thread slot
+        // (< `MAX_THREADS`), so `u32` holds it.
+        let mut tid_from = 0usize;
+        loop {
+            let mut m = 0usize;
+            let mut resume = None;
+            with_irqs_disabled(|| {
+                for (&tid, &owner) in THREAD_PID_MAP.lock().range(tid_from..) {
+                    if chunk.binary_search(&owner).is_ok()
+                        && let Ok(t) = u32::try_from(tid)
+                    {
+                        if m == GROUP_CHUNK {
+                            resume = Some(tid);
+                            break;
+                        }
+                        found[m] = (owner, t);
+                        m += 1;
+                    }
+                }
+            });
+            for &(pid, tid) in &found[..m] {
+                let tid = tid as usize;
+                if crate::threading::slot_is_live(tid) {
+                    live += 1;
+                    f(pid, tid);
+                }
             }
-        }
-    });
-    let mut live = 0usize;
-    for &(pid, tid) in &found[..m] {
-        let tid = tid as usize;
-        if crate::threading::slot_is_live(tid) {
-            live += 1;
-            f(pid, tid);
+            match resume {
+                Some(t) => tid_from = t,
+                None => break,
+            }
         }
     }
     live
+}
+
+/// Rows a chunked group walk handles per table scan ([`for_each_live_group_thread`], and the
+/// signal path's sibling walk).
+pub const GROUP_CHUNK: usize = 32;
+
+/// `f(slot, &Process)` for every active row at table slot `from` or later, IRQs masked, stopping
+/// at the first `Some`. A resumable scan: a caller that fills a fixed chunk returns the slot it
+/// stopped at and resumes there, instead of copying a whole group into a `MAX_PROCESSES` buffer.
+/// The callback runs under the mask and must not allocate or block.
+pub fn find_process_from<T>(from: usize, mut f: impl FnMut(usize, &Process) -> Option<T>) -> Option<T> {
+    PROCESS_TABLE.find_active(|i, p| if i < from { None } else { f(i, p) })
 }
 
 /// How many threads of `tgid`'s group other than its leader are still live; see

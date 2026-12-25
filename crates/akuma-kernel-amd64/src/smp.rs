@@ -64,6 +64,8 @@
 //!   why the old behaviour was a latent deadlock, not a feature).
 
 use akuma_cpu::msr::{self, Msr};
+use akuma_primitives::OnceCopy;
+use akuma_sched_amd64::placement::{Cpu, Topology};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use akuma_ryzen_amd64::acpi::Madt;
@@ -444,6 +446,7 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
     };
     let bsp_id = lapic::apic_id();
     set_bsp_lapic_id(bsp_id);
+    observe_cpu(0);
     let aps = madt.cpus().iter().filter(|&&id| u32::from(id) != bsp_id).count();
     if aps == 0 {
         serial::puts("  smp:  MADT lists one CPU — single core\n");
@@ -547,6 +550,7 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
         started += 1;
     }
     ONLINE.store(1 + started, Ordering::Release);
+    install_placement(1 + started);
     serial::puts("  smp:  ");
     serial::put_dec((1 + started) as u64);
     serial::puts(" cpus online\n");
@@ -668,6 +672,128 @@ fn wait_online(idx: usize) -> bool {
     true
 }
 
+// APs publish their own CPUID and MSR observations before reporting online.
+// The BSP joins them once, outside the scheduler.
+static CPU_FACTS: [OnceCopy<Cpu>; MAX_CPUS] = [const { OnceCopy::new() }; MAX_CPUS];
+static TOPOLOGY: OnceCopy<Topology<MAX_CPUS>> = OnceCopy::new();
+
+fn observe_cpu(idx: usize) {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let Some(caps) = crate::power::local_cppc_caps() else { return };
+    let max = __cpuid(0x8000_0000).eax;
+    if max < 0x8000_001e || __cpuid(0x8000_0001).ecx & (1 << 22) == 0 {
+        return;
+    }
+    let ext = __cpuid(0x8000_001e);
+    if ext.eax != lapic_id_of(idx) {
+        return;
+    }
+    let types = (max >= 0x8000_0026).then(|| {
+        let leaf = __cpuid_count(0x8000_0026, 0);
+        (leaf.eax, leaf.ebx)
+    });
+    let highest = (caps.highest > caps.lowest).then_some(caps.highest);
+    if let Some(cpu) = Cpu::amd(ext.eax, ext.ebx, highest, types) {
+        CPU_FACTS[idx].set(cpu);
+    }
+}
+
+fn install_placement(online: usize) {
+    let facts = CPU_FACTS.each_ref().map(OnceCopy::get);
+    let Some(t) = Topology::new(&facts[..online]) else { return };
+    for i in 0..online {
+        akuma_primitives::safe_print!(96,
+            "[sched] cpu={} apic={} rank={} sibling={}\n",
+            i, lapic_id_of(i), t.rank(i), t.sibling(i));
+    }
+    TOPOLOGY.set(t);
+    akuma_threading::register_placement(akuma_threading::Placement {
+        wake: wake_ready,
+        defer: defer_ready,
+        migrate: migrate_running,
+    });
+}
+
+// A late VM CPU start invalidates the boot snapshot. Keep the old scheduler
+// in that case, including its last-core kick for pinned threads.
+fn topology() -> Option<Topology<MAX_CPUS>> {
+    TOPOLOGY.get().filter(|t| t.online() == online_cpus())
+}
+
+pub fn ranked() -> bool {
+    topology().is_some()
+}
+
+fn running_idle(i: usize) -> bool {
+    let cpu = &PERCPU[i];
+    cpu.head.current_task.load(Ordering::Relaxed) == cpu.idle_task.load(Ordering::Relaxed)
+}
+
+fn wake_ready(slot: usize) -> bool {
+    let Some(t) = topology() else { return false };
+    let mut idle = 0;
+    for (i, flag) in HALTED[..t.online()].iter().enumerate() {
+        // A timer interrupt can switch out the idle task before its
+        // post-halt cleanup clears the announcement.
+        if flag.load(Ordering::SeqCst) && running_idle(i) {
+            idle |= 1 << i;
+        }
+    }
+    idle &= !(1 << cpu_index());
+    // Each successful CAS takes a CPU out of the next waker's idle set.
+    // A concurrent waker can beat us, so try the remaining CPUs too.
+    while let Some(i) = t.best(idle, None, |i| sched::can_run_on(slot, i)) {
+        if try_kick(i) {
+            break;
+        }
+        idle &= !(1 << i);
+    }
+    true
+}
+
+fn defer_ready(slot: usize, displacing: bool) -> bool {
+    let Some(t) = topology() else { return false };
+    let me = cpu_index();
+    // The halt CAS clears the flag *before* the IPI. Include peers still
+    // running their idle task so a racing picker cannot steal the wake.
+    // The BSP's idle task doubles as the boot driver and must be parked.
+    let mut idle = 0;
+    for i in 0..t.online() {
+        if running_idle(i) && (i != 0 || akuma_threading::slot_is_waiting(0)) {
+            idle |= 1 << i;
+        }
+    }
+    if let Some(i) = t.preferred_peer(idle, me, displacing, |i| sched::can_run_on(slot, i)) {
+        kick_if_halted(i);
+        return true;
+    }
+    false
+}
+
+/// The running `slot` yielded with nothing else to run on this core: hand it to a
+/// strictly better idle peer, if there is one ([`Topology::preferred_peer`] with this
+/// core counted free, so a tie keeps it here and it cannot bounce back).
+fn migrate_running(slot: usize) -> bool {
+    let Some(t) = topology() else { return false };
+    let me = cpu_index();
+    let mut idle = 0;
+    for i in 0..t.online() {
+        if i != me && running_idle(i) && (i != 0 || akuma_threading::slot_is_waiting(0)) {
+            idle |= 1 << i;
+        }
+    }
+    if idle == 0 {
+        return false;
+    }
+    match t.preferred_peer(idle, me, false, |i| sched::can_run_on(slot, i)) {
+        Some(i) => {
+            kick_if_halted(i);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The wake IPI: its handler only acknowledges it. Arriving is the whole
 /// effect — it ends the target core's `hlt`, and the idle loop it returns to
 /// re-runs the picker.
@@ -705,14 +831,7 @@ pub fn kick_halted_core() {
         if i == me {
             continue;
         }
-        if HALTED[i].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            // `IF` off across the two ICR writes: an interrupt between them
-            // that sends its own IPI would retarget this one.
-            let flags = akuma_cpu::daif::save_and_mask_irq();
-            lapic::send_fixed(PERCPU[i].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
-            // IF back exactly as it was (`restore` is the inverse of the save).
-            akuma_cpu::daif::restore(flags);
-            WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+        if try_kick(i) {
             return;
         }
     }
@@ -729,13 +848,19 @@ pub fn kick_if_halted(cpu: usize) {
     if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
         return;
     }
+    try_kick(cpu);
+}
+
+fn try_kick(cpu: usize) -> bool {
     if HALTED[cpu].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-        // `IF` off across the two ICR writes (see `kick_halted_core`).
+        // Mask across the two ICR writes so a nested IPI cannot retarget this one.
         let flags = akuma_cpu::daif::save_and_mask_irq();
         lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
         akuma_cpu::daif::restore(flags);
         WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+        return true;
     }
+    false
 }
 
 /// Interrupt core `cpu` (not this one) with the wake IPI, whatever it is doing.
@@ -748,7 +873,7 @@ pub fn kick_core(cpu: usize) {
     if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
         return;
     }
-    // `IF` off across the two ICR writes (see `kick_halted_core`).
+    // Keep interrupts masked across the two ICR writes as in `try_kick`.
     let flags = akuma_cpu::daif::save_and_mask_irq();
     lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
     akuma_cpu::daif::restore(flags);
@@ -785,43 +910,65 @@ fn enable_sse() {
 }
 
 /// Non-zero once `CR4.OSXSAVE` is set and `XCR0` enables x87+SSE+AVX on this
-/// machine. Set by the BSP in `early_init`, before the scheduler can switch, and
-/// read by `sched.rs` to choose `xsave64` over `fxsave64` — one flag for every
-/// core, because the parts this boots on are homogeneous.
+/// machine. Set by the BSP in `early_init` ([`akuma_sched_amd64::set_xsave`]), before
+/// the scheduler can switch, and read by `sched.rs` to choose `xsave64` over
+/// `fxsave64` — one flag for every core, because the parts this boots on are
+/// homogeneous.
 pub use akuma_sched_amd64::XSAVE_ON;
 
-/// `XCR0` value this kernel enables: x87 (bit 0), SSE (1), AVX (2). Its
-/// `xsave` area is 832 bytes (512 legacy + 64 header + 256 `ymm` upper
-/// halves), which `sched.rs::XsArea` is sized for. AVX-512 state is left off.
-pub use akuma_sched_amd64::XCR0_ENABLED;
-
-/// Turn on `CR4.OSXSAVE` and set `XCR0` to [`XCR0_ENABLED`], if cpuid says the
-/// part has XSAVE and AVX. Per core (CR4 and XCR0 are), so the BSP and every AP
-/// call it. Returns whether this core now runs with AVX enabled.
+/// Turn on `CR4.OSXSAVE` and set `XCR0`, if cpuid says the part has XSAVE and
+/// AVX: x87, SSE and AVX, plus AVX-512's opmask and `zmm` state where the part
+/// has them ([`akuma_fpu_amd64::choose_xcr0`]). Returns the `XCR0` set and the
+/// bytes its `xsave` image takes, for [`akuma_sched_amd64::set_xsave`]; `None`
+/// leaves the core on `fxsave`. The BSP calls this; each AP repeats the BSP's
+/// choice with [`enable_xsave_ap`].
 ///
 /// **Why this exists.** Without `OSXSAVE` the CPU still advertises AVX2 in
 /// cpuid leaf 7, and code that trusts leaf 7 alone (CPython 3.14's HACL*
 /// `_blake2` reads leaves 1 and 7 and never `xgetbv`) executes a `ymm`
 /// instruction and takes `#UD`/`#GP` — SIGILL / SIGSEGV for a program that did
-/// nothing wrong (`docs/archive/AKUMA_GENTOO_PORTAGE_CRASH.md`). Conforming
-/// code checks `XCR0` and was never affected; this makes the other kind work,
-/// as it does on Linux.
-pub fn enable_xsave() -> bool {
+/// nothing wrong (`docs/archive/AKUMA_GENTOO_PORTAGE_CRASH.md`). AVX-512 is the
+/// same story one leaf-7 bit later: ggml picks its `zen4` backend from leaf 7
+/// and died on its first `zmm` instruction while `XCR0` left that state off
+/// (`docs/archive/AMD64_AVX512_STATE.md`). Conforming code checks `XCR0` and
+/// was never affected; this makes the other kind work, as it does on Linux.
+pub fn enable_xsave() -> Option<(u64, usize)> {
+    use akuma_fpu_amd64::{choose_xcr0, fits, XCR0_AVX, XSAVE_SIZE};
     use core::arch::x86_64::{__cpuid, __cpuid_count};
-    let (l1, d0) = (__cpuid(1), __cpuid_count(0xD, 0));
+    let (l0, l1, d0) = (__cpuid(0), __cpuid(1), __cpuid_count(0xD, 0));
     let have_xsave = l1.ecx & (1 << 26) != 0;
     let have_avx = l1.ecx & (1 << 28) != 0;
-    if !have_xsave || !have_avx || u64::from(d0.eax) & XCR0_ENABLED != XCR0_ENABLED {
-        return false;
+    let supported = u64::from(d0.eax) | (u64::from(d0.edx) << 32);
+    if !have_xsave || !have_avx || supported & XCR0_AVX != XCR0_AVX {
+        return None;
     }
+    let avx512f = l0.eax >= 7 && __cpuid_count(7, 0).ebx & (1 << 16) != 0;
+    let xcr0 = choose_xcr0(supported, avx512f);
     // The CPUID facts above are the writer's preconditions, stated there:
-    // leaf 1 says XSAVE exists, leaf 0xD says every bit of `XCR0_ENABLED` is
+    // leaf 1 says XSAVE exists, leaf 0xD says every bit of `xcr0` is
     // supported, and bit 0 (x87) is set. OSXSAVE goes on before `xsetbv`,
     // which is the order the function enforces. The kernel is soft-float
-    // and never touches ymm, so no kernel code is affected; ring 3's ymm
+    // and never touches ymm or zmm, so no kernel code is affected; ring 3's
     // state is carried across switches by `sched.rs`.
-    akuma_cpu::ctlreg::enable_xsave(XCR0_ENABLED);
-    true
+    akuma_cpu::ctlreg::enable_xsave(xcr0);
+    // Leaf 0xD.0 EBX is the image size for the `XCR0` now set: 832 for AVX,
+    // 2,432 on Zen 4/5 and 2,688 on Intel with AVX-512.
+    let len = __cpuid_count(0xD, 0).ebx as usize;
+    if fits(len) {
+        return Some((xcr0, len));
+    }
+    // An image the per-thread area cannot hold: AVX-512 stays off.
+    akuma_cpu::ctlreg::enable_xsave(XCR0_AVX);
+    Some((XCR0_AVX, XSAVE_SIZE))
+}
+
+/// An AP's half of [`enable_xsave`]: the `XCR0` the BSP chose, so every core
+/// saves the same components into the same size of image.
+fn enable_xsave_ap() {
+    if XSAVE_ON.load(Ordering::Acquire) {
+        // The BSP's checks hold here too: the parts are homogeneous.
+        akuma_cpu::ctlreg::enable_xsave(akuma_sched_amd64::xcr0());
+    }
 }
 
 /// Where the trampoline jumps: an AP in long mode, on the boot tables, with
@@ -840,7 +987,7 @@ extern "C" fn ap_entry64(index: u64) -> ! {
     // instruction after the write is mapped (and `activate_unpublished` checks it).
     paging::activate_unpublished(sched::kernel_root());
     enable_sse();
-    let _ = enable_xsave();
+    enable_xsave_ap();
     // This core's own PAT, so the write-combining framebuffer is WC here too.
     crate::drivers::pat_init_ap();
     gdt::init_cpu(idx, PERCPU[idx].stack_top.load(Ordering::Relaxed));
@@ -849,6 +996,7 @@ extern "C" fn ap_entry64(index: u64) -> ! {
     uaccess::init_smap();
     usermode::init_syscall();
     lapic::init_ap();
+    observe_cpu(idx);
 
     // Report in BEFORE taking the BKL: the BSP holds the lock while it waits
     // for this flag, and only lets go inside `yield_now`. Entering first would

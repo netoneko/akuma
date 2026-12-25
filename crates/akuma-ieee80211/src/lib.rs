@@ -8,7 +8,8 @@
 //! | module | |
 //! |---|---|
 //! | [`frame`] | frame control, the management header, information elements |
-//! | [`beacon`] | what a beacon or probe response advertises: SSID, channel, RSN |
+//! | [`beacon`] | beacon and probe response SSID, channel, RSN and HT20 negotiation |
+//! | [`ba`] | immediate Block Ack actions, BAR, session state and receive reordering |
 //! | [`ccmp`] | receive replay protection: the CCMP packet number, per key and TID |
 //! | [`sta`] | authentication, association, data frames (LLC/SNAP, CCMP header) |
 //!
@@ -17,6 +18,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod ba;
 pub mod beacon;
 pub mod ccmp;
 pub mod frame;

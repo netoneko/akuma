@@ -59,6 +59,62 @@ impl Rsn {
     }
 }
 
+/// HT20 subset for one association. Local receive capability goes on air,
+/// the peer's receive limits go to the transmitter (IEEE 802.11 HT
+/// Capabilities and HT Operation elements).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ht20 {
+    pub nss: u8,
+    pub peer_cap: u16,
+    pub ampdu: u8,
+    pub tx_mcs: u16,
+}
+
+impl Ht20 {
+    // SM power save disabled, short GI at 20 MHz. No 40 MHz, STBC,
+    // greenfield, large A-MSDU or delayed Block Ack.
+    pub const LOCAL_CAP: u16 = 0x0c | (1 << 5);
+
+    #[must_use]
+    pub const fn rx_mcs(self) -> u16 {
+        if self.nss >= 2 { 0xffff } else { 0xff }
+    }
+
+    /// Require both elements on our primary channel. A wider BSS still
+    /// permits a 20 MHz station. Respect its basic MCS set and SM power save
+    /// (we don't send RTS to wake a second chain).
+    #[must_use]
+    pub fn negotiate(ies: &[u8], channel: u8, nss: u8) -> Option<Self> {
+        let cap = Ies(ies).find(|ie| ie.id == eid::HT_CAP)?.data;
+        let op = Ies(ies).find(|ie| ie.id == eid::HT_OP)?.data;
+        if nss == 0 || cap.len() != 26 || op.len() != 22 || op[0] != channel {
+            return None;
+        }
+        let mut ht = Self {
+            nss: nss.min(2),
+            peer_cap: u16::from_le_bytes([cap[0], cap[1]]) & Self::LOCAL_CAP,
+            ampdu: cap[2] & 0x1f,
+            tx_mcs: u16::from_le_bytes([cap[3], cap[4]]),
+        };
+        if u16::from_le_bytes([op[6], op[7]]) & !ht.rx_mcs() != 0 || op[8..16].iter().any(|&x| x != 0) {
+            return None;
+        }
+        ht.tx_mcs &= if ht.peer_cap & 0x0c == 0x0c { ht.rx_mcs() } else { 0xff };
+        (ht.tx_mcs & 1 != 0).then_some(ht)
+    }
+
+    /// Only use rates confirmed by both the scan and the association response.
+    /// Keep the smaller maximum aggregate and the larger minimum spacing.
+    #[must_use]
+    pub fn confirm(self, ies: &[u8], channel: u8) -> Option<Self> {
+        let mut ht = Self::negotiate(ies, channel, self.nss)?;
+        ht.tx_mcs &= self.tx_mcs;
+        ht.peer_cap &= self.peer_cap;
+        ht.ampdu = (ht.ampdu & 3).min(self.ampdu & 3) | (ht.ampdu & 0x1c).max(self.ampdu & 0x1c);
+        Some(ht)
+    }
+}
+
 /// A beacon or probe response, taken apart.
 #[derive(Clone, Copy, Debug)]
 pub struct Bss<'a> {

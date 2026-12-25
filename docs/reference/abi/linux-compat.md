@@ -33,7 +33,10 @@ Linux). The central helper is `neg_errno(i32) -> u64` (`src/syscall/mod.rs`).
   return it from an error path. It survives only where it denotes non-error
   semantics (e.g. `RLIM_INFINITY` in prlimit) or sentinel tracing values.
 - `EFAULT` (-14) is returned for pointers failing `validate_user_ptr` /
-  `copy_from_user_str` / `copy_from_user_safe`.
+  `copy_from_user_str` / `copy_from_user_safe`. **A zero-length range is never
+  `EFAULT`**: `validate_user_range(ptr, 0, ..)` is true whatever `ptr` is, because
+  Rust passes address 1 for every empty slice and Linux returns 0 for a zero-length
+  `write`/`send` (`archive/ZERO_LENGTH_IO_EFAULT.md`).
 - `ENOSYS` (-38) is returned for every undispatched number — decode the log
   line against the asm-generic table.
 

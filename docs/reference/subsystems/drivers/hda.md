@@ -11,7 +11,8 @@ Bring-up history and the failed first attempt: the runbook
 > trashcan's ALC662 (front headphone jack) the same day: a 3 s test tone and the
 > 3-minute `tokyo_rider` track both play cleanly. AMD (yoga7's ALC287 speakers)
 > heard 2026-12-09 through `wavplay`, `aplay`, `speaker-test` and mpv. The clean-room OSS layer
-> (below) heard there 2026-12-10: a whole 11-minute video under `kiosk-mpv`.
+> (below) heard there 2026-12-10: a whole 11-minute video under `kiosk-mpv`. Capture (input stream 0) verified
+> under QEMU 2026-12-24 ([`microphone.md`](microphone.md)); yoga7's microphone is not on this codec.
 
 ## Shape
 
@@ -52,7 +53,9 @@ Supported playback ioctls: `RESET`/`HALT`, `SYNC`, `SPEED`, `STEREO`, `SETFMT`,
 `CHANNELS`, `GETBLKSIZE`, `POST`, `SETFRAGMENT`, `GETFMTS`, `GETOSPACE`, `NONBLOCK`,
 `GETCAPS`, `GETTRIGGER`, `SETTRIGGER`, `GETOPTR`, `GETODELAY`,
 `SOUND_PCM_READ_RATE/BITS/CHANNELS`, `GETPLAYVOL`, `SETPLAYVOL`, `OSS_GETVERSION`.
-Unknown requests return `ENOTTY`; capture, mmap and duplex are not advertised.
+Unknown requests return `ENOTTY`; mmap is not advertised. Capture (`DSP_CAP_INPUT`, `DSP_CAP_DUPLEX`) is advertised
+when the codec has a microphone or line in that an ADC reaches: input stream 0, `read`/`POLLIN`/`GETISPACE`/`GETIPTR`.
+See [`microphone.md`](microphone.md).
 
 **Output tap (`akuma_oss::TAP`, `_IO('P', 0xa0)`).** One `/dev/dsp` open may take the mixed
 output: after the ioctl the mixer stops feeding HDA and writes its 48 kHz S16_LE stereo mix into

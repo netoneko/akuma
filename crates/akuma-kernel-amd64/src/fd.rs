@@ -1181,9 +1181,9 @@ pub fn sys_poll(fds: u64, nfds: u64, timeout_ms: u64) -> u64 {
 ///   compiles the `select()` branch of `Curl_poll()` and reads `POLLPRI` out of
 ///   the stale set — `docs/archive/CARGO_CANNOT_REACH_CRATES_IO.md`. Both
 ///   implementations had the rule; only one of them has the regression test.
-/// - **`nfds == 0` returns 0 immediately** instead of sleeping out the timeout.
-///   Glue's divergence, unchanged by the fold, and the opposite of `ppoll`'s
-///   (which was fixed) — stated here because the pair now sits in one place.
+/// - **`nfds == 0` sleeps out the timeout**, as `ppoll` does: glue returned 0
+///   at once until 2026-12-24, which made `select(0, …, &tv)` sleeps busy loops
+///   (`docs/archive/SELECT_NFDS0_NO_SLEEP.md`).
 ///
 /// # What the fold buys
 ///

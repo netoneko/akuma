@@ -240,6 +240,8 @@ pub fn each_tlv(mut buf: &[u8], mut f: impl FnMut(u16, &[u8])) {
 /// What `mt7925_mcu_get_nic_capability` keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NicCap {
+    /// MT_NIC_CAP_PHY, mt7925/mcu.c mt7925_mcu_parse_phy_cap.
+    pub nss: u8,
     pub mac: [u8; 6],
     pub has_6ghz: bool,
     pub chip_cap: u64,
@@ -249,6 +251,7 @@ pub struct NicCap {
 }
 
 /// `MT_NIC_CAP_*`.
+const NIC_CAP_PHY: u16 = 8;
 const NIC_CAP_MAC_ADDR: u16 = 7;
 const NIC_CAP_6G: u16 = 0x18;
 const NIC_CAP_CHIP_CAP: u16 = 0x20;
@@ -269,6 +272,7 @@ pub fn parse_nic_cap(payload: &[u8]) -> Option<NicCap> {
         left -= 1;
         cap.walked += 1;
         match tag {
+            NIC_CAP_PHY if v.len() >= 5 => cap.nss = v[4],
             NIC_CAP_MAC_ADDR if v.len() >= 6 => cap.mac.copy_from_slice(&v[..6]),
             NIC_CAP_6G if !v.is_empty() => cap.has_6ghz = v[0] != 0,
             NIC_CAP_CHIP_CAP if v.len() >= 8 => cap.chip_cap = u64::from_le_bytes(v[..8].try_into().unwrap_or([0; 8])),
@@ -331,6 +335,14 @@ mod tests {
         assert_eq!(parse_event(&e), Some(Event { eid: 4, seq: 1, option: 0, ext_eid: 2 }));
         assert_eq!(legacy_status(&e), Some(PATCH_NOT_DL_SEM_SUCCESS));
         assert_eq!(parse_event(&e[..40]), None);
+    }
+
+    #[test]
+    fn phy_nss_is_bounded_by_the_tlv() {
+        let mut p = [1, 0, 0, 0, 8, 0, 12, 0, 1, 1, 1, 3, 2, 0, 0, 0];
+        assert_eq!(parse_nic_cap(&p).unwrap().nss, 2);
+        p[6] = 8;
+        assert_eq!(parse_nic_cap(&p).unwrap().nss, 0);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Intel HD Audio playback — the metal half.
+//! Intel HD Audio playback and capture — the metal half.
 //!
 //! `akuma-hda` (host-tested, `forbid(unsafe_code)`) decides *what* to say: the
 //! verb words, the codec's widget graph and the route from an output pin to a
@@ -25,7 +25,7 @@
 //! declare success read a phantom. See `docs/archive/AKUMA_AMD64_HDA_AUDIO_BRIEF.md`.
 
 use akuma_kernel_amd64::drivers::services::{lapic, pci, sched, serial, usermode};
-use akuma_hda::codec::{self, Kind, PinRole, VerbBus, VerbList};
+use akuma_hda::codec::{self, InputRole, Kind, PinRole, VerbBus, VerbList};
 use akuma_hda::stream::{self, PlayRing, SampleFormat};
 use akuma_dma::align::{A128, A4K};
 use akuma_dma::DmaArray;
@@ -59,6 +59,17 @@ const RING_BYTES: usize = NFRAG * FRAG;
 /// Bytes kept between the write point and the hardware's read point.
 const GUARD: u32 = 1024;
 
+/// Stream tag used for capture. Input and output tags are separate spaces;
+/// 2 keeps the two apart in a register dump anyway.
+const TAG_IN: u8 = 2;
+/// Capture ring: 16 fragments of 4 KiB (64 KiB, ~340 ms of 48 kHz stereo).
+const IN_NFRAG: usize = 16;
+const IN_FRAG: usize = 4096;
+const IN_BYTES: usize = IN_NFRAG * IN_FRAG;
+/// Bytes behind `LPIB` not handed to a reader: the position counts what left
+/// the link, which can be ahead of what reached memory by the FIFO's worth.
+const IN_HOLD: u64 = 256;
+
 // ---------------------------------------------------------------------------
 // DMA memory
 // ---------------------------------------------------------------------------
@@ -71,6 +82,23 @@ static CORB: DmaArray<u32, 256, A128> = DmaArray::new();
 static RIRB: DmaArray<u64, 256, A128> = DmaArray::new();
 static BDL: DmaArray<[u32; 4], NFRAG, A128> = DmaArray::new();
 static RING: DmaArray<u8, RING_BYTES, A4K> = DmaArray::new();
+static BDL_IN: DmaArray<[u32; 4], IN_NFRAG, A128> = DmaArray::new();
+static RING_IN: DmaArray<u8, IN_BYTES, A4K> = DmaArray::new();
+
+/// The capture route and its stream (input stream descriptor 0).
+struct Capture {
+    /// Offset of input stream descriptor 0.
+    sd: usize,
+    /// The input converter that feeds it.
+    adc: u8,
+    running: bool,
+    /// `LPIB` when last read.
+    last: u32,
+    /// Bytes the controller has written since `RUN`, and bytes read out.
+    produced: u64,
+    consumed: u64,
+    overruns: u32,
+}
 
 fn phys(addr: usize) -> u64 {
     akuma_primitives::addr::virt_to_phys(addr) as u64
@@ -218,6 +246,9 @@ struct Hda {
     underruns: u32,
     /// The codec's widget graph, kept for `dump_state`.
     graph: Option<codec::Graph>,
+    /// The capture route, when the codec has a microphone or line in an ADC
+    /// reaches and the controller has an input stream.
+    cap: Option<Capture>,
 }
 
 /// The controller once `init` succeeded. `/dev/dsp` exists exactly when the
@@ -353,10 +384,9 @@ impl Hda {
 
     /// Reset the stream descriptor and program it for the current parameters,
     /// and bind the DACs to it. The stream is left stopped.
-    fn stream_setup(&mut self) -> bool {
-        let Some(fw) = stream::format_word(self.rate, 16, 2) else { return false };
+    /// Stop stream descriptor `sd` and pulse its reset (HDA 1.0a §3.3.35).
+    fn sd_reset(&self, sd: usize) {
         let r = &self.regs;
-        let sd = self.sd;
         r.w8(sd + reg::SD_CTL, 0);
         let mut w = Wait::new(2_000);
         while r.r8(sd + reg::SD_CTL) & 2 != 0 && !w.expired() {}
@@ -367,6 +397,13 @@ impl Hda {
         r.w8(sd + reg::SD_CTL, 0);
         let mut w = Wait::new(2_000);
         while r.r8(sd + reg::SD_CTL) & 1 != 0 && !w.expired() {}
+    }
+
+    fn stream_setup(&mut self) -> bool {
+        let Some(fw) = stream::format_word(self.rate, 16, 2) else { return false };
+        let sd = self.sd;
+        self.sd_reset(sd);
+        let r = &self.regs;
 
         // The stream is stopped, so the device is not reading the BDL.
         let ring = phys(RING.addr());
@@ -417,6 +454,112 @@ impl Hda {
         self.regs.w8(self.sd + reg::SD_CTL, 0);
         self.running = false;
         self.configured = false;
+    }
+
+    // ---- capture ------------------------------------------------------------
+
+    /// Program input stream 0 at 48 kHz S16 stereo, bind the ADC to it and
+    /// set `RUN`. The ring is the device's from here until [`Self::cap_stop`].
+    fn cap_start(&mut self) -> bool {
+        let Some(fw) = stream::format_word(48_000, 16, 2) else { return false };
+        let Some((sd, adc)) = self.cap.as_ref().map(|c| (c.sd, c.adc)) else { return false };
+        self.sd_reset(sd);
+        let ring = phys(RING_IN.addr());
+        {
+            let mut bdl = BDL_IN.view_mut();
+            for (i, e) in bdl.iter_mut().enumerate() {
+                *e = stream::bdl_entry(ring + (i * IN_FRAG) as u64, IN_FRAG as u32, false);
+            }
+        }
+        BDL_IN.flush(0, BDL_IN.size_bytes());
+        let bdl = phys(BDL_IN.addr());
+        let r = &self.regs;
+        r.w8(sd + reg::SD_STS, 0x1C);
+        r.w32(sd + reg::SD_BDPL, bdl as u32);
+        r.w32(sd + reg::SD_BDPU, (bdl >> 32) as u32);
+        r.w32(sd + reg::SD_CBL, IN_BYTES as u32);
+        r.w16(sd + reg::SD_LVI, (IN_NFRAG - 1) as u16);
+        r.w16(sd + reg::SD_FMT, fw);
+        r.w8(sd + reg::SD_CTL + 2, TAG_IN << 4);
+        let mut l = VerbList::new();
+        codec::stream_verbs(adc, TAG_IN, fw, &mut l);
+        if self.run(&l) != 0 {
+            return false;
+        }
+        fence(Ordering::SeqCst);
+        self.regs.w8(sd + reg::SD_CTL, 0x02);
+        if let Some(c) = self.cap.as_mut() {
+            c.running = true;
+            c.last = 0;
+            c.produced = 0;
+            c.consumed = 0;
+        }
+        true
+    }
+
+    /// Stop input stream 0 and unbind the ADC.
+    fn cap_stop(&mut self) {
+        let Some((sd, adc, overruns)) = self.cap.as_mut().map(|c| {
+            c.running = false;
+            (c.sd, c.adc, core::mem::take(&mut c.overruns))
+        }) else {
+            return;
+        };
+        self.regs.w8(sd + reg::SD_CTL, 0);
+        let mut l = VerbList::new();
+        l.push(verb::set_stream(adc, 0, 0));
+        self.run(&l);
+        if overruns != 0 {
+            p("[HDA] capture overruns: ");
+            dec(u64::from(overruns));
+            p("\n");
+        }
+    }
+
+    /// Fold the input stream's `LPIB` into the produced total; when the reader
+    /// has fallen a whole ring behind, drop the oldest audio.
+    fn cap_observe(&mut self) {
+        let Some(c) = self.cap.as_mut() else { return };
+        if !c.running {
+            return;
+        }
+        let lpib = self.regs.r32(c.sd + reg::SD_LPIB);
+        if lpib as usize >= IN_BYTES {
+            return;
+        }
+        let delta = (lpib as usize + IN_BYTES - c.last as usize) % IN_BYTES;
+        c.last = lpib;
+        c.produced += delta as u64;
+        let keep = (IN_BYTES - IN_FRAG) as u64;
+        if c.produced - c.consumed > keep {
+            c.consumed = (c.produced - keep) & !3;
+            c.overruns = c.overruns.saturating_add(1);
+        }
+    }
+
+    /// Captured bytes a reader may take now.
+    fn cap_avail(&mut self) -> usize {
+        self.cap_observe();
+        self.cap.as_ref().map_or(0, |c| {
+            usize::try_from(c.produced.saturating_sub(c.consumed + IN_HOLD)).unwrap_or(0) & !3
+        })
+    }
+
+    /// Copy captured frames into `out`; whole frames, 0 if none are waiting.
+    fn cap_read(&mut self, out: &mut [u8]) -> usize {
+        let n = self.cap_avail().min(out.len() & !3);
+        let Some(c) = self.cap.as_mut() else { return 0 };
+        let mut done = 0;
+        while done < n {
+            let off = ((c.consumed + done as u64) % IN_BYTES as u64) as usize;
+            let len = (n - done).min(IN_BYTES - off);
+            // The controller wrote these bytes; read them past any stale line.
+            RING_IN.flush(off, len);
+            RING_IN.read_range(off, len, |src| out[done..done + len].copy_from_slice(src));
+            done += len;
+        }
+        c.consumed += n as u64;
+        n
     }
 
     /// The position-buffer slot for the output stream.
@@ -834,11 +977,9 @@ fn print_verify(h: &mut Hda, pin: u8, dac: u8) {
     p("\n");
 }
 
-/// Find the Intel HDA controller, bring it and its codec up, and register
-/// `/dev/dsp`. Best-effort: on any failure it prints one line and returns, and
-/// the box boots without sound. `selftest` plays a one-second tone through the
-/// same write path `wavplay` uses.
-pub fn init(selftest: bool) {
+// Keep the PCI enumeration scratch space out of the codec graph's frame.
+#[inline(never)]
+fn find_controller() -> Option<(pci::Device, Family)> {
     // The census, and the first function this driver takes: a GPU's HDMI
     // function is class 04:03 too (NVIDIA on the trashcan, Radeon on yoga7).
     let mut pick: Option<(pci::Device, Family)> = None;
@@ -856,7 +997,15 @@ pub fn init(selftest: bool) {
             }
         }
     });
-    let Some((dev, family)) = pick else {
+    pick
+}
+
+/// Find the Intel HDA controller, bring it and its codec up, and register
+/// `/dev/dsp`. Best-effort: on any failure it prints one line and returns, and
+/// the box boots without sound. `selftest` plays a one-second tone through the
+/// same write path `wavplay` uses.
+pub fn init(selftest: bool) {
+    let Some((dev, family)) = find_controller() else {
         p("[HDA] no Intel or AMD audio controller; leaving audio off\n");
         return;
     };
@@ -1001,6 +1150,7 @@ pub fn init(selftest: bool) {
         t_obs: 0,
         underruns: 0,
         graph: None,
+        cap: None,
     };
 
     // Transport: the rings, else the immediate command registers.
@@ -1073,6 +1223,32 @@ pub fn init(selftest: bool) {
         p("[HDA] no output route found\n");
         return;
     }
+    // Capture: the best microphone (or line in) an ADC reaches, if the
+    // controller has an input stream to carry it.
+    if info.gcap.input_streams() == 0 {
+        p("[HDA] no input streams; no capture\n");
+    } else if let Some((role, path)) = codec::pick_input(&g) {
+        codec::input_path_verbs(&g, &path, role, &mut list);
+        p("[HDA] capture ");
+        p(if role == InputRole::Mic { "mic" } else { "line-in" });
+        p(":");
+        for &nid in &path.0.nid[..usize::from(path.0.len)] {
+            p(" ");
+            hx(u64::from(nid), 2);
+        }
+        p("\n");
+        h.cap = Some(Capture {
+            sd: reg::input_sd(0),
+            adc: path.adc(),
+            running: false,
+            last: 0,
+            produced: 0,
+            consumed: 0,
+            overruns: 0,
+        });
+    } else {
+        p("[HDA] no microphone or line-in an ADC reaches; no capture\n");
+    }
     let failed = h.run(&list);
     if failed != 0 {
         p("[HDA] verbs without a response: ");
@@ -1099,7 +1275,17 @@ pub fn init(selftest: bool) {
     h.graph = Some(g);
     dump_state(&mut h, "after init");
 
+    let capture = h.cap.is_some();
     *HDA.lock() = Some(h);
+    if capture {
+        akuma_virtio_sound::capture::backend::register(akuma_virtio_sound::capture::backend::Ops {
+            negotiate: cap_negotiate,
+            start: cap_start,
+            read: cap_read,
+            avail: cap_avail,
+            stop: cap_stop,
+        });
+    }
     akuma_virtio_sound::hda_backend::register(akuma_virtio_sound::hda_backend::Ops {
         write: dsp_write,
         write_step: dsp_write_step,
@@ -1241,6 +1427,38 @@ fn dsp_params() -> (i32, i32, i32) {
         };
         (h.rate.cast_signed(), fmt, i32::from(h.channels))
     })
+}
+
+// Capture backend (`akuma_virtio_sound::capture::backend`). The converter runs
+// at one clock and layout, like playback; the OSS layer converts channels and
+// format, and `SPEED` reads back 48000.
+fn cap_negotiate(_rate: u32, _channels: u8) -> (u32, u8) {
+    (48_000, 2)
+}
+
+fn cap_start(_rate: u32, _channels: u8) -> Option<(u32, u8)> {
+    let mut g = HDA.lock();
+    let h = g.as_mut()?;
+    if h.cap.as_ref().is_some_and(|c| c.running) || h.cap_start() {
+        Some((48_000, 2))
+    } else {
+        p("[HDA] capture did not start\n");
+        None
+    }
+}
+
+fn cap_read(out: &mut [u8]) -> usize {
+    HDA.lock().as_mut().map_or(0, |h| h.cap_read(out))
+}
+
+fn cap_avail() -> usize {
+    HDA.lock().as_mut().map_or(0, Hda::cap_avail)
+}
+
+fn cap_stop() {
+    if let Some(h) = HDA.lock().as_mut() {
+        h.cap_stop();
+    }
 }
 
 /// Dedicated kernel task: never mixes in an interrupt or while holding HDA.

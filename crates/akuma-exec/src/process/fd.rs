@@ -273,8 +273,8 @@ pub fn release_fd_entry(fd_num: u32, fd: FileDescriptor, holder: usize) {
         }
         FileDescriptor::DevVmix { channel, release, .. } => release(channel),
         FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
-        FileDescriptor::DevDsp => {
-            (runtime().dsp_close)();
+        FileDescriptor::DevDsp { capture } => {
+            (runtime().dsp_close)(capture);
         }
         FileDescriptor::PtyMaster(n) => {
             (runtime().pty_close)(n, true);

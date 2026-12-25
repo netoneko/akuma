@@ -133,6 +133,10 @@ fn current() -> usize {
 /// the per-CPU block) and the diagnostics this kernel wires to its own counters and console.
 struct Amd64;
 
+pub fn can_run_on(slot: usize, cpu: usize) -> bool {
+    akuma_sched_amd64::can_run_on::<Amd64>(slot, cpu)
+}
+
 impl akuma_sched_amd64::Platform for Amd64 {
     type User = UserCtx;
     const STACK_SIZE: usize = STACK_SIZE;
@@ -429,26 +433,8 @@ fn register_hooks() {
     // `prepare_task_slot` are the crate's, the rest [`Amd64`]'s `Platform` methods.
     threading::register_arch_hooks(akuma_sched_amd64::hooks::<Amd64>());
 
-    // The scheduler also wants a clock and a console. The other four fields are
-    // the AArch64 GIC's vocabulary, and on this target they are **no-ops with a
-    // reason**, not stubs:
-    //
-    // `trigger_sgi` asks a core to enter its scheduler. AArch64's scheduler
-    // *is* an interrupt handler, so a wake has to raise one; x86_64's is a plain
-    // function call, so a woken thread simply becomes visible to the next
-    // `try_yield` pick and there is nothing to raise. `wake_core` is the
-    // cross-core version of the same request and answers the same way;
-    // `wake_remote_idle` reports that there was no idle core to nudge; and
-    // `end_of_interrupt` has no interrupt to end.
-    //
-    // These were `unreachable!()` for exactly one boot, on the theory that a
-    // field the x86 path never reaches should say so loudly. It reaches
-    // `trigger_sgi` on the very first wake: `ThreadWaker::wake` raises one
-    // unconditionally after a successful `WAITING → READY` CAS, because on
-    // AArch64 that is how the woken thread gets looked at. The self-test caught
-    // it — `[PANIC] sched.rs` immediately after "a parked task is never picked"
-    // — which is the argument for keeping the park checks in the boot suite
-    // rather than trusting a green build.
+    // Default wake protocol. When SMP discovery installs placement,
+    // the ranked hook handles the slot directly instead of the two IPIs.
     threading::register(
         threading::ThreadRuntime {
             uptime_us: crate::net::uptime_us,
@@ -533,10 +519,19 @@ pub fn preempt_if_needed(from_user: bool) {
     }
     // The BKL is not needed to read a slot this core itself is running.
     let idle = MACHINE[current()].idle.load(Ordering::Relaxed);
-    if from_user || idle {
-        // Ring 3 does not hold the BKL and the idle loop dropped it for `hlt`;
-        // the switch needs it. Recursive on the boot core's own kernel threads,
-        // harmless there too.
+    if idle {
+        // **Not on an idle task.** Kernel code runs with interrupts masked, so a tick
+        // reaches an idle task only inside its `sti; hlt` (`akuma_cpu::park::wfi` and
+        // the `mwait`/C-state forms), and `idle_loop` goes from there straight back to
+        // its own BKL-held `try_yield`. Yielding here as well took the BKL twice per
+        // tick per idle core; with the cores' ticks aligned that made a convoy every
+        // tick, and the yoga7's twelve cores spent ~2.8e9 waiter spins per 30 s behind
+        // `HOLD_TAG_IRQ` holders on an idle box — 68 ms of BKL wait in one
+        // single-threaded llama model load (`docs/archive/IDLE_TICK_BKL_CONVOY.md`).
+        return;
+    }
+    if from_user {
+        // Ring 3 does not hold the BKL; the switch needs it.
         smp::bkl_enter();
         PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
         yield_now();
@@ -859,7 +854,7 @@ pub fn set_need_resched() {
 pub fn init() {
     KERNEL_ROOT.store(paging::active_root(), Ordering::Relaxed);
     register_hooks();
-    // A deadline readied on one core rings the sleeper's own core (`wake_core` above).
+    // Route deadline wakes too (last core by default).
     threading::set_deadline_wake_kicks(true);
     // Under the BKL, before any switch.
     MACHINE[0].pinned.store(0, Ordering::Relaxed);
@@ -1063,6 +1058,31 @@ fn idle_budget_ticks(quiet_before: u32) -> u32 {
 /// cannot slip between them and leave the core asleep past it.
 pub fn idle_loop() -> ! {
     loop {
+        // **The lockless lap.** Most wakes find nothing to do: a tick, or a kick for a
+        // thread a peer already took. Taking the BKL for each of them — on every idle
+        // core, ~1.3k times a second each on the yoga7 — made the idle cores the BKL's
+        // busiest users, and a fault on the one busy core queued behind them (~1 us a
+        // fault; `docs/archive/IDLE_TICK_BKL_CONVOY.md`). So when this core's
+        // housekeeping is not due, look for work without the lock and halt again if
+        // there is none. The recheck after `set_halted(true)` is the same lost-wakeup
+        // protocol the locked lap below uses: a waker that readies a thread after it
+        // sees the flag and kicks, and the kick stays pending until `sti; hlt`.
+        //
+        // Sleepers whose deadline passed are readied first, the job `yield_switch`'s
+        // `wake_pass` does on the locked lap; it is atomics only (the boot core already
+        // runs it unlocked after its halt), and without it a `nanosleep` would wait for
+        // the next housekeeping lap.
+        let cpu = smp::cpu_index();
+        if !idle_housekeeping_due(cpu) {
+            let _ = threading::ready_due_deadlines();
+            smp::set_halted(true);
+            if !threading::runnable_exists() {
+                idle_halt(cpu);
+                continue;
+            }
+            smp::set_halted(false);
+        }
+        IDLE_HOUSEKEEPING_US[cpu].store(crate::net::uptime_us(), Ordering::Relaxed);
         // BKL-hold attribution: the idle thread never passes a syscall entry,
         // so without this its (dropped-window, reclaim) holds read `tag=511`.
         akuma_bkl::sync::set_holder_tag(
@@ -1167,6 +1187,22 @@ pub fn idle_loop() -> ! {
                             us(crate::idt::FAULT_MAX[0].swap(0, Ordering::Relaxed)),
                             us(crate::idt::FAULT_MAX[1].swap(0, Ordering::Relaxed)),
                             h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8), h(9), h(10), h(11), h(12), h(13), h(14), h(15));
+                        akuma_primitives::safe_print!(160,
+                            "[FAULTSTAT] anonfault={} filebatch={} anon_unlocked={} file_batch_pages={} willneed_skipped_pages={}\n",
+                            u8::from(akuma_bkl::policy::anon_fault_bkl_drop_enabled()),
+                            u8::from(crate::mm::file_batch_enabled()),
+                            crate::idt::PRIVATE_FAULTS.load(Ordering::Relaxed),
+                            crate::mm::FILE_BATCH_PAGES.load(Ordering::Relaxed),
+                            akuma_syscalls_glue::mem::WILLNEED_SKIPPED_PAGES.load(Ordering::Relaxed));
+                        let m = |i: usize| akuma_syscalls_glue::mem::MUNMAP_STATS[i].load(Ordering::Relaxed);
+                        akuma_primitives::safe_print!(160,
+                            "[MUNMAPSTAT] n={} releases={} detach_us={} walk_us={} free_us={}\n",
+                            m(0), m(1), us(m(2)), us(m(3)), us(m(4)));
+                        use akuma_bkl::sync::{HOLD_TAG_FAULT, HOLD_TAG_IDLE, HOLD_TAG_IRQ, wait_by_holder};
+                        akuma_primitives::safe_print!(128,
+                            "[BKLHOLD] spins fault={} irq={} idle={}\n",
+                            wait_by_holder(HOLD_TAG_FAULT as usize), wait_by_holder(HOLD_TAG_IRQ as usize),
+                            wait_by_holder(HOLD_TAG_IDLE as usize));
                         let nf = crate::mm::FILE_DEMAND_FAULTS.load(Ordering::Relaxed);
                         if nf > 0 {
                             let fc = crate::mm::FILE_FAULT_CYCLES.load(Ordering::Relaxed);
@@ -1238,71 +1274,95 @@ pub fn idle_loop() -> ! {
                 continue;
             }
             smp::bkl_leave();
-            IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
-            // The halt is not CPU time: without crediting it back this thread
-            // is billed for every second it sleeps and `/proc/stat` shows no
-            // idle at all (`threading::credit_halted_time`).
-            let halt_started_us = akuma_primitives::clock::uptime_us();
-            // **The wake budget** (`idlesleep`): this lap came back with
-            // nothing to do, so the sleep about to start may be longer than
-            // one tick — ramping with the consecutive quiet laps before it,
-            // and floored again by the first wake that finds work. The count
-            // feeding the budget is the value from *before* this lap, so the
-            // first idle halt ever is a plain one-tick halt.
-            let cpu = smp::cpu_index();
-            let quiet_before = IDLE_QUIET_LAPS[cpu].fetch_add(1, Ordering::Relaxed);
-            let budget = idle_budget_ticks(quiet_before);
-            // Wake at the earliest parked deadline, not the next tick
-            // (`lapic::arm_deadline`); `idlesleep` then stretches the halt
-            // past it, up to the budget.
-            crate::lapic::arm_deadline();
-            if budget > 1 {
-                crate::lapic::arm_idle_shot(budget);
-            }
-            // Interrupts on for exactly the `hlt`, then off again. The timer
-            // vector is installed and its handler takes the BKL itself.
-            // `idlemwait` swaps the same bracket's wait instruction; the CPUID
-            // gate ran at `set_idle_policy_from_cmdline`.
-            // A pending `epp=` lands on this core before it sleeps (the
-            // writer kicked it out of its last halt for exactly this).
-            crate::power::cppc_apply_local();
-            let halt_tsc = begin_halt();
-            let io = IDLE_IO.load(Ordering::Relaxed);
-            if io != 0
-                && let Some(ports) = crate::power::cstate_io()
-            {
-                // The entry read with interrupts still masked: it returns
-                // when one is pending (IF does not matter to a C-state
-                // exit), and the `hlt` bracket after it takes that interrupt
-                // at once. A read the core does not honour returns at once
-                // and the `hlt` is an ordinary idle, so this never spins.
-                ports.enter((io - 1) as u8);
-                akuma_cpu::park::wfi();
-            } else if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
-                // The lightest MWAIT hint (`IDLE_MWAIT` is set only when CPUID
-                // advertises MONITOR/MWAIT).
-                akuma_cpu::park::wfi_mwait();
-            } else {
-                akuma_cpu::park::wfi();
-            }
-            note_halted(halt_tsc);
-            crate::lapic::restore_periodic();
-            // The shot (if any) was cancelled by a non-timer wake: credit the
-            // ticks it skipped, before `credit_halted_time` reads the clock.
-            crate::lapic::settle_idle_shot();
-            smp::set_halted(false);
-            threading::credit_halted_time(threading::current_thread_id(), halt_started_us);
-            // `deadline_bsp`: this core alone woke for the parked deadlines, so
-            // it readies the sleepers here, and when there is more than one it
-            // can run, a halted core takes the rest rather than waiting out
-            // its idle budget.
-            if cpu == 0 && crate::lapic::deadline_bsp_only() && threading::ready_due_deadlines() > 1 {
-                smp::kick_halted_core();
-            }
+            idle_halt(smp::cpu_index());
         } else {
             smp::bkl_leave();
             IDLE_QUIET_LAPS[smp::cpu_index()].store(0, Ordering::Relaxed);
         }
+    }
+}
+
+/// Per core: when its idle loop last ran the BKL-held housekeeping (reclaim drain,
+/// dead-slot reap, the `[PSTATS]` sweep), `crate::net::uptime_us`.
+static IDLE_HOUSEKEEPING_US: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+/// How often an idle core takes the BKL for housekeeping when nothing asks sooner.
+/// Reaping is the timeliness half only (`claim_slot` releases dead slots itself), and
+/// a reclaim request is answered at once (`idle_housekeeping_due`).
+const IDLE_HOUSEKEEPING_PERIOD_US: u64 = 10_000;
+
+/// Does this core's idle loop need the BKL-held pass this lap?
+fn idle_housekeeping_due(cpu: usize) -> bool {
+    akuma_exec::process::reclaim::reclaim_requested()
+        || crate::net::uptime_us().saturating_sub(IDLE_HOUSEKEEPING_US[cpu].load(Ordering::Relaxed))
+            >= IDLE_HOUSEKEEPING_PERIOD_US
+}
+
+/// Halt this core until the next interrupt: the idle wake budget, the CPPC request,
+/// the wait instruction, and the accounting around it. Entered with `smp::set_halted(true)`
+/// already published and the runnable recheck done, **without** the BKL.
+fn idle_halt(cpu: usize) {
+    IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
+    // The halt is not CPU time: without crediting it back this thread
+    // is billed for every second it sleeps and `/proc/stat` shows no
+    // idle at all (`threading::credit_halted_time`).
+    let halt_started_us = akuma_primitives::clock::uptime_us();
+    // **The wake budget** (`idlesleep`): this lap came back with
+    // nothing to do, so the sleep about to start may be longer than
+    // one tick — ramping with the consecutive quiet laps before it,
+    // and floored again by the first wake that finds work. The count
+    // feeding the budget is the value from *before* this lap, so the
+    // first idle halt ever is a plain one-tick halt.
+    let quiet_before = IDLE_QUIET_LAPS[cpu].fetch_add(1, Ordering::Relaxed);
+    let budget = idle_budget_ticks(quiet_before);
+    // Wake at the earliest parked deadline, not the next tick
+    // (`lapic::arm_deadline`); `idlesleep` then stretches the halt
+    // past it, up to the budget.
+    crate::lapic::arm_deadline();
+    if budget > 1 {
+        crate::lapic::arm_idle_shot(budget);
+    }
+    // Interrupts on for exactly the `hlt`, then off again. The timer
+    // vector is installed and its handler takes the BKL itself.
+    // `idlemwait` swaps the same bracket's wait instruction; the CPUID
+    // gate ran at `set_idle_policy_from_cmdline`.
+    // A pending `epp=` lands on this core before it sleeps (the
+    // writer kicked it out of its last halt for exactly this).
+    crate::power::cppc_apply_local();
+    let halt_tsc = begin_halt();
+    let io = IDLE_IO.load(Ordering::Relaxed);
+    if io != 0
+        && let Some(ports) = crate::power::cstate_io()
+    {
+        // The entry read with interrupts still masked: it returns
+        // when one is pending (IF does not matter to a C-state
+        // exit), and the `hlt` bracket after it takes that interrupt
+        // at once. A read the core does not honour returns at once
+        // and the `hlt` is an ordinary idle, so this never spins.
+        ports.enter((io - 1) as u8);
+        akuma_cpu::park::wfi();
+    } else if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
+        // The lightest MWAIT hint (`IDLE_MWAIT` is set only when CPUID
+        // advertises MONITOR/MWAIT).
+        akuma_cpu::park::wfi_mwait();
+    } else {
+        akuma_cpu::park::wfi();
+    }
+    note_halted(halt_tsc);
+    crate::lapic::restore_periodic();
+    // The shot (if any) was cancelled by a non-timer wake: credit the
+    // ticks it skipped, before `credit_halted_time` reads the clock.
+    crate::lapic::settle_idle_shot();
+    smp::set_halted(false);
+    threading::credit_halted_time(threading::current_thread_id(), halt_started_us);
+    // `deadline_bsp`: this core alone woke for the parked deadlines, so
+    // it readies the sleepers here, and when there is more than one it
+    // can run, a halted core takes the rest rather than waiting out
+    // its idle budget.
+    if cpu == 0 && crate::lapic::deadline_bsp_only()
+        && threading::ready_due_deadlines() > 1 && !smp::ranked()
+    {
+        smp::kick_halted_core();
     }
 }
 
@@ -1851,6 +1911,13 @@ pub fn with_current_uctx<R>(f: impl FnOnce(&mut UserCtx) -> R) -> Option<R> {
     current_uctx_cell().map(|c| c.with_mut(f))
 }
 
+/// Run `f` on the running task's signal-frame FP image (`Machine::sig_fx`), or `None`
+/// when this core has no task.
+pub fn with_current_sig_fx<R>(f: impl FnOnce(&mut FxArea) -> R) -> Option<R> {
+    current_uctx_cell()?;
+    MACHINE.get(smp::current_task()).map(|m| m.sig_fx.with_mut(f))
+}
+
 /// As [`with_current_uctx`], shared: any number of readers may overlap.
 pub fn read_current_uctx<R>(f: impl FnOnce(&UserCtx) -> R) -> Option<R> {
     current_uctx_cell().map(|c| c.with(f))
@@ -2111,7 +2178,26 @@ fn allow_tick_masked() {
     // that never comes back. That boot keeps the old spin, which is the
     // behaviour it has always had.
     if crate::lapic::timer_running() {
+        // The boot task is also the BSP's idle context. Its park reaches
+        // this halt instead of idle_loop. Give ranked wakes the same
+        // announce/recheck handshake here, only for that context.
+        let boot_idle = smp::ranked() && current() == 0 && threading::slot_is_waiting(0);
+        if boot_idle {
+            smp::set_halted(true);
+            if threading::runnable_exists() || !threading::slot_is_waiting(0) {
+                smp::set_halted(false);
+                // The preferred picker may be queued behind us. Match
+                // idle_loop's lock release before retrying the scan.
+                smp::bkl_drop_window();
+                return;
+            }
+        }
         ALLOW_TICK_HALTS.fetch_add(1, Ordering::Relaxed);
+        // A core whose only idle is this halt (the BSP, whose boot task parks here rather than
+        // in `idle_loop`) must still pick up an `epp=` request: `set_epp` kicks every core and
+        // each applies the request for itself before halting. Without it the BSP kept the
+        // firmware's P-state whenever the `epp=` write ran on another core (`cppc_cores=11`).
+        crate::power::cppc_apply_local();
         // Release the BKL across the halt. Every caller sits in a loop that
         // re-checks its own exit condition after this returns (the futex
         // wait's membership test, `schedule_blocking`'s deadline/wake
@@ -2134,6 +2220,9 @@ fn allow_tick_masked() {
         let halt_tsc = begin_halt();
         let halt_started_us = akuma_primitives::clock::uptime_us();
         akuma_cpu::park::wfi();
+        if boot_idle {
+            smp::set_halted(false);
+        }
         note_halted(halt_tsc);
         crate::lapic::restore_periodic();
         // A halt is not CPU time: credit it back to the caller exactly as `idle_loop` does for
@@ -2501,6 +2590,7 @@ pub fn smoke_test(t: &mut Suite) {
     );
     t.note("sched: tick-driven yields", TICK_YIELDS.load(Ordering::Relaxed) - tick_yields_before);
     t.note("sched: preemptions", preemptions());
+    t.note("sched: placement migrations", threading::placement_migrations());
 }
 
 // ---------------------------------------------------------------------------

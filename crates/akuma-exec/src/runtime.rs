@@ -177,8 +177,9 @@ pub struct ExecRuntime {
     /// A `/dev/dsp` descriptor was released — by `close`, or by the process
     /// dying without one. Stops the sound device: an audio ring is cyclic and
     /// free-running, so a player killed mid-song otherwise leaves the hardware
-    /// replaying its last few hundred milliseconds until the next open.
-    pub dsp_close: fn(),
+    /// replaying its last few hundred milliseconds until the next open. The
+    /// argument is `DevDsp::capture`: a recording open gives the microphone up.
+    pub dsp_close: fn(bool),
     /// Take one more reference on pseudo-terminal pair `N`'s master (`true`)
     /// or slave (`false`) side — `fork`'s table copy and every `dup`.
     ///

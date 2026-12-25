@@ -41,14 +41,13 @@ it in `proc.signal_actions.actions[sig-1]` as an
 - `handler` decodes `SIG_DFL`(0)/`SIG_IGN`(1)/anything else as a user PC
   (`SignalHandler::{Default,Ignore,UserFn}`).
 
-**SA_RESTART** is implemented in `try_deliver_signal` (`exceptions.rs:994`),
-not here: if the signal arrives while `ELR` is just past an `SVC` (EC 0x15)
-*and* the syscall's return value was `-EINTR`/`-ERESTARTSYS`, `ELR` is backed
-up 4 bytes so the handler returns straight into the syscall instruction. The
-gate on the return value exists because an earlier version backed up `ELR`
-unconditionally, re-executing an already-*successful* `FUTEX_WAKE` with
-`x0=1` reinterpreted as `uaddr` → spurious `EINVAL`
-(`archive/SIGNAL_DELIVERY.md` "The `SA_RESTART` / ELR backup bug").
+**SA_RESTART** is decided at the syscall return, not here, and once per kernel: a call that ended in `EINTR`,
+is on `signal(7)`'s restartable list (`akuma_syscalls::interrupt::restarts_after_handler`) and is entering a handler
+with `SA_RESTART` gets a frame whose saved context is the syscall instruction itself, with the call's number (amd64
+`rax`) or first argument (AArch64 `x0`) back in place, so `rt_sigreturn` re-issues it. amd64:
+`signal::deliver_pending` (`Restartable`); AArch64: the post-`handle_syscall` delivery in `akuma-exceptions`. Never
+rewind in the frame builder: it no longer knows the call's arguments, and the one that did re-ran calls on their
+`-EINTR` result (`archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`).
 
 `sa_mask` and `SA_NODEFER` are applied at delivery time, not registration:
 `try_deliver_signal` ORs `action.mask` and (unless `SA_NODEFER`) the delivered
@@ -155,29 +154,16 @@ bottom out in.
   `1..=64` except ignore-by-default (17, 23, 28) and stop/continue (18-22, no
   job control). The two `tkill` rules above are what make that safe under the
   `SIGUSR1` storm of a `rustc` build (`archive/SIGNAL_FATAL_DEFAULT_LINUX.md`).
-- **The interrupt bit answers only calls that can block.** While a thread's
-  interrupt bit is set, glue's dispatch prologue answers `EINTR` without running
-  the call, **except** `rt_sigprocmask`, `rt_sigaction`, `rt_sigpending`,
-  `rt_sigreturn`, `sigaltstack` and the signal senders `kill`, `tkill`,
-  `tgkill`, Akuma's 302 and `pidfd_send_signal`, which run and leave the bit
-  alone. The first five are how a program makes a pending signal deliverable;
-  the senders never block, and Linux never fails any of them with `EINTR`. A
-  `kill` answered `EINTR` here was silently not sent
-  (`archive/SIGNAL_FATAL_DEFAULT_LINUX.md`,
-  `archive/AKUMA_MULTIARCH_ATTEMPT_0.md` "Slice 3: signals"). The same list
-  (`never_interrupted` in `crates/akuma-syscalls-glue/src/lib.rs`) holds the
-  non-blocking calls Linux never fails with `EINTR`: `clock_gettime`,
-  `clock_getres`, the pid/uid/gid getters, `uname`, `sysinfo`, `getrandom`,
-  `getrlimit`/`prlimit64`, `getrusage`, `times`, `sched_yield`,
-  `sched_getaffinity`, `set_tid_address`, and the memory calls `mmap`,
-  `munmap`, `mprotect`, `mremap`, `madvise`, `brk`. `is_current_interrupted`
-  consumes the bit, so any call off the list that lands between a signal's
-  post and its delivery gets the `EINTR` meant for a wait: Rust's
-  `Instant::now()` panics on it, and musl's `malloc` returns NULL
-  (`archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`,
-  `archive/HX_MMAP_EINTR_ALLOC_ABORT.md`). **A new non-blocking syscall goes on
-  the list**; the list itself is the wrong way round (an allowlist of the calls
-  that wait is the fix, `proposals/FUTURE_WORK.md`).
+- **The interrupt bit answers only calls that wait.** While a thread's interrupt bit is set, glue's dispatch
+  prologue answers `EINTR` without running the call only if `akuma_syscalls::interrupt::interruptible_at_entry`
+  says it waits: the read/write and socket families, `wait4`/`waitid`, `flock`, the blocking `fcntl` locks, `futex`
+  wait operations, and `epoll_pwait`/`ppoll`/`pselect6`/`nanosleep`/`clock_nanosleep`/`msgrcv`/`msgsnd`/
+  `io_getevents`. Everything else runs and leaves the bit for a wait to read or the handler frame to clear
+  (`signal_frame_installed`). It is an **allowlist** on purpose: the denylist it replaced handed the `EINTR` meant
+  for a wait to `clock_gettime`, `mmap`, `kill` and `rt_sigprocmask` in turn, each a different program's failure
+  (`archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md`, `archive/HX_MMAP_EINTR_ALLOC_ABORT.md`,
+  `archive/SIGNAL_FATAL_DEFAULT_LINUX.md`, `archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md`). A new syscall that waits
+  goes on the list; one that does not needs nothing.
 - **`sys_tgkill`** adds one check over `tkill`: if the target tid resolves to
   a live process whose `tgid` doesn't match the caller's argument, `ESRCH`
   (prevents mis-delivery to a tid recycled into a different process); falls
@@ -193,7 +179,7 @@ thread from another core.** `sys_kill` decodes the `pid_t` (`> 0`, `0` own
 group, `-1` everyone but init and the caller, `< -1` a group — the decode is
 `akuma_exec::process::kill_target`, host-tested) and calls
 `pend_signal_to_group` for every signal, 9 included: pend on each thread of the
-group, raise the interrupt bit so a parked thread's wait returns `EINTR`, and
+group (one thread for a caught signal, below), raise the interrupt bit so a parked thread's wait returns `EINTR`, and
 let the dying thread take the default action at its own return to user mode —
 AArch64's syscall return or hooked IRQ return, amd64's `deliver_pending` /
 `deliver_pending_on_tick`. `pidfd_send_signal` pends the same way.
@@ -203,6 +189,12 @@ marking every sibling `TERMINATED` from the caller's core after a 2 s grace) is
 reached only by `kill_foreground_group` (console Ctrl-C) now. amd64 cannot
 survive it at all: it has no consumer for the deferred kill that path posts
 ([`../../../archive/AKUMA_AMD64_SIGKILL_NATIVE_PATH.md`](../../../archive/AKUMA_AMD64_SIGKILL_NATIVE_PATH.md)).
+
+**A caught signal goes to one thread.** For a user-handler disposition (not `SIGKILL`/`SIGSTOP`),
+`pend_signal_to_group` interrupts and pends exactly the thread `akuma_syscalls_signal::group_handler_thread`
+names: the target's own thread unless it blocks the signal, else the first sibling that does not, else (all
+block) the target's own. Never pend a caught signal on every thread; the handler would run once per thread
+([`../../../archive/KILL_GROUP_SIGNAL_ONE_THREAD.md`](../../../archive/KILL_GROUP_SIGNAL_ONE_THREAD.md)).
 
 **One teardown per thread group.** A group-wide pend makes every thread take
 the fatal default at once, and each one calls `sys_exit_group`. The first
@@ -285,17 +277,15 @@ syscall *return* and the syscall never returned.
 
 Blocking loops now call **`should_interrupt_blocking_syscall()`**
 (`process/children.rs`), which is `is_current_interrupted()` OR'd with the new
-per-thread `current_thread_has_pending_interrupt()`. The latter reports true only
-for a signal that is pending, **not blocked**, carries a `UserFn` handler, and
-whose action **lacks `SA_RESTART`** — matching when Linux reports `EINTR` rather
-than restarting. It early-outs on one atomic load when nothing is pending, so the
-hot path is unchanged.
-
-`SA_RESTART` needs no restart machinery here: these are all "retry until the
-predicate holds" loops, so declining to report the interrupt *is* the restart.
-That is what keeps Go working — its SIGURG preemption handler is installed with
-`sa_flags=0x18000004` (`SA_ONSTACK|SA_RESTART|SA_SIGINFO`), so it never
-interrupts a blocking syscall.
+per-thread `current_thread_has_pending_interrupt()`. The latter reports true for a signal that is pending, **not
+blocked** and carries a `UserFn` handler. With `SA_RESTART` the wait still ends: the return path then enters the
+handler and re-issues the call when `signal(7)` restarts it (above), or answers `EINTR` when it does not
+(`nanosleep`, `poll`, `epoll_wait`, `sigsuspend`). That is how Linux times it, and it keeps Go working: its
+`SA_RESTART` `SIGURG` restarts a blocked `read` or `futex` instead of surfacing as `EINTR`. A signal found only in
+the *delivered* record (its handler already ran, `PTHREAD_KILL_EINTR_DELIVERY_STARVATION.md`) is reported only
+without `SA_RESTART`: there is nothing left to deliver, so an `EINTR` would reach the program with no handler run.
+It early-outs on one atomic load when nothing is pending, so the hot path is unchanged. Only the two main kernels
+turn it on (`pthread_kill_eintr_enabled`); their return paths are the ones that rewind.
 
 The `wait4`/`waitid` loops additionally moved their check to *before*
 `schedule_blocking`, so a woken waiter re-tests `has_exited()` first. SIGCHLD
@@ -303,20 +293,18 @@ pends exactly when a child exits, so the two race by design and Linux hands back
 the child; checking after the block would have turned the common successful wait
 into a spurious `EINTR`.
 
-Not covered: a signal that *does* set `SA_RESTART` still has its handler deferred
-until the blocking syscall finishes, where Linux would run it immediately and then
-restart. Nothing in the tree depends on the stricter timing, and the strict form
-means re-entering blocking syscalls from scratch — which silently extends
-`nanosleep`/`ppoll` deadlines (the reason Linux carries a `restart_block`).
+A restarted call starts over: a relative timeout is waited in full again, and sockets with `SO_RCVTIMEO`, which
+`signal(7)` never restarts, are restarted (`archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md` § Still open).
 
 Motivating case: jobserver-rs's `Helper::join` installs SIGUSR1 with
 `SA_SIGINFO` and *no* `SA_RESTART`, then `pthread_kill`s its helper thread up to
 100 times to break it out of a blocking pipe `read`. All 100 were burned and the
 thread leaked — once per rustc that reaches codegen, quadrupled at `-j4`.
 Kill switch: `config::PTHREAD_KILL_EINTR_ENABLED`.
-Repro: `userspace/probes/forktest/c_stress/pthread_kill_eintr.c` (A/B'd 2026-08-04 — flag off:
+Repro: `userspace/probes/forktest/c_stress/pthread_kill_eintr.c` (flag off:
 `read()` never returns, handler runs 0 times; flag on: `-1 EINTR` after 1 handler
-run, with the `SA_RESTART` control unaffected in both).
+run; the `SA_RESTART` phase restarts and runs the handler once per signal). Restart and
+entry `EINTR` across call families: `userspace/probes/forktest/c_stress/sigrestart.c`.
 
 ## The `rt_sigframe` itself
 
@@ -379,6 +367,8 @@ if externally interrupted. `siginfo_t` fill-in is minimal (signo only).
 
 ## Background
 
+- `archive/SIGNAL_RESTART_AND_ENTRY_EINTR.md` — `SA_RESTART` restarts at the syscall return on both main kernels,
+  the entry-`EINTR` allowlist, AArch64's rewind that re-ran calls on `-4`, and `nanosleep`'s `rem`.
 - `archive/SIGNAL_DELIVERY.md` — the rt_sigreturn missed-delivery bug, the
   SA_RESTART/ELR backup bug, mask bit-numbering, the single-pending-slot
   limitation.

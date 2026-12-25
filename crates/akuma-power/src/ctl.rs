@@ -29,6 +29,10 @@ pub enum Ctl {
     /// `0..=100`; `0` turns the long idle sleep off (the boot default without
     /// `idlesleep` on the command line).
     IdleSleep(u8),
+    /// Allow a private anonymous demand fault to skip the BKL on amd64.
+    AnonFault(bool),
+    /// Look up a whole window of read-only cached pages on amd64.
+    FileBatch(bool),
     /// `idlemwait=0|1` — wait in `mwait` instead of `hlt` in the idle bracket.
     /// The kernel refuses `1` (`EINVAL`) when CPUID has no MONITOR/MWAIT.
     IdleMwait(bool),
@@ -41,6 +45,10 @@ pub enum Ctl {
     /// it back to one tick. Bounds the latency of the first key (or touch)
     /// after a quiet spell, since the keyboard and touchpad are polled.
     PumpParkMs(u16),
+    /// `ext2_flush_ms=<ms>`, `0..=60000` — `0`: every ext2 file write reaches the device
+    /// before it returns (the default). Otherwise writes stay in the write-back cache and a
+    /// kernel flusher syncs every `ms`; `fsync`/`sync` still flush at once.
+    Ext2FlushMs(u16),
     /// `deadline_bsp=0|1` — `1`: only the boot core wakes for parked threads'
     /// deadlines; the other idle cores no longer all wake at the machine-wide
     /// earliest one.
@@ -153,6 +161,16 @@ pub fn parse(line: &[u8]) -> Parsed {
             Some(t) if t <= 100 => Parsed::Ok(Ctl::IdleSleep(t as u8)),
             _ => Parsed::Invalid,
         },
+        b"anonfault" => match value {
+            b"0" => Parsed::Ok(Ctl::AnonFault(false)),
+            b"1" => Parsed::Ok(Ctl::AnonFault(true)),
+            _ => Parsed::Invalid,
+        },
+        b"filebatch" => match value {
+            b"0" => Parsed::Ok(Ctl::FileBatch(false)),
+            b"1" => Parsed::Ok(Ctl::FileBatch(true)),
+            _ => Parsed::Invalid,
+        },
         b"idlemwait" => match value {
             b"0" => Parsed::Ok(Ctl::IdleMwait(false)),
             b"1" => Parsed::Ok(Ctl::IdleMwait(true)),
@@ -227,6 +245,10 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"netpark_ms" => match parse_u16(value) {
             Some(ms) if (PARK_MIN_MS..=PARK_MAX_MS).contains(&ms) => Parsed::Ok(Ctl::NetParkMs(ms)),
+            _ => Parsed::Invalid,
+        },
+        b"ext2_flush_ms" => match parse_u16(value) {
+            Some(ms) if ms <= 60_000 => Parsed::Ok(Ctl::Ext2FlushMs(ms)),
             _ => Parsed::Invalid,
         },
         b"pumppark_ms" => match parse_u16(value) {
@@ -314,6 +336,16 @@ mod tests {
     use super::{parse, AspmCtl, Ctl, Parsed};
 
     #[test]
+    fn fault_switches_accept_only_boolean_values() {
+        assert_eq!(parse(b"anonfault=1\n"), Parsed::Ok(Ctl::AnonFault(true)));
+        assert_eq!(parse(b"anonfault=0"), Parsed::Ok(Ctl::AnonFault(false)));
+        assert_eq!(parse(b"filebatch=1"), Parsed::Ok(Ctl::FileBatch(true)));
+        assert_eq!(parse(b"filebatch=0"), Parsed::Ok(Ctl::FileBatch(false)));
+        assert_eq!(parse(b"anonfault=2"), Parsed::Invalid);
+        assert_eq!(parse(b"filebatch="), Parsed::Invalid);
+    }
+
+    #[test]
     fn idle_and_park_knobs() {
         assert_eq!(parse(b"idlesleep=0"), Parsed::Ok(Ctl::IdleSleep(0)));
         assert_eq!(parse(b"idlesleep=100"), Parsed::Ok(Ctl::IdleSleep(100)));
@@ -333,6 +365,9 @@ mod tests {
         assert_eq!(parse(b"nvme_apst_ms=60001"), Parsed::Invalid);
         assert_eq!(parse(b"deadline_bsp=1"), Parsed::Ok(Ctl::DeadlineBsp(true)));
         assert_eq!(parse(b"deadline_bsp=yes"), Parsed::Invalid);
+        assert_eq!(parse(b"ext2_flush_ms=0"), Parsed::Ok(Ctl::Ext2FlushMs(0)));
+        assert_eq!(parse(b"ext2_flush_ms=5000"), Parsed::Ok(Ctl::Ext2FlushMs(5000)));
+        assert_eq!(parse(b"ext2_flush_ms=60001"), Parsed::Invalid);
         assert_eq!(parse(b"netpark_ms=10"), Parsed::Ok(Ctl::NetParkMs(10)));
         assert_eq!(parse(b"netpark_ms=1000"), Parsed::Ok(Ctl::NetParkMs(1000)));
         assert_eq!(parse(b"netpark_ms=9"), Parsed::Invalid);

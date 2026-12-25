@@ -27,7 +27,8 @@ extern crate alloc;
 mod fx;
 mod machine;
 mod platform;
+pub mod placement;
 
-pub use fx::{FxArea, XCR0_ENABLED, XSAVE_ON, fpu_reset_live, fpu_restore_live, fpu_save_live, mxcsr_mask};
+pub use fx::{FxArea, FxAreaAvx, FxBuf, XSAVE_ON, fpu_reset_live, fpu_restore_live, fpu_save_live, image_len, mxcsr_mask, set_xsave, xcr0};
 pub use machine::{Machine, Stacks};
-pub use platform::{Platform, can_run, hooks, mark_idle, prepare_task_slot, prepare_task_slot_large, reserve_cores, reserved_cores, switch_to, NO_CPU};
+pub use platform::{Platform, can_run, can_run_on, hooks, mark_idle, prepare_task_slot, prepare_task_slot_large, reserve_cores, reserved_cores, switch_to, NO_CPU};

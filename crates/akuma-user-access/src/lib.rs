@@ -675,8 +675,19 @@ pub const fn cstr_chunk_len(at: u64, remaining: usize, buf_len: usize) -> usize 
 ///
 /// This is what the bin crate's `syscall::validate_user_ptr` was; it moved here so
 /// the copy helpers can call it, which is what makes the check unskippable.
+///
+/// **A zero-length range is valid whatever its pointer**: nothing will be read or
+/// written through it, and Linux accepts it too. Rust passes a dangling pointer
+/// (address 1, `NonNull::dangling`) for every empty slice, so judging the pointer
+/// made `write(fd, &[], ..)` and a zero-length `send` on a datagram socket fail
+/// with `EFAULT` where Linux returns 0 (`proposals/FUTURE_WORK.md` K3, closed
+/// 2026-12-25). [`user_range_ok`] still judges the pointer: it is the side-effect-free
+/// half the copy helpers use, and they return early for an empty copy anyway.
 #[must_use]
 pub fn validate_user_range(ptr: u64, len: usize, prefault: Prefault) -> bool {
+    if len == 0 {
+        return true;
+    }
     if bypassed() {
         return true;
     }
@@ -1393,6 +1404,15 @@ mod tests {
         // 0x203e000000 ~= 130 GB: a real goroutine-stack address. Any smaller cap
         // than the 48-bit limit rejects these, which is why the limit is what it is.
         assert!(user_range_ok(0x0000_0020_3e00_0000, 4096));
+    }
+
+    #[test]
+    fn validating_a_zero_length_range_never_fails() {
+        // Rust's empty-slice pointer, the null page, the last user address: nothing is touched.
+        for ptr in [1, 0, 0xFFF, USER_VA_LIMIT, u64::MAX] {
+            assert!(validate_user_range(ptr, 0, Prefault::No), "ptr {ptr:#x}");
+        }
+        assert!(!validate_user_range(1, 1, Prefault::No), "one byte at address 1 is still refused");
     }
 
     #[test]

@@ -199,6 +199,44 @@ static THREAD_CFG: Registered<ThreadConfig> =
 static PROCESS_HOOKS: Registered<ProcessHooks> =
     Registered::new("akuma-threading: ProcessHooks not registered — call akuma_exec::init()");
 
+/// Optional CPU preference, installed only after topology discovery. Both
+/// callbacks must be safe with interrupts masked and without the kernel lock.
+#[derive(Clone, Copy)]
+pub struct Placement {
+    /// Route a new READY slot. False requests the original wake protocol.
+    pub wake: fn(slot: usize) -> bool,
+    /// Give an eligible idle peer the first chance at a READY slot. The
+    /// picker can take it without displacing work if its caller is parking
+    /// or idle. The peer must be nudged if it might be asleep.
+    pub defer: fn(slot: usize, displacing: bool) -> bool,
+    /// The running `slot` yielded and this core has nothing else to run. True
+    /// when a strictly better idle peer could run it instead; the callback has
+    /// already nudged that peer, and the yield switches to this core's idle
+    /// task so the slot is left READY for the peer's claim. Placement happens
+    /// only at a wake otherwise, so a thread that never blocks would keep the
+    /// core it was forked on for its whole life.
+    pub migrate: fn(slot: usize) -> bool,
+}
+
+static PLACEMENT: OnceCopy<Placement> = OnceCopy::new();
+
+/// Yields that handed the running thread to a better idle core (`Placement::migrate`).
+static MIGRATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Running threads handed to a better idle core since boot.
+#[must_use]
+pub fn placement_migrations() -> u64 {
+    MIGRATIONS.load(Ordering::Relaxed)
+}
+
+pub fn register_placement(placement: Placement) {
+    PLACEMENT.set(placement);
+}
+
+fn route_ready(slot: usize) -> bool {
+    PLACEMENT.get().is_some_and(|p| (p.wake)(slot))
+}
+
 /// Register the platform runtime + tuning config. Called once from `akuma_exec::init`.
 pub fn register(rt: ThreadRuntime, cfg: ThreadConfig) {
     THREAD_RT.register(rt);
@@ -1757,12 +1795,14 @@ pub fn has_pending_kill(tid: usize) -> bool {
 /// READY store would resurrect it — a peer core would then run a thread whose
 /// process teardown (address space, fds) is already in progress.
 pub fn mark_thread_ready(idx: usize) {
-    if idx < MAX_THREADS {
-        let _ = THREAD_STATES[idx].try_update(
+    if idx < MAX_THREADS
+        && THREAD_STATES[idx].try_update(
             Ordering::SeqCst,
             Ordering::SeqCst,
             |s| (s != thread_state::TERMINATED).then_some(thread_state::READY),
-        );
+        ).is_ok()
+    {
+        route_ready(idx);
     }
 }
 
@@ -2440,11 +2480,12 @@ pub use akuma_primitives::preempt::{
 // The never-run thread's first frame (`build_closure_context`, seven words: `r15 r14 r13 r12 rbx rbp rflags` and
 // the return address) is written by `akuma-switch`.
 
-/// The scheduler's pick, on both kernels: plain round-robin over the
+/// The scheduler scans in round-robin order. Placement may defer a READY
+/// slot to another CPU before the claim. The scan considers the
 /// `READY`/`RUNNING` slots after `from`, wrapping, claiming the winner's
 /// [`ON_CPU`] gate. There is no priority, boost or run-next hint; the SGI
 /// scheduler's went with it (docs/archive/SGI_SCHEDULER_RESIDUE.md).
-fn pick_next(from: usize, hooks: ArchHooks) -> Option<usize> {
+fn pick_next(from: usize, hooks: ArchHooks, cur_runnable: bool) -> Option<usize> {
     for step in 1..=MAX_THREADS {
         let candidate = (from + step) % MAX_THREADS;
         let state = THREAD_STATES[candidate].load(Ordering::Acquire);
@@ -2460,6 +2501,12 @@ fn pick_next(from: usize, hooks: ArchHooks) -> Option<usize> {
         }
         if !(hooks.can_run)(candidate) {
             PICK_SKIP_CANRUN[candidate].fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if state == thread_state::READY
+            && let Some(p) = PLACEMENT.get()
+            && (p.defer)(candidate, cur_runnable && from != (hooks.idle_slot)())
+        {
             continue;
         }
         // **The gate is the claim** (2026-09-20). Switches no longer hold the
@@ -2483,8 +2530,9 @@ fn pick_next(from: usize, hooks: ArchHooks) -> Option<usize> {
     None
 }
 
-/// Would [`pick_next`] find something for this core? The same three tests,
-/// without the claim and without switching.
+/// Is there eligible work for this core? Ignore soft placement here. A
+/// preferred peer might take a different slot, so retry until the work
+/// actually gets claimed. No claim, IPI or switch in this final check.
 ///
 /// For an idle core that has just announced it is about to halt (amd64
 /// `smp::set_halted`): a wake that landed between its last pick and the
@@ -2809,7 +2857,13 @@ pub fn seed_entry(slot: usize, stack_top: usize, entry: extern "C" fn() -> !) {
 /// loud — rather than one that runs too early.
 pub fn publish_slot(slot: usize) {
     if slot < MAX_THREADS {
-        THREAD_STATES[slot].store(thread_state::READY, Ordering::Release);
+        if let Some(p) = PLACEMENT.get() {
+            // Pair with the idle announcement and final runnable check.
+            THREAD_STATES[slot].store(thread_state::READY, Ordering::SeqCst);
+            (p.wake)(slot);
+        } else {
+            THREAD_STATES[slot].store(thread_state::READY, Ordering::Release);
+        }
     }
 }
 
@@ -3118,7 +3172,7 @@ fn wake_pass() -> usize {
         {
             WAKE_TIMES[i].store(0, Ordering::SeqCst);
             readied += 1;
-            if kick {
+            if kick && !route_ready(i) {
                 (runtime().wake_core)(LAST_CORE[i].load(Ordering::Relaxed));
             }
         }
@@ -3126,7 +3180,8 @@ fn wake_pass() -> usize {
     readied
 }
 
-/// Does [`wake_pass`] ring a readied sleeper's last core ([`ThreadRuntime::wake_core`])?
+/// Should [`wake_pass`] kick a CPU? Without [`Placement`] this rings the
+/// readied sleeper's last core ([`ThreadRuntime::wake_core`]).
 ///
 /// The pass runs on whichever core schedules first after a deadline, and it only marks the sleeper
 /// READY. A thread pinned to another core (a `kvmcores=` vCPU thread, any `sched_setaffinity` to
@@ -3288,8 +3343,18 @@ fn yield_switch() -> bool {
         thread_state::RUNNING | thread_state::READY
     );
 
-    let next = match pick_next(cur, hooks) {
+    let next = match pick_next(cur, hooks, cur_runnable) {
         Some(n) if n != cur => n,
+        // Nothing else here, but a better idle core can take this thread over
+        // (`Placement::migrate`): run the idle task meanwhile; the peer claims
+        // `cur` once this switch clears its `ON_CPU`.
+        _ if cur_runnable
+            && cur != (hooks.idle_slot)()
+            && PLACEMENT.get().is_some_and(|p| (p.migrate)(cur)) =>
+        {
+            MIGRATIONS.fetch_add(1, Ordering::Relaxed);
+            (hooks.idle_slot)()
+        }
         // Nothing to switch to and this thread can carry on.
         _ if cur_runnable => return false,
         _ => {
@@ -4236,6 +4301,9 @@ impl ThreadWaker {
                 )
                 .is_ok()
             {
+                if route_ready(tid) {
+                    return;
+                }
                 // Trigger SGI to ensure scheduler runs and picks up the thread
                 (runtime().trigger_sgi)(0);
                 // Under real shared-kernel SMP, also nudge the woken thread's last-known

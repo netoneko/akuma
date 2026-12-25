@@ -130,7 +130,13 @@ pub struct ProcStat<'a> {
     pub name: &'a str,
     /// Total CPU time in microseconds. Rendered as jiffies in `utime`; this
     /// kernel does not split user from system time, so `stime` reads 0.
+    /// For a thread-group leader the caller passes **the whole group's** time,
+    /// as Linux's `/proc/<tgid>/stat` does: `top` and `ps` read only the
+    /// leader, so a leader's own slot alone hides every busy worker thread.
     pub cpu_time_us: u64,
+    /// The thread group's live thread count (`stat` field 20, `status`'s
+    /// `Threads:`); at least 1.
+    pub num_threads: u32,
     /// The process's credentials (real = effective = saved = fs here), for
     /// `status`'s `Uid:`/`Gid:`/`Groups:` lines and its capability sets: uid 0
     /// holds every capability, any other uid none — what Linux leaves after a
@@ -205,11 +211,12 @@ pub fn render_pid_stat(p: &ProcStat, buf: &mut [u8]) -> usize {
     let state = p.state.stat_char();
     let utime = p.utime_jiffies();
     let processor = p.processor;
+    let threads = p.num_threads.max(1);
     let mut pos = 0usize;
     let mut w = FmtBuf { buf, pos: &mut pos };
     let _ = writeln!(
         w,
-        "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 0 0 0 0 0 {utime} 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {processor} 0 0 0 0 0"
+        "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 0 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {processor} 0 0 0 0 0"
     );
     pos
 }
@@ -235,6 +242,7 @@ pub fn render_status(p: &ProcStat, buf: &mut [u8]) -> usize {
     let state = p.state.status_text();
     let (pid, ppid, uid, gid) = (p.pid, p.ppid, p.uid, p.gid);
     let held = if uid == 0 { CAP_FULL_MASK } else { CAP_EMPTY_MASK };
+    let threads = p.num_threads.max(1);
     let mut pos = 0usize;
     let mut w = FmtBuf { buf, pos: &mut pos };
     let _ = write!(
@@ -248,7 +256,7 @@ pub fn render_status(p: &ProcStat, buf: &mut [u8]) -> usize {
     }
     let _ = write!(
         w,
-        "\nVmPeak:\t0 kB\nVmSize:\t0 kB\nVmRSS:\t0 kB\nThreads:\t1\n\
+        "\nVmPeak:\t0 kB\nVmSize:\t0 kB\nVmRSS:\t0 kB\nThreads:\t{threads}\n\
          CapInh:\t{CAP_EMPTY_MASK}\nCapPrm:\t{held}\nCapEff:\t{held}\n\
          CapBnd:\t{CAP_FULL_MASK}\nCapAmb:\t{CAP_EMPTY_MASK}\nNoNewPrivs:\t0\nSeccomp:\t0\n"
     );

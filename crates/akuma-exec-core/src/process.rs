@@ -233,9 +233,11 @@ pub enum FileDescriptor {
     /// count), writes are discarded. Mirrors `/dev/null` except read semantics.
     /// Needed by libc/rump anonymous-memory and buffer-zeroing paths.
     DevZero,
-    /// virtio-sound output device (`/dev/dsp`). Writes stream PCM frames to the
-    /// kernel audio driver; ioctl sets OSS format/channels/rate.
-    DevDsp,
+    /// virtio-sound `/dev/dsp`. Writes stream PCM frames to the kernel audio
+    /// driver; ioctl sets OSS format/channels/rate. `capture`: this open
+    /// claimed the microphone (it was opened for reading), so its release gives
+    /// capture up rather than stopping playback.
+    DevDsp { capture: bool },
     /// Classic OSS master/PCM software gain controls (no playback slot).
     DevMixer,
     /// HDA virtual playback open description. Callbacks keep this data crate

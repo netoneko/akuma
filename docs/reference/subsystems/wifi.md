@@ -165,8 +165,8 @@ backends and older kernels omit these keys.
 | `rx_silence_us` | Age of last receive activity while connected; zero without a peer. |
 | `rx_beacons` | AP beacon/probe-response frames parsed in the connected idle path, cumulative. |
 | `rx_amsdu` | AP A-MSDU MPDUs parsed before replay checking, cumulative (subframes counted in rx_delivered). |
-| `rx_actions` | Management action frames whose transmitter is the AP, cumulative; category/action are not decoded. |
-| `rx_bar` | BAR control frames whose transmitter is the AP, cumulative; no negotiated BA session. |
+| `rx_actions` | All management action frames from the AP, including Block Ack negotiation. |
+| `rx_bar` | BAR control frames from the AP, including those without a matching RX agreement. |
 | `rx_tid_seen` | Bitmask of TIDs submitted to CCMP replay checking (0–15), cumulative. |
 | `rx_replay_tids` | Bitmask of TIDs with replay refusals, cumulative. |
 | `rx_last_replay_tid` | TID of last CCMP refusal; meaningful only when rx_replayed > 0. |
@@ -324,7 +324,7 @@ scripts: [`../../archive/AKUMA_WIFI_MT7925.md`](../../archive/AKUMA_WIFI_MT7925.
 |---|---|---|
 | the sequence | `crates/akuma-mt7925` (`forbid(unsafe_code)`, host-tested) | the chip-address remap, WFDMA rings, ROM patch + RAM code download, MCU framing, the NIC capability query (`tests/sim_chip.rs` replays Linux's probe of this card); `mac_init` and the station interface (`scan`); the join's UNI records (`join`); frames out through TX ring 0 (`tx`) |
 | the hardware | `crates/akuma-drivers-amd64/src/mt7925.rs` | finds `14c3:7925`, D0, maps the 2 MiB BAR0, bus mastering on the root port, `.bss` DMA memory below 4 GiB, streams `/lib/firmware/mediatek/mt7925/*.bin`, logs `[mt7925]` lines |
-| the station | `crates/akuma-drivers-amd64/src/mt7925_sta.rs` | `/dev/wifi0`'s radio: passive scan of 39 channels, then `BSS_INFO`/`STA_REC` → `ROC` → auth → assoc → records → 4-way handshake → message 4 freed → keys. WPA2-PSK only. A **legacy** station (802.11a/g rates, 20 MHz, WMM). The card's own MAC. Prefers the strongest 5 GHz BSS of the wanted network, and rescans up to `RESCANS_FOR_5GHZ` (2) times when it saw the network only on 2.4 GHz, unless the connect said `band=any` (`akuma_mt7925::station`; [archive](../../archive/YOGA7_WIFI_PREFER_5GHZ.md)) |
+| the station | `crates/akuma-drivers-amd64/src/mt7925_sta.rs` | `/dev/wifi0`'s radio: passive scan of 39 channels, then `BSS_INFO`/`STA_REC` → `ROC` → auth → assoc → records → 4-way handshake → message 4 freed → keys. WPA2-PSK only. HT20 with immediate Block Ack, or legacy 802.11a/g with WMM. The card's own MAC. Prefers the strongest 5 GHz BSS of the wanted network, and rescans up to `RESCANS_FOR_5GHZ` (2) times when it saw the network only on 2.4 GHz, unless the connect said `band=any` (`akuma_mt7925::station`; [archive](../../archive/YOGA7_WIFI_PREFER_5GHZ.md)) |
 | the boot tokens | multiboot2 path, after the root mount | `mt7925`: bring-up, one scan, report, card shut down (`overlays/yoga7` entry 3). `mt7925wifi`: kept as the station (entry 6) |
 
 Polled: the host interrupt stays off, and waits read the rings.
@@ -346,6 +346,50 @@ Rules the port depends on:
   (`scan::Frame::decrypted`).
 - **RX header translation is off** (`STA_REC_HDR_TRANS` `dis_rx_hdr_tran`), so
   frames arrive as 802.11.
+
+### MT7925 HT20 and Block Ack
+
+With `mt7925wifi`, HT20 is enabled by default on both bands. Add **`wifi_ht=0`**
+to the kernel command line to force the legacy WMM association and disable
+Block Ack. A missing NIC stream count or incompatible HT Capabilities and
+Operation elements also select legacy. The station stays on the primary
+20 MHz channel and limits the TX MCS mask to rates supported in both the scan
+and the association response, at most two streams. Rejoining after a leave
+uses a fresh association.
+
+The keyed station requests immediate Block Ack for its only TX TID (0).
+It pauses dequeue for up to 50 ms for the first data TX status, then up to
+100 ms for ADDBA. An unsuccessful attempt resumes ordinary QoS and allows
+another attempt after five seconds. The firmware aggregates only after the
+AP accepts and the TX BA record succeeds. The station accepts AP requests
+on RX TIDs 0–7 with up to 64 slots each. The MAC handles immediate ACKs.
+The host reorders decrypted MPDUs before CCMP replay checking and advances
+past holes on BAR or after 100 ms (40 ms for TIDs 4–7). A pairwise key
+change drops buffered MPDUs. Disconnect removes both directions' records.
+A-MSDU inside A-MPDU, VHT and HE are disabled.
+
+Look for `[mt7925] connected HT20 nss=2 tx_mcs=0xffff` (example for two
+streams) or `[mt7925] connected legacy`. A `BA TX` or `BA RX` line gives
+the TID, starting sequence and window. `start ok` reports firmware acceptance
+of the record. For RX this precedes sending the ADDBA response. A `stop`
+line records removal. The periodic link report includes cumulative
+`ba_probes` (data TX status requests), `addba_sent` (requests queued) and
+`rx_ampdu_mpdu` (decrypted unicast QoS MPDUs marked aggregated by RXD).
+Confirm actual TX aggregation and rate with AP statistics or a monitor
+capture. See [throughput investigation](../../archive/WIFI_THROUGHPUT_THEORIES.md).
+The first 40 Block Ack events of a boot are also logged as `[mt7925] ba-diag`
+lines: each action frame from the AP with its raw fields and whether it parsed,
+each request sent (with the frame's hex) and each request, response and DELBA
+handled.
+
+**A cipher mismatch is not a receive error.** Once the pairwise key is in, the
+MAC tags every frame from the AP with the link's cipher, and an unprotected
+management frame (the Block Ack action frames among them) arrives with `CM` or
+`CLM` set in RXD DW1. `akuma_mt7925::scan::frame` passes such a frame up with
+`decrypted: None`; the station refuses undecrypted data itself (`rx_clear`,
+`rx_undecrypted`). Only an ICV/MIC error, a bad FCS (RXD **DW3** bit 24; DW1
+bits 27-28 are the band index) or a header-translated frame is dropped there
+([archive](../../archive/MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH.md)).
 
 ## The radio: RTL8852CE (`akuma-rtw89`)
 

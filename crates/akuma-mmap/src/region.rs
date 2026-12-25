@@ -625,11 +625,10 @@ pub fn mprotect_eager_regions_in_range(
         // region did, and the two below it start that many pages further in.
         let file = reg.file;
         let lazy = reg.lazy;
-        // `filter_map(next)` tolerates a CoW-inherited region (`frames` empty):
-        // each piece then carries its page count and no frames, which is right.
+        // An inherited region has no frames. Stop there even for a huge extent.
         let mut it = reg.frames.into_iter();
-        let head: alloc::vec::Vec<PhysFrame> = (0..head_pages).filter_map(|_| it.next()).collect();
-        let mid: alloc::vec::Vec<PhysFrame> = (0..mid_pages).filter_map(|_| it.next()).collect();
+        let head: alloc::vec::Vec<PhysFrame> = it.by_ref().take(head_pages).collect();
+        let mid: alloc::vec::Vec<PhysFrame> = it.by_ref().take(mid_pages).collect();
         let tail: alloc::vec::Vec<PhysFrame> = it.collect();
 
         // Head and tail keep what the ORIGINAL region said — including whether it
@@ -786,9 +785,8 @@ pub fn detach_regions_in_range_where(
         let clip_pages = (clip_end - clip_start) / crate::PAGE_SIZE;
         let tail_pages = (reg_end - clip_end) / crate::PAGE_SIZE;
 
-        // Split the frame vector in step with the extent. `filter_map(next)`
-        // tolerates the CoW-inherited case (`frames` empty): every piece then
-        // carries its page count and no frames, which is exactly right.
+        // Stop at the end of the actual frames. A sparse reservation may
+        // span terabytes, with no frames at all to partition.
         //
         // Taken out of the slot rather than by removing the region, because the
         // region usually stays: a clip at either edge leaves one survivor, and
@@ -803,8 +801,8 @@ pub fn detach_regions_in_range_where(
         let lazy = regions[i].lazy;
         let shared_write = regions[i].shared_write.clone();
         let mut it = core::mem::take(&mut regions[i].frames).into_iter();
-        let head: alloc::vec::Vec<PhysFrame> = (0..head_pages).filter_map(|_| it.next()).collect();
-        let mid: alloc::vec::Vec<PhysFrame> = (0..clip_pages).filter_map(|_| it.next()).collect();
+        let head: alloc::vec::Vec<PhysFrame> = it.by_ref().take(head_pages).collect();
+        let mid: alloc::vec::Vec<PhysFrame> = it.by_ref().take(clip_pages).collect();
         let tail: alloc::vec::Vec<PhysFrame> = it.collect();
 
         // Survivors keep the protection of the region they came from: a partial
@@ -1315,6 +1313,17 @@ mod mmap_region_inheritance_tests {
         let detached_pages: usize = pieces.iter().map(|p| p.1).sum();
         assert_eq!(detached_pages, 4, "2 pages from each region");
         assert_eq!(total_pages(&r), 4, "the untouched halves survive");
+    }
+
+    #[test]
+    fn detach_one_page_near_the_end_of_a_sparse_reservation() {
+        let pages = 1 << 28;
+        let mut list = alloc::vec![MmapRegion::demand_paged(0, pages, Some(Prot::RW_NO_EXEC))];
+        let va = (pages - 2) * 4096;
+        let pieces = detach_regions_in_range_where(&mut list, va, va + 4096, |_| true);
+        assert_eq!(pieces[0].pages, 1);
+        assert_eq!((list[0].pages, list[1].pages), (pages - 2, 1));
+        assert!(list.iter().all(|r| r.lazy && r.frames.is_empty()));
     }
 
     /// A CoW-inherited region owns no frames but still covers pages; its extent

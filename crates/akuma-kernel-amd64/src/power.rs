@@ -168,9 +168,6 @@ fn cstate_init() {
 /// AMD CPPC (`akuma_cppc_amd64`): set at boot where CPUID has it (AMD bare
 /// metal only; `rapl_init`'s gate).
 static CPPC_OK: AtomicBool = AtomicBool::new(false);
-/// The request every core is to hold (`CPPC_REQUEST`'s low 32 bits), valid once
-/// [`CPPC_GEN`] is non-zero.
-static CPPC_TARGET: AtomicU32 = AtomicU32::new(0);
 /// Bumped by every `epp=`; 0 = none yet (the firmware's P-state stands).
 static CPPC_GEN: AtomicU32 = AtomicU32::new(0);
 /// The last `epp=`, for `/proc/power`.
@@ -185,21 +182,29 @@ fn cppc_init() {
     }
 }
 
+/// Local capability only. Reuse the BSP's bare AMD gate and check the MSR
+/// feature on this logical CPU too. Discovery must never enable CPPC.
+pub fn local_cppc_caps() -> Option<akuma_cppc_amd64::Caps> {
+    use akuma_cpu::msr::{self, Msr};
+    (CPPC_OK.load(Ordering::Acquire) && msr::cppc_supported())
+        .then(|| akuma_cppc_amd64::Caps::from_msr(msr::read(Msr::CppcCaps1)))
+}
+
 /// `/dev/power`'s `epp=<n>`: CPPC on and every core asked for its whole window,
 /// autonomous, with preference `epp`. This core applies it now; the others are
 /// kicked and apply it from their idle loop ([`cppc_apply_local`]), each for
 /// itself because the MSRs are per logical CPU. `false` without CPPC.
+///
+/// Only the preference is shared. The window is each core's own: on a part with
+/// two core types (the yoga7's Zen 5 and Zen 5c) the capabilities differ per core,
+/// and one request built on a compact core capped the full cores at the compact
+/// cores' highest performance.
 #[must_use]
 pub fn set_epp(epp: u8) -> bool {
     if !CPPC_OK.load(Ordering::Acquire) || akuma_cpu::msr::enable_cppc().is_err() {
         return false;
     }
-    // Read the capabilities after enabling: FreeBSD notes the register can
-    // still hold its reset value before (`Caps::window` falls back then).
-    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
-    let req = akuma_cppc_amd64::Request::autonomous(caps, epp);
     CPPC_EPP.store(epp, Ordering::Relaxed);
-    CPPC_TARGET.store(req.to_msr() as u32, Ordering::Relaxed);
     CPPC_GEN.fetch_add(1, Ordering::Release);
     cppc_apply_local();
     for cpu in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
@@ -216,8 +221,14 @@ pub fn cppc_apply_local() {
     if g == 0 || cpu >= crate::smp::MAX_CPUS || CPPC_APPLIED[cpu].load(Ordering::Relaxed) == g {
         return;
     }
-    let req = CPPC_TARGET.load(Ordering::Relaxed);
-    if akuma_cpu::msr::enable_cppc().is_ok() && akuma_cpu::msr::set_cppc_request(req).is_ok() {
+    if akuma_cpu::msr::enable_cppc().is_err() {
+        return;
+    }
+    // This core's capabilities, read after enabling: FreeBSD notes the register
+    // can still hold its reset value before (`Caps::window` falls back then).
+    let caps = akuma_cppc_amd64::Caps::from_msr(akuma_cpu::msr::read(akuma_cpu::msr::Msr::CppcCaps1));
+    let req = akuma_cppc_amd64::Request::autonomous(caps, CPPC_EPP.load(Ordering::Relaxed)).to_msr() as u32;
+    if akuma_cpu::msr::set_cppc_request(req).is_ok() {
         CPPC_APPLIED[cpu].store(g, Ordering::Relaxed);
     }
 }
@@ -283,6 +294,7 @@ fn render_cpu_facts(out: &mut [u8]) -> usize {
         idlemwait: crate::sched::idle_mwait(),
         netpark_ms: crate::net::park_max_ms(),
         pumppark_ms: crate::console::pump_park_max_ms(),
+        ext2_flush_ms: crate::fsflush::period_ms(),
         deadline_bsp: crate::lapic::deadline_bsp_only(),
         idleio: crate::sched::idle_io(),
         aspm: crate::pci::aspm_mode(),
@@ -565,7 +577,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_)
+            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::Gfxoff(_) | Ctl::Stutter(_) | Ctl::DcnWm(_) | Ctl::DcnPipes(_) | Ctl::Smu { .. } | Ctl::SmuMetrics | Ctl::DcfclkMin(_) | Ctl::DcnWmRanges | Ctl::FclkMax(_) | Ctl::DcnPeek { .. } | Ctl::DcnPoke { .. }) if SMU_FW.load(Ordering::Acquire) != 0 => {}
@@ -585,6 +597,8 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
         match parse(line) {
             Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
             Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
+            Parsed::Ok(Ctl::AnonFault(on)) => akuma_bkl::policy::set_anon_fault_bkl_drop_enabled(on),
+            Parsed::Ok(Ctl::FileBatch(on)) => crate::mm::set_file_batch(on),
             Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),
             Parsed::Ok(Ctl::IdleMwait(on)) => {
                 // Checked above; a `false` here only means the CPU lost MWAIT.
@@ -592,6 +606,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             }
             Parsed::Ok(Ctl::NetParkMs(ms)) => crate::net::set_park_max_ms(ms),
             Parsed::Ok(Ctl::PumpParkMs(ms)) => crate::console::set_pump_park_max_ms(ms),
+            Parsed::Ok(Ctl::Ext2FlushMs(ms)) => crate::fsflush::set_period_ms(ms),
             Parsed::Ok(Ctl::DeadlineBsp(on)) => crate::lapic::set_deadline_bsp_only(on),
             Parsed::Ok(Ctl::IdleIo(n)) => crate::sched::set_idle_io(n),
             Parsed::Ok(Ctl::Gfxoff(allow)) => {

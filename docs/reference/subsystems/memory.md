@@ -16,6 +16,25 @@ serialized on the thread-group leader's address-space lock. The Go/crush startup
 filed against it was a signal-return defect, not CoW
 ([`AMD64_FORK_VS_THREADS_SEGV`](../../archive/AMD64_FORK_VS_THREADS_SEGV.md)).
 
+**amd64 demand fills.** The optional BKL bypass only handles ring-3
+not-present faults on explicitly protected lazy private anonymous regions.
+The running thread must own the installed root and have no views in
+`SHARED_L0_TABLE`. A sleeping thread or a vfork child counts as a view.
+Only the running owner can create the first view. This matters because
+`MmBklGuard` can release the BKL between the region and page-table phases
+of a VM syscall. The region lock guards lookup. The owner's address-space
+lock covers the presence check, ledger adoption and PTE publication.
+A fresh zeroed frame has one implicit owner. A live PTE always wins.
+
+A full 16-page read-only cache hit can use the same owner restriction
+under the BKL. Pin all frames under `PAGES` before taking the address-space
+lock. Skip batching when shared writable mappings or fills are active.
+Return every surplus pin after unlocking, including pins for aliases,
+already-present pages and an unattempted tail. A vacant leaf under unchanged
+parents needs no invalidation. On unmap, `unmap_present` finishes the local
+range flush and remote acknowledgements before the caller can reuse frames.
+See [runtime switches and counters](config-flags.md#smp--big-kernel-lock).
+
 **amd64 shootdown acks need a service point.** Ring 0 runs with `IF` clear, so a core in
 kernel code acknowledges a shootdown only by servicing its own mailbox: the BKL ticket wait
 (`bkl_spin_assist`), `sched::yield_now`, and any IRQ-masked poll loop that calls

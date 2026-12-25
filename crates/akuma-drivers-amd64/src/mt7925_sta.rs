@@ -13,13 +13,13 @@
 //! | prepare | `BSS_INFO` (the access point, not yet connected), `STA_REC` for it |
 //! | channel | `ROC` acquire, until the firmware grants the channel |
 //! | authenticate | open system, transaction 1 → 2 |
-//! | associate | the legacy request (`ASSOC_TAIL_5G_LEGACY`) → response, AID |
+//! | associate | HT20 or legacy WMM request → response, AID |
 //! | joined | `BSS_INFO` connected (20 MHz RLM), `STA_REC` associated, the beacon filter and slot time, `ROC` abort |
 //! | 4-way handshake | message 1 → 2, message 3 → 4 ([`Supplicant`]; EAPOL as data frames) |
 //! | keys | `BSS_INFO` with the cipher, pairwise then group key (`STA_REC_KEY_V3`), after message 4 left |
+//! | HT data | host ADDBA, firmware BA records and host RX reorder before replay checking |
 //!
-//! The station is a **legacy** one (802.11a/g rates, 20 MHz, WMM): slower
-//! than the card can be, and nothing about HT/VHT/HE can go wrong. The card
+//! The station stays on the primary 20 MHz channel. The card
 //! encrypts and decrypts (CCMP); the replay check is here (`ccmp::Replay`,
 //! packet numbers from the receive descriptor).
 //!
@@ -34,10 +34,12 @@
 //! never a key. `/dev/wifi0` reports the real SSID and BSSID: that is its job,
 //! and it is `0600`.
 
+mod aggregation;
+
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use akuma_ieee80211::sta::{self, Amsdu, AssocResp, Auth, Data, Goodbye};
-use akuma_ieee80211::{beacon, ccmp, fnv1a};
+use akuma_ieee80211::{ba, beacon, ccmp, fnv1a};
 use akuma_mt7925::bringup::{Error as CardError, Stage};
 use akuma_mt7925::join::{self, Ap, Band, Key, Phase, StaState};
 use akuma_mt7925::mcu::uni;
@@ -83,12 +85,12 @@ const PID_EAPOL: u8 = 6;
 const LINK_REPORT_US: u64 = 60_000_000;
 
 static CARD: Spinlock<Option<Card>> = Spinlock::new(None);
-static MAC: Spinlock<[u8; 6]> = Spinlock::new([0; 6]);
+static IDENTITY: Spinlock<([u8; 6], u8)> = Spinlock::new(([0; 6], 0));
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 static STATUS: Spinlock<Option<Status>> = Spinlock::new(None);
 
 /// The scan being collected, and what the latest good scan's beacons said of
-/// each access point. Statics because at `MAX_BSS` they are 11 KiB and 3 KiB,
+/// each access point. At `MAX_BSS` these occupy several KiB each,
 /// too much for the daemon's 32 KiB stack. Only the daemon takes them; the scan
 /// takes `SCAN` per beacon, never across a nap.
 static SCAN: Spinlock<ScanTable> =
@@ -170,8 +172,8 @@ fn card_error(what: &str, e: CardError) {
 /// Take the card `mt7925::init` kept up as a station interface with address
 /// `mac`, and become `/dev/wifi0`'s backend. The daemon ([`spawn`]) starts
 /// once the scheduler runs.
-pub fn adopt(card: Card, mac: [u8; 6]) {
-    *MAC.lock() = mac;
+pub fn adopt(card: Card, mac: [u8; 6], ht_nss: u8) {
+    *IDENTITY.lock() = (mac, ht_nss);
     LINK.set_mac(mac);
     LINK.on_transmit(wake_daemon);
     ADOPTED.store(true, Ordering::Release);
@@ -347,13 +349,14 @@ fn security_of(b: &beacon::Bss<'_>) -> Security {
 /// The join's view of an access point, beyond `Bss`: from its beacon.
 #[derive(Clone, Copy)]
 struct Extra {
+    ht: Option<beacon::Ht20>,
     bssid: Bssid,
     interval: u16,
     basic_rates: u16,
     dtim: u8,
 }
 
-const NO_EXTRA: Extra = Extra { bssid: [0; 6], interval: 100, basic_rates: 0, dtim: 1 };
+const NO_EXTRA: Extra = Extra { ht: None, bssid: [0; 6], interval: 100, basic_rates: 0, dtim: 1 };
 
 /// The rates (Supported and Extended Supported Rates elements) and the DTIM
 /// period (TIM element) of a beacon's elements.
@@ -387,6 +390,7 @@ struct Peer {
     /// The pairwise key is in the card: EAPOL goes out protected from here on.
     keyed: bool,
     replay: ccmp::Replay,
+    tx_ba: ba::Originator,
 }
 
 #[derive(Default)]
@@ -402,6 +406,9 @@ struct LinkStats {
     heard: u32,
     beacons: u32,
     amsdu: u32,
+    ampdu: u32,
+    ba_probes: u32,
+    ba_requests: u32,
     actions: u32,
     bar: u32,
     tid_seen: u16,
@@ -414,6 +421,7 @@ struct LinkStats {
 }
 
 struct Station {
+    ht_nss: u8,
     mac: [u8; 6],
     peer: Option<Peer>,
     reconnect: Reconnect,
@@ -436,11 +444,24 @@ type Joined = Result<(), JoinError>;
 /// Every 802.11 frame waiting on either ring, located; the rings' TX-free
 /// notifications and TX statuses are consumed by the card on the way.
 fn drain(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>)) {
+    drain_until(card, |fr| {
+        f(fr);
+        false
+    });
+}
+
+/// Stop on a BA action so the borrowed DMA frame can be released and the
+/// command applied before consuming the next MPDU.
+fn drain_until(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>) -> bool) {
     PROGRESS_US.store(now_us(), Ordering::Release);
     for _ in 0..DRAIN {
         let Some(b) = card.next_rx() else { break };
         match scan::frame(b) {
-            Some(fr) => f(&fr),
+            Some(fr) => {
+                if f(&fr) {
+                    return;
+                }
+            }
             None if akuma_mt7925::tx::pkt_type(b) == Some(2) => {
                 RX_REFUSED.fetch_add(1, Ordering::Relaxed);
             }
@@ -449,25 +470,15 @@ fn drain(card: &mut Card, mut f: impl FnMut(&scan::Frame<'_>)) {
     }
     for _ in 0..DRAIN {
         let Some(b) = card.next_event() else { break };
-        if let Some(fr) = scan::frame(b) {
-            f(&fr);
+        if let Some(fr) = scan::frame(b)
+            && f(&fr)
+        {
+            return;
         }
     }
 }
 
-/// A decrypted frame as an unprotected one: the card stripped the CCMP header
-/// and MIC but left the Protected bit, which the parsers would read as "the
-/// header is still here".
-fn plain<'a>(fr: &scan::Frame<'_>, buf: &'a mut [u8; 2048]) -> &'a [u8] {
-    let n = fr.body.len().min(buf.len());
-    buf[..n].copy_from_slice(&fr.body[..n]);
-    if fr.decrypted.is_some() && n > 1 {
-        buf[1] &= !0x40;
-    }
-    &buf[..n]
-}
-
-/// The replay check of a decrypted frame `f` (already [`plain`]).
+/// Check the PN only after any Block Ack reordering.
 fn fresh(replay: &mut ccmp::Replay, f: &[u8], d: &scan::Decrypted, stats: &mut LinkStats) -> bool {
     let qos = f.len() > 25 && f[0] & 0x8c == 0x88;
     let rx = ccmp::Rx { group: f[4] & 1 != 0, tid: if qos { f[24] & 0x0f } else { 0 }, keyid: d.keyid, pn: d.pn };
@@ -506,7 +517,7 @@ fn deliver(da: &Bssid, sa: &Bssid, ethertype: u16, payload: &[u8], stats: &mut L
 
 extern "C" fn daemon() -> ! {
     // The card stays in its static, locked for good by its one user: moved
-    // onto this stack it would cost 4 KiB of a 32 KiB kernel stack that the
+    // onto this stack it would cost 4 KiB of the daemon stack that the
     // join's frame buffers also live on (docs/archive/AKUMA_AMD64_ON_RYZEN_LAPTOP.md
     // § 5.6, the 24 KiB value).
     let mut held = CARD.lock();
@@ -514,8 +525,10 @@ extern "C" fn daemon() -> ! {
         drop(held);
         park_forever()
     };
+    let (mac, ht_nss) = *IDENTITY.lock();
     let mut st = Station {
-        mac: *MAC.lock(),
+        mac,
+        ht_nss,
         peer: None,
         reconnect: Reconnect::default(),
         roc_token: 0,
@@ -544,7 +557,7 @@ extern "C" fn daemon() -> ! {
                 // holds the old association and ignores the new
                 // authentication (yoga7: "auth: tx acked, no answer" x3).
                 st.leave(card);
-                st.clear_peer();
+                st.clear_peer(card);
                 st.reconnect.connect(Wanted { ssid, psk, bssid, prefer_5ghz });
                 with_status(|s| s.start_connect(ssid));
                 st.join_wanted(card);
@@ -710,7 +723,8 @@ impl Station {
                     };
                     let (basic_rates, dtim) = rates_and_dtim(b.ies, Band::of(chan));
                     found[slot] = new;
-                    extra[slot] = Extra { bssid: b.bssid, interval: b.interval, basic_rates, dtim };
+                    let ht = beacon::Ht20::negotiate(b.ies, chan, self.ht_nss);
+                    extra[slot] = Extra { ht, bssid: b.bssid, interval: b.interval, basic_rates, dtim };
                 }
                 saw_done |= card.take_scan_done();
                 if attributable && saw_done {
@@ -874,6 +888,7 @@ impl Station {
         };
         let chan = u8::try_from(bss.chan).map_err(|_| JoinError::Unsupported)?;
         let ap = Ap {
+            ht: extra.ht,
             bssid: bss.bssid,
             channel: chan,
             beacon_interval: extra.interval,
@@ -968,10 +983,9 @@ impl Station {
             let deadline = now_us() + MGMT_REPLY_MS * 1000;
             let mut got = None;
             while now_us() < deadline && got.is_none() {
-                let mut buf = [0u8; 2048];
                 drain(card, |fr| {
                     if got.is_none() {
-                        got = want(plain(fr, &mut buf));
+                        got = want(fr.body); // auth/assoc are always clear
                     }
                 });
                 if got.is_none() {
@@ -1008,22 +1022,23 @@ impl Station {
         let n = join::sta_rec(&mut b, ap, StaState::None).ok_or(JoinError::Timeout)?;
         Self::uni(card, Stage::StaRec, uni::STA_REC_UPDATE, &b[..n])?;
         self.roc(card, ap.channel)?;
-        let r = self.associate(card, ssid, ap, dtim);
+        let mut negotiated = *ap;
+        let r = self.associate(card, ssid, &mut negotiated, dtim);
         self.roc_abort(card);
         let aid = r?;
-        self.handshake(card, psk, ap, dtim, aid)
+        self.handshake(card, psk, &negotiated, dtim, aid)
     }
 
     /// Authentication and association on the granted channel; the AID. The
     /// records for an associated station follow before the channel is given
     /// back.
-    fn associate(&self, card: &mut Card, ssid: &Ssid, ap: &Ap, dtim: u8) -> Result<u16, JoinError> {
+    fn associate(&self, card: &mut Card, ssid: &Ssid, ap: &mut Ap, dtim: u8) -> Result<u16, JoinError> {
         let mac = self.mac;
         let band = ap.band();
         let rate = Some(band.basic_rates_idx());
-        let mut buf = [0u8; 512];
+        let mut buf = [0u8; 160];
         let len = sta::auth_request(&mut buf, &ap.bssid, &mac).ok_or(JoinError::Timeout)?;
-        let d = Txd { wcid: join::AP_WCID, fixed_rate: rate, protect: false, pid: Some(PID_AUTH) };
+        let d = Txd { wcid: join::AP_WCID, disable_ba: true, fixed_rate: rate, protect: false, pid: Some(PID_AUTH) };
         let auth = Self::exchange(card, "auth", &buf[..len], &d, |f| {
             Auth::parse(f).filter(|a| a.from == ap.bssid && a.to == mac && a.transaction == 2).map(|a| a.status)
         })?;
@@ -1035,21 +1050,20 @@ impl Station {
                 return Err(JoinError::Timeout);
             }
         }
-        let tail: &[u8] = if band == Band::G5 { &sta::ASSOC_TAIL_5G_LEGACY } else { &sta::ASSOC_TAIL_2G_LEGACY };
-        let len = sta::assoc_request(&mut buf, &ap.bssid, &mac, ssid.as_bytes(), tail).ok_or(JoinError::Timeout)?;
-        // ESS and privacy (and short preamble/slot on 2.4 GHz); no radio
-        // measurement, which the legacy request carries no element for.
-        let cap: u16 = if band == Band::G5 { 0x0011 } else { 0x0431 };
-        buf[24..26].copy_from_slice(&cap.to_le_bytes());
-        let d = Txd { wcid: join::AP_WCID, fixed_rate: rate, protect: false, pid: Some(PID_ASSOC) };
-        let resp = Self::exchange(card, "assoc", &buf[..len], &d, |f| {
-            AssocResp::parse(f).filter(|r| r.from == ap.bssid && r.to == mac)
+        let len = sta::assoc_wmm(&mut buf, &ap.bssid, &mac, ssid.as_bytes(), band == Band::G5, ap.ht)
+            .ok_or(JoinError::Timeout)?;
+        let d = Txd { wcid: join::AP_WCID, disable_ba: true, fixed_rate: rate, protect: false, pid: Some(PID_ASSOC) };
+        let (resp, confirmed) = Self::exchange(card, "assoc", &buf[..len], &d, |f| {
+            let resp = AssocResp::parse(f).filter(|r| r.from == ap.bssid && r.to == mac)?;
+            let ht = ap.ht.and_then(|ht| ht.confirm(f.get(30..)?, ap.channel));
+            Some((resp, ht))
         })?
         .ok_or(JoinError::Timeout)?;
         if resp.status != 0 {
             say_dec("assoc: refused, status", u64::from(resp.status));
             return Err(JoinError::Timeout);
         }
+        ap.ht = confirmed;
         say_dec("assoc: accepted, aid", u64::from(resp.aid));
         let mut b = [0u8; 192];
         let n = join::bss_info(&mut b, ap, &mac, Phase::Connected { dtim }).ok_or(JoinError::Timeout)?;
@@ -1077,9 +1091,11 @@ impl Station {
             supplicant: Supplicant::new(psk, ap.bssid, mac, snonce, &sta::RSN_IE),
             keyed: false,
             replay: ccmp::Replay::new(),
+            tx_ba: ba::Originator::default(),
         };
         let deadline = now_us() + HANDSHAKE_MS * 1000;
         let mut mic_failures = 0u32;
+        let mut early = ba::EarlyRequests::default();
         while now_us() < deadline {
             if stopped() {
                 return Err(JoinError::Timeout);
@@ -1087,16 +1103,18 @@ impl Station {
             let mut out = [0u8; eapol::HDR_LEN + eapol::MAX_KEY_DATA];
             let mut step: Option<Result<Action, eapol::Drop>> = None;
             let mut gone: Option<Goodbye> = None;
-            let mut buf = [0u8; 2048];
             drain(card, |fr| {
+                let f = fr.body;
+                if ap.ht.is_some() && f[0] == 0xd0 {
+                    early.observe(f, &ap.bssid, &mac);
+                }
                 if step.is_some() {
                     return;
                 }
-                let f = plain(fr, &mut buf);
                 if let Some(g) = Goodbye::parse(f).filter(|g| g.applies_to(&ap.bssid, &mac)) {
                     gone = Some(g);
                 } else if let Some(d) =
-                    Data::parse(f, false).filter(|d| d.bssid == ap.bssid && d.ethertype == sta::ETHERTYPE_EAPOL)
+                    Data::parse(f, false).filter(|d| !d.protected && d.bssid == ap.bssid && d.ethertype == sta::ETHERTYPE_EAPOL)
                 {
                     step = Some(peer.supplicant.handle(d.payload, &mut out));
                 }
@@ -1121,7 +1139,12 @@ impl Station {
                     // before the pairwise key is in the card.
                     let t0 = now_us();
                     while !card.tx_done(token) && now_us() < t0 + 200_000 {
-                        drain(card, |_| {});
+                        // The AP can start RX BA immediately after message 4.
+                        drain(card, |fr| {
+                            if ap.ht.is_some() {
+                                early.observe(fr.body, &ap.bssid, &mac);
+                            }
+                        });
                         nap(POLL_MS);
                     }
                     if !card.tx_done(token) {
@@ -1137,6 +1160,19 @@ impl Station {
                     let _ = card.take_beacon_loss();
                     self.set_beacon_filter(card, true);
                     peer.keyed = true;
+                    if let Some(ht) = ap.ht {
+                        akuma_primitives::safe_print!(
+                            96,
+                            "[mt7925] connected HT20 nss={} tx_mcs={:#06x}\n",
+                            ht.nss,
+                            ht.tx_mcs
+                        );
+                        for a in early.pending() {
+                            aggregation::handle(card, &mut peer, &mac, &mut aggregation::RX.lock(), a);
+                        }
+                    } else {
+                        akuma_primitives::safe_print!(64, "[mt7925] connected legacy\n");
+                    }
                     self.peer = Some(peer);
                     LINK.flush_transmit();
                     LINK.link_changed();
@@ -1158,9 +1194,12 @@ impl Station {
         Err(if mic_failures > 0 { JoinError::AuthFailed } else { JoinError::Timeout })
     }
 
-    fn clear_peer(&mut self) -> bool {
+    fn clear_peer(&mut self, card: &mut Card) -> bool {
         self.liveness = akuma_mt7925::station::RxLiveness::default();
         LINK.flush_transmit();
+        if let Some(peer) = self.peer.as_mut() {
+            aggregation::clear(card, peer);
+        }
         let had_peer = self.peer.take().is_some();
         if had_peer {
             LINK.link_changed();
@@ -1168,9 +1207,9 @@ impl Station {
         had_peer
     }
 
-    fn link_lost(&mut self) {
+    fn link_lost(&mut self, card: &mut Card) {
         with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.rejoins += 1; } });
-        self.clear_peer();
+        self.clear_peer(card);
         akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         self.reconnect.link_lost(now_us());
         self.rejoin = self.last.map(|(b, _)| b);
@@ -1188,19 +1227,19 @@ impl Station {
     /// Tell the access point the station is going (a deauthentication,
     /// [`sta::REASON_LEAVING`]) and forget the association. Nothing when not
     /// joined. The association itself is dropped by [`Station::clear_peer`].
-    fn leave(&mut self, card: &mut Card) {
+    fn leave(&self, card: &mut Card) {
         if self.peer.is_none() { return; }
         note_disconnect(1, sta::REASON_LEAVING);
         self.send_leave(card);
     }
 
     /// Enqueue a leaving frame without replacing the already-recorded cause.
-    fn send_leave(&mut self, card: &mut Card) {
+    fn send_leave(&self, card: &mut Card) {
         let Some(peer) = self.peer.as_ref() else { return };
         let (bssid, rate) = (peer.ap.bssid, peer.ap.band().basic_rates_idx());
         let mut f = [0u8; akuma_ieee80211::frame::HDR_LEN + 2];
         if let Some(n) = sta::deauth(&mut f, &bssid, &self.mac, sta::REASON_LEAVING) {
-            let d = Txd { wcid: join::AP_WCID, fixed_rate: Some(rate), protect: false, pid: None };
+            let d = Txd { wcid: join::AP_WCID, disable_ba: true, fixed_rate: Some(rate), protect: false, pid: None };
             if card.send_frame(&f[..n], &d).is_ok() {
                 // Let it go out before the next join resets the records.
                 let t0 = now_us();
@@ -1215,7 +1254,7 @@ impl Station {
     /// Forget the association ([`Station::leave`] has told the access point).
     fn disconnect(&mut self, card: &mut Card) {
         self.reconnect.disconnect();
-        if self.clear_peer() {
+        if self.clear_peer(card) {
             say("disconnected");
         }
         self.set_beacon_filter(card, false);
@@ -1240,29 +1279,19 @@ impl Station {
         let mut gone: Option<Goodbye> = None;
         let mut delivered = 0u32;
         let stats = &mut self.stats;
-        let mut buf = [0u8; 2048];
-        drain(card, |fr| {
-            let f = plain(fr, &mut buf);
-            if let Some(g) = Goodbye::parse(f).filter(|g| g.applies_to(&bssid, &mac)) {
-                gone = Some(g);
-                return;
-            }
-            if beacon::parse(f, false).is_some_and(|b| b.bssid == bssid) {
-                // Not `heard`: the boot-79 stall kept beacons and froze data.
-                stats.beacons = stats.beacons.wrapping_add(1);
-            }
-            if f.len() >= 16 && f[10..16] == bssid {
-                if f[0] == 0xd0 { stats.actions = stats.actions.wrapping_add(1); }
-                if f[0] == 0x84 { stats.bar = stats.bar.wrapping_add(1); }
-            }
-            let protected = fr.body.len() > 1 && fr.body[1] & 0x40 != 0;
-            if let Some(d) = Data::parse(f, false).filter(|d| d.bssid == bssid) {
+        let ht = peer.ap.ht.is_some();
+        let mut rx = aggregation::RX.lock();
+        let mut control = None;
+        let mut expired = 0u8;
+        let mut emit = |f: &[u8], decrypted: Option<scan::Decrypted>, stats: &mut LinkStats| {
+            let protected = f[1] & 0x40 != 0;
+            if let Some(d) = Data::parse_stripped(f).filter(|d| d.bssid == bssid) {
                 stats.heard = stats.heard.wrapping_add(1);
                 stats.rx_data += 1;
                 if d.da[0] & 1 != 0 {
                     stats.rx_group += 1;
                 }
-                match (protected, fr.decrypted) {
+                match (protected, decrypted) {
                     (true, None) => stats.rx_undecrypted += 1,
                     (true, Some(dec)) if !fresh(&mut peer.replay, f, &dec, stats) => {}
                     (false, _) if d.ethertype != sta::ETHERTYPE_EAPOL => stats.rx_clear += 1,
@@ -1277,10 +1306,10 @@ impl Station {
                         }
                     }
                 }
-            } else if let Some(a) = Amsdu::parse(f, false).filter(|a| a.bssid == bssid) {
+            } else if let Some(a) = Amsdu::parse_stripped(f).filter(|a| a.bssid == bssid) {
                 stats.heard = stats.heard.wrapping_add(1);
                 stats.amsdu = stats.amsdu.wrapping_add(1);
-                let Some(dec) = fr.decrypted else {
+                let Some(dec) = decrypted else {
                     stats.rx_undecrypted += 1;
                     return;
                 };
@@ -1293,7 +1322,58 @@ impl Station {
                     }
                 }
             }
+        };
+        let now = now_us();
+        drain_until(card, |fr| {
+            let f = fr.body;
+            if let Some(g) = Goodbye::parse(f).filter(|g| g.applies_to(&bssid, &mac)) {
+                gone = Some(g);
+                return true;
+            }
+            if beacon::parse(f, false).is_some_and(|b| b.bssid == bssid) {
+                stats.beacons = stats.beacons.wrapping_add(1);
+            }
+            if f[10..16] == bssid {
+                if f[0] == 0xd0 {
+                    stats.actions = stats.actions.wrapping_add(1);
+                    if ht {
+                        control = ba::Action::parse(f, &bssid, &mac);
+                        aggregation::note_action(f, control.is_some());
+                        return control.is_some();
+                    }
+                }
+                if f[0] == 0x84 {
+                    stats.bar = stats.bar.wrapping_add(1);
+                    if ht
+                        && let Some((tid, ssn)) = ba::bar(f, &bssid, &mac)
+                        && let Some(w) = rx.get_mut(usize::from(tid))
+                    {
+                        w.bar(now, ssn, &mut |f, dec| emit(f, Some(dec), stats));
+                    }
+                    return false;
+                }
+            }
+            if ht
+                && let Some(dec) = fr.decrypted
+                && let Some((tid, seq)) = ba::qos_sequence(f, &bssid, &mac)
+                && let Some(w) = rx.get_mut(usize::from(tid))
+            {
+                if fr.ampdu {
+                    stats.ampdu = stats.ampdu.wrapping_add(1);
+                }
+                w.receive(now, seq, f, dec, &mut |f, dec| emit(f, Some(dec), stats));
+            } else {
+                emit(f, fr.decrypted, stats);
+            }
+            false
         });
+        if ht {
+            for (tid, w) in rx.iter_mut().enumerate() {
+                if w.poll(now, &mut |f, dec| emit(f, Some(dec), stats)) {
+                    expired |= 1 << tid;
+                }
+            }
+        }
         let beacon_loss = card.take_beacon_loss().filter(|_| self.beacon_filter == Some(true));
         if let Some(g) = gone {
             note_disconnect(if g.deauth { 2 } else { 3 }, g.reason);
@@ -1303,15 +1383,32 @@ impl Station {
             say_dec("firmware reported beacon loss, reason", u64::from(event.reason));
         }
         if gone.is_some() || beacon_loss.is_some() {
+            drop(rx);
             link_report(card, &self.stats);
-            self.link_lost();
+            self.link_lost(card);
             return;
         }
+        if ht {
+            if expired != 0 {
+                aggregation::poll_rx(card, peer, &mac, &mut rx, expired);
+            }
+            if let Some(a) = control {
+                aggregation::handle(card, peer, &mac, &mut rx, a);
+            }
+            if aggregation::poll_tx(card, peer, &mac) {
+                stats.ba_requests = stats.ba_requests.wrapping_add(1);
+            }
+        }
+        drop(rx);
         if delivered > 0 {
             akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         }
+        let now = now_us();
         let mut eth = [0u8; FRAME_MAX];
         for _ in 0..LINK.capacity() {
+            if peer.tx_ba.waiting() {
+                break;
+            }
             let Some(n) = LINK.next_transmit(&mut eth) else { break };
             if n < 14 {
                 continue;
@@ -1320,8 +1417,15 @@ impl Station {
             da.copy_from_slice(&eth[..6]);
             let ethertype = u16::from_be_bytes([eth[12], eth[13]]);
             self.stats.tx += 1;
-            if send_data(card, peer, &mac, &da, ethertype, &eth[14..n], None).is_err() {
+            let data = ht && ethertype != sta::ETHERTYPE_EAPOL;
+            let pid = (data && peer.tx_ba.need_status(now)).then_some(aggregation::PID_DATA);
+            if send_data(card, peer, &mac, &da, ethertype, &eth[14..n], pid).is_err() {
                 self.stats.tx_failed += 1;
+            } else if data {
+                if pid.is_some() {
+                    self.stats.ba_probes = self.stats.ba_probes.wrapping_add(1);
+                }
+                peer.tx_ba.sent(now, aggregation::TX_TID);
             }
         }
         if now_us() >= self.next_report {
@@ -1352,6 +1456,9 @@ impl Station {
                     }
                     if install_keys(card, &peer.ap.bssid, &tk, gtk.idx, &gtk.key).is_ok() {
                         with_status(|s| { if let Some(d) = s.diagnostics.as_mut() { d.pairwise_rekeys += 1; } });
+                        for w in aggregation::RX.lock().iter_mut() {
+                            w.discard();
+                        }
                         peer.replay.pairwise_rekeyed();
                         peer.replay.group_rekeyed();
                         say_dec("eapol: pairwise rekey: keys installed, group key id", u64::from(gtk.idx));
@@ -1385,7 +1492,7 @@ impl Station {
             } });
             akuma_primitives::safe_print!(128, "[mt7925] RX silence for 30 s with sustained TX; rejoining\n");
             self.send_leave(card);
-            self.link_lost();
+            self.link_lost(card);
         }
     }
 }
@@ -1426,7 +1533,8 @@ fn send_data_as(
     protect: bool,
 ) -> Result<u16, ()> {
     let mut f = [0u8; FRAME_MAX + 64];
-    let n = sta::data_frame(&mut f, &peer.ap.bssid, mac, da, 0, 0, None, ethertype, payload).ok_or(())?;
+    let n =
+        sta::data_frame(&mut f, &peer.ap.bssid, mac, da, aggregation::TX_TID, 0, None, ethertype, payload).ok_or(())?;
     if protect {
         f[1] |= 0x40;
     }
@@ -1436,6 +1544,9 @@ fn send_data_as(
         fixed_rate: eapol.then(|| peer.ap.band().basic_rates_idx()),
         protect,
         pid,
+        // Preserve the legacy TXD. On HT, guard against a stale firmware
+        // agreement even if the most recent disable command failed.
+        disable_ba: peer.ap.ht.is_some() && peer.tx_ba.active().is_none(),
     };
     card.send_frame(&f[..n], &d).map_err(|e| card_error("data tx", e))
 }
@@ -1455,6 +1566,15 @@ fn link_report(card: &Card, s: &LinkStats) {
         serial::puts(what);
         serial::put_dec(u64::from(v));
     };
+    if s.ba_probes != 0 || s.ampdu != 0 {
+        akuma_primitives::safe_print!(
+            128,
+            "[mt7925] ba_probes={} addba_sent={} rx_ampdu_mpdu={}\n",
+            s.ba_probes,
+            s.ba_requests,
+            s.ampdu
+        );
+    }
     serial::puts("[mt7925] link:");
     n(" rx data ", s.rx_data);
     n(" group ", s.rx_group);
