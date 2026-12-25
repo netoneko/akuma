@@ -6,13 +6,14 @@
 #[derive(Clone, Copy)]
 pub struct Cpu {
     apic: u32,
+    core: u8,
     highest: Option<u8>,
     class: Option<u8>,
 }
 
 impl Cpu {
-    /// AMD PPR, Fn8000_001E: EAX ExtendedApicId, EBX[15:8] ThreadsPerCore
-    /// minus one. Only SMT2 gives us the one-bit thread ID used here.
+    /// AMD PPR, Fn8000_001E: EAX ExtendedApicId, EBX[7:0] CoreId, EBX[15:8]
+    /// ThreadsPerCore minus one. Only SMT2 gives us the one-bit thread ID used here.
     /// Fn8000_0026 subleaf 0: EAX[30] Heterogeneous, EBX[31:28] CoreType.
     #[must_use]
     pub fn amd(
@@ -34,9 +35,37 @@ impl Cpu {
         };
         Some(Self {
             apic,
+            core: (ebx_1e & 0xff) as u8,
             highest: highest.filter(|&h| h != 0),
             class,
         })
+    }
+}
+
+impl Cpu {
+    /// The extended APIC id (Fn8000_001E EAX).
+    #[must_use]
+    pub fn apic(&self) -> u32 {
+        self.apic
+    }
+
+    /// The physical core's id (Fn8000_001E EBX[7:0]); SMT siblings share it.
+    #[must_use]
+    pub fn core_id(&self) -> u8 {
+        self.core
+    }
+
+    /// CPPC HighestPerf, when the register held a usable value.
+    #[must_use]
+    pub fn highest(&self) -> Option<u8> {
+        self.highest
+    }
+
+    /// Fn8000_0026 CoreType on a heterogeneous part: `Some(false)` for a
+    /// performance core, `Some(true)` for an efficiency (compact) core.
+    #[must_use]
+    pub fn efficiency(&self) -> Option<bool> {
+        self.class.map(|c| c == 1)
     }
 }
 
@@ -222,6 +251,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn facts_read_back() {
+        let zen = Cpu::amd(13, 256 | 6, Some(166), Some((1 << 30, 0))).unwrap();
+        assert_eq!((zen.apic(), zen.core_id(), zen.highest(), zen.efficiency()), (13, 6, Some(166), Some(false)));
+        let compact = Cpu::amd(4, 256 | 2, Some(0), Some((1 << 30, 1 << 28))).unwrap();
+        assert_eq!((compact.core_id(), compact.highest(), compact.efficiency()), (2, None, Some(true)));
+        let uniform = Cpu::amd(4, 256, Some(120), Some((0, 0))).unwrap();
+        assert_eq!(uniform.efficiency(), None);
     }
 
     #[test]

@@ -11,10 +11,17 @@
 //! call for no information gained. A hybrid-core part would be reported wrongly;
 //! that is the stated cost.
 //!
-//! **What is left out is deliberate:** `cpu MHz`, `cache size`, `physical id`,
-//! `core id`, `cpu cores` and `bogomips`. The kernel does not know the first
-//! four (no topology enumeration, no frequency source) and a plausible made-up
-//! number is worse than a missing key. `flags` is what `cpuid` *advertises*; the
+//! **Topology** (`physical id`, `siblings`, `core id`, `cpu cores`, `apicid`) is
+//! per CPU, from the observation each CPU made of itself at bring-up
+//! (`smp::cpu_facts`: CPUID Fn8000_001E and CPPC), so it is right on a hybrid
+//! part. On a heterogeneous AMD part two Akuma keys follow: `core type`
+//! (`performance` or `efficiency`, Fn8000_0026 CoreType) and `cppc highest perf`;
+//! Linux shows those in sysfs instead. Where there is no observation (guests,
+//! Intel, no SMT2) the keys are absent.
+//!
+//! **What is left out is deliberate:** `cpu MHz`, `cache size` and `bogomips`.
+//! The kernel has no frequency source, and a plausible made-up number is worse
+//! than a missing key. `flags` is what `cpuid` *advertises*; the
 //! kernel enables the state of every vector extension it lists, AVX-512 included
 //! (`smp::enable_xsave`), so the two agree on bare metal. A guest's hypervisor
 //! may still mask more at `XCR0`; userspace that matters (Chromium, V8) reads
@@ -108,6 +115,20 @@ pub fn render(core: usize, buf: &mut [u8]) -> usize {
     let _ = writeln!(w, "model\t\t: {model}");
     let _ = writeln!(w, "model name\t: {}", core::str::from_utf8(&name[..nlen]).unwrap_or("?"));
     let _ = writeln!(w, "stepping\t: {}", l1.eax & 0xf);
+    if let (Some(cpu), Some(cores)) = (crate::smp::cpu_facts(core), crate::smp::physical_cores()) {
+        let _ = writeln!(w, "physical id\t: 0");
+        let _ = writeln!(w, "siblings\t: {}", crate::smp::online_cpus());
+        let _ = writeln!(w, "core id\t\t: {}", cpu.core_id());
+        let _ = writeln!(w, "cpu cores\t: {cores}");
+        let _ = writeln!(w, "apicid\t\t: {}", cpu.apic());
+        let _ = writeln!(w, "initial apicid\t: {}", cpu.apic());
+        if let Some(efficiency) = cpu.efficiency() {
+            let _ = writeln!(w, "core type\t: {}", if efficiency { "efficiency" } else { "performance" });
+        }
+        if let Some(h) = cpu.highest() {
+            let _ = writeln!(w, "cppc highest perf\t: {h}");
+        }
+    }
     let _ = write!(w, "flags\t\t:");
     flags(&mut w, l1.edx, LEAF1_EDX);
     flags(&mut w, l1.ecx, LEAF1_ECX);

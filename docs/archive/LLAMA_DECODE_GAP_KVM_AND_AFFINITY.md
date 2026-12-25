@@ -2,7 +2,7 @@
 
 ## Question
 
-On the yoga7 (Ryzen AI 7 445: 4 Zen 5 + 8 Zen 5c, no SMT exposed as 12 CPUs) LFM3 1.7B Q4_K_M
+On the yoga7 (Ryzen AI 7 445: 2 Zen 5 + 4 Zen 5c cores with SMT2, 12 CPUs; layout below) LFM3 1.7B Q4_K_M
 decoded at 43.6 tok/s on Akuma against 48.7 on Linux (Pop) with repack on, 40.8 vs 42.4 with
 it off. Is the gap in the kernel (per-token overhead: futex, ticks, faults) or in this machine
 (core placement over two core types, clocks)?
@@ -57,7 +57,7 @@ With every thread masked off CPU 0 (`pin ffe`, below), same command:
 | 11 | 44.99 ± 0.46 | 42.92 ± 0.40 |
 | 12 | 25.66 ± 0.58 | 24.37 ± 0.12 |
 
-Keeping the boot core free costs 3-5 %: it is one of the four Zen 5 cores, and the cliff at 12
+Keeping the boot core free costs 3-5 %: it is one of the two Zen 5 cores, and the cliff at 12
 follows the thread count, not CPU 0 (12 threads on 11 CPUs fall off the same way).
 
 ## Affinity: verified
@@ -82,11 +82,50 @@ OpenMP program; each thread spins 2 s, sampling `sched_getcpu()`, and reports
 The kernel side: `sched_setaffinity`/`sched_getaffinity` (`crates/akuma-kernel-amd64/src/usermode.rs`,
 decoded by `akuma-affinity`, stored and enforced by `sched::set_affinity` / `can_run`).
 
+## Topology, and decode by placement
+
+`/proc/cpuinfo` now carries each CPU's topology (`physical id`, `siblings`, `core id`, `cpu cores`,
+`apicid`, and on a heterogeneous AMD part `core type` and `cppc highest perf`), from the observation each
+CPU makes of itself at bring-up (`smp::cpu_facts`). On the yoga7:
+
+| CPUs | core | type | CPPC highest |
+|---|---|---|---|
+| 0, 6 | 0 | performance (Zen 5) | 196 |
+| 1, 7 | 1 | performance (Zen 5) | 196 |
+| 2-5, 8-11 | 2-5 (CPU *n* and *n*+6 share one) | efficiency (Zen 5c) | 144 |
+
+`powersaved`'s `cppc_max=160` holds the Zen 5 cores below their 196, so a spin loop measures them only
+~16 % faster than the compact ones.
+
+Decode (`tg128`, `-r 5`) under `pin MASK`, kernel with the cpuinfo change:
+
+| threads, placement | tok/s |
+|---|---|
+| 2 on the Zen 5 cores (`3`) | 35.35 |
+| 4 on the Zen 5 cores and their siblings (`c3`) | 39.70 |
+| 4, one per compact core (`3c`) | 41.99, 41.88 |
+| 4 free | 43.59 |
+| 5, CPU 0 + the compact cores (`3d`) | 44.85 |
+| 6, one per core (`3f`) | 45.70, 45.65 |
+| 8 free / `ff` | 45.51 / 45.57 |
+| 10 free / `3ff` | 45.45 / 45.23 |
+
+From 6 threads up placement does not matter: ~45.5. `cppc_max=0` against `160` (powersaved stopped):
+45.7-46.3 either way. During decode the fabric sits at `fclk:2000 memclk:1000` (memclk's top level, LPDDR5X
+8000) and DRAM traffic reads ~49 GB/s, the weights times tok/s.
+
+**The like-for-like gap.** The gym's Linux measurements (`gym docs/lfm3.md` § Placement by hand,
+Performance profile) give 48.5 tok/s at `3c`, Linux's best llama.cpp configuration, against 42.0 here: 15 %
+at the same placement, where the KVM A/B on Zen 4 found none. The difference is in how the compact cores run
+under Akuma (effective clock, C-states of the idle cores, prefetch), not in where threads go.
+
 ## Still open
 
 - Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
-- Which threads should go on the Zen 5 cores: llama.cpp's own `--cpu-mask`/`--cpu-strict` with
-  a Zen 5 / Zen 5c split, now that pinning is known to work.
+- The 15 % at `3c`: per-core effective clock (APERF/MPERF) under load on both systems, then idle-core
+  C-states and prefetcher MSRs.
+- Akuma has no `/sys/devices/system/cpu`; Cera decides whether to pin from it, and libgomp's "Affinity not
+  supported" may come from the same absence.
 - libgomp's "Affinity not supported on this configuration" on Akuma.
 
 ## Background

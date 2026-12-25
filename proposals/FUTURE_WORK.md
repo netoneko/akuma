@@ -93,7 +93,8 @@ Under KVM on equal cores Akuma decodes as fast as Linux; the yoga7's gap is in h
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
 | L1 | Linux's 48.7 tok/s on the yoga7 has no recorded thread count; Akuma is 45.1 at 10 threads and 25.7 at 12 | the remaining ~7 % may be a like-for-unlike comparison | `llama-bench -p 0 -n 128 -t {8,10,12}` under Pop |
-| L2 | Which threads belong on the Zen 5 cores | decode is a barrier per step; the slowest core sets the pace | llama.cpp `--cpu-mask`/`--cpu-strict` with a Zen 5 / Zen 5c split, now that pinning is verified |
+| L2 | **Same placement, 15 % slower**: 4 threads one per compact core decode at 42.0 tok/s on Akuma, 48.5 on Linux; placement itself is settled (≥6 threads: ~45.5 anywhere) | the remaining decode gap, localized to how the Zen 5c cores run | per-core APERF/MPERF under load on both systems, then idle-core C-states and prefetcher MSRs |
+| L4 | No `/sys/devices/system/cpu` on Akuma | Cera pins only when sysfs shows mixed core speeds; libgomp may need it too | the topology now in `/proc/cpuinfo` (`smp::cpu_facts`) as sysfs `topology/` and `cpu_capacity` |
 | L3 | libgomp prints "Affinity not supported on this configuration" on Akuma and ignores `GOMP_CPU_AFFINITY`/`OMP_PROC_BIND` | OpenMP programs cannot pin themselves | run the same binary under Alpine Linux; if it pins there, find what Akuma reports differently (observe only: libgomp is GPL) |
 
 ### Kernel address randomization (added 2026-12-26)

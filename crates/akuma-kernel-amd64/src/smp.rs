@@ -698,6 +698,27 @@ fn observe_cpu(idx: usize) {
     }
 }
 
+/// CPU `i`'s boot-time observation: APIC id, core id, CPPC HighestPerf and core
+/// type. `None` off bare AMD hardware with CPPC and SMT2 (guests, Intel).
+pub fn cpu_facts(i: usize) -> Option<Cpu> {
+    CPU_FACTS.get(i)?.get()
+}
+
+/// The number of physical cores among the online CPUs: distinct core ids.
+pub fn physical_cores() -> Option<usize> {
+    let online = online_cpus().min(MAX_CPUS);
+    let mut seen = [false; 256];
+    let mut n = 0;
+    for i in 0..online {
+        let id = usize::from(cpu_facts(i)?.core_id());
+        if !seen[id] {
+            seen[id] = true;
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
 fn install_placement(online: usize) {
     let facts = CPU_FACTS.each_ref().map(OnceCopy::get);
     let Some(t) = Topology::new(&facts[..online]) else { return };
