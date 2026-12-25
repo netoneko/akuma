@@ -268,3 +268,4 @@ mod tests {
 pub mod trace;
 pub mod simulator;
 pub mod policy;
+pub mod bar;

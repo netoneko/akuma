@@ -9,7 +9,7 @@ sidebar_collapsed_mode = "hidden"
 # Right end of the tab row: date/time, then power from /proc/power.
 tab_bar_right = [
   { type = "datetime", format = "%a %d %b %H:%M" },
-  { type = "command", command = "/usr/local/bin/herdr-status", interval_seconds = 10, timeout_seconds = 3 },
+  { type = "command", command = "/bin/powerbar", interval_seconds = 10, timeout_seconds = 3 },
 ]
 tab_bar_right_separator = " · "
 

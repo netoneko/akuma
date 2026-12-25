@@ -28,3 +28,7 @@ libakuma = { path = "../libakuma", optional = true }
 [[bin]]
 name = "powerstat"
 path = "src/powerstat.rs"
+
+[[bin]]
+name = "powerbar"
+path = "src/powerbar.rs"

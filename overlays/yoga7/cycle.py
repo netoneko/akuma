@@ -137,15 +137,15 @@ def push_bt():
 
 
 def power_tar():
-    """userspace/powersaved and userspace/powerlog at /bin: the power daemon and the
-    power experiment's recorder (docs/archive/POWER_EXPERIMENT_YOGA7.md)."""
+    """userspace/powersaved and userspace/powerlog at /bin: the power daemon, herdr's bar line
+    (powerbar) and the power experiment's recorder (docs/archive/POWER_EXPERIMENT_YOGA7.md)."""
     import io, tarfile
     subprocess.run(["cargo", "build", "-q", "-p", "powersaved", "-p", "powerlog", "--target", "x86_64-unknown-none", "--release"],
                    cwd=os.path.join(ROOT, "userspace"), check=True)
     rel = os.path.join(ROOT, "userspace/target/x86_64-unknown-none/release")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
-        for name in ("powersaved", "powerlog"):
+        for name in ("powersaved", "powerlog", "powerbar"):
             info = t.gettarinfo(os.path.join(rel, name), "./bin/" + name)
             info.mode = 0o755
             info.uid = info.gid = 0
