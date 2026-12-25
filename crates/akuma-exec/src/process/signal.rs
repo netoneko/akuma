@@ -455,39 +455,12 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     };
     let tgid = proc.tgid;
 
-    // Collect ALL thread IDs in the group (target + siblings) FIRST.
-    // `for_each_process` runs its callback with IRQs disabled, which forbids
-    // allocation — a fixed array bounded by `MAX_PROCESSES` (there can never
-    // be more live threads than that) sidesteps it instead of a `Vec` that
-    // would grow inside the callback.
+    // The group is walked, never copied: the signalled pid's own thread first, then its siblings
+    // in table order, in `table::GROUP_CHUNK`-row chunks (`for_each_sibling`). Gathering every
+    // thread's slot, owner and mask into `MAX_PROCESSES` arrays first put ~10 KiB of a 32 KiB
+    // kernel stack under every `kill(2)` (`docs/reference/stack-frames.md`).
     //
-    // Each entry is `(tid, the pid that recorded it)`, because the **staleness
-    // check below needs both** — see `slot_still_owned_by`.
-    // The third field is the recorded `ThreadRef`: the two effects below (interrupt, pend) happen after the ownership check,
-    // so they go through `with_live` and cannot land on a slot recycled in between.
-    //
-    // Two parallel arrays, 12 bytes an entry, not one of `(tid, pid, ref)`
-    // tuples (24 with padding, and the tid is `r.tid()`): at 512 slots the
-    // tuples were 12 KiB of a 32 KiB kernel stack, this is 6 KiB.
-    let mut owners = [0 as Pid; table::MAX_PROCESSES];
-    let mut refs = [threading::ThreadRef::from_raw(0); table::MAX_PROCESSES];
-    let mut tid_count = 0;
-    if let Some(r) = proc.thread_id.live_ref() {
-        owners[tid_count] = pid;
-        refs[tid_count] = r;
-        tid_count += 1;
-    }
-    table::for_each_process(|p| {
-        if p.pid != pid && p.tgid == tgid
-            && let Some(r) = p.thread_id.live_ref()
-            && tid_count < refs.len() {
-                owners[tid_count] = p.pid;
-                refs[tid_count] = r;
-                tid_count += 1;
-            }
-    });
-
-    // **Drop every slot that no longer belongs to the process that recorded
+    // Every slot is checked with `slot_still_owned_by` before it is touched. **Drop every slot that no longer belongs to the process that recorded
     // it**, before touching any of them.
     //
     // `Process::thread_id` is a *recorded* slot number and thread slots are
@@ -510,21 +483,8 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // while polling `waitpid`: the send after the child dies but before the
     // reap is exactly this window, and one run in ~17 came back `130`.
     // `slot_still_owned_by` prints when it fires, so the next one says so.
-    let mut kept = 0;
-    for i in 0..tid_count {
-        let r = refs[i];
-        if slot_still_owned_by(r.tid(), owners[i]) {
-            refs[kept] = r;
-            kept += 1;
-        }
-    }
-    let all_tids = &refs[..kept];
+    let target = proc.thread_id.live_ref().filter(|r| slot_still_owned_by(r.tid(), pid));
 
-    // Set ALL interrupted flags FIRST — before any wake() call. This prevents
-    // a race where a thread wakes from schedule_blocking, checks
-    // is_current_interrupted() (false — not set yet), and re-enters
-    // schedule_blocking before we set the flag.
-    //
     // Only for a signal that can act (`signal_can_act`): an ignored one is still
     // pended and the thread woken, and `next_delivery` consumes it, but it must
     // not raise the bit that turns the thread's next syscall into `EINTR`.
@@ -533,41 +493,98 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
         (idx < MAX_SIGNALS).then(|| proc.signal_actions.actions.lock()[idx].handler)
     };
     let interrupts = handler.is_none_or(|h| signal_can_act(h, sig));
-
-    // **A caught signal goes to one thread** (POSIX): the target's own if it does not block it,
-    // else the first sibling that does not (`group_handler_thread`). Pending it on every thread
-    // ran the handler once per thread, and also cost every other thread a spurious `EINTR`.
-    // SIGKILL/SIGSTOP and defaults keep the group-wide pend below: those end the whole group.
-    let all_tids = if matches!(handler, Some(crate::process::types::SignalHandler::UserFn(_))) && sig != 9 && sig != 19 {
-        let mut masks = [0u64; table::MAX_PROCESSES];
-        for (m, r) in masks.iter_mut().zip(all_tids) {
-            *m = threading::thread_signal_mask_of(r.tid());
-        }
-        match akuma_syscalls_signal::group_handler_thread(&masks[..all_tids.len()], u64::from(sig)) {
-            Some(i) => &all_tids[i..=i],
-            None => all_tids,
-        }
-    } else {
-        all_tids
-    };
-    if interrupts {
-        for &r in all_tids {
+    let interrupt = |r: threading::ThreadRef| {
+        if interrupts {
             let _ = r.with_live(crate::process::interrupt_thread);
         }
-    }
-
-    // NOW pend signals and wake. pend_signal_for_thread calls wake() internally.
-    // The interrupted flag is already set, so when the thread wakes and checks
-    // is_current_interrupted(), it sees true.
-    for &r in all_tids {
+    };
+    // `pend_signal_for_thread` wakes the thread. Its interrupted flag is raised first, so when
+    // it wakes and checks `is_current_interrupted()` it sees `true` rather than re-entering
+    // `schedule_blocking` on a stale `false`.
+    let pend = |r: threading::ThreadRef| {
         let _ = r.with_live(|tid| threading::pend_signal_for_thread(tid, sig));
+    };
+
+    // **A caught signal goes to one thread** (POSIX): the target's own if it does not block it,
+    // else the first sibling that does not (`akuma_syscalls_signal::HandlerPick`). Pending it on
+    // every thread ran the handler once per thread, and also cost every other thread a spurious
+    // `EINTR`. SIGKILL/SIGSTOP and defaults keep the group-wide pend below: those end the group.
+    if matches!(handler, Some(crate::process::types::SignalHandler::UserFn(_))) && sig != 9 && sig != 19 {
+        let mut pick = akuma_syscalls_signal::HandlerPick::new(u64::from(sig));
+        let mut first = None;
+        let mut chosen = None;
+        let mut offer = |r: threading::ThreadRef| {
+            first.get_or_insert(r);
+            let takes = pick.offer(threading::thread_signal_mask_of(r.tid()));
+            if takes {
+                chosen = Some(r);
+            }
+            takes
+        };
+        if !target.is_some_and(&mut offer) {
+            for_each_sibling(pid, tgid, &mut offer);
+        }
+        // `HandlerPick::finish` is the chosen thread, else the first offered (all block it).
+        if let Some(r) = chosen.or(first) {
+            interrupt(r);
+            pend(r);
+        }
+        return true;
     }
 
-    // `true` regardless of `kept`: the process **exists** — that is what this
-    // return value means and what `sys_kill` maps to `0`-vs-`ESRCH`. A zombie
-    // whose slot has been reissued is still a process a `kill` legitimately
-    // finds; there is simply nothing running to interrupt.
+    // Group-wide: ALL interrupted flags first, then every pend and wake - a second walk, so no
+    // thread is woken before every flag is up.
+    if let Some(r) = target {
+        interrupt(r);
+    }
+    for_each_sibling(pid, tgid, |r| {
+        interrupt(r);
+        false
+    });
+    if let Some(r) = target {
+        pend(r);
+    }
+    for_each_sibling(pid, tgid, |r| {
+        pend(r);
+        false
+    });
+
+    // `true` whether or not a live thread was left: the process **exists** — that is what this
+    // return value means and what `sys_kill` maps to `0`-vs-`ESRCH`. A zombie whose slot has been
+    // reissued is still a process a `kill` legitimately finds; there is nothing running to interrupt.
     true
+}
+
+/// `f` for each live thread of `tgid` other than `pid`'s own, in table order, skipping a slot
+/// that no longer belongs to the pid that recorded it; stops when `f` returns `true`. Works in
+/// `table::GROUP_CHUNK`-row chunks so no `MAX_PROCESSES` buffer lands on the stack, and calls
+/// `f` (which wakes threads) outside the table scan's IRQ mask.
+fn for_each_sibling(pid: Pid, tgid: Pid, mut f: impl FnMut(threading::ThreadRef) -> bool) {
+    const CHUNK: usize = table::GROUP_CHUNK;
+    let mut owners = [0 as Pid; CHUNK];
+    let mut refs = [threading::ThreadRef::from_raw(0); CHUNK];
+    let mut from = Some(0usize);
+    while let Some(start) = from {
+        let mut n = 0usize;
+        from = table::find_process_from(start, |i, p| {
+            if p.pid == pid || p.tgid != tgid {
+                return None;
+            }
+            let r = p.thread_id.live_ref()?;
+            if n == CHUNK {
+                return Some(i);
+            }
+            owners[n] = p.pid;
+            refs[n] = r;
+            n += 1;
+            None
+        });
+        for k in 0..n {
+            if slot_still_owned_by(refs[k].tid(), owners[k]) && f(refs[k]) {
+                return;
+            }
+        }
+    }
 }
 
 /// A terminal signal (`^C`, `^\\`) for the foreground group `pgid` of a terminal

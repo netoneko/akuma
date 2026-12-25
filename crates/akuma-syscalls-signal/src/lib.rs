@@ -278,18 +278,59 @@ pub const fn next_deliverable(pending: u64, mask: u64) -> Option<u64> {
 /// not routed here: those end the whole group anyway, and every thread taking it is how they do.
 #[must_use]
 pub const fn group_handler_thread(masks: &[u64], sig: u64) -> Option<usize> {
-    if masks.is_empty() {
-        return None;
-    }
-    let b = bit(sig) & !UNBLOCKABLE;
+    let mut pick = HandlerPick::new(sig);
     let mut i = 0;
     while i < masks.len() {
-        if masks[i] & b == 0 {
-            return Some(i);
+        if pick.offer(masks[i]) {
+            break;
         }
         i += 1;
     }
-    Some(0)
+    pick.finish()
+}
+
+/// [`group_handler_thread`] as a fold, for a caller that walks the group without first copying
+/// every thread's mask into a buffer (the kernel's `kill` path does, on a 32 KiB stack).
+///
+/// Offer the masks in the same order - the signalled pid's own thread first - and stop at the
+/// first `offer` that returns `true`: that thread takes the signal. [`Self::finish`] is then the
+/// index [`group_handler_thread`] would have returned for the masks offered.
+#[derive(Clone, Copy, Debug)]
+pub struct HandlerPick {
+    blocked_by: u64,
+    offered: usize,
+    chosen: Option<usize>,
+}
+
+impl HandlerPick {
+    #[must_use]
+    pub const fn new(sig: u64) -> Self {
+        Self { blocked_by: bit(sig) & !UNBLOCKABLE, offered: 0, chosen: None }
+    }
+
+    /// The next thread's blocked set. `true` once a thread that takes the signal has been offered;
+    /// later offers change nothing.
+    pub const fn offer(&mut self, mask: u64) -> bool {
+        if self.chosen.is_some() {
+            return true;
+        }
+        if mask & self.blocked_by == 0 {
+            self.chosen = Some(self.offered);
+        }
+        self.offered += 1;
+        self.chosen.is_some()
+    }
+
+    /// The thread to pend on, by offer index: the first that takes it, else the first offered
+    /// (every thread blocks it), `None` when nothing was offered.
+    #[must_use]
+    pub const fn finish(&self) -> Option<usize> {
+        match self.chosen {
+            Some(i) => Some(i),
+            None if self.offered > 0 => Some(0),
+            None => None,
+        }
+    }
 }
 
 // ── tkill's decision ─────────────────────────────────────────────────────────
