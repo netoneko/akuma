@@ -528,9 +528,27 @@ pub fn pend_signal_to_group(pid: Pid, sig: u32) -> bool {
     // Only for a signal that can act (`signal_can_act`): an ignored one is still
     // pended and the thread woken, and `next_delivery` consumes it, but it must
     // not raise the bit that turns the thread's next syscall into `EINTR`.
-    let interrupts = {
+    let handler = {
         let idx = (sig as usize).wrapping_sub(1);
-        idx >= MAX_SIGNALS || signal_can_act(proc.signal_actions.actions.lock()[idx].handler, sig)
+        (idx < MAX_SIGNALS).then(|| proc.signal_actions.actions.lock()[idx].handler)
+    };
+    let interrupts = handler.is_none_or(|h| signal_can_act(h, sig));
+
+    // **A caught signal goes to one thread** (POSIX): the target's own if it does not block it,
+    // else the first sibling that does not (`group_handler_thread`). Pending it on every thread
+    // ran the handler once per thread, and also cost every other thread a spurious `EINTR`.
+    // SIGKILL/SIGSTOP and defaults keep the group-wide pend below: those end the whole group.
+    let all_tids = if matches!(handler, Some(crate::process::types::SignalHandler::UserFn(_))) && sig != 9 && sig != 19 {
+        let mut masks = [0u64; table::MAX_PROCESSES];
+        for (m, r) in masks.iter_mut().zip(all_tids) {
+            *m = threading::thread_signal_mask_of(r.tid());
+        }
+        match akuma_syscalls_signal::group_handler_thread(&masks[..all_tids.len()], u64::from(sig)) {
+            Some(i) => &all_tids[i..=i],
+            None => all_tids,
+        }
+    } else {
+        all_tids
     };
     if interrupts {
         for &r in all_tids {

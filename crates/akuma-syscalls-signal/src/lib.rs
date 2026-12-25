@@ -261,6 +261,37 @@ pub const fn next_deliverable(pending: u64, mask: u64) -> Option<u64> {
     if ready == 0 { None } else { Some(ready.trailing_zeros() as u64 + 1) }
 }
 
+// ── kill's choice of thread ──────────────────────────────────────────────────
+
+/// Which thread of a group takes a process-directed signal that a **handler** will catch.
+///
+/// `masks` are the group's threads' blocked sets, the signalled pid's own thread first. POSIX
+/// delivers a process-directed signal to exactly one thread that does not block it; the target's
+/// own thread is preferred, then the first sibling in `masks` order. When every thread blocks it,
+/// the signal waits on the target's own thread (index 0) until that thread unblocks it - the
+/// closest a per-thread pending set comes to Linux's shared one. `None` only for an empty group.
+///
+/// Pending a caught signal on *every* thread instead runs the handler once per thread: a server
+/// whose `SIGTERM` handler escalates on the second call ("second interrupt, terminating
+/// immediately") then has a dozen threads calling `exit` at once and never finishes
+/// (`docs/archive/KILL_GROUP_SIGNAL_ONE_THREAD.md`). Fatal defaults, `SIGKILL` and `SIGSTOP` are
+/// not routed here: those end the whole group anyway, and every thread taking it is how they do.
+#[must_use]
+pub const fn group_handler_thread(masks: &[u64], sig: u64) -> Option<usize> {
+    if masks.is_empty() {
+        return None;
+    }
+    let b = bit(sig) & !UNBLOCKABLE;
+    let mut i = 0;
+    while i < masks.len() {
+        if masks[i] & b == 0 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    Some(0)
+}
+
 // ── tkill's decision ─────────────────────────────────────────────────────────
 
 /// Does `sig` (1..=64) terminate the process when no handler is installed?
