@@ -15,6 +15,9 @@ sound = ["dep:akuma-virtio-sound", "akuma-virtio-sound/sound", "akuma-syscalls-g
 # User-visible thread ids are pids, as on Linux (`akuma_exec::process::user_tid`).
 linux-tid = ["akuma-syscalls-glue/linux-tid"]
 ext3 = ["akuma-ext2/ext3", "akuma-vfs-glue/ext3"]
+# Temporary heap-leak attribution (akuma-alloc's live histogram), printed by the
+# 30 s sweep. OFF by default; docs/archive/SELFHOST_KERNEL_HEAP_LEAK.md.
+leak-instr = ["akuma-alloc/leak-instr"]
 ext4 = ["ext3", "akuma-ext2/ext4", "akuma-vfs-glue/ext4"]
 ext3-qemu-write-test = ["ext3", "akuma-vfs-glue/ext3-qemu-write-test", "akuma-syscalls-glue/ext3-qemu-write-test"]
 ext3-qemu-crash-test = ["ext3-qemu-write-test", "akuma-ext2/ext3-qemu-crash-test", "akuma-vfs-glue/ext3-qemu-crash-test"]

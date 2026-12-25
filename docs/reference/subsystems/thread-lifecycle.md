@@ -208,7 +208,7 @@ drop(Box<Process>)
 **13 distinct global locks** are reachable from a single `drop(Box<Process>)`.
 Any context that can already hold one of them must never run this drop.
 
-## 4. The three abandoned-stack leaves (`-> !`)
+## 4. The abandoned-stack leaves (`-> !`)
 
 These are the special leaves the diagram must make visible: they end a kernel
 stack **without unwinding it**. No destructor on the abandoned frames runs; no
@@ -219,6 +219,7 @@ lock guard on them is ever released.
 | `enter_user_mode` | initial launch, **every successful execve** (`syscall/proc.rs`) | the whole execve syscall stack |
 | `return_to_kernel` / `_from_fault` | process exit, OOM kill (`alloc_error_handler`), fault kill | the interrupted syscall/fault stack, **including any lock guards it held** |
 | `el1_fault_recovery_pad` | EL1 abort recovery (`exceptions.rs:1732`) | the faulting kernel frame — its `IrqGuard`s/`SpinlockGuard`s leak permanently |
+| `sched::finish` (amd64) | the end of every process task, `usermode::run_process` | `run_process`'s frame: its exit work therefore lives in `exit_teardown`, whose locals drop before `finish` |
 
 Rules that follow (violations of each were found live):
 
@@ -228,7 +229,9 @@ Rules that follow (violations of each were found live):
    exec-heavy load (rustc hammer), ending in the `[OOM] … killing process`
    loop. **Fixed 2026-08-02** (`do_execve`/`exec_shebang` drop all heap locals
    before `enter_user_mode`). The same audit applies to anything added to
-   `return_to_kernel*` upstream frames.
+   `return_to_kernel*` upstream frames, and to amd64's `run_process`: new exit
+   work goes inside `exit_teardown`, never after it
+   ([`AMD64_EXIT_GROUP_MEMBERS_LEAK`](../../archive/AMD64_EXIT_GROUP_MEMBERS_LEAK.md)).
 2. **`return_to_kernel*` and the pressure drain may re-acquire any §3 lock, so
    they must only run from contexts holding none of them.** The drain's module
    doc claims this is vetted; it is true for the idle/exit sites, **unprovable

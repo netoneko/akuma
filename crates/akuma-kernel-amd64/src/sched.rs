@@ -1168,6 +1168,11 @@ pub fn idle_loop() -> ! {
                 // so a box nobody reads `/proc/power` on never misses a wrap.
                 crate::power::rapl_sample();
                 akuma_exec::process::dump_running_process_stats();
+                #[cfg(feature = "leak-instr")]
+                {
+                    akuma_alloc::dump_live_histogram();
+                    akuma_alloc::dump_pc_attribution();
+                }
                 {
                     // Per-fault means, in ns, from the TSC totals `idt` keeps.
                     let n = crate::idt::FAULT_STATS[0].load(Ordering::Relaxed);

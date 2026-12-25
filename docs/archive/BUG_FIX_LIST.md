@@ -13,14 +13,14 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1849
-- **Docs contributing at least one fix:** 573
+- **Total distinct fixes counted:** 1850
+- **Docs contributing at least one fix:** 574
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
-| Memory & Virtual Memory | 213 | 11.5% | 76 |
+| Memory & Virtual Memory | 214 | 11.6% | 77 |
 | Scheduler & Process Management | 170 | 9.2% | 61 |
 | SMP & Locking | 145 | 7.8% | 64 |
 | Networking | 136 | 7.4% | 49 |
@@ -432,7 +432,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/SELECT_NFDS0_NO_SLEEP.md
 - `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
 
-## Memory & Virtual Memory (213 fixes, 76 docs)
+## Memory & Virtual Memory (214 fixes, 77 docs)
+
+### docs/archive/AMD64_EXIT_GROUP_MEMBERS_LEAK.md
+- amd64 `run_process` is `-> !` and ended in `sched::finish()` with `group_members` (a `collect_pids` `Vec` reserved at `MAX_PROCESSES`) still live, so every process exit leaked 2 KiB of kernel heap until the 1 GiB heap ran out (~500 000 exits); the exit work moved into `exit_teardown`, whose locals drop before `finish`. Found by the `leak-instr` histogram and an amd64 `rbp` chain walk.
 
 ### docs/archive/AKUMA_FOUR_PAGE_TABLE_WALKS.md
 - `map_user_page_inner` (the AArch64 demand-paging install) ignored `get_or_create_table_atomic`'s out-of-frames `0` and walked on into physical frame 0, reading and writing it as a page table. Fixed when the descent moved onto `akuma_pagetable::walk::descend`: a failed table allocation now stops the walk and reports "not installed", so the caller frees `pa`

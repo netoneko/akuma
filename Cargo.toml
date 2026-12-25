@@ -263,7 +263,7 @@ ext3-qemu-crash-test = ["ext3-qemu-write-test", "akuma-ext2/ext3-qemu-crash-test
 # OFF by default; build with `--features leak-instr` (and
 # `-C force-frame-pointers=yes` for the call-chain attribution) when chasing a
 # heap leak. docs/archive/SELFHOST_KERNEL_HEAP_LEAK.md.
-leak-instr = ["akuma-kernel-glue/leak-instr"]
+leak-instr = ["akuma-kernel-glue/leak-instr", "akuma-kernel-amd64/leak-instr"]
 
 # PMM pressure instrumentation: the `[PMM-BUDGET]` budget line (per-consumer
 # page counts beside the PMM free count) and `[PMM-USER-OOM]`, which is the

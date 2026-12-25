@@ -1912,6 +1912,35 @@ fn run_process(first: &UserContext) -> ! {
     if let Some(p) = current_process() {
         akuma_exec::process::hold_exited_thread_slot(p.pid, crate::sched::current_task());
     }
+    // **Dropped before `sched::finish`, which never returns.** This function is
+    // `-> !`, so a local still alive at `finish` is never dropped: `group_members`
+    // was, and every process exit leaked its `Vec` — 2 KiB once `collect_pids`
+    // reserved `MAX_PROCESSES` (512) entries, ~100 MB per minute of fork/exec
+    // until the 1 GiB kernel heap ran out (docs/archive/AMD64_EXIT_GROUP_MEMBERS_LEAK.md).
+    // The teardown below runs inside `exit_teardown` for that reason; add new
+    // exit work there, not after it.
+    exit_teardown(status);
+    // 5b slice 1: terminal teardown is a vetted drain site (`process::reclaim`
+    // site 1). On AArch64 `unregister_process`'s RETIRED slots are collected
+    // from the exit paths, the idle loop and the PMM pressure ladder; this
+    // target had none of the three, so before this line every reaped child's
+    // `Box<Process>` parked in the table forever and a long session would have
+    // panicked `register_process` at the 256-slot ceiling.
+    //
+    // Since 5b slice 4 the drain is also what returns a dead process's *memory*:
+    // the registered `Process` owns the address space now, so its `drop` is
+    // `UserAddressSpace::drop` — every user frame and every page table. This
+    // target configures `process_reclaim_cooldown_us: 0` (`exec_runtime.rs`),
+    // so an eligible slot is collected on the first sweep that reaches it.
+    akuma_exec::process::reclaim::drain_retired_if_requested();
+    crate::sched::finish();
+}
+
+/// The exit work of [`run_process`] that holds locals: group capture, thread
+/// drain, shared-write release, `finish_process`, the channel. A function of its
+/// own so every local it makes is dropped on return — `run_process` ends in
+/// `sched::finish`, which does not return, so nothing alive there is ever freed.
+fn exit_teardown(status: u64) {
     // Every pid in this thread group, captured **before** `thread::drain` lets
     // the threads unregister themselves. Each thread has a pid of its own here, and a
     // child records the *spawning thread's* pid as its parent, so a
@@ -1964,20 +1993,6 @@ fn run_process(first: &UserContext) -> ! {
     if let Some(ch) = ch {
         ch.set_exited(status as i32);
     }
-    // 5b slice 1: terminal teardown is a vetted drain site (`process::reclaim`
-    // site 1). On AArch64 `unregister_process`'s RETIRED slots are collected
-    // from the exit paths, the idle loop and the PMM pressure ladder; this
-    // target had none of the three, so before this line every reaped child's
-    // `Box<Process>` parked in the table forever and a long session would have
-    // panicked `register_process` at the 256-slot ceiling.
-    //
-    // Since 5b slice 4 the drain is also what returns a dead process's *memory*:
-    // the registered `Process` owns the address space now, so its `drop` is
-    // `UserAddressSpace::drop` — every user frame and every page table. This
-    // target configures `process_reclaim_cooldown_us: 0` (`exec_runtime.rs`),
-    // so an eligible slot is collected on the first sweep that reaches it.
-    akuma_exec::process::reclaim::drain_retired_if_requested();
-    crate::sched::finish();
 }
 
 /// Every process task starts here.

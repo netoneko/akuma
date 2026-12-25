@@ -130,7 +130,7 @@
     "crates/akuma-xhci"
   ],
   "unsafe_sites": {
-    "crates/akuma-alloc": 21,
+    "crates/akuma-alloc": 23,
     "crates/akuma-boot-aarch64": 6,
     "crates/akuma-boot-amd64": 14,
     "crates/akuma-cpu": 80,

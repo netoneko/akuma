@@ -635,7 +635,9 @@ mod leak_instr {
     // Requires `-C force-frame-pointers=yes` (aarch64-unknown-none omits x29 chains
     // otherwise). Delete this whole block, its call sites and that flag once the
     // leak is named.
-    pub(super) const PCTRACK_SIZE: usize = 144;
+    pub(super) const PCTRACK_SIZE: usize = 2048;
+    /// Lowest tracked size: the 2^11 class (1025..=2048), the amd64 fork/exec leak.
+    pub(super) const PCTRACK_MIN: usize = 1025;
     pub(super) const PC_DEPTH: usize = 6;
     pub(super) const PC_SLOTS: usize = 512;
     /// Interned chain key (FNV of the chain); 0 = free slot.
@@ -665,7 +667,7 @@ mod leak_instr {
     /// previous frame — stacks grow down, so a caller's frame is always at a higher
     /// address, and a real frame is within a page or so of its callee's. A chain
     /// that fails either check stops the walk rather than dereferencing a guess.
-    #[cfg(target_os = "none")]
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     #[inline(never)]
     pub(super) fn capture_chain() -> [usize; PC_DEPTH] {
         let mut out = [0usize; PC_DEPTH];
@@ -691,7 +693,32 @@ mod leak_instr {
         out
     }
 
-    #[cfg(not(target_os = "none"))]
+    /// The amd64 twin: `rbp` under `-C force-frame-pointers=yes`, saved `rbp`
+    /// at `[rbp]` and the return address at `[rbp + 8]`; same validation.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    #[inline(never)]
+    pub(super) fn capture_chain() -> [usize; PC_DEPTH] {
+        let mut out = [0usize; PC_DEPTH];
+        let mut fp: usize;
+        // SAFETY: reads a register.
+        unsafe { core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+        for slot in &mut out {
+            if fp == 0 || fp & 0x7 != 0 || fp < 0xffff_8000_0000_0000 {
+                break;
+            }
+            // SAFETY: as the aarch64 walk: aligned, in the kernel half, and
+            // monotonic-and-nearby after the first step, so on this kernel stack.
+            let (next, ra) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
+            *slot = ra;
+            if next <= fp || next - fp > 0x1_0000 {
+                break;
+            }
+            fp = next;
+        }
+        out
+    }
+
+    #[cfg(not(all(target_os = "none", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     pub(super) fn capture_chain() -> [usize; PC_DEPTH] { [0; PC_DEPTH] }
 
     /// Intern `chain`, returning its slot. `None` when the table is full.
@@ -727,7 +754,7 @@ mod leak_instr {
 
     #[inline]
     pub(super) fn pc_track_alloc(ptr: usize, size: usize) {
-        if size != PCTRACK_SIZE {
+        if !(PCTRACK_MIN..=PCTRACK_SIZE).contains(&size) {
             return;
         }
         let chain = capture_chain();
@@ -740,7 +767,7 @@ mod leak_instr {
 
     #[inline]
     pub(super) fn pc_track_free(ptr: usize, size: usize) {
-        if size != PCTRACK_SIZE {
+        if !(PCTRACK_MIN..=PCTRACK_SIZE).contains(&size) {
             return;
         }
         let i = ptr_slot_index(ptr);
