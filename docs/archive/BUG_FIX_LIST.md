@@ -13,14 +13,14 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1843
-- **Docs contributing at least one fix:** 569
+- **Total distinct fixes counted:** 1845
+- **Docs contributing at least one fix:** 570
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
-| Memory & Virtual Memory | 213 | 11.6% | 76 |
+| Memory & Virtual Memory | 213 | 11.5% | 76 |
 | Scheduler & Process Management | 170 | 9.2% | 61 |
 | SMP & Locking | 145 | 7.9% | 64 |
 | Networking | 136 | 7.4% | 49 |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 97 | 5.3% | 15 |
 | SSH | 56 | 3.0% | 23 |
 | VFS & Filesystem | 157 | 8.5% | 52 |
-| Boot & Drivers | 179 | 9.7% | 41 |
+| Boot & Drivers | 181 | 9.8% | 42 |
 | Signals & Exceptions | 56 | 3.0% | 23 |
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1843** | **100.0%** | **569** |
+| **Total** | **1845** | **100.0%** | **570** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2289,7 +2289,11 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (179 fixes, 41 docs)
+## Boot & Drivers (181 fixes, 42 docs)
+
+### docs/archive/MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH.md
+- MT7925 Block Ack never started: the RX parser dropped every frame with a cipher-mismatch flag, which on a keyed link is every unprotected management frame from the AP, ADDBA included; now passed up undecrypted, as mt76 does.
+- The RX FCS check read RXD DW1 bit 27 (the band index) instead of DW3 bit 24.
 
 ### docs/archive/CPPC_PER_CORE_REQUEST.md
 - amd64 CPPC: `set_epp` built one request from the serving core's capabilities and every core wrote it, so a write served on a compact core (HighestPerf 144) capped the full cores (196); each core now builds its request from its own `CppcCaps1`.

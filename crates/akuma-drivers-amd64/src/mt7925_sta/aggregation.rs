@@ -33,6 +33,16 @@ fn record(card: &mut Card, a: ba::Agreement, tx: bool, enable: bool) -> bool {
 fn send(card: &mut Card, peer: &Peer, mac: &Bssid, action: ba::Action) -> bool {
     let mut f = [0; 33];
     let Some(n) = action.write(&mut f, &peer.ap.bssid, mac) else { return false };
+    if matches!(action, ba::Action::Request { .. }) && diag_slot() {
+        // Hex of the frame we hand the firmware, to check it against the
+        // ADDBA Request layout (IEEE 802.11-2020 9.6.4.2).
+        let mut hex = [0u8; 66];
+        for (i, b) in f[..n].iter().enumerate() {
+            hex[2 * i] = b"0123456789abcdef"[usize::from(b >> 4)];
+            hex[2 * i + 1] = b"0123456789abcdef"[usize::from(b & 15)];
+        }
+        safe_print!(128, "[mt7925] ba-diag tx-frame {}\n", core::str::from_utf8(&hex[..2 * n]).unwrap_or("?"));
+    }
     let d = Txd {
         wcid: join::AP_WCID,
         fixed_rate: Some(peer.ap.band().basic_rates_idx()),
@@ -63,7 +73,42 @@ pub(super) fn clear(card: &mut Card, peer: &mut Peer) {
     }
 }
 
+/// The first BA diagnostics a boot prints; then they stop, so a busy link
+/// cannot flood the console.
+static BA_DIAG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const BA_DIAG_MAX: u32 = 40;
+
+fn diag_slot() -> bool {
+    BA_DIAG.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < BA_DIAG_MAX
+}
+
+/// An action frame from the AP: its frame-control word, category, code,
+/// token, the next two words (status/parameters) and whether it parsed.
+pub(super) fn note_action(f: &[u8], parsed: bool) {
+    if !diag_slot() {
+        return;
+    }
+    let b = |i: usize| f.get(i).copied().unwrap_or(0);
+    safe_print!(
+        160,
+        "[mt7925] ba-diag action len={} fc={:#04x}{:02x} seq={:#06x} cat={} code={} tok={} w27={:#06x} w29={:#06x} parsed={}\n",
+        f.len(), b(1), b(0), u16::from_le_bytes([b(22), b(23)]), b(24), b(25), b(26),
+        u16::from_le_bytes([b(27), b(28)]), u16::from_le_bytes([b(29), b(30)]), u8::from(parsed)
+    );
+}
+
 pub(super) fn handle(card: &mut Card, peer: &mut Peer, mac: &Bssid, rx: &mut Windows, action: ba::Action) {
+    if diag_slot() {
+        match action {
+            ba::Action::Request { token, params, .. } => safe_print!(
+                128, "[mt7925] ba-diag request tok={} tid={} size={} ssn={}\n", token, params.tid, params.size, params.ssn),
+            ba::Action::Response { token, params, status, immediate } => safe_print!(
+                128, "[mt7925] ba-diag response tok={} tid={} size={} status={} immediate={}\n",
+                token, params.tid, params.size, status, u8::from(immediate)),
+            ba::Action::Delete { tid, initiator, reason } => safe_print!(
+                96, "[mt7925] ba-diag delete tid={} initiator={} reason={}\n", tid, u8::from(initiator), reason),
+        }
+    }
     use ba::Action::{Delete, Request, Response};
     match action {
         Request { token, params, immediate } => {
@@ -115,6 +160,12 @@ pub(super) fn poll_tx(card: &mut Card, peer: &mut Peer, mac: &Bssid) -> bool {
         && let Some(request) = peer.tx_ba.status(now, s.seq)
     {
         if send(card, peer, mac, request) {
+            if diag_slot()
+                && let ba::Action::Request { token, params, .. } = request
+            {
+                safe_print!(96, "[mt7925] ba-diag sent request tok={} tid={} size={} ssn={}\n",
+                    token, params.tid, params.size, params.ssn);
+            }
             return true;
         }
         peer.tx_ba.stop(now);

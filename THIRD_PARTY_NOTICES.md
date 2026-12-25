@@ -34,7 +34,7 @@ The HT20 and Block Ack work uses the following parts.
 | `mac80211.c`, `mt7925/init.c` | HT stream masks, short GI, TX MCS definition, 64 KiB A-MPDU support and MPDU density choices |
 | `mt76_connac_mcu.c`, `mt76_connac_mcu.h` | PHY mode and PHY type bitmaps, NIC capability and STA record tags, HT, PHY and RA layouts, BA direction codes |
 | `mt7925/mcu.c`, `mt7925/mcu.h` | PHY capability NSS, BSS mode and 20 MHz RLM stream counts, STA TLV order, HT capabilities, A-MPDU factor and density, rate mask, UNI BA record layout, TID enable bitmap, SSN and window |
-| `mt7925/mac.c`, `mt76_connac3_mac.h` | QoS aggregation trigger, ADDBA management TID, fixed-rate and host-status BA exclusion, TX status framing, format, PID, WCID and sequence fields, RX aggregate indication and QoS reorder eligibility |
+| `mt7925/mac.c`, `mt76_connac3_mac.h` | QoS aggregation trigger, ADDBA management TID, fixed-rate and host-status BA exclusion, TX status framing, format, PID, WCID and sequence fields, RX aggregate indication and QoS reorder eligibility, RXD DW1 cipher-mismatch flags withholding "decrypted" rather than dropping, the RXD DW3 FCS-error and DW1 band-index bits |
 | `mt7925/main.c`, `tx.c` | Host TX start and operational phases, BA stop and RX start, tracking the next QoS sequence |
 | `agg-rx.c` | Host receive window, pre-start, No Ack and duplicate handling, BAR and timeout release, priority timeouts and teardown |
 

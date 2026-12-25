@@ -1338,6 +1338,7 @@ impl Station {
                     stats.actions = stats.actions.wrapping_add(1);
                     if ht {
                         control = ba::Action::parse(f, &bssid, &mac);
+                        aggregation::note_action(f, control.is_some());
                         return control.is_some();
                     }
                 }

@@ -377,6 +377,19 @@ line records removal. The periodic link report includes cumulative
 `rx_ampdu_mpdu` (decrypted unicast QoS MPDUs marked aggregated by RXD).
 Confirm actual TX aggregation and rate with AP statistics or a monitor
 capture. See [throughput investigation](../../archive/WIFI_THROUGHPUT_THEORIES.md).
+The first 40 Block Ack events of a boot are also logged as `[mt7925] ba-diag`
+lines: each action frame from the AP with its raw fields and whether it parsed,
+each request sent (with the frame's hex) and each request, response and DELBA
+handled.
+
+**A cipher mismatch is not a receive error.** Once the pairwise key is in, the
+MAC tags every frame from the AP with the link's cipher, and an unprotected
+management frame (the Block Ack action frames among them) arrives with `CM` or
+`CLM` set in RXD DW1. `akuma_mt7925::scan::frame` passes such a frame up with
+`decrypted: None`; the station refuses undecrypted data itself (`rx_clear`,
+`rx_undecrypted`). Only an ICV/MIC error, a bad FCS (RXD **DW3** bit 24; DW1
+bits 27-28 are the band index) or a header-translated frame is dropped there
+([archive](../../archive/MT7925_ADDBA_DROPPED_AS_CIPHER_MISMATCH.md)).
 
 ## The radio: RTL8852CE (`akuma-rtw89`)
 

@@ -324,7 +324,9 @@ const RXD1_GROUP_2: u32 = 1 << 17;
 const RXD1_GROUP_3: u32 = 1 << 18;
 const RXD1_GROUP_4: u32 = 1 << 19;
 const RXD1_GROUP_5: u32 = 1 << 20;
-const RXD1_FCS_ERR: u32 = 1 << 27;
+/// `MT_RXD3_NORMAL_FCS_ERR`. DW1 bits 27-28 are the band index, which is
+/// what this constant used to read.
+const RXD3_FCS_ERR: u32 = 1 << 24;
 const RXD2_HDR_TRANS: u32 = 1 << 7;
 /// `MT_RXD1_NORMAL_KEY_ID`, `_CM`, `_CLM`, `_ICV_ERR`, `MT_RXD2_NORMAL_SEC_MODE`.
 const RXD1_KEY_ID_SHIFT: u32 = 21;
@@ -367,21 +369,31 @@ fn dw(b: &[u8], i: usize) -> Option<u32> {
 ///
 /// As `mt7925_mac_fill_rx` finds it: `None` for anything but a normal frame (an
 /// MCU event, a TX status), a frame with a bad FCS, one the hardware
-/// translated to an Ethernet header, or one it failed to decrypt (a MIC or
-/// ICV error, or a cipher mismatch).
+/// translated to an Ethernet header, or one that failed decryption (an ICV or
+/// MIC error). A cipher mismatch -- an unencrypted frame on a keyed link --
+/// comes back with `decrypted: None`, for the caller to judge.
 #[must_use]
 pub fn frame(buf: &[u8]) -> Option<Frame<'_>> {
     let (d0, d1, d2, d3) = (dw(buf, 0)?, dw(buf, 1)?, dw(buf, 2)?, dw(buf, 3)?);
     let ty = d0 >> RXD0_PKT_TYPE_SHIFT;
     let flag = (d0 >> RXD0_PKT_FLAG_SHIFT) & 0xf;
     let normal = ty == PKT_TYPE_NORMAL || (ty == PKT_TYPE_RX_EVENT && flag == 1);
-    if !normal || d1 & RXD1_FCS_ERR != 0 || d2 & RXD2_HDR_TRANS != 0 {
+    if !normal || d3 & RXD3_FCS_ERR != 0 || d2 & RXD2_HDR_TRANS != 0 {
         return None;
     }
     let sec_mode = (d2 >> RXD2_SEC_MODE_SHIFT) & 0x1f;
-    if sec_mode != 0 && d1 & (RXD1_CM | RXD1_CLM | RXD1_ICV_ERR) != 0 {
+    // An ICV or MIC failure is a frame that claimed protection and failed it.
+    if d1 & RXD1_ICV_ERR != 0 {
         return None;
     }
+    // A cipher mismatch is **not** an error: the link has a key, and this frame
+    // was not encrypted with it. That is every unprotected management frame
+    // from the AP once the pairwise key is in -- the Block Ack action frames
+    // among them, which this drop hid, so no agreement ever started. Pass it
+    // on undecrypted, as `mt7925_mac_fill_rx` does (it marks a frame decrypted
+    // only without CM/CLM); the station refuses undecrypted *data* itself.
+    let mismatch = d1 & (RXD1_CM | RXD1_CLM) != 0;
+    let sec_mode = if mismatch { 0 } else { sec_mode };
     let len = (d0 & 0xffff) as usize; // reject truncated MPDUs
     let mut at = 32;
     if d1 & RXD1_GROUP_4 != 0 {
@@ -578,6 +590,34 @@ mod tests {
         assert!(frame(&b).unwrap().ampdu);
         b[11] = 0x40;
         assert!(!frame(&b).unwrap().ampdu);
+    }
+
+    /// After the pairwise key is in, the hardware tags the AP's unprotected
+    /// action frames (ADDBA) with the link's cipher and a cipher mismatch.
+    /// They must come through undecrypted, not vanish; an ICV failure must not.
+    #[test]
+    fn a_cipher_mismatch_is_cleartext_and_an_icv_error_is_dropped() {
+        let mut b = [0; 32 + 16 + 33];
+        b[..4].copy_from_slice(&((2u32 << 27) | (32 + 16 + 33)).to_le_bytes());
+        b[8..12].copy_from_slice(&(8u32 << RXD2_SEC_MODE_SHIFT).to_le_bytes()); // CCMP
+        b[48] = 0xd0;
+        b[72] = 3; // Block Ack category
+        let d1 = |bits: u32| (RXD1_GROUP_1 | bits).to_le_bytes();
+        b[4..8].copy_from_slice(&d1(0));
+        assert!(frame(&b).unwrap().decrypted.is_some(), "a decrypted frame keeps its PN");
+        for flag in [RXD1_CM, RXD1_CLM] {
+            b[4..8].copy_from_slice(&d1(flag));
+            let f = frame(&b).expect("a cipher-mismatch frame is delivered");
+            assert!(f.decrypted.is_none());
+            assert_eq!(f.body[0], 0xd0);
+        }
+        b[4..8].copy_from_slice(&d1(RXD1_ICV_ERR));
+        assert!(frame(&b).is_none());
+        // DW1 bit 27 is the band index, not an FCS error; DW3 bit 24 is.
+        b[4..8].copy_from_slice(&d1(1 << 27));
+        assert!(frame(&b).is_some());
+        b[12..16].copy_from_slice(&RXD3_FCS_ERR.to_le_bytes());
+        assert!(frame(&b).is_none());
     }
 
     /// A probe response from the W0 join run, as the event ring delivered
