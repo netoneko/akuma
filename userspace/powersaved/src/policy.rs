@@ -41,8 +41,9 @@ pub const FCLK_MAX: u64 = 2000;
 /// CPPC preference under `policy=max`: 0, all performance (what Linux's `performance` EPP writes).
 pub const EPP_MAX: u8 = 0;
 
-/// The `/dev/power` lines `policy=max` still has to write, given `/proc/power` as it stands:
-/// each knob that differs, `fclk_max=` where the GPU power driver is up (`fclk_max=` present),
+/// The `/dev/power` lines `policy=max` still has to write, given `/proc/power` as it stands.
+///
+/// Each knob that differs, `fclk_max=` where the GPU power driver is up (`fclk_max=` present),
 /// and `epp=` where CPPC is (`cppc=` present). Nothing once everything holds.
 pub fn max_writes(text: &str, mut write: impl FnMut(&str, u64)) {
     let value = |key| crate::fact(text, key).and_then(|v| v.parse::<u64>().ok());
@@ -58,6 +59,37 @@ pub fn max_writes(text: &str, mut write: impl FnMut(&str, u64)) {
     if crate::fact(text, "cppc").is_some() && value("epp") != Some(u64::from(EPP_MAX)) {
         write("epp", u64::from(EPP_MAX));
     }
+}
+
+/// Which policy a lap of `policy=auto` runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// [`max_writes`]: on the charger.
+    Max,
+    /// The adaptive governor ([`choose`] and [`Fabric`]): on battery, and whenever the power
+    /// source is unknown, the side that cannot drain a battery by mistake.
+    Trial,
+}
+
+/// `policy=auto`'s choice from `/proc/power`: [`Mode::Max`] only on `ac=1`.
+#[must_use]
+pub fn auto_mode(text: &str) -> Mode {
+    if crate::fact(text, "ac") == Some("1") { Mode::Max } else { Mode::Trial }
+}
+
+/// The CPPC preference `policy=auto` holds on battery once one has been written: 191, Linux's
+/// `balance_power` (what Pop's Battery profile writes on the yoga7).
+///
+/// CPPC, once on, cannot be handed back to the firmware, so after a charger session (`epp=0`)
+/// battery needs a preference of its own. A boot on battery writes none and keeps the firmware's
+/// P-state, the state the adaptive governor was calibrated in.
+pub const EPP_BATTERY: u8 = 191;
+
+/// On battery under `policy=auto`: the `epp=` to write, if CPPC is on with another preference.
+#[must_use]
+pub fn battery_epp(text: &str) -> Option<u64> {
+    let epp = crate::fact(text, "epp")?.parse::<u64>().ok()?;
+    (epp != u64::from(EPP_BATTERY)).then_some(u64::from(EPP_BATTERY))
 }
 
 /// The fabric clock ceiling while the CPUs idle, MHz: the lowest level, where Linux idles
@@ -208,6 +240,21 @@ mod tests {
         assert!(writes("deadline_bsp=0\nidlesleep=0\nnetpark_ms=10\npumppark_ms=10\nfclk_max=2000\ncppc=1\nepp=0\n").is_empty());
         // No GPU power driver and no CPPC (QEMU, Firecracker): only the knobs.
         assert_eq!(writes("deadline_bsp=0\nidlesleep=1\nnetpark_ms=10\npumppark_ms=10\n"), [("idlesleep".to_string(), 0)]);
+    }
+
+    #[test]
+    fn auto_follows_the_charger() {
+        assert_eq!(auto_mode("source=ec\nac=1\n"), Mode::Max);
+        assert_eq!(auto_mode("source=ec\nac=0\n"), Mode::Trial);
+        // No power source (QEMU) or a garbled line: battery behaviour.
+        assert_eq!(auto_mode("source=none\n"), Mode::Trial);
+        assert_eq!(auto_mode("ac=yes\n"), Mode::Trial);
+        // Battery after the charger: back from max's epp=0; already there, nothing.
+        assert_eq!(battery_epp("cppc=1\nepp=0\n"), Some(191));
+        assert_eq!(battery_epp("cppc=1\nepp=191\n"), None);
+        // Never written (a boot on battery) or no CPPC: the firmware keeps its P-state.
+        assert_eq!(battery_epp("cppc=0\nepp=none\n"), None);
+        assert_eq!(battery_epp("ac=0\n"), None);
     }
 
     #[test]
