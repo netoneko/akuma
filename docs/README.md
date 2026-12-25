@@ -43,6 +43,7 @@ anything reached only from `akuma_exec::init`). When the archive says *fixed*, a
 
 | Symptom | Start here |
 |---|---|
+| Few-thread llama.cpp prefill varies across runs on the Yoga | [Check CPU ranks, SMT siblings and last dispatch](archive/AKUMA_SCHED_CORE_AWARE.md#verify-on-the-yoga) |
 | **`memory allocation of N bytes failed` or `tree-sitter failed to allocate` with plenty of memory free, or a syscall Linux never interrupts answers `EINTR`** | glue answers `EINTR` to any call off its `never_interrupted` list while a signal is between post and delivery. Check the call is on the list (`crates/akuma-syscalls-glue/src/lib.rs`). [hx in malloc](archive/HX_MMAP_EINTR_ALLOC_ABORT.md) · [codex in clock_gettime](archive/CLOCK_GETTIME_EINTR_ON_SIGNAL.md) · probe: `scripts/mem_suite.py --only memintr` |
 | `ping: can't create raw socket` | [IPv4 ICMP sockets and proc network diagnostics](archive/AKUMA_PING_AND_PROC_NET.md) |
 | Two `/dev/dsp` players garble each other, or delay/readiness differs between opens | HDA uses eight software channels with independent OSS queues and accounting. [Behavior](reference/subsystems/drivers/hda.md), [clean-room record](archive/OSS_VMIX_CLEANROOM.md). |

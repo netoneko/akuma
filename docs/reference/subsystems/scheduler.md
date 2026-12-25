@@ -132,6 +132,11 @@ tick that lands while it is held (the switch would spin on this core's own hold)
 - **Round-robin from the current slot** (`pick_next`): the first `READY` or `RUNNING`
   slot after the caller's that is not on a CPU and that this core may run. No weights, no
   priorities.
+- **CPU placement** on the main amd64 kernel can defer a READY slot to an eligible idle
+  peer before the claim. With complete SMT2 and performance data, prefer an empty
+  physical core, then higher performance. The final check before halt ignores this
+  preference. Other kernels keep the original scan and wake paths.
+  [Discovery and dispatch](../../archive/AKUMA_SCHED_CORE_AWARE.md).
 - **Pinning** is the target's `can_run` hook: the boot thread runs on the boot core, each
   idle thread on its own core.
 - **Wake pass.** Before each pick, `wake_pass` readies every `WAITING` thread whose

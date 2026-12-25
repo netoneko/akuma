@@ -133,6 +133,10 @@ fn current() -> usize {
 /// the per-CPU block) and the diagnostics this kernel wires to its own counters and console.
 struct Amd64;
 
+pub fn can_run_on(slot: usize, cpu: usize) -> bool {
+    akuma_sched_amd64::can_run_on::<Amd64>(slot, cpu)
+}
+
 impl akuma_sched_amd64::Platform for Amd64 {
     type User = UserCtx;
     const STACK_SIZE: usize = STACK_SIZE;
@@ -429,26 +433,8 @@ fn register_hooks() {
     // `prepare_task_slot` are the crate's, the rest [`Amd64`]'s `Platform` methods.
     threading::register_arch_hooks(akuma_sched_amd64::hooks::<Amd64>());
 
-    // The scheduler also wants a clock and a console. The other four fields are
-    // the AArch64 GIC's vocabulary, and on this target they are **no-ops with a
-    // reason**, not stubs:
-    //
-    // `trigger_sgi` asks a core to enter its scheduler. AArch64's scheduler
-    // *is* an interrupt handler, so a wake has to raise one; x86_64's is a plain
-    // function call, so a woken thread simply becomes visible to the next
-    // `try_yield` pick and there is nothing to raise. `wake_core` is the
-    // cross-core version of the same request and answers the same way;
-    // `wake_remote_idle` reports that there was no idle core to nudge; and
-    // `end_of_interrupt` has no interrupt to end.
-    //
-    // These were `unreachable!()` for exactly one boot, on the theory that a
-    // field the x86 path never reaches should say so loudly. It reaches
-    // `trigger_sgi` on the very first wake: `ThreadWaker::wake` raises one
-    // unconditionally after a successful `WAITING → READY` CAS, because on
-    // AArch64 that is how the woken thread gets looked at. The self-test caught
-    // it — `[PANIC] sched.rs` immediately after "a parked task is never picked"
-    // — which is the argument for keeping the park checks in the boot suite
-    // rather than trusting a green build.
+    // Default wake protocol. When SMP discovery installs placement,
+    // the ranked hook handles the slot directly instead of the two IPIs.
     threading::register(
         threading::ThreadRuntime {
             uptime_us: crate::net::uptime_us,
@@ -859,7 +845,7 @@ pub fn set_need_resched() {
 pub fn init() {
     KERNEL_ROOT.store(paging::active_root(), Ordering::Relaxed);
     register_hooks();
-    // A deadline readied on one core rings the sleeper's own core (`wake_core` above).
+    // Route deadline wakes too (last core by default).
     threading::set_deadline_wake_kicks(true);
     // Under the BKL, before any switch.
     MACHINE[0].pinned.store(0, Ordering::Relaxed);
@@ -1296,7 +1282,9 @@ pub fn idle_loop() -> ! {
             // it readies the sleepers here, and when there is more than one it
             // can run, a halted core takes the rest rather than waiting out
             // its idle budget.
-            if cpu == 0 && crate::lapic::deadline_bsp_only() && threading::ready_due_deadlines() > 1 {
+            if cpu == 0 && crate::lapic::deadline_bsp_only()
+                && threading::ready_due_deadlines() > 1 && !smp::ranked()
+            {
                 smp::kick_halted_core();
             }
         } else {
@@ -2118,6 +2106,20 @@ fn allow_tick_masked() {
     // that never comes back. That boot keeps the old spin, which is the
     // behaviour it has always had.
     if crate::lapic::timer_running() {
+        // The boot task is also the BSP's idle context. Its park reaches
+        // this halt instead of idle_loop. Give ranked wakes the same
+        // announce/recheck handshake here, only for that context.
+        let boot_idle = smp::ranked() && current() == 0 && threading::slot_is_waiting(0);
+        if boot_idle {
+            smp::set_halted(true);
+            if threading::runnable_exists() || !threading::slot_is_waiting(0) {
+                smp::set_halted(false);
+                // The preferred picker may be queued behind us. Match
+                // idle_loop's lock release before retrying the scan.
+                smp::bkl_drop_window();
+                return;
+            }
+        }
         ALLOW_TICK_HALTS.fetch_add(1, Ordering::Relaxed);
         // Release the BKL across the halt. Every caller sits in a loop that
         // re-checks its own exit condition after this returns (the futex
@@ -2141,6 +2143,9 @@ fn allow_tick_masked() {
         let halt_tsc = begin_halt();
         let halt_started_us = akuma_primitives::clock::uptime_us();
         akuma_cpu::park::wfi();
+        if boot_idle {
+            smp::set_halted(false);
+        }
         note_halted(halt_tsc);
         crate::lapic::restore_periodic();
         // A halt is not CPU time: credit it back to the caller exactly as `idle_loop` does for

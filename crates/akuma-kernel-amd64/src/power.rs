@@ -182,6 +182,14 @@ fn cppc_init() {
     }
 }
 
+/// Local capability only. Reuse the BSP's bare AMD gate and check the MSR
+/// feature on this logical CPU too. Discovery must never enable CPPC.
+pub fn local_cppc_caps() -> Option<akuma_cppc_amd64::Caps> {
+    use akuma_cpu::msr::{self, Msr};
+    (CPPC_OK.load(Ordering::Acquire) && msr::cppc_supported())
+        .then(|| akuma_cppc_amd64::Caps::from_msr(msr::read(Msr::CppcCaps1)))
+}
+
 /// `/dev/power`'s `epp=<n>`: CPPC on and every core asked for its whole window,
 /// autonomous, with preference `epp`. This core applies it now; the others are
 /// kicked and apply it from their idle loop ([`cppc_apply_local`]), each for
