@@ -231,8 +231,13 @@ pub fn switch_to<P: Platform>(from: usize, to: usize) {
 /// `ArchHooks::can_run`: may this core run `slot`? An idle thread is never chosen by the
 /// picker (a core goes idle through `idle_slot`); everything else is the pin / affinity /
 /// reserved-core decision (`akuma_affinity::can_run`).
+#[must_use]
 pub fn can_run<P: Platform>(slot: usize) -> bool {
-    let cpu = P::cpu_index() as u32;
+    can_run_on::<P>(slot, P::cpu_index())
+}
+
+/// The same hard constraints for a prospective wake target.
+pub fn can_run_on<P: Platform>(slot: usize, cpu: usize) -> bool {
     let m = &P::machines()[slot];
     if m.idle.load(Ordering::Relaxed) {
         return false;
@@ -242,7 +247,7 @@ pub fn can_run<P: Platform>(slot: usize) -> bool {
         (pinned != NO_CPU).then_some(pinned),
         m.affinity.load(Ordering::Relaxed),
         RESERVED_CORES.load(Ordering::Relaxed),
-        cpu,
+        cpu as u32,
     )
 }
 

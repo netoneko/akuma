@@ -977,11 +977,9 @@ fn print_verify(h: &mut Hda, pin: u8, dac: u8) {
     p("\n");
 }
 
-/// Find the Intel HDA controller, bring it and its codec up, and register
-/// `/dev/dsp`. Best-effort: on any failure it prints one line and returns, and
-/// the box boots without sound. `selftest` plays a one-second tone through the
-/// same write path `wavplay` uses.
-pub fn init(selftest: bool) {
+// Keep the PCI enumeration scratch space out of the codec graph's frame.
+#[inline(never)]
+fn find_controller() -> Option<(pci::Device, Family)> {
     // The census, and the first function this driver takes: a GPU's HDMI
     // function is class 04:03 too (NVIDIA on the trashcan, Radeon on yoga7).
     let mut pick: Option<(pci::Device, Family)> = None;
@@ -999,7 +997,15 @@ pub fn init(selftest: bool) {
             }
         }
     });
-    let Some((dev, family)) = pick else {
+    pick
+}
+
+/// Find the Intel HDA controller, bring it and its codec up, and register
+/// `/dev/dsp`. Best-effort: on any failure it prints one line and returns, and
+/// the box boots without sound. `selftest` plays a one-second tone through the
+/// same write path `wavplay` uses.
+pub fn init(selftest: bool) {
+    let Some((dev, family)) = find_controller() else {
         p("[HDA] no Intel or AMD audio controller; leaving audio off\n");
         return;
     };

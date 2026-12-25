@@ -64,6 +64,8 @@
 //!   why the old behaviour was a latent deadlock, not a feature).
 
 use akuma_cpu::msr::{self, Msr};
+use akuma_primitives::OnceCopy;
+use akuma_sched_amd64::placement::{Cpu, Topology};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use akuma_ryzen_amd64::acpi::Madt;
@@ -444,6 +446,7 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
     };
     let bsp_id = lapic::apic_id();
     set_bsp_lapic_id(bsp_id);
+    observe_cpu(0);
     let aps = madt.cpus().iter().filter(|&&id| u32::from(id) != bsp_id).count();
     if aps == 0 {
         serial::puts("  smp:  MADT lists one CPU — single core\n");
@@ -547,6 +550,7 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
         started += 1;
     }
     ONLINE.store(1 + started, Ordering::Release);
+    install_placement(1 + started);
     serial::puts("  smp:  ");
     serial::put_dec((1 + started) as u64);
     serial::puts(" cpus online\n");
@@ -668,6 +672,103 @@ fn wait_online(idx: usize) -> bool {
     true
 }
 
+// APs publish their own CPUID and MSR observations before reporting online.
+// The BSP joins them once, outside the scheduler.
+static CPU_FACTS: [OnceCopy<Cpu>; MAX_CPUS] = [const { OnceCopy::new() }; MAX_CPUS];
+static TOPOLOGY: OnceCopy<Topology<MAX_CPUS>> = OnceCopy::new();
+
+fn observe_cpu(idx: usize) {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let Some(caps) = crate::power::local_cppc_caps() else { return };
+    let max = __cpuid(0x8000_0000).eax;
+    if max < 0x8000_001e || __cpuid(0x8000_0001).ecx & (1 << 22) == 0 {
+        return;
+    }
+    let ext = __cpuid(0x8000_001e);
+    if ext.eax != lapic_id_of(idx) {
+        return;
+    }
+    let types = (max >= 0x8000_0026).then(|| {
+        let leaf = __cpuid_count(0x8000_0026, 0);
+        (leaf.eax, leaf.ebx)
+    });
+    let highest = (caps.highest > caps.lowest).then_some(caps.highest);
+    if let Some(cpu) = Cpu::amd(ext.eax, ext.ebx, highest, types) {
+        CPU_FACTS[idx].set(cpu);
+    }
+}
+
+fn install_placement(online: usize) {
+    let facts = CPU_FACTS.each_ref().map(OnceCopy::get);
+    let Some(t) = Topology::new(&facts[..online]) else { return };
+    for i in 0..online {
+        akuma_primitives::safe_print!(96,
+            "[sched] cpu={} apic={} rank={} sibling={}\n",
+            i, lapic_id_of(i), t.rank(i), t.sibling(i));
+    }
+    TOPOLOGY.set(t);
+    akuma_threading::register_placement(akuma_threading::Placement {
+        wake: wake_ready,
+        defer: defer_ready,
+    });
+}
+
+// A late VM CPU start invalidates the boot snapshot. Keep the old scheduler
+// in that case, including its last-core kick for pinned threads.
+fn topology() -> Option<Topology<MAX_CPUS>> {
+    TOPOLOGY.get().filter(|t| t.online() == online_cpus())
+}
+
+pub fn ranked() -> bool {
+    topology().is_some()
+}
+
+fn running_idle(i: usize) -> bool {
+    let cpu = &PERCPU[i];
+    cpu.head.current_task.load(Ordering::Relaxed) == cpu.idle_task.load(Ordering::Relaxed)
+}
+
+fn wake_ready(slot: usize) -> bool {
+    let Some(t) = topology() else { return false };
+    let mut idle = 0;
+    for (i, flag) in HALTED[..t.online()].iter().enumerate() {
+        // A timer interrupt can switch out the idle task before its
+        // post-halt cleanup clears the announcement.
+        if flag.load(Ordering::SeqCst) && running_idle(i) {
+            idle |= 1 << i;
+        }
+    }
+    idle &= !(1 << cpu_index());
+    // Each successful CAS takes a CPU out of the next waker's idle set.
+    // A concurrent waker can beat us, so try the remaining CPUs too.
+    while let Some(i) = t.best(idle, None, |i| sched::can_run_on(slot, i)) {
+        if try_kick(i) {
+            break;
+        }
+        idle &= !(1 << i);
+    }
+    true
+}
+
+fn defer_ready(slot: usize, displacing: bool) -> bool {
+    let Some(t) = topology() else { return false };
+    let me = cpu_index();
+    // The halt CAS clears the flag *before* the IPI. Include peers still
+    // running their idle task so a racing picker cannot steal the wake.
+    // The BSP's idle task doubles as the boot driver and must be parked.
+    let mut idle = 0;
+    for i in 0..t.online() {
+        if running_idle(i) && (i != 0 || akuma_threading::slot_is_waiting(0)) {
+            idle |= 1 << i;
+        }
+    }
+    if let Some(i) = t.preferred_peer(idle, me, displacing, |i| sched::can_run_on(slot, i)) {
+        kick_if_halted(i);
+        return true;
+    }
+    false
+}
+
 /// The wake IPI: its handler only acknowledges it. Arriving is the whole
 /// effect — it ends the target core's `hlt`, and the idle loop it returns to
 /// re-runs the picker.
@@ -705,14 +806,7 @@ pub fn kick_halted_core() {
         if i == me {
             continue;
         }
-        if HALTED[i].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            // `IF` off across the two ICR writes: an interrupt between them
-            // that sends its own IPI would retarget this one.
-            let flags = akuma_cpu::daif::save_and_mask_irq();
-            lapic::send_fixed(PERCPU[i].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
-            // IF back exactly as it was (`restore` is the inverse of the save).
-            akuma_cpu::daif::restore(flags);
-            WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+        if try_kick(i) {
             return;
         }
     }
@@ -729,13 +823,19 @@ pub fn kick_if_halted(cpu: usize) {
     if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
         return;
     }
+    try_kick(cpu);
+}
+
+fn try_kick(cpu: usize) -> bool {
     if HALTED[cpu].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-        // `IF` off across the two ICR writes (see `kick_halted_core`).
+        // Mask across the two ICR writes so a nested IPI cannot retarget this one.
         let flags = akuma_cpu::daif::save_and_mask_irq();
         lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
         akuma_cpu::daif::restore(flags);
         WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+        return true;
     }
+    false
 }
 
 /// Interrupt core `cpu` (not this one) with the wake IPI, whatever it is doing.
@@ -748,7 +848,7 @@ pub fn kick_core(cpu: usize) {
     if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
         return;
     }
-    // `IF` off across the two ICR writes (see `kick_halted_core`).
+    // Keep interrupts masked across the two ICR writes as in `try_kick`.
     let flags = akuma_cpu::daif::save_and_mask_irq();
     lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
     akuma_cpu::daif::restore(flags);
@@ -871,6 +971,7 @@ extern "C" fn ap_entry64(index: u64) -> ! {
     uaccess::init_smap();
     usermode::init_syscall();
     lapic::init_ap();
+    observe_cpu(idx);
 
     // Report in BEFORE taking the BKL: the BSP holds the lock while it waits
     // for this flag, and only lets go inside `yield_now`. Entering first would
