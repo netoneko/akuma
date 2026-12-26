@@ -61,3 +61,5 @@ token are ~10, not ~110, now that no weights are on the CPU, so tracking which c
 - Packed weights are a second copy (~580 MB of the 2 GB `gpumem=`); MMQ would have to read the packed layout to drop it.
 - Correctness of the FP16 activation: 200 greedy tokens matched ggml's kernels (log-probability within 0.024), on
   repetitive text. No perplexity run yet.
+
+Where each part of a token goes, function by function, and what could be cut: `LFM3_DECODE_TOKEN_CATALOGUE.md`.
