@@ -367,3 +367,38 @@ fn a_later_run_adopts_only_its_own_ring() {
     assert_eq!(run(f, |p| p.adopt()).0, Err(Error::RingExists(psp::RING_BYTES)));
     assert_eq!(run(Fake::new(), |p| p.adopt()).0, Ok(false));
 }
+
+#[test]
+fn only_the_four_load_commands_reach_the_psp() {
+    // Every id but the four, including the flash-adjacent ones a PSP knows (0x01..0x40 and
+    // beyond), is refused before the ring is touched: no frame, no write pointer move.
+    for id in (0u32..0x100).chain([0x8000_0000, u32::MAX]) {
+        if psp::ALLOWED_COMMANDS.contains(&id) {
+            continue;
+        }
+        let (r, f) = run(Fake::new(), |p| {
+            p.create_ring().unwrap();
+            let wptr = p.regs.read(psp::c2pmsg(MP0, psp::MSG_RING_WPTR));
+            (p.submit(&psp::encode(id, &[1, 2, 3])), wptr)
+        });
+        assert_eq!(r.0, Err(Error::Forbidden(id)));
+        assert!(f.seen.is_empty(), "id {id:#x} reached the PSP");
+        assert_eq!(f.regs.get(&psp::c2pmsg(MP0, psp::MSG_RING_WPTR)).copied().unwrap_or(0), r.1);
+        assert_eq!(f.vram[LAYOUT.cmd as usize..LAYOUT.cmd as usize + 16], [0; 16], "id {id:#x} was staged");
+    }
+    let (r, f) = run(Fake::new(), |p| { p.create_ring().unwrap(); p.autoload_rlc() });
+    assert!(r.is_ok());
+    assert_eq!(f.seen.len(), 1);
+}
+
+#[test]
+fn mailbox_writes_are_fenced() {
+    let allowed: Vec<u32> = (0..psp::MAILBOX_REGS).filter(|&n| psp::mailbox_write_allowed(MP0, psp::c2pmsg(MP0, n))).collect();
+    assert_eq!(allowed, [64, 67, 69, 70, 71], "only the ring registers");
+    // The bootloader mailbox, by name.
+    assert!(!psp::mailbox_write_allowed(MP0, psp::c2pmsg(MP0, 35)));
+    assert!(!psp::mailbox_write_allowed(MP0, psp::c2pmsg(MP0, 36)));
+    // Other IPs' registers, below and above the block, are not this check's business.
+    assert!(psp::mailbox_write_allowed(MP0, 0x1260));
+    assert!(psp::mailbox_write_allowed(MP0, psp::c2pmsg(MP0, psp::MAILBOX_REGS)));
+}

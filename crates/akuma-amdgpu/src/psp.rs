@@ -45,6 +45,33 @@ pub const CMD_LOAD_IP_FW: u32 = 0x06;
 pub const CMD_LOAD_TOC: u32 = 0x20;
 pub const CMD_AUTOLOAD_RLC: u32 = 0x21;
 
+/// **The only commands this driver ever sends the PSP.**
+///
+/// Every one of them loads something into
+/// memory (the TMR, VRAM) that a reset erases; none writes the SPI flash or the VBIOS. Flash
+/// updates are a different command family and the bootloader mailbox, neither of which this
+/// driver may reach: [`Psp::submit`] refuses any other id ([`Error::Forbidden`]) before it
+/// touches the ring, and [`mailbox_write_allowed`] fences the mailbox registers.
+pub const ALLOWED_COMMANDS: [u32; 4] = [CMD_SETUP_TMR, CMD_LOAD_IP_FW, CMD_LOAD_TOC, CMD_AUTOLOAD_RLC];
+
+/// Mailbox registers this driver writes: the ring's command, write pointer, address and size.
+pub const WRITABLE_MAILBOX: [u32; 5] = [MSG_RING_CMD, MSG_RING_WPTR, MSG_RING_ADDR_LO, MSG_RING_ADDR_HI, MSG_RING_SIZE];
+/// The C2PMSG block, `C2PMSG_0..C2PMSG_127`.
+pub const MAILBOX_REGS: u32 = 128;
+
+/// May a register write land at dword `index`?
+///
+/// Everything outside MP0's mailbox block is
+/// another IP's business; inside it, only the ring registers ([`WRITABLE_MAILBOX`]). The
+/// bootloader's mailbox (`C2PMSG_35`/`36`, where the PSP takes firmware and flash images) and
+/// every other C2PMSG register are refused, so no write through this driver's register access
+/// can start a PSP bootloader or flash operation.
+#[must_use]
+pub fn mailbox_write_allowed(mp0_base: u32, index: u32) -> bool {
+    let Some(n) = index.checked_sub(c2pmsg(mp0_base, 0)) else { return true };
+    n >= MAILBOX_REGS || WRITABLE_MAILBOX.contains(&n)
+}
+
 /// Sizes and alignment (`amdgpu_psp.h`; the ring size is the driver's choice, 64 KiB).
 pub const RING_BYTES: u32 = 0x1_0000;
 pub const CMD_BUF_BYTES: u64 = 0x1000;
@@ -148,6 +175,8 @@ pub enum Error {
     BadSize(usize),
     /// An address the PSP requires 4 KiB- (or TMR-) aligned is not.
     Unaligned(u64),
+    /// A command outside [`ALLOWED_COMMANDS`]; nothing was written.
+    Forbidden(u32),
 }
 
 /// A command buffer, encoded.
@@ -334,6 +363,9 @@ impl<R: Regs, V: Vram> Psp<'_, R, V> {
     /// A bad write pointer, a timeout, or a nonzero status.
     pub fn submit(&mut self, cmd: &[u8; CMD_RESP_BYTES]) -> Result<Resp, Error> {
         let cmd_id = u32::from_le_bytes([cmd[CMD_ID], cmd[CMD_ID + 1], cmd[CMD_ID + 2], cmd[CMD_ID + 3]]);
+        if !ALLOWED_COMMANDS.contains(&cmd_id) {
+            return Err(Error::Forbidden(cmd_id));
+        }
         let mut buf = [0u8; 4096];
         buf[..CMD_RESP_BYTES].copy_from_slice(cmd);
         self.vram.write(self.layout.cmd, &buf);

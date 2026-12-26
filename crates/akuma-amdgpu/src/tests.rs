@@ -302,3 +302,20 @@ fn linux_watermarks_carry_the_scanout_contract() {
     assert_eq!(with_ttu(0x801f_1002, true), 0x001f_0002);
     assert_eq!(with_ttu(0x001f_0002, false), 0x001f_1002);
 }
+
+#[test]
+fn only_documented_smu_messages_are_sendable() {
+    use crate::smu14::{DISPLAY_MSG_COUNT, MSG_COUNT, message_defined};
+    assert!(!message_defined(false, 0));
+    assert!(message_defined(false, crate::smu14::MSG_ENABLE_GFX_IMU));
+    assert!(message_defined(false, MSG_COUNT - 1));
+    assert!(!message_defined(false, MSG_COUNT));
+    assert!(!message_defined(false, u16::MAX));
+    assert!(message_defined(true, crate::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK));
+    assert!(message_defined(true, DISPLAY_MSG_COUNT - 1));
+    assert!(!message_defined(true, DISPLAY_MSG_COUNT));
+    // Every message this crate names is in its mailbox's documented set.
+    for m in [crate::smu14::MSG_TEST, crate::smu14::MSG_GET_PMFW_VERSION, crate::smu14::MSG_ALLOW_GFXOFF, crate::smu14::MSG_DISALLOW_GFXOFF, crate::smu14::MSG_SET_SOFT_MAX_FCLK] {
+        assert!(message_defined(false, m), "{m:#x}");
+    }
+}

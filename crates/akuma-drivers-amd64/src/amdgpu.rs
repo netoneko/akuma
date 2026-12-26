@@ -347,7 +347,18 @@ pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
 }
 
 /// `drivers::GpuPower::smu_raw`: one message, logged with its answer.
+///
+/// A message outside the firmware's documented set (`smu14::message_defined`) is refused and
+/// logged, never sent: the answer is the firmware's own "unknown command" code.
 pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
+    if !smu14::message_defined(display, msg) {
+        serial::puts(if display { "  [amdgpu] REFUSED smu d:0x" } else { "  [amdgpu] REFUSED smu p:0x" });
+        serial::put_hex(u64::from(msg));
+        serial::puts(" arg 0x");
+        serial::put_hex(u64::from(arg));
+        serial::puts(": not a documented message, not sent\n");
+        return Err(0xfe);
+    }
     let mut g = MAILBOX.lock();
     let Some(mb) = g.as_mut() else { return Err(u32::MAX) };
     let r = if display { mb.send_display(msg, arg) } else { mb.send(msg, arg) };

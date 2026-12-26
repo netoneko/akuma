@@ -51,6 +51,21 @@ pub trait Regs {
 
 /// SMU 14.0.0 (`smu_v14_0_0_ppsmc.h`): the messages Akuma sends.
 pub mod smu14 {
+    /// `PPSMC_Message_Count`: the graphics mailbox's messages are `1..MSG_COUNT`
+    /// (`smu_v14_0_0_ppsmc.h`; none of them touches flash).
+    pub const MSG_COUNT: u16 = 0x3A;
+    /// `VBIOSSMC_Message_Count`: the display mailbox's are `1..DISPLAY_MSG_COUNT` (`dcn35_smu.c`).
+    pub const DISPLAY_MSG_COUNT: u16 = 0x1E;
+
+    /// Is `msg` one the firmware's interface defines?
+    ///
+    /// Anything else (an id past the documented set, or 0) is never sent: an undocumented message is a firmware path nobody has
+    /// described, so the raw `smu=` knob refuses it and logs the attempt.
+    #[must_use]
+    pub const fn message_defined(display: bool, msg: u16) -> bool {
+        msg != 0 && msg < if display { DISPLAY_MSG_COUNT } else { MSG_COUNT }
+    }
+
     /// Answers 1 if the firmware is alive.
     pub const MSG_TEST: u16 = 0x01;
     /// The PMFW version in the argument register.

@@ -95,6 +95,21 @@ const HUB_PAGE_TABLE: u64 = 0x6000;
 /// `AMDGPU_NAVI10_DOORBELL_MEC_RING0` (64-bit doorbell 3), in dwords.
 const Q_DOORBELL_DW: u32 = 3 * 2;
 
+/// Where every guard refusal is kept, so a surprising input is found after the fact even when
+/// nobody watched the terminal (p5 is the root; Pop can read it after any reset).
+const REFUSALS_LOG: &str = "/var/log/gpu-refusals.log";
+
+/// A guard refused something: say it on stderr and append it, timestamped, to [`REFUSALS_LOG`].
+fn refusal(msg: &str) {
+    let line = format!("[{} us] gpu: REFUSED {msg}\n", uptime());
+    eprint(&line);
+    let fd = open(REFUSALS_LOG, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_APPEND | open_flags::O_CLOEXEC);
+    if fd >= 0 {
+        let _ = write_fd(fd, line.as_bytes());
+        close(fd);
+    }
+}
+
 fn fail(msg: &str) -> ! {
     eprint("gpu: ");
     eprint(msg);
@@ -103,15 +118,31 @@ fn fail(msg: &str) -> ! {
 }
 
 /// The register BAR, mapped.
-/// BAR5, the registers, as dword-indexed `Regs`.
-struct Mmio(Mapping);
+/// BAR5, the registers, as dword-indexed `Regs`, with the PSP's mailbox fenced.
+struct Mmio {
+    map: Mapping,
+    /// MP0's register base, once IP discovery has found it; until then no write is allowed.
+    mp0: Option<u32>,
+}
 
 impl Regs for Mmio {
     fn read(&mut self, index: u32) -> u32 {
-        self.0.read32(index as usize * 4)
+        self.map.read32(index as usize * 4)
     }
     fn write(&mut self, index: u32, value: u32) {
-        self.0.write32(index as usize * 4, value);
+        // `psp::mailbox_write_allowed`: outside the PSP ring's own registers no C2PMSG write
+        // happens, so nothing this program does can reach the PSP bootloader or its flash
+        // paths. A refusal is a bug worth seeing: say exactly what was attempted, then stop.
+        let allowed = self.mp0.is_some_and(|mp0| psp::mailbox_write_allowed(mp0, index));
+        if !allowed {
+            let what = match self.mp0 {
+                Some(mp0) => format!("PSP mailbox C2PMSG_{}", index - psp::c2pmsg(mp0, 0)),
+                None => String::from("a register write before IP discovery"),
+            };
+            refusal(&format!("register write {value:#010x} to dword {index:#x} ({what}); stopping"));
+            exit(3);
+        }
+        self.map.write32(index as usize * 4, value);
     }
     fn delay_us(&mut self, us: u32) {
         let until = uptime() + u64::from(us);
@@ -187,7 +218,7 @@ fn open_gpu() -> Gpu {
     }
     let regs_bar = info.bars[5];
     let vram = info.bars[usize::from(info.wc_bar)];
-    let regs = Mmio(map(fd, 5, 0, regs_bar.size, true));
+    let mut regs = Mmio { map: map(fd, 5, 0, regs_bar.size, true), mp0: None };
     let vram_bytes = vram.size;
     // The discovery table: the top 64 KiB of VRAM, read only.
     let top = map(fd, usize::from(info.wc_bar), vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, false);
@@ -202,6 +233,7 @@ fn open_gpu() -> Gpu {
     let gc = find(discovery::hw_id::GC, "GC");
     let mmhub = find(discovery::hw_id::MMHUB, "MMHUB");
     let nbif = find(discovery::hw_id::NBIF, "NBIF");
+    regs.mp0 = Some(mp0.bases[0]);
     Gpu { fd, info, regs, vram_bytes, mp0: mp0.bases[0], gc, mmhub, nbif }
 }
 
@@ -335,6 +367,9 @@ fn gfxoff(allow: bool) {
 }
 
 fn psp_err(what: &str, e: psp::Error) -> ! {
+    if let psp::Error::Forbidden(id) = e {
+        refusal(&format!("PSP command id {id:#x} ({what}): only {:x?} are ever sent; nothing was written", psp::ALLOWED_COMMANDS));
+    }
     fail(&format!("{what}: {e:?}"))
 }
 
