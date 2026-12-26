@@ -109,6 +109,20 @@ on the yoga.
   | C2PMSG_35, 36 | `0xffffffff` | the bootloader mailbox is locked (expected once the sOS runs) |
 
   So phase 2 starts at "create the ring". There is no SOS to load and no ring to destroy first.
+- **Reference source chosen: OpenBSD.** The user approved FreeBSD's `drm-kmod` as a source too, and asked which tree is
+  more recent. Both carry AMD's amdgpu code; every file compared has AMD's MIT notice.
+
+  | | FreeBSD `drm-kmod` master | OpenBSD `sys/dev/pci/drm` |
+  |---|---|---|
+  | Linux base | 6.14 (tag `drm_v6.14_2`) | 6.18.16, plus 6.18 stable fixes to 6.18.68 (2026-12-17) |
+  | `IP_VERSION(11, 5, 3)` (GC) in `amdgpu_discovery.c` | 0 | 6 |
+  | `IP_VERSION(14, 0, 5)` (PSP/SMU) in `amdgpu_discovery.c` | 0 | 2 |
+  | `gfx_v11_0.c` knows 11.5.3 | no | yes (8 sites) |
+  | `psp_v14_0.c` / `amdgpu_psp.c` know 14.0.5 | no | yes |
+
+  FreeBSD's tree predates this chip and would not even recognise it, so the primary reference is OpenBSD's
+  `sys/dev/pci/drm/amd`, with tinygrad for the compute-only minimum. Files read so far:
+  `amdgpu/{amdgpu_discovery,amdgpu_psp,psp_v14_0,gfx_v11_0}.c`, each with AMD's MIT notice (2018-2024 header).
 - **Next: phase 2**, the PSP ring and firmware load, from a userspace driver. It is the first step that writes
   GPU state.
 
