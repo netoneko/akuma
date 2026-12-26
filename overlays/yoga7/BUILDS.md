@@ -47,6 +47,7 @@ from a clang no newer than the one that links it.
 | `/root/hip/kqmv` | `8a8f70e3f0c68f6b3d931477274df465` | akuma `userspace/hip/tests/kqmv.hip` (Vulkan-style Q4_K/Q6_K mat-vec prototype) | as `gpubench` | akuma |
 | `/root/hip/sol/matvec-bench` | `2f128ccb69472829546a8a33a3b527fb` | akuma `userspace/hip/tests/matvec/` (Q4_K/Q6_K/fused gate-up mat-vec, checked against a CPU reference) | as `gpubench`, `-std=c++17` | akuma |
 | `/bin/powersaved` | `715aca7eee655331ca7e83a9dcc17034` | akuma `amdgpu-user`, `userspace/powersaved`: the fabric ceiling follows GPU power | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-26 |
+| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `2537fafff883b98f14529813e89daba4` | akuma `amdgpu-user` bc2bd300's tree (`accept` on a shut listener), `--features no-tests,yoga7`; the one before is `akuma-amd64.prev` | rustc nightly | ryzen, 2026-12-27 |
 | `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
 
 Compile line on Akuma (device math needs the bitcode and the version file):
@@ -68,7 +69,8 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 |---|---|---|---|---|
 | `/root/build-noomp/bin/llama-server` | `fda86ca1b8fd10636ff4e9089713aba7` | `/src/github.com/netoneko/llama.cpp` 05b3348 | Alpine gcc 15.2.0 (musl), Release, `BUILD_SHARED_LIBS=ON`, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF` | akuma |
 | `/root/build-noomp/bin/libggml-cpu.so` | `8a804d27d6eea4fbbb540f0bee1fd9cd` | same | same | akuma |
-| `/opt/llama-hip/variants/conv/libggml-hip.so.1`, **`/opt/llama-hip/libggml-hip.so{,.1}`** | `aa67bbd9eea8871ee10fde8d2c531738` | llama.cpp fork `akuma-hip` c121148f5 (gated convolution fused; pp512 1009, tg128 67); **the default** | same toolchain as the rows below | ryzen, 2026-12-27 |
+| `/opt/llama-hip/variants/strict/libggml-hip.so.1`, `libllama.so.1`, **both also in `/opt/llama-hip`** | `9fd9418ed8c9312a317ebc0585c775d2`, `07e652e24e5d782623d5feb0ca8bf72b` | llama.cpp fork `akuma-hip` a8bc601ee (fused prefill gate/up and convolution, no CPU fallback; pp512 1118, tg128 66); **the default** | same toolchain as the rows below | ryzen, 2026-12-27 |
+| `/opt/llama-hip/variants/conv/libggml-hip.so.1` | `aa67bbd9eea8871ee10fde8d2c531738` | llama.cpp fork `akuma-hip` c121148f5 (gated convolution fused; pp512 1009, tg128 67) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | `/opt/llama-hip/variants/mm/libggml-hip.so.1` | `1cdbe84135076e6e3f30cbf17ede93f5` | llama.cpp fork `akuma-hip` a797d03ce (FP16 WMMA prefill; pp512 1009, tg128 66) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | `/opt/llama-hip/variants/pair/libggml-hip.so.1` | `31f95578fd3f7428eaf3037713f8000b` | llama.cpp fork `akuma-hip` 547b39fec (two rows per lane group for Q4_K, all Q4_K packed; tg128 66.4); the default before that, now `variants/prev-default/` | same toolchain as the rows below | ryzen, 2026-12-26 |
 | `/opt/llama-hip/variants/stage/libggml-hip.so.1` | `7e8b82a52b46767ef497614d7ee3c4cc` | llama.cpp fork `akuma-hip` 97ad7e9e6 (batched activation loads, packed Q4_K down; tg128 57.9); not the default | same toolchain as the rows below | ryzen, 2026-12-26 |

@@ -12,6 +12,7 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + activation loads in batches, packed Q4_K down | **57.9** (57.6-58.2, 3 runs of 4) | |
 | + two rows per lane group for plain Q4_K | **66.35 +- 0.94** (15 repetitions) | **749 +- 9** |
 | + FP16 WMMA prefill (2026-12-27) | 66 | **1009 +- 2** |
+| + prefill gate/up and convolution fused, no spill | 66 | **1118 +- 5** |
 
 Linux Vulkan on the same machine: 66 and ~900 (stock llama.cpp).
 
@@ -99,6 +100,37 @@ instructions; with neither, a 7680x2048x512 product still took 4.6 of 10 ms, all
 
 Two guesses before that measurement (transfer sizes, prefetch) were worth 10 %. Perplexity at a batch of 512: 45.319
 against 45.332. Decode reads for comparison, no arithmetic, packed Q4_K: 87-100 GB/s, where the kernels run at 70-80 % of it.
+
+### Then 1007 to 1118: what never has to reach memory
+
+Codex's review of the assembly (`sol-cast`) found `mm_wmma` using 288 bytes a lane of private memory: the write-back indexed
+the accumulators at run time. Unrolled, none. Then, each measured with the other off: gate, up and SWIGLU as one kernel (two of
+three 16 MB results are never written) +41-62 tok/s, the short convolution along the batch's rows instead of through a
+transposing concat +40-62. Nothing is computed less: perplexity is 45.319 as before, and the convolution is bit-identical at
+ubatch 2 to 512.
+
+A 1 % perplexity difference in that check was a process that found the GPU taken and ran on the CPU without a word
+(83.5707, the CPU's exact value). The build now refuses to start without a GPU.
+
+## Agent tasks: GPU against CPU
+
+The gym's 16 terminal tasks, twice each, agent on the workstation, `llama-server` on the yoga7 on the charger (GPU: kernels
+as of tg128 66 / pp512 1007, F16 KV; CPU: `serve-q.sh`, Q8_0 K). Package power sampled each second:
+
+| | GPU | CPU |
+|---|---:|---:|
+| tasks passed | 25/32 | 28/32 |
+| wall time | 470 s | 575 s |
+| generated | 25054 tokens at 59.7/s | 23545 at 45.6/s |
+| prompt tokens not cached | 5866 at 473/s | 4946 at 227/s |
+| time generating / prefilling | 419 s / 12 s | 517 s / 22 s |
+| average power | 41.2 W | 29.7 W |
+| verified tasks an hour | 192 | 175 |
+| verified tasks a Wh | 4.6 | 5.9 |
+
+The pass counts differ by less than the runs vary. 94 % of the model's time is decode, so prefill hardly matters here, and
+per Wh the CPU is ahead. A 3-gram lookup over these outputs (words, not model tokens; three guesses) has a mean of 1.2 accepted
+and covers 38 % of the output.
 
 ## Merging small launches buys little
 
