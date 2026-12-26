@@ -246,3 +246,48 @@ the output with poison, and submits `SET_SH_REG` x9 + `DISPATCH_DIRECT` + `RELEA
 Descriptor as loaded: rsrc1 0xe0af0000, rsrc2 0x00000084 (2 user SGPRs, TGID_X). Health
 afterwards: no VM fault, GRBM idle, 37 °C. **Phase 3 is done.** Next is phase 4: GPU page tables
 for system memory, and pinned pages from Akuma.
+
+### 2026-12-26 — HIP code objects, guardrails, and the GART (b22c2cca .. e44aa2be)
+
+**Route.** R2 is now a HIP runtime shim under llama.cpp's own `ggml-hip` (proposal § R2 as a HIP
+runtime shim). The gfx1153 ROCm SDK tarball (TheRock 10.2.0, AMD clang 24) builds HIP for this
+chip; AMD-Ecosystem's prebuilt gfx1153 `libggml-hip.so` imports 51 HIP and 11 hipBLAS functions.
+
+**Code objects (5a).** `akuma_amdgpu::hsameta` finds the gfx1153 entry of a HIP object's
+`__CLANG_OFFLOAD_BUNDLE__`, reads the `amdhsa.kernels` MessagePack note without allocating
+(`msgpack`), and fills the hidden kernel arguments (block counts, group sizes, grid dims) that
+HIP reads `blockDim`/`gridDim` from; it refuses printf/hostcall/heap/queue kinds. The HIP `vadd`
+descriptor is the same shape as the Rust `iota`'s (kernarg pointer, wave32, no scratch).
+
+**gpumem and the GART (5b).** The kernel takes `gpumem=<MiB>` of contiguous, 2 MiB-aligned RAM at
+boot and offers it as `/dev/gpu0`'s `SYSMEM` (write-back). `gpu gart` writes a flat table of
+524288 PTEs (system, snooped, `MTYPE_UC`, fragment 9) at VRAM 0x1200_0000 and points context 0
+at it: GPU 0x100_0000_0000.. maps the 2 GiB at RAM 0x1_4000_0000. Read back from the hub first:
+FB and system aperture both 0x80_0000_0000..0x80_2000_0000, `GCVM_L2_CNTL3` 0x8010000c.
+
+**First vadd: nothing stored, in every placement (VRAM included).** Not the GART: `vadd` and
+`iota` load at the same `Q_CODE` address and no dispatch invalidated a cache, so the
+instruction cache ran `iota`'s old bytes at `vadd`'s entry. Every dispatch now begins with
+`ACQUIRE_MEM` invalidating GLI/GLK/GLV/GL1/GLM/GL2, the acquire an HSA packet carries. After it:
+
+| `gpu run vadd` | fence | result |
+|---|---|---|
+| 4096, all VRAM | 27 us | correct |
+| 4096, inputs RAM, output VRAM | 23 us | correct |
+| 4096, all RAM (GART) | 30 us | correct; cached view = memory after `clflush` |
+| 4,194,304, all RAM (48 MiB moved) | 2813 us | correct (~17 GB/s at gfxclk ~600 MHz, uncached) |
+
+No VM fault; `iota` correct after. GPU writes to snooped RAM invalidate the CPU's lines, so
+the shim can share buffers with the CPU without flushing.
+
+**Guardrails (d8ae829a).** The project never needs the VBIOS or SPI flash; now the code says so:
+`psp::Psp::submit` sends only `SETUP_TMR`, `LOAD_IP_FW`, `LOAD_TOC`, `AUTOLOAD_RLC` (all
+load into memory a reset erases) and refuses any other id before writing; the driver's register
+access refuses every write to MP0's C2PMSG block but the ring's five registers (the bootloader
+mailbox 35/36 included); `/dev/power`'s raw `smu=` sends only messages in the PMFW's documented
+sets. Refusals are logged: the kernel's to klog, the driver's to stderr and
+`/var/log/gpu-refusals.log`. The driver's `unsafe` all lives in `userspace/gpu-map` (owned,
+bounds-checked `/dev/gpu0` mappings); `userspace/gpu` has none.
+
+Next: 5c, the HIP shim (`libamdhip64` for musl) over this, gated by llama.cpp's
+`test-backend-ops` for LFM3's ops.

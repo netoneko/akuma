@@ -1,8 +1,9 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
 **Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0-4 done on the yoga7: the PSP loads the
-firmware, a compute queue runs PM4, and a Rust-built `gfx1153` kernel (`gpu run iota`) runs and checks out. Next is
-phase 5, our own ggml backend (R2). Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
+firmware, a compute queue runs PM4, and a Rust-built `gfx1153` kernel (`gpu run iota`) runs and checks out. Phase 5a
+and 5b done: a HIP-built `vadd` (AMD's compiler, offload bundle, hidden arguments) runs over arrays in `gpumem=` RAM
+through our GART. Next is 5c, the HIP shim. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
 
 ## Why
 
