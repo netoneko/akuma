@@ -387,19 +387,32 @@ impl ArgLayout {
     }
 
     /// The block for one launch: the kernel's own arguments in declaration order, each read by
-    /// `read(i, dst)`, then the hidden ones for `shape`.
+    /// `read(i, dst)`, then the hidden ones for `shape`. Packed into `out` (at least
+    /// [`size`](Self::size) bytes; the first `size` bytes are overwritten), so the caller can
+    /// reuse one buffer across launches instead of a fresh allocation each.
     ///
     /// # Errors
     /// [`HipError::InvalidDeviceFunction`] for a hidden argument needing a runtime service the
-    /// shim does not provide.
-    pub fn pack(&self, shape: &Shape, mut read: impl FnMut(usize, &mut [u8])) -> Result<Vec<u8>, HipError> {
-        let mut ka = alloc::vec![0u8; self.size];
+    /// shim does not provide, or `out` too small.
+    pub fn pack_into(&self, shape: &Shape, out: &mut [u8], mut read: impl FnMut(usize, &mut [u8])) -> Result<(), HipError> {
+        let ka = out.get_mut(..self.size).ok_or(HipError::InvalidDeviceFunction)?;
+        ka.fill(0);
         for (i, a) in self.args.iter().filter(|a| !matches!(a.kind, Kind::Hidden(_))).enumerate() {
             let (at, n) = (a.offset as usize, a.size as usize);
             let dst = ka.get_mut(at..at + n).ok_or(HipError::InvalidDeviceFunction)?;
             read(i, dst);
         }
-        hsameta::fill_hidden_args(self.args.iter().copied().map(Ok), shape, &mut ka).map_err(|_| HipError::InvalidDeviceFunction)?;
+        hsameta::fill_hidden_args(self.args.iter().copied().map(Ok), shape, ka).map_err(|_| HipError::InvalidDeviceFunction)?;
+        Ok(())
+    }
+
+    /// [`pack_into`] into a fresh allocation.
+    ///
+    /// # Errors
+    /// As [`pack_into`](Self::pack_into).
+    pub fn pack(&self, shape: &Shape, read: impl FnMut(usize, &mut [u8])) -> Result<Vec<u8>, HipError> {
+        let mut ka = alloc::vec![0u8; self.size];
+        self.pack_into(shape, &mut ka, read)?;
         Ok(ka)
     }
 }

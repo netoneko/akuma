@@ -125,6 +125,9 @@ pub struct Runtime {
     kernels: BTreeMap<(usize, usize), std::sync::Arc<Parsed>>,
     /// Device-to-device copies stage through this buffer, grown once, reused across calls.
     d2d: std::vec::Vec<u8>,
+    /// Kernel-argument blocks are packed into this buffer, grown once per kernel, reused
+    /// across launches (a fresh `Vec` was a heap round trip a launch).
+    ka_buf: std::vec::Vec<u8>,
     stats: Stats,
 }
 
@@ -233,6 +236,7 @@ impl Runtime {
             scratch_buf: None,
             kernels: BTreeMap::new(),
             d2d: std::vec::Vec::new(),
+            ka_buf: std::vec::Vec::new(),
             stats: Stats { every: std::env::var("AKUMA_HIP_STATS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), ..Stats::default() },
         })
     }
@@ -414,15 +418,18 @@ impl Runtime {
         let at = self.load(m)?;
         let kern = self.kernel(host, m)?;
         let shape = Shape { grid, block, dynamic_lds };
-        let ka = kern.layout.pack(&shape, read).map_err(|e| refuse(e, &format!("{}: kernel arguments", kern.name)))?;
-        if ka.len() as u64 > Q_KERNARGS_BYTES {
-            return Err(refuse(HipError::NotSupported, &format!("{}: {} bytes of kernel arguments", kern.name, ka.len())));
+        self.ka_buf.resize(kern.layout.size(), 0);
+        kern.layout
+            .pack_into(&shape, &mut self.ka_buf, read)
+            .map_err(|e| refuse(e, &format!("{}: kernel arguments", kern.name)))?;
+        if self.ka_buf.len() as u64 > Q_KERNARGS_BYTES {
+            return Err(refuse(HipError::NotSupported, &format!("{}: {} bytes of kernel arguments", kern.name, self.ka_buf.len())));
         }
         let scratch = self.scratch_for(&kern.desc, &kern.name)?;
         let base = self.mc_base;
         let code = base + CODE + at + kern.code_at;
         if self.mode == 0 {
-            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
+            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &self.ka_buf);
             store_fence();
             let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block, dynamic_lds, scratch };
             return self
@@ -440,13 +447,13 @@ impl Runtime {
             self.launcher = Some(l);
         }
         if self.mode >= 4 {
-            return self.launch_queued(&kern.name, (m, host), &kern.desc, &ka, Launch { code, kernargs: 0, grid, block, dynamic_lds, scratch }, t0);
+            return self.launch_queued(&kern.name, (m, host), &kern.desc, Launch { code, kernargs: 0, grid, block, dynamic_lds, scratch }, t0);
         }
         let kernargs = if self.mode >= 3 {
-            self.ram.write(scratch_off + 256, &ka);
+            self.ram.write(scratch_off + 256, &self.ka_buf);
             self.scratch + 256
         } else {
-            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
+            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &self.ka_buf);
             base + COMPUTE + Q_KERNARGS
         };
         store_fence();
@@ -500,11 +507,10 @@ impl Runtime {
         name: &str,
         key: (usize, usize),
         desc: &codeobj::Descriptor,
-        ka: &[u8],
         mut launch: Launch,
         t0: u64,
     ) -> Result<(), HipError> {
-        let len = (ka.len() as u64).max(1);
+        let len = (self.ka_buf.len() as u64).max(1);
         let mut at = self.ka_next.next_multiple_of(64);
         if at + len > KA_RING_BYTES {
             self.drain()?;
@@ -512,7 +518,7 @@ impl Runtime {
         }
         self.ka_next = at + len;
         let ring_off = usize::try_from(self.ka_ring - self.arena_base() + at).map_err(|_| HipError::Unknown)?;
-        self.ram.write(ring_off, ka);
+        self.ram.write(ring_off, &self.ka_buf);
         launch.kernargs = self.ka_ring + at;
         if self.last_seq - self.done_seq >= MAX_IN_FLIGHT {
             let want = self.last_seq - (MAX_IN_FLIGHT - 1);
