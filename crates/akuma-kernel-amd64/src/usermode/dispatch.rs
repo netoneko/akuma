@@ -1104,10 +1104,27 @@ fn process(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // this kernel had its own wait loop and waiter table over the same
         // `akuma-syscalls-sync` decisions, and one table is what lets a
         // kernel-internal wake and a user `FUTEX_WAKE` reach the same waiters.
+        //
+        // **Its body runs outside the BKL** when `futex` is on `akuma_bkl::policy`'s opt-out
+        // list (it is seeded there: AArch64 validated the glue body BKL-free in Phase 7f
+        // tranche 3 — `FUTEX_WAITERS` masks IRQs, nothing `Process`-derived crosses the wait).
+        // Until 2026-12-26 this kernel never read the list, so every futex queued on the BKL
+        // beside the idle cores' locked laps: 2.9 us of a 4 us wake-to-run on the yoga7
+        // (`crate::wakepath`). The prologue and epilogue around it stay BKL-held; a block
+        // inside the window takes the lock for its switch and gives it back on resume
+        // (`sched::yield_now`), as every amd64 switch must. Latched here so the window is
+        // closed whatever the list says by then; `futexbkl=0` in `/dev/power` puts it back.
         Syscall::Futex => {
             let slot = crate::sched::current_task();
             crate::wakepath::enter(slot, a2);
+            let bkl_free = akuma_bkl::policy::syscall_bkl_optout(akuma_syscalls_linux::nr::FUTEX);
+            if bkl_free {
+                akuma_bkl::bkl::dropped_window_open();
+            }
             let r = to_glue(call, [a1, a2, a3, a4, a5, a6]);
+            if bkl_free {
+                akuma_bkl::bkl::dropped_window_close();
+            }
             crate::wakepath::exit(slot, a2);
             r
         }

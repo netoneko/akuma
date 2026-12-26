@@ -749,7 +749,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::Placement(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
+            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FutexBklFree(_) | Ctl::FileFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::Placement(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_) | Ctl::CppcMax(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::Fans | Ctl::FanRpm(_)) if MODE.load(Ordering::Acquire) == MODE_ECMM => {}
@@ -771,6 +771,9 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::Dim(pct)) => set_dim_pct(pct),
             Parsed::Ok(Ctl::Backlight(pct)) => set_user_backlight(pct),
             Parsed::Ok(Ctl::AnonFault(on)) => akuma_bkl::policy::set_anon_fault_bkl_drop_enabled(on),
+            Parsed::Ok(Ctl::FutexBklFree(on)) => {
+                let _ = akuma_bkl::policy::set_syscall_bkl_optout(akuma_syscalls_linux::nr::FUTEX, on);
+            }
             Parsed::Ok(Ctl::FileFault(on)) => akuma_bkl::policy::set_file_fault_bkl_drop_enabled(on),
             Parsed::Ok(Ctl::FileBatch(on)) => crate::mm::set_file_batch(on),
             Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),

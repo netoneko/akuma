@@ -34,6 +34,9 @@ pub enum Ctl {
     Placement(bool),
     /// Allow a private anonymous demand fault to skip the BKL on amd64.
     AnonFault(bool),
+    /// `futexbkl=0|1` — run `futex`'s body outside the BKL on amd64 (`1`, the opt-out
+    /// seed's default) or under it (`0`); `akuma_bkl::policy::set_syscall_bkl_optout`.
+    FutexBklFree(bool),
     /// Allow a complete read-only cached file window to be mapped without the BKL on amd64.
     FileFault(bool),
     /// Look up a whole window of read-only cached pages on amd64.
@@ -175,6 +178,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         },
         b"idlesleep" => match parse_u16(value) {
             Some(t) if t <= 100 => Parsed::Ok(Ctl::IdleSleep(t as u8)),
+            _ => Parsed::Invalid,
+        },
+        b"futexbkl" => match value {
+            b"0" => Parsed::Ok(Ctl::FutexBklFree(false)),
+            b"1" => Parsed::Ok(Ctl::FutexBklFree(true)),
             _ => Parsed::Invalid,
         },
         b"anonfault" => match value {
@@ -373,6 +381,9 @@ mod tests {
     #[test]
     fn fault_switches_accept_only_boolean_values() {
         assert_eq!(parse(b"anonfault=1\n"), Parsed::Ok(Ctl::AnonFault(true)));
+        assert_eq!(parse(b"futexbkl=0\n"), Parsed::Ok(Ctl::FutexBklFree(false)));
+        assert_eq!(parse(b"futexbkl=1"), Parsed::Ok(Ctl::FutexBklFree(true)));
+        assert_eq!(parse(b"futexbkl=2"), Parsed::Invalid);
         assert_eq!(parse(b"anonfault=0"), Parsed::Ok(Ctl::AnonFault(false)));
         assert_eq!(parse(b"filefault=1\n"), Parsed::Ok(Ctl::FileFault(true)));
         assert_eq!(parse(b"filefault=0"), Parsed::Ok(Ctl::FileFault(false)));
