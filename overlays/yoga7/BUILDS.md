@@ -65,6 +65,7 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 |---|---|---|---|---|
 | `/root/build-noomp/bin/llama-server` | `fda86ca1b8fd10636ff4e9089713aba7` | `/src/github.com/netoneko/llama.cpp` 05b3348 | Alpine gcc 15.2.0 (musl), Release, `BUILD_SHARED_LIBS=ON`, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF` | akuma |
 | `/root/build-noomp/bin/libggml-cpu.so` | `8a804d27d6eea4fbbb540f0bee1fd9cd` | same | same | akuma |
+| `/opt/llama-hip/variants/pack/libggml-hip.so.1` | `014609ff5cfc5fa0b2310ba965895326` | llama.cpp fork `akuma-hip` 7eda2e560 (packed gate/up and Q6_K down; tg128 53.9); not the default | same toolchain as the rows below | ryzen, 2026-12-26 |
 | `/opt/llama-hip/variants/sol/libggml-hip.so.1`, `test-backend-ops` | `0e94d01ec8cbf5ccd67c0157a491cf22`, `de9a6e3c6a467facf9aeabdeee9584f2` | llama.cpp fork `akuma-hip` 2520c2100 (RDNA3.5 decode kernels, Q6_K kept on the GPU); not the default: put `variants/sol` first in `LD_LIBRARY_PATH` | same toolchain as the rows below | ryzen, 2026-12-26 |
 | `/opt/llama-hip/libggml-hip.so{,.1}` | `c9567b966046f174ba548d1780d054d3` | llama.cpp fork `akuma-hip` 91961ffdb (RDNA3.5 mmvq 4x4); variants for the sweep in `/opt/llama-hip/variants/w{1r1,1r2,1r4,2r2,4r4}/` | same toolchain as the row below | ryzen, 2026-12-26 |
 | ~~`/opt/llama-hip/libggml-hip.so{,.1}`~~ | `984acbd41e297c30be12c5db9afaa2e3` | llama.cpp fork `akuma-hip` b3421c1d6, Alpine 3.25.1 + clang 23.1.6 in bwrap | | ryzen |
