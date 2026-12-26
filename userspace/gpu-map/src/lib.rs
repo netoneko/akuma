@@ -20,11 +20,16 @@
 
 #![no_std]
 
+extern crate alloc;
+
+pub mod sys;
+
 use core::marker::PhantomData;
 
 const PROT_READ: u32 = 0x1;
 const PROT_WRITE: u32 = 0x2;
 const MAP_SHARED: u32 = 0x1;
+const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;
 const PAGE: usize = 4096;
 
 /// How the mapped memory is reached.
@@ -55,22 +60,43 @@ impl Mapping {
     /// # Errors
     /// The kernel's errno (positive), or `EINVAL` for an empty length.
     pub fn new(fd: i32, offset: u64, len: usize, writable: bool, kind: Kind) -> Result<Self, u64> {
+        Self::map(None, fd, offset, len, writable, kind)
+    }
+
+    /// As [`new`](Self::new), but at CPU address `at` exactly, or not at all: the kernel is
+    /// asked for `MAP_FIXED_NOREPLACE`, so an existing mapping there is never replaced, and an
+    /// answer at any other address is unmapped and refused (`EEXIST`). This is how the HIP
+    /// shim puts the `gpumem=` block at the same address the GPU's page table gives it, so a
+    /// device pointer is also the CPU's pointer to the same byte.
+    ///
+    /// # Errors
+    /// As [`new`](Self::new); `EEXIST` if `at` is taken; `EINVAL` if `at` is not page aligned.
+    pub fn new_at(at: usize, fd: i32, offset: u64, len: usize, writable: bool, kind: Kind) -> Result<Self, u64> {
+        Self::map(Some(at), fd, offset, len, writable, kind)
+    }
+
+    fn map(at: Option<usize>, fd: i32, offset: u64, len: usize, writable: bool, kind: Kind) -> Result<Self, u64> {
         const EINVAL: u64 = 22;
+        const EEXIST: u64 = 17;
         let len = len.checked_next_multiple_of(PAGE).ok_or(EINVAL)?;
-        if len == 0 {
+        if len == 0 || at.is_some_and(|a| a == 0 || !a.is_multiple_of(PAGE)) {
             return Err(EINVAL);
         }
-        let offset = usize::try_from(offset).map_err(|_| EINVAL)?;
         let prot = PROT_READ | if writable { PROT_WRITE } else { 0 };
-        let p = libakuma::mmap_file(0, len, prot, MAP_SHARED, fd, offset);
-        // An errno comes back as `-errno`, in the top page of the address space.
-        if p > usize::MAX - PAGE {
-            return Err((p as u64).wrapping_neg());
-        }
+        let flags = MAP_SHARED | if at.is_some() { MAP_FIXED_NOREPLACE } else { 0 };
+        let args = [at.unwrap_or(0) as u64, len as u64, u64::from(prot), u64::from(flags), fd as u64, offset];
+        // SAFETY: `mmap` of a device file creates a new mapping; with `MAP_FIXED_NOREPLACE`, or
+        // no address, it never replaces an existing one, so no memory Rust knows of changes.
+        let p = sys::result(unsafe { sys::syscall6(sys::MMAP, args) })? as usize;
         if p == 0 || !p.is_multiple_of(PAGE) || p.checked_add(len).is_none() {
             return Err(EINVAL);
         }
-        Ok(Self { base: p, len, kind, _not_sync: PhantomData })
+        let m = Self { base: p, len, kind, _not_sync: PhantomData };
+        if at.is_some_and(|a| a != p) {
+            // A kernel that took the address as a hint: ours to give back, and refused.
+            return Err(EEXIST);
+        }
+        Ok(m)
     }
 
     /// The CPU address of byte 0 (for printing, and for the CPU-side address of a buffer).
@@ -190,7 +216,8 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
-        let _ = libakuma::munmap(self.base, self.len);
+        // SAFETY: unmapping the range this value mapped and owns; nothing borrows it past here.
+        let _ = unsafe { sys::syscall6(sys::MUNMAP, [self.base as u64, self.len as u64, 0, 0, 0, 0]) };
     }
 }
 

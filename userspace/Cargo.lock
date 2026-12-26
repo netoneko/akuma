@@ -86,7 +86,8 @@ dependencies = [
 name = "akuma-gpu-map"
 version = "0.1.0"
 dependencies = [
- "libakuma",
+ "akuma-gpudev",
+ "akuma-pod",
 ]
 
 [[package]]
@@ -615,7 +616,17 @@ dependencies = [
  "akuma-gpu-map",
  "akuma-gpudev",
  "akuma-pod",
+ "gpu-run",
  "libakuma",
+]
+
+[[package]]
+name = "gpu-run"
+version = "0.1.0"
+dependencies = [
+ "akuma-amdgpu",
+ "akuma-gpu-map",
+ "akuma-gpudev",
 ]
 
 [[package]]

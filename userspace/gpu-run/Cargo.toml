@@ -1,0 +1,13 @@
+[package]
+name = "gpu-run"
+version = "0.1.0"
+edition = "2024"
+description = "Running work on the brought-up GPU: the device, its windows, the compute queue's submitter and a fenced dispatch. Shared by the gpu tool and the HIP shim; no unsafe."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-gpu-map = { path = "../gpu-map" }
+akuma-amdgpu = { path = "../../crates/akuma-amdgpu" }
+akuma-gpudev = { path = "../../crates/akuma-gpudev" }

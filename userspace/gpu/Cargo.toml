@@ -12,7 +12,7 @@ workspace = true
 # subcommand, so a run stops exactly where it was told to.
 [features]
 default = ["akuma"]
-akuma = ["dep:libakuma", "dep:akuma-gpu-map"]
+akuma = ["dep:libakuma", "dep:akuma-gpu-map", "dep:gpu-run"]
 
 [[bin]]
 name = "gpu"
@@ -23,6 +23,8 @@ required-features = ["akuma"]
 libakuma = { path = "../libakuma", optional = true }
 # The only unsafe: /dev/gpu0 mappings as owned, bounds-checked windows.
 akuma-gpu-map = { path = "../gpu-map", optional = true }
+# The device, its windows and the queue, shared with the HIP shim.
+gpu-run = { path = "../gpu-run", optional = true }
 akuma-amdgpu = { path = "../../crates/akuma-amdgpu" }
 akuma-gpudev = { path = "../../crates/akuma-gpudev" }
 akuma-pod = { path = "../../crates/akuma-pod" }
