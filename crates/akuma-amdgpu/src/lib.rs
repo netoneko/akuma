@@ -708,6 +708,8 @@ pub mod discovery;
 pub mod codeobj;
 pub mod compute;
 pub mod gc11;
+pub mod hsameta;
+pub mod msgpack;
 pub mod psp;
 pub mod ucode;
 
@@ -719,3 +721,5 @@ mod tests_psp;
 mod tests_compute;
 #[cfg(test)]
 mod tests_codeobj;
+#[cfg(test)]
+mod tests_hsameta;
