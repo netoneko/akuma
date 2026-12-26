@@ -191,7 +191,10 @@ of work per round, per wake: the waiter is readied 0.6 us after the waker's `fut
 The cause: amd64's `syscall_handler` took the BKL for every syscall and never read
 `akuma_bkl::policy`'s opt-out list, on which `futex` has been since AArch64's Phase 7f tranche 3. So
 every futex body, the waker's included, queued on the lock beside the idle cores. The user named this
-twice before it was measured ("an extra lock?", "a syscall that is not on the list because we missed it?").
+twice before it was measured ("an extra lock?", "a syscall that is not on the list because we missed it?"),
+about an hour and a half before the trace confirmed it. The user's review of the investigation, in full:
+"I told you about this man. I warned you dawg" (the Homestuck stairs meme: "I warned you about stairs
+bro!!!! I told you dog!").
 
 Fix (akuma 93eeb266): the `futex` arm runs the glue body inside a dropped-BKL window when it is listed;
 prologue and epilogue stay locked. Same boot, `futexbkl=0` -> `1`:
