@@ -2,8 +2,9 @@
 //!
 //! The GPU driver (`crates/akuma-drivers-amd64/src/amdgpu.rs`) offers the device here once it has
 //! probed it ([`register`]); the host root opens the node, reads [`akuma_gpudev::Info`] with
-//! `GPU_IOC_INFO` and maps the BARs it needs. Nothing else: no command submission, no memory
-//! management, no interrupts. The decisions (offset decoding, caching, the reserved ranges, one
+//! `GPU_IOC_INFO` and maps the BARs it needs, plus the `gpumem=` block of system RAM
+//! ([`register`] takes it). Nothing else: no command submission, no memory management, no
+//! interrupts. The decisions (offset decoding, caching, the reserved ranges, one
 //! owner) are `akuma-gpudev`'s, host-tested; this module is the state and the user copy.
 
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -18,7 +19,28 @@ static DEVICE: akuma_primitives::OnceCopy<Device> = akuma_primitives::OnceCopy::
 static OWNER: AtomicU32 = AtomicU32::new(0);
 
 /// Offer the GPU. Boot-time, once (`OnceCopy`'s contract).
-pub fn register(d: Device) {
+///
+/// With `gpumem=<MiB>` on the command line this also takes that much contiguous RAM from the page
+/// allocator, while memory is unfragmented, and keeps it for the device's life: it is offered
+/// as `akuma_gpudev::SYSMEM` and never freed (the mappings of it are untracked device pages, as
+/// the BARs' are, so no teardown path hands it back).
+pub fn register(mut d: Device) {
+    use crate::serial;
+    if let Some(bytes) = akuma_gpudev::sysmem_request(akuma_params::line()) {
+        let align = akuma_gpudev::SYSMEM_ALIGN;
+        let pages = usize::try_from((bytes + align) / akuma_gpudev::PAGE_SIZE).unwrap_or(usize::MAX);
+        if let Some(pa) = akuma_pmm::alloc_pages_contiguous_zeroed(pages) {
+            let phys = (pa as u64).next_multiple_of(align);
+            d.sysmem = Some(akuma_gpudev::Bar { phys, size: bytes });
+            serial::puts("  [gpu0] gpumem: 0x");
+            serial::put_hex(bytes);
+            serial::puts(" bytes of RAM at pa 0x");
+            serial::put_hex(phys);
+            serial::puts("\n");
+        } else {
+            serial::puts("  [gpu0] gpumem: no contiguous block that large; none reserved\n");
+        }
+    }
     DEVICE.set(d);
 }
 
@@ -88,6 +110,7 @@ pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
         Err(MapRefusal::Reserved) => return errno::EPERM,
     };
     let attr = match plan.caching {
+        Caching::WriteBack => akuma_mmu::MemAttr::WriteBack,
         Caching::WriteCombine => akuma_mmu::MemAttr::WriteCombine,
         Caching::Uncached => akuma_mmu::MemAttr::Device,
     };

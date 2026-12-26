@@ -19,6 +19,7 @@ fn yoga() -> Device {
         wc_bar: 0,
         reserved: [FB, (0, 0)],
         vram_mc_base: 0x80_0000_0000,
+        sysmem: None,
     }
 }
 
@@ -98,5 +99,29 @@ fn info_carries_bars_and_reserved() {
 
 #[test]
 fn ioctl_number_is_ior_g_0() {
-    assert_eq!(GPU_IOC_INFO, 0x8000_0000 | (144 << 16) | (u32::from(b'g') << 8));
+    assert_eq!(GPU_IOC_INFO, 0x8000_0000 | (160 << 16) | (u32::from(b'g') << 8));
+}
+
+#[test]
+fn sysmem_maps_write_back_and_only_when_present() {
+    assert_eq!(mmap_plan(&yoga(), 4096, bar_offset(SYSMEM, 0), true, false), Err(MapRefusal::NoBar));
+    let mut d = yoga();
+    d.sysmem = Some(Bar { phys: 0x1_0000_0000, size: 64 << 20 });
+    let p = mmap_plan(&d, 2 << 20, bar_offset(SYSMEM, 4 << 20), true, false).unwrap();
+    assert_eq!(p, Plan { phys: 0x1_0040_0000, pages: 512, caching: Caching::WriteBack });
+    assert_eq!(mmap_plan(&d, 4096, bar_offset(SYSMEM, 64 << 20), true, false), Err(MapRefusal::Invalid));
+    assert_eq!(mmap_plan(&d, 4096, bar_offset(SYSMEM, 0), true, true), Err(MapRefusal::Exec));
+    assert_eq!(mmap_plan(&d, 4096, bar_offset(SYSMEM + 1, 0), true, false), Err(MapRefusal::NoBar));
+    let info = d.info();
+    assert_eq!((info.sysmem.phys, info.sysmem.size), (0x1_0000_0000, 64 << 20));
+    assert_eq!(yoga().info().sysmem, WireBar::default());
+}
+
+#[test]
+fn gpumem_request() {
+    assert_eq!(sysmem_request("console=ttyS0 gpumem=2048 quiet"), Some(2048 << 20));
+    assert_eq!(sysmem_request("console=ttyS0"), None);
+    assert_eq!(sysmem_request("gpumem=0"), None);
+    assert_eq!(sysmem_request("gpumem=lots"), None);
+    assert_eq!(sysmem_request("gpumem=99999999"), None);
 }

@@ -6,7 +6,14 @@
 //! * `ioctl(GPU_IOC_INFO)`: the device's ids, its BARs and the ranges it may never map ([`Info`]);
 //! * `mmap` of a BAR: the offset names the BAR in its top bits ([`BAR_SHIFT`]) and the byte inside
 //!   it below them, so one descriptor reaches the VRAM window, the doorbells and the registers;
-//! * one owner at a time ([`open_decision`]).
+//! * one owner at a time ([`open_decision`]);
+//! * with `gpumem=<MiB>` on the command line, a block of **system RAM** for the GPU to work in
+//!   ([`Device::sysmem`], [`sysmem_request`]): one physically contiguous range taken at boot,
+//!   offered as selector [`SYSMEM`] and mapped write-back. The driver points the GPU's page
+//!   table at it; the model's weights live there, as the VRAM carveout is too small for them.
+//!   **A process that maps it must not `fork`**: the amd64 fork classifies every write-back
+//!   leaf as RAM it owns and makes it copy-on-write, so the child's exit would hand a page of
+//!   the block to the page allocator (the hypervisor's `mmap_frames` pages share the hazard).
 //!
 //! This crate is those decisions. The PCI device, the page tables and the fd table stay in the
 //! kernel (`crates/akuma-kernel-amd64/src/gpudev.rs`).
@@ -28,6 +35,21 @@ pub const PAGE_SIZE: u64 = 4096;
 /// `offset >> BAR_SHIFT` is the BAR index (0-5), `offset & BAR_OFFSET_MASK` the byte inside it. 2^40 bytes is larger than any BAR the
 /// device has (the VRAM window is 512 MiB) and leaves the offset well inside `off_t`.
 pub const BAR_SHIFT: u32 = 40;
+/// The `mmap` selector (`offset >> BAR_SHIFT`) of [`Device::sysmem`]: one past the BARs.
+pub const SYSMEM: usize = BARS;
+/// The most `gpumem=` may ask for, MiB.
+pub const SYSMEM_MAX_MIB: u64 = 16 << 10;
+/// [`Device::sysmem`]'s start is aligned to this, so the GPU can map it with large fragments.
+pub const SYSMEM_ALIGN: u64 = 2 << 20;
+
+/// The bytes `gpumem=<MiB>` asks for on `cmdline`: `None` without one, for 0, or for more than
+/// [`SYSMEM_MAX_MIB`].
+#[must_use]
+pub fn sysmem_request(cmdline: &str) -> Option<u64> {
+    let mib = cmdline.split_ascii_whitespace().find_map(|t| t.strip_prefix("gpumem="))?.parse::<u64>().ok()?;
+    (mib != 0 && mib <= SYSMEM_MAX_MIB).then_some(mib << 20)
+}
+
 /// The in-BAR half of an `mmap` offset.
 pub const BAR_OFFSET_MASK: u64 = (1 << BAR_SHIFT) - 1;
 /// BARs a PCI function has.
@@ -65,11 +87,16 @@ pub struct Device {
     pub reserved: [(u64, u64); RESERVED],
     /// Where the VRAM window's first byte sits in the GPU's own address space (`0` unknown).
     pub vram_mc_base: u64,
+    /// System RAM set aside for the GPU (`gpumem=`): physical, [`SYSMEM_ALIGN`]-aligned,
+    /// contiguous, never returned to the page allocator.
+    pub sysmem: Option<Bar>,
 }
 
 /// How a mapping is cached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caching {
+    /// Ordinary RAM ([`SYSMEM`]): the GPU's accesses to it snoop the CPU's caches.
+    WriteBack,
     WriteCombine,
     Uncached,
 }
@@ -108,7 +135,7 @@ pub fn mmap_plan(dev: &Device, len: u64, offset: u64, shared: bool, exec: bool) 
         return Err(MapRefusal::Invalid);
     }
     let index = usize::try_from(offset >> BAR_SHIFT).map_err(|_| MapRefusal::NoBar)?;
-    let bar = dev.bars.get(index).copied().flatten().ok_or(MapRefusal::NoBar)?;
+    let bar = if index == SYSMEM { dev.sysmem } else { dev.bars.get(index).copied().flatten() }.ok_or(MapRefusal::NoBar)?;
     // Saturating: `len` and `offset` are ring-3 registers.
     let pages = len.div_ceil(PAGE_SIZE);
     let bytes = pages.saturating_mul(PAGE_SIZE);
@@ -120,7 +147,13 @@ pub fn mmap_plan(dev: &Device, len: u64, offset: u64, shared: bool, exec: bool) 
     if dev.reserved.iter().any(|&(s, e)| s < e && start < e && s < end) {
         return Err(MapRefusal::Reserved);
     }
-    let caching = if index == dev.wc_bar { Caching::WriteCombine } else { Caching::Uncached };
+    let caching = if index == SYSMEM {
+        Caching::WriteBack
+    } else if index == dev.wc_bar {
+        Caching::WriteCombine
+    } else {
+        Caching::Uncached
+    };
     Ok(Plan { phys: start, pages, caching })
 }
 
@@ -157,7 +190,7 @@ pub struct WireBar {
 }
 akuma_pod::pod!(WireBar { phys: u64, size: u64 });
 
-/// `GPU_IOC_INFO`'s answer. 144 bytes.
+/// `GPU_IOC_INFO`'s answer. 160 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Info {
@@ -171,6 +204,8 @@ pub struct Info {
     /// [`Device::reserved`] as `[start, end)` pairs.
     pub reserved: [[u64; 2]; RESERVED],
     pub vram_mc_base: u64,
+    /// [`Device::sysmem`]; `size == 0` without one.
+    pub sysmem: WireBar,
 }
 akuma_pod::pod!(Info {
     vendor: u16,
@@ -180,11 +215,13 @@ akuma_pod::pod!(Info {
     pad: [u8; 2],
     bars: [WireBar; BARS],
     reserved: [[u64; 2]; RESERVED],
-    vram_mc_base: u64
+    vram_mc_base: u64,
+    sysmem: WireBar
 });
 
 const _: () = {
-    assert!(core::mem::size_of::<Info>() == 8 + 16 * BARS + 16 * RESERVED + 8);
+    assert!(core::mem::size_of::<Info>() == 8 + 16 * BARS + 16 * RESERVED + 8 + 16);
+    assert!(core::mem::offset_of!(Info, sysmem) == 8 + 16 * BARS + 16 * RESERVED + 8);
     assert!(core::mem::offset_of!(Info, bars) == 8);
     assert!(core::mem::offset_of!(Info, vram_mc_base) == 8 + 16 * BARS + 16 * RESERVED);
 };
@@ -215,6 +252,7 @@ impl Device {
             bars,
             reserved,
             vram_mc_base: self.vram_mc_base,
+            sysmem: self.sysmem.map_or_else(WireBar::default, |b| WireBar { phys: b.phys, size: b.size }),
         }
     }
 }

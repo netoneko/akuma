@@ -179,6 +179,8 @@ fn offer_to_userspace(dev: &pci::Device) {
         wc_bar: VRAM_BAR,
         reserved,
         vram_mc_base: VRAM_MC_BASE.unwrap_or(0),
+        // The kernel's `gpudev::register` fills this from `gpumem=`.
+        sysmem: None,
     });
     say("/dev/gpu0 offered");
 }
