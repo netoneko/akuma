@@ -88,6 +88,9 @@ pub fn init(machine: &MachineDescription, cmdline: &str) {
     akuma_vfs_glue::set_thread_switch_ins(crate::sched::switch_ins);
     #[cfg(feature = "power-stats")]
     akuma_vfs_glue::set_diskstat_renderer(crate::diskstat::render);
+    if crate::wakepath::ON {
+        akuma_vfs_glue::set_bkl_renderer(crate::wakepath::render);
+    }
 }
 
 /// `/proc/stat`'s per-core numbers (`akuma_vfs_glue::CoreCounters`): halted
@@ -964,7 +967,6 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let n = n + render_fans(&mut out[n..]);
     let n = n + render_eff(&mut out[n..]);
     let n = n + crate::smp::render_kicks(&mut out[n..]);
-    let n = n + crate::wakepath::render(&mut out[n..]);
     n + render_smu_last(&mut out[n..])
 }
 

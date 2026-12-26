@@ -20,7 +20,7 @@ use crate::sched::MAX_TASKS;
 use crate::smp::MAX_CPUS;
 
 /// Stamps are taken only in a `power-stats` build; elsewhere every hook is an empty function.
-const ON: bool = cfg!(feature = "power-stats");
+pub const ON: bool = cfg!(feature = "power-stats");
 
 /// Per core: TSC at the running thread's `futex` entry (0 outside one).
 static FUTEX_ENTER: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -239,6 +239,27 @@ pub fn render(out: &mut [u8]) -> usize {
     let nw = N_WAKE.load(Ordering::Relaxed);
     let mut pos = 0;
     let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    // BKL waiters' spins by the holder's tag (syscall nr; 500 fault, 501 irq, 502 idle, 503-507 netpoll,
+    // 511 unknown), since boot: the ten largest, picked without allocating.
+    {
+        let mut top = [(0u64, 0usize); 10];
+        for tag in 0..512 {
+            let v = akuma_bkl::sync::wait_by_holder(tag);
+            if v > top[9].0 {
+                let mut i = 9;
+                while i > 0 && top[i - 1].0 < v {
+                    top[i] = top[i - 1];
+                    i -= 1;
+                }
+                top[i] = (v, tag);
+            }
+        }
+        let _ = write!(w, "bklwait=");
+        for (v, tag) in top.iter().filter(|t| t.0 > 0) {
+            let _ = write!(w, "{tag}:{v} ");
+        }
+        let _ = writeln!(w);
+    }
     let ns_seg = N_SEG.load(Ordering::Relaxed);
     let seg = |i: usize| ns(S_SEG[i].load(Ordering::Relaxed), ns_seg);
     let _ = writeln!(

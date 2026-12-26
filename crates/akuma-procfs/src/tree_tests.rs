@@ -66,7 +66,7 @@ impl Fake {
             rows,
             viewer_box: 0,
             me,
-            features: Features { power: true, diskstat: true, sysvipc: true, syscall_log: true, syscall_entry: true },
+            features: Features { power: true, diskstat: true, bkl: true, sysvipc: true, syscall_log: true, syscall_entry: true },
             logs: Vec::new(),
         }
     }
@@ -333,7 +333,7 @@ fn features_off_remove_their_entries_consistently() {
     let mut m = machine();
     m.features = Features::default();
     let r = assert_tree_sound(&m);
-    for gone in ["power", "diskstat", "sysvipc", "50", "10/syscalls"] {
+    for gone in ["power", "diskstat", "bkl", "sysvipc", "50", "10/syscalls"] {
         assert!(!r.paths.contains(gone), "{gone} is still reachable with its feature off");
         assert_eq!(resolve(&m, gone), None, "{gone} still resolves with its feature off");
     }
@@ -391,7 +391,7 @@ fn random_process_tables_walk_clean() {
             pid += next(3) as u32;
         }
         let mut m = Fake::new(rows.clone());
-        m.features = Features { power: next(2) == 0, diskstat: next(2) == 0, sysvipc: next(2) == 0, syscall_log: next(2) == 0, syscall_entry: next(2) == 0 };
+        m.features = Features { power: next(2) == 0, diskstat: next(2) == 0, bkl: next(2) == 0, sysvipc: next(2) == 0, syscall_log: next(2) == 0, syscall_entry: next(2) == 0 };
         // Logs for some live pids and some pids beyond the table.
         m.logs = (1..pid + 3).filter(|_| next(6) == 0).collect();
         for viewer in 0..3 {

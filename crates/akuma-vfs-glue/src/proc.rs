@@ -154,6 +154,7 @@ impl KernelModel {
             features: tree::Features {
                 power: crate::power_renderer().is_some(),
                 diskstat: crate::diskstat_renderer().is_some(),
+                bkl: crate::bkl_renderer().is_some(),
                 sysvipc: crate::cfg_proc_sysvipc_enabled(),
                 syscall_log: crate::cfg_proc_syscall_log_enabled(),
                 // Only the amd64 syscall entry records it (`akuma_threading::note_syscall_entry`).
@@ -957,6 +958,13 @@ impl ProcFilesystem {
                     });
                     meta(RO, size as u64, None)
                 }
+                tree::Global::Bkl => {
+                    let size = crate::bkl_renderer().map_or(0, |render| {
+                        let mut scratch = crate::BKL_SCRATCH.lock();
+                        render(&mut scratch[..]).min(crate::BKL_BUF)
+                    });
+                    meta(RO, size as u64, None)
+                }
                 tree::Global::Cpuinfo => meta(RO, cpuinfo_len() as u64, None),
                 tree::Global::Health => {
                     let mut scratch = [0u8; HEALTH_BUF];
@@ -1308,6 +1316,18 @@ impl Filesystem for ProcFilesystem {
             return Ok(n);
         }
 
+        // /proc/bkl — the static buffer (`BKL_SCRATCH`), like diskstat above.
+        if path == "bkl" && let Some(render) = crate::bkl_renderer() {
+            let mut scratch = crate::BKL_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::BKL_BUF);
+            if offset >= len {
+                return Ok(0);
+            }
+            let n = buf.len().min(len - offset);
+            buf[..n].copy_from_slice(&scratch[offset..offset + n]);
+            return Ok(n);
+        }
+
         // /proc/health — a stack buffer, like the files around it.
         if path == "health" {
             let mut scratch = [0u8; HEALTH_BUF];
@@ -1646,6 +1666,13 @@ impl Filesystem for ProcFilesystem {
         if path == "power" && let Some(render) = crate::power_renderer() {
             let mut scratch = crate::POWER_SCRATCH.lock();
             let len = render(&mut scratch[..]).min(crate::POWER_BUF);
+            return Ok(scratch[..len].to_vec());
+        }
+
+        // /proc/bkl — the one allocation is the trait boundary's.
+        if path == "bkl" && let Some(render) = crate::bkl_renderer() {
+            let mut scratch = crate::BKL_SCRATCH.lock();
+            let len = render(&mut scratch[..]).min(crate::BKL_BUF);
             return Ok(scratch[..len].to_vec());
         }
 

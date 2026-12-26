@@ -1745,6 +1745,26 @@ pub(crate) fn diskstat_renderer() -> Option<fn(&mut [u8]) -> usize> {
     *DISKSTAT_RENDER.lock()
 }
 
+/// The `/proc/bkl` renderer (Big Kernel Lock contention). Same contract as
+/// [`set_power_renderer`]; unregistered, the file does not exist.
+static BKL_RENDER: spinning_top::Spinlock<Option<fn(&mut [u8]) -> usize>> =
+    spinning_top::Spinlock::new(None);
+
+/// Register the `/proc/bkl` renderer.
+pub fn set_bkl_renderer(f: fn(&mut [u8]) -> usize) {
+    *BKL_RENDER.lock() = Some(f);
+}
+
+pub(crate) fn bkl_renderer() -> Option<fn(&mut [u8]) -> usize> {
+    *BKL_RENDER.lock()
+}
+
+/// Bytes `/proc/bkl` renders into: a dozen lines.
+pub(crate) const BKL_BUF: usize = 4096;
+
+/// The buffer `/proc/bkl` renders into: static, so the file does not allocate. One reader at a time.
+pub(crate) static BKL_SCRATCH: spinning_top::Spinlock<[u8; BKL_BUF]> = spinning_top::Spinlock::new([0; BKL_BUF]);
+
 /// Bytes `/proc/diskstat` renders into: the counters and power table (~2 KiB)
 /// and the whole trace ring.
 pub(crate) const DISKSTAT_BUF: usize = 32 * 1024;

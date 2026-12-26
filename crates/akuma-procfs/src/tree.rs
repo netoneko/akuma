@@ -72,6 +72,8 @@ pub struct Features {
     pub power: bool,
     /// `/proc/diskstat` — the kernel counts block-device requests.
     pub diskstat: bool,
+    /// `/proc/bkl` — the kernel reports Big Kernel Lock contention.
+    pub bkl: bool,
     /// `/proc/sysvipc` — the SysV IPC syscalls are compiled in.
     pub sysvipc: bool,
     /// `/proc/<pid>/syscalls` and the retained logs of exited pids.
@@ -149,6 +151,8 @@ pub enum Global {
     Power,
     /// Block-device request counters and trace, for the power experiment.
     Diskstat,
+    /// Big Kernel Lock contention: who held it while others waited, and the idle loop's laps.
+    Bkl,
     /// Counters for self-heal and pressure-valve machinery that otherwise runs
     /// invisibly (`docs/archive/POST_AMD64_CODE_AUDIT.md` §1.3).
     Health,
@@ -156,7 +160,7 @@ pub enum Global {
 
 impl Global {
     /// Listing order at the root.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Boxes,
         Self::Cores,
         Self::Dac,
@@ -169,6 +173,7 @@ impl Global {
         Self::Cpuinfo,
         Self::Power,
         Self::Diskstat,
+        Self::Bkl,
         Self::Health,
     ];
 
@@ -187,6 +192,7 @@ impl Global {
             Self::Cpuinfo => "cpuinfo",
             Self::Power => "power",
             Self::Diskstat => "diskstat",
+            Self::Bkl => "bkl",
             Self::Health => "health",
         }
     }
@@ -197,6 +203,7 @@ impl Global {
             Self::Boxes | Self::Cores | Self::Dac => m.viewer_box() == 0,
             Self::Power => m.features().power,
             Self::Diskstat => m.features().diskstat,
+            Self::Bkl => m.features().bkl,
             _ => true,
         }
     }
