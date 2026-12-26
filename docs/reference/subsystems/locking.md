@@ -509,6 +509,18 @@ field that `chdir` writes BKL-held (see the load-bearing table). `KernelLock`/th
 is empty. See
 [`BKL_PHASE7F_OPTOUT_LIST.md`](../../archive/BKL_PHASE7F_OPTOUT_LIST.md).
 
+**amd64 reads the list for `futex` only, and only around the body.** amd64's
+`syscall_handler` takes the BKL for every syscall; its prologue (process lookup, seccomp)
+and epilogue (`signal::deliver_pending`, which can end in `exit_current_group`) have not
+been audited BKL-free. `usermode/dispatch.rs`'s `futex` arm latches
+`syscall_bkl_optout(nr::FUTEX)` and runs the glue body inside a dropped window
+(`dropped_window_open` / `dropped_window_close`, which re-acquires). A block inside the
+window takes the lock for its switch, because every amd64 switch holds it
+(`sched::yield_now`; `switches_without_bkl` stays 0). `/dev/power` `futexbkl=0|1` is the
+runtime switch. Any other syscall moved onto amd64's path needs the same audit as on
+AArch64 plus the prologue/epilogue question. See
+[`LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md`](../../archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md).
+
 **Two gates every further conversion must clear** (Phase 7f tranche 2, §4 of the
 archive doc):
 

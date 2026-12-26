@@ -180,11 +180,38 @@ Linux measured with the no-OpenMP build too (llama-bench tg128): t4 on 2-5 49.7,
 The passive OpenMP row was 12.5 on one boot and 31.2 on two later ones; the earlier boot had the
 :8080 production server (8 threads, idle) running. Unexplained.
 
+## The wake path traced, and the lock it queued on (2026-12-26, 04:00-04:45)
+
+`crate::wakepath` (power-stats builds) stamps each hop of a futex wake. `barprobe futex` on CPUs 2-5, ~1 us
+of work per round, per wake: the waiter is readied 0.6 us after the waker's `futex` entry, its core leaves
+`hlt` 1.0 us later, is switched into it 4.0 us after that, and the call returns 0.9 us later; the waker's
+`FUTEX_WAKE` is 1.3 us. Of the 4.0 us, **2.9 us is the woken idle core waiting for the BKL** in its locked lap
+(`wakeidle=`: loop top 0.25, before the lock 0.3, under it 0.2, `try_yield` to the switch 0.5).
+
+The cause: amd64's `syscall_handler` took the BKL for every syscall and never read
+`akuma_bkl::policy`'s opt-out list, on which `futex` has been since AArch64's Phase 7f tranche 3. So
+every futex body, the waker's included, queued on the lock beside the idle cores. The user named this
+twice before it was measured ("an extra lock?", "a syscall that is not on the list because we missed it?").
+
+Fix (akuma 93eeb266): the `futex` arm runs the glue body inside a dropped-BKL window when it is listed;
+prologue and epilogue stay locked. Same boot, `futexbkl=0` -> `1`:
+
+| | lock held | body outside the lock |
+|---|---|---|
+| futex barrier, ~1 us work | 15.0 us | 8.5 us (Linux 3.2) |
+| futex barrier, ~9 us work | 12.8 us | 12.1 us (Linux 6.0) |
+| llama-server OpenMP passive / OpenMP / no OpenMP | 31.4 / 39.6 / 45.0 | 33.2 / 40.3 / 45.0 |
+
+`switches_without_bkl` 0, no `[BKL] stuck`; futexops, futexkey, futextest 7/7 and futexkill pass on amd64.
+The woken core still waits ~3 us for the lock: what queues now is the syscall prologues and epilogues and
+the three idle cores' locked laps.
+
 ## Still open
 
 - Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
-- A futex wake round trip is ~10 us more than Linux's and it is not the IPI: timestamp each hop
-  (syscall entry, `wake_ready`, the target's pick, return to user) with `barprobe futex`.
+- The rest of the futex wake: the woken idle core still waits ~3 us for the BKL. Next: let the idle
+  loop's lockless lap go straight to `try_yield` when work arrived and housekeeping is not due, and audit
+  amd64's syscall prologue/epilogue so an opted-out call skips the lock entirely as on AArch64.
 - Build llama.cpp with `GGML_OPENMP=OFF` on Akuma (45.6 vs 39.7 tok/s); measure that build on Linux too.
 - Compute 18 % slower at equal clocks and bandwidth.
 - The idle wake storm: only one core should arm for another thread's deadline (`deadline_bsp=1` measured as a
