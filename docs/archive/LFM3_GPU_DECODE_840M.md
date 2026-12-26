@@ -8,7 +8,7 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + Q6_K weights on the GPU | ~34 | |
 | + RDNA3.5 mat-vec kernels (`userspace/hip/tests/matvec`) | ~40 sustained, 50.7 at best | 505 |
 | + packed gate/up and Q6_K down | 42 sustained, 55 for the first ~8 s | |
-| + GPU clock floor 2900 -> 2400 MHz | **54.3 +- 0.5** (10 runs back to back) | **718 +- 43** |
+| + no 2900 MHz GPU clock floor (measured at 2400) | **54.3 +- 0.5** (10 runs back to back) | **718 +- 43** |
 
 ## Q6_K ran on the CPU
 
@@ -32,6 +32,23 @@ Decode ran at 55 tok/s for ~8 s and then stepped down to 42. `/proc/power` throu
 memory, which is what a mat-vec needs. A floor of 2400 (`smu=p:1c:960`) gives up 3 % of GFXCLK and keeps memory at full
 speed. Back and forth twice: 41-42 against 54-55.
 
+**No floor is needed.** At the boot level (600, `smu=p:1c:258`) the firmware ramps GFXCLK itself, 600 to ~2800 within
+about 4 s of load, and decode is the same: 54.2, 55.0, 55.0 tok/s. The floor's price is at idle:
+
+| floor, MHz | 600 | 800 | 1200 | 2400 |
+|---|---:|---:|---:|---:|
+| idle socket, W | 5.4 | 5.7 | 6.3 | 14.0 |
+
+So do not send one after boot.
+
+## powersaved follows the GPU
+
+On battery its fabric ladder opened on CPU load alone. That worked by accident: the launch thread spins, one core of
+twelve is 8.3 % and the threshold is 8 %. Sleeping while the GPU works would have closed the fabric to 400 MHz in the
+middle of a decode. `policy::Fabric` now takes the firmware's `gfx_mw`: 2 W or more puts the ceiling at 1200, and it
+stays until the GPU is under 1 W. Decode under `policy=trial`, on the charger: 54.6-55.5 tok/s, old and new daemon
+alike (the old one still sees the spinning thread). Not yet run unplugged.
+
 ## Batched doorbells
 
 The runtime commits from the launch-path hunt (no per-launch allocation, a doorbell per four launches) measured within
@@ -40,10 +57,6 @@ token are ~10, not ~110, now that no weights are on the CPU, so tracking which c
 
 ## Still open
 
-- `powersaved` does not know about the GPU. On battery its fabric ladder opens on *CPU* load: today that works because the
-  launch thread spins (one core of twelve is 8.3 %, the threshold is 8 %), and DRAM traffic then widens it to 1200. Waiting
-  on an interrupt instead would drop CPU load under 5 % and close the fabric to 400 MHz in the middle of a decode.
-- The floor is set by hand after boot. It belongs to `powersaved`.
 - `llama-server` hung on SIGTERM once with a GPU build; not investigated.
 - Packed weights are a second copy (~580 MB of the 2 GB `gpumem=`); MMQ would have to read the packed layout to drop it.
 - Correctness of the FP16 activation: 200 greedy tokens matched ggml's kernels (log-probability within 0.024), on

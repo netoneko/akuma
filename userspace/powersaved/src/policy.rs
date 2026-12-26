@@ -135,9 +135,17 @@ pub const DRAM_WIDEN_MBS: u64 = 14_000;
 /// Below this for [`FCLK_CLOSE_AFTER_LAPS`] laps the ceiling narrows back to [`FCLK_LOAD`].
 pub const DRAM_NARROW_MBS: u64 = 8_000;
 
+/// GPU power (`gfx_mw`) that counts as GPU work, mW: the ceiling opens to [`FCLK_WIDE`] on one such lap.
+///
+/// The yoga7's GPU idles at 0.4-0.7 W with no clock floor and decodes at 25 W. CPU load cannot stand in for
+/// it: the thread waiting for the GPU is all there is, one core of twelve (8.3 %) if it spins, none if it sleeps.
+pub const GFX_OPEN_MW: u64 = 2_000;
+/// Below this the GPU is idle again, and the CPU and DRAM rules decide.
+pub const GFX_CLOSE_MW: u64 = 1_000;
+
 /// The fabric clock ceiling as a three-step ladder, one [`Fabric::step`] per lap.
 ///
-/// Idle -> [`FCLK_IDLE`]; sustained CPU load -> [`FCLK_LOAD`]; heavy DRAM traffic on top ->
+/// Idle -> [`FCLK_IDLE`]; sustained CPU load -> [`FCLK_LOAD`]; heavy DRAM traffic on top, or GPU work ->
 /// [`FCLK_WIDE`]. Every move up and down has a band and a dwell, so bursts do not flap it. The
 /// firmware left alone jumps to its top level for any load, which costs power and buys nothing
 /// below memory saturation.
@@ -147,19 +155,28 @@ pub struct Fabric {
     quiet_laps: u32,
     hot_laps: u32,
     cool_laps: u32,
+    gpu: bool,
 }
 
 impl Fabric {
     /// The ceiling for this lap, from the one in force (`current`, MHz; `None` = never set,
-    /// treated as open), the aggregate busy fraction, and the DRAM traffic in MB/s when it was
-    /// sampled (only while the ceiling is above [`FCLK_IDLE`]).
-    pub fn step(&mut self, current: Option<u64>, busy_fraction: f64, dram_mbs: Option<u64>) -> u64 {
+    /// treated as open), the aggregate busy fraction, and the last sample's DRAM traffic in MB/s and
+    /// GPU power in mW.
+    pub fn step(&mut self, current: Option<u64>, busy_fraction: f64, dram_mbs: Option<u64>, gfx_mw: Option<u64>) -> u64 {
         let busy_pct = if busy_fraction.is_finite() { (busy_fraction * 100.0) as u64 } else { 100 };
         self.busy_laps = if busy_pct >= FCLK_OPEN_AT_PCT { self.busy_laps.saturating_add(1) } else { 0 };
         self.quiet_laps = if busy_pct < FCLK_CLOSE_BELOW_PCT { self.quiet_laps.saturating_add(1) } else { 0 };
         let dram = dram_mbs.unwrap_or(0);
         self.hot_laps = if dram >= DRAM_WIDEN_MBS { self.hot_laps.saturating_add(1) } else { 0 };
         self.cool_laps = if dram < DRAM_NARROW_MBS { self.cool_laps.saturating_add(1) } else { 0 };
+
+        // A lost sample keeps the last answer: closing under a running GPU costs it most of its speed.
+        self.gpu = gfx_mw.map_or(self.gpu, |mw| mw >= if self.gpu { GFX_CLOSE_MW } else { GFX_OPEN_MW });
+        if self.gpu {
+            self.quiet_laps = 0;
+            self.cool_laps = 0;
+            return FCLK_WIDE;
+        }
 
         let open = current.is_none_or(|c| c > FCLK_IDLE);
         let wide = current.is_none_or(|c| c > FCLK_LOAD);
@@ -183,6 +200,12 @@ pub fn dram_mbs(metrics_line: &str) -> Option<u64> {
     let v = metrics_line.split(' ').find_map(|f| f.strip_prefix("dram_mbs:"))?;
     let (r, w) = v.split_once('/')?;
     Some(r.parse::<u64>().ok()?.saturating_add(w.parse::<u64>().ok()?))
+}
+
+/// `gfx_mw:<mW>` out of `/proc/power`'s `smu_metrics=` line: what the GPU draws.
+#[must_use]
+pub fn gfx_mw(metrics_line: &str) -> Option<u64> {
+    metrics_line.split(' ').find_map(|f| f.strip_prefix("gfx_mw:"))?.parse().ok()
 }
 
 /// The core temperature at which [`FanGuard`] runs the fans at full speed, C.
@@ -277,7 +300,7 @@ mod tests {
     fn run(f: &mut Fabric, cur: &mut Option<u64>, laps: u32, busy: f64, dram: u64) -> u64 {
         for _ in 0..laps {
             let sample = cur.is_none_or(|c| c > FCLK_IDLE).then_some(dram);
-            *cur = Some(f.step(*cur, busy, sample));
+            *cur = Some(f.step(*cur, busy, sample, Some(400)));
         }
         cur.unwrap()
     }
@@ -303,6 +326,27 @@ mod tests {
         assert_eq!(run(&mut f, &mut c, 1, 0.60, 0), FCLK_LOAD);
         let (mut g, mut d) = (Fabric::default(), Some(FCLK_IDLE));
         assert_eq!(run(&mut g, &mut d, 1, f64::NAN, 0), FCLK_LOAD);
+    }
+
+    #[test]
+    fn fabric_follows_the_gpu() {
+        let mut f = Fabric::default();
+        // Closed, CPUs idle: one lap of GPU work opens it wide, whatever the CPU does.
+        assert_eq!(f.step(Some(FCLK_IDLE), 0.02, Some(600), Some(700)), FCLK_IDLE);
+        assert_eq!(f.step(Some(FCLK_IDLE), 0.02, Some(600), Some(GFX_OPEN_MW)), FCLK_WIDE);
+        // It stays through a long decode with sleeping CPUs, a DRAM counter that reads low, and a lost sample.
+        for _ in 0..10 * FCLK_CLOSE_AFTER_LAPS {
+            assert_eq!(f.step(Some(FCLK_WIDE), 0.0, Some(600), Some(25_000)), FCLK_WIDE);
+        }
+        assert_eq!(f.step(Some(FCLK_WIDE), 0.0, None, None), FCLK_WIDE);
+        assert_eq!(f.step(Some(FCLK_WIDE), 0.0, None, Some(1_500)), FCLK_WIDE, "inside the band");
+        // GPU idle: the usual quiet dwell, then closed.
+        for _ in 1..FCLK_CLOSE_AFTER_LAPS {
+            assert_ne!(f.step(Some(FCLK_WIDE), 0.0, Some(600), Some(500)), FCLK_IDLE);
+        }
+        assert_eq!(f.step(Some(FCLK_LOAD), 0.0, Some(600), Some(500)), FCLK_IDLE);
+        assert_eq!(gfx_mw("fclk:400 socclk:600 memclk:400 gfxclk:0 socket_mw:2716 gfx_mw:403 cores_mw:113"), Some(403));
+        assert_eq!(gfx_mw("fclk:400"), None);
     }
 
     fn writes(text: &str) -> Vec<(String, u64)> {

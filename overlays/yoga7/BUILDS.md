@@ -45,6 +45,7 @@ from a clang no newer than the one that links it.
 | `/root/hip/gpubench` | `4eedc40fc0008f76895502021f77485f` | akuma `userspace/hip/tests/gpubench.hip` (with the `rows`/shared-vector reads) | Alpine clang 23.1.6, `-O3`, device libs from `/opt/hip/amdgcn/bitcode`, linked as below | akuma |
 | `/root/hip/kqmv` | `8a8f70e3f0c68f6b3d931477274df465` | akuma `userspace/hip/tests/kqmv.hip` (Vulkan-style Q4_K/Q6_K mat-vec prototype) | as `gpubench` | akuma |
 | `/root/hip/sol/matvec-bench` | `2f128ccb69472829546a8a33a3b527fb` | akuma `userspace/hip/tests/matvec/` (Q4_K/Q6_K/fused gate-up mat-vec, checked against a CPU reference) | as `gpubench`, `-std=c++17` | akuma |
+| `/bin/powersaved` | `715aca7eee655331ca7e83a9dcc17034` | akuma `amdgpu-user`, `userspace/powersaved`: the fabric ceiling follows GPU power | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-26 |
 | `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
 
 Compile line on Akuma (device math needs the bitcode and the version file):

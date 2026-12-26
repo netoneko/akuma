@@ -63,7 +63,7 @@ pub mod attr {
 pub const CUS: i32 = 4;
 /// LDS a workgroup may have (`codeobj::MAX_LDS`).
 pub const LDS: i32 = 64 << 10;
-/// The clock floor the yoga runs at (`smu=p:1c:b54`), kHz.
+/// The GPU's top clock, kHz (the firmware ramps to it; no floor is set).
 pub const CLOCK_KHZ: i32 = 2_900_000;
 pub const L2_BYTES: i32 = 2 << 20;
 pub const BUS_BITS: i32 = 128;
