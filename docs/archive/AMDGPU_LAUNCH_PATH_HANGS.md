@@ -107,6 +107,25 @@ After fix 1, on one queue, with no reboot between steps:
 - **Each launch still waits for its own fence.** The next step is batching a token's dispatches into one
   submission.
 
+## Afterwards: GART page size does not change streaming bandwidth
+
+Measured the same session with `gpu gart frag=N bigk=N` (added for it), `gpubench 10 512`, two runs of three
+grids per arm. The firmware leaves `GCVM_L2_CNTL3` at 0x8010000c (big-K fragment size 0); AMD's MIT
+`gfxhub_v11_5_0_init_cache_regs` sets 9 or 6, so that was a second variable.
+
+| PTE fragment | L2 big-K size | 512 MiB read, GB/s |
+|---|---|---|
+| 9 (2 MiB) | 0 (firmware) | 112.4-114.9 |
+| 0 (4 KiB) | 0 | 111.6-114.5 |
+| 9 | 9 | 111.7-114.7 |
+| 0 | 9 | 112.2-114.2 |
+| 9 | 0, set back | 112.6-114.4 |
+
+All within run-to-run noise. A streaming read (decode's weight access) hides the GPU's page walks, so
+zero-copy weights in scattered 4 KiB page-cache pages need no 2 MiB frames for bandwidth. A random-access
+pattern was not tested. The Linux CPU-side numbers in the gym were also on 4 KiB pages (THP `madvise`,
+`AnonHugePages: 0`), so they never compared the two.
+
 ## Background
 
 - `docs/archive/AMDGPU_DRIVER_LOG.md`: the driver this runs on (queue, GART, `gpumem`).

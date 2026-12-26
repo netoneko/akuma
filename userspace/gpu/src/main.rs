@@ -477,8 +477,19 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
     }
 }
 
-fn gart_on(g: &mut Gpu) {
-    let desc = g.gart_desc().or_die();
+/// `gpu gart [frag=N] [bigk=N]`: the PTEs' fragment (default: 9 when the block allows it) and
+/// the L2 TLB's big-page fragment size (default: leave it), for A/B measurement.
+fn gart_on(g: &mut Gpu, opts: &[&str]) {
+    let mut desc = g.gart_desc().or_die();
+    let mut bigk = None;
+    for o in opts.iter().filter(|o| !o.is_empty()) {
+        let num = |v: &str| v.parse::<u32>().ok().filter(|&n| n <= 0x1f).unwrap_or_else(|| fail("gart: frag=/bigk= take 0..31"));
+        match o.split_once('=') {
+            Some(("frag", v)) => desc.frag = num(v),
+            Some(("bigk", v)) => bigk = Some(num(v)),
+            _ => fail("usage: gpu gart [frag=N] [bigk=N]"),
+        }
+    }
     let tbytes = gart::table_bytes(desc.bytes);
     if tbytes > GART_TABLE_MAX {
         fail(&format!("gpumem= too large for the table area ({tbytes:#x} bytes of PTEs)"));
@@ -525,6 +536,10 @@ fn gart_on(g: &mut Gpu) {
         desc.frag
     ));
     let mut b = Block { regs: &mut g.regs, ip: &gc };
+    if let Some(size) = bigk {
+        let (before, after) = gart::set_bigk_fragment(&mut b, size);
+        print(&format!("gart: l2_cntl3 {before:#010x} -> {after:#010x} (big-K fragment {size})\n"));
+    }
     match gart::enable(&mut b, &desc) {
         Ok(()) => print("gart: context 0 on, VMID 0 invalidated\n"),
         Err(e) => fail(&format!("gart: {e:?}")),
@@ -750,7 +765,7 @@ pub extern "C" fn main() {
             let wgs = if n.is_empty() { 4 } else { n.parse().unwrap_or_else(|_| fail("workgroups: a number")) };
             run_iota(&mut open_gpu(), wgs);
         }
-        ("gart", "", "") => gart_on(&mut open_gpu()),
+        ("gart", o1, o2) => gart_on(&mut open_gpu(), &[o1, o2]),
         ("forkcheck", "", "") => fork_check(),
         ("run", "vadd", n) => {
             let n = if n.is_empty() { 4096 } else { n.parse().unwrap_or_else(|_| fail("n: a number")) };

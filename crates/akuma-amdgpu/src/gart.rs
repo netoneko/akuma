@@ -179,6 +179,7 @@ pub mod regs {
     pub const GCMC_VM_FB_LOCATION_BASE: (usize, u32) = (0, 0x167c);
     pub const GCMC_VM_FB_LOCATION_TOP: (usize, u32) = (0, 0x167d);
     pub const GCVM_L2_CNTL3: (usize, u32) = (0, 0x15c2);
+    pub const GCVM_L2_CNTL3__L2_CACHE_BIGK_FRAGMENT_SIZE: u32 = 0x000f_8000;
     pub const GCVM_L2_PROTECTION_FAULT_STATUS: (usize, u32) = (0, 0x15cc);
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_LO32: (usize, u32) = (0, 0x15cd);
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_HI32: (usize, u32) = (0, 0x15ce);
@@ -269,4 +270,17 @@ pub fn invalidate<R: Regs>(gc: &mut Block<'_, R>, vmid: u32) -> Result<(), Enabl
         gc.regs.delay_us(10);
     }
     Err(EnableError::InvalidateTimeout)
+}
+
+/// Set the L2 TLB's "big K" class to fragments of `4 KiB << size`.
+///
+/// Writes `GCVM_L2_CNTL3`'s `L2_CACHE_BIGK_FRAGMENT_SIZE`; returns the register before and after. The firmware leaves
+/// 0; AMD's `gfxhub_v11_5_0_init_cache_regs` (MIT) sets 9 for 2 MiB pages, else 6. Takes effect
+/// for translations cached after it: call before [`enable`], which invalidates.
+pub fn set_bigk_fragment<R: Regs>(gc: &mut Block<'_, R>, size: u32) -> (u32, u32) {
+    let before = gc.read(regs::GCVM_L2_CNTL3);
+    let mask = regs::GCVM_L2_CNTL3__L2_CACHE_BIGK_FRAGMENT_SIZE;
+    let after = (before & !mask) | ((size << mask.trailing_zeros()) & mask);
+    gc.write(regs::GCVM_L2_CNTL3, after);
+    (before, after)
 }
