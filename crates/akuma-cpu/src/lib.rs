@@ -1264,6 +1264,54 @@ pub mod park {
         };
     }
 
+    /// Sleep until `flag` stops reading `armed`, or an interrupt: `MONITOR` on the flag's line,
+    /// a recheck, then `sti; mwait; cli` with the lightest hint.
+    ///
+    /// The point is a wake that needs no IPI: a peer that writes `flag` (a store or a CAS to the
+    /// line) ends the wait by itself. The recheck after `MONITOR` closes the race with a write that
+    /// landed before the monitor was armed: such a write is seen and the wait is skipped, and a
+    /// write after it triggers the armed monitor, so `mwait` returns at once. Any other write to
+    /// the same cache line, an interrupt (taken in the `sti` window), or the CPU's own choice
+    /// also ends it, so callers loop on their own condition.
+    ///
+    /// **Callers must have checked `CPUID.01H:ECX.MONITOR`**; both instructions are `#UD`
+    /// without it (a fault, not a memory-safety problem). On AArch64 this is [`wfi`].
+    #[inline(always)]
+    pub fn wait_while(flag: &core::sync::atomic::AtomicBool, armed: bool) {
+        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+        {
+            if flag.load(core::sync::atomic::Ordering::SeqCst) == armed {
+                wfi();
+            }
+        }
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        {
+            // SAFETY: `MONITOR` only arms address-range monitoring on the line holding `flag`, a
+            // live reference; it reads nothing and writes nothing. EAX is that address, ECX/EDX the
+            // zero extensions and hints.
+            unsafe {
+                core::arch::asm!(
+                    "monitor",
+                    in("rax") flag.as_ptr(), in("ecx") 0u32, in("edx") 0u32,
+                    options(nostack, preserves_flags)
+                );
+            }
+            if flag.load(core::sync::atomic::Ordering::SeqCst) == armed {
+                // SAFETY: as `wfi_mwait`; the monitor above is armed, so this is an idle that a
+                // write to `flag` or an interrupt ends.
+                unsafe {
+                    core::arch::asm!(
+                        "sti", "mwait", "cli",
+                        in("eax") 0u32, in("ecx") 0u32,
+                        options(nostack)
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "none"))]
+        let _ = (flag, armed);
+    }
+
     /// `sti; nop; cli` — open the interrupt window for exactly one instruction.
     ///
     /// `sti` takes effect after the *following* instruction, so a pending

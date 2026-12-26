@@ -755,13 +755,15 @@ pub fn set_placement(on: bool) {
 /// Wake IPIs sent, by who asked: [`kick_halted_core`], [`kick_if_halted`] (a thread's
 /// last core), placement's `wake_ready`, `defer_ready` and `migrate_running`, and
 /// [`kick_core`].
-static KICKS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static KICKS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 const KICK_HALTED: usize = 0;
 const KICK_LAST: usize = 1;
 const KICK_WAKE: usize = 2;
 const KICK_DEFER: usize = 3;
 const KICK_MIGRATE: usize = 4;
 const KICK_DIRECT: usize = 5;
+/// Kicks that needed no IPI: the target was in [`wait_halted`], and the CAS ended it.
+const KICK_SILENT: usize = 6;
 
 /// `/proc/power`'s `kicks=` line: wake IPIs sent since boot, by call site.
 pub fn render_kicks(out: &mut [u8]) -> usize {
@@ -769,8 +771,8 @@ pub fn render_kicks(out: &mut [u8]) -> usize {
     let k = |i: usize| KICKS[i].load(Ordering::Relaxed);
     let mut pos = 0;
     let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
-    let _ = writeln!(w, "kicks=halted:{} last:{} wake:{} defer:{} migrate:{} direct:{} placement:{}",
-        k(KICK_HALTED), k(KICK_LAST), k(KICK_WAKE), k(KICK_DEFER), k(KICK_MIGRATE), k(KICK_DIRECT),
+    let _ = writeln!(w, "kicks=halted:{} last:{} wake:{} defer:{} migrate:{} direct:{} silent:{} placement:{}",
+        k(KICK_HALTED), k(KICK_LAST), k(KICK_WAKE), k(KICK_DEFER), k(KICK_MIGRATE), k(KICK_DIRECT), k(KICK_SILENT),
         u8::from(!PLACEMENT_OFF.load(Ordering::Relaxed)));
     pos
 }
@@ -855,7 +857,41 @@ fn migrate_running(slot: usize) -> bool {
 pub const WAKE_VECTOR: u8 = 34;
 
 /// Per core: in the idle loop's halt window ([`set_halted`]).
-static HALTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+///
+/// One cache line each: an idle core in [`wait_halted`] monitors its own cell's line, and a
+/// neighbour's `set_halted` on a shared line would end that wait every time (measured: idle cores
+/// 91 % busy with the cells packed).
+static HALTED: [HaltCell; MAX_CPUS] = [const { HaltCell(AtomicBool::new(false)) }; MAX_CPUS];
+
+/// A [`HALTED`] cell alone on its cache line.
+#[repr(align(64))]
+struct HaltCell(AtomicBool);
+
+impl core::ops::Deref for HaltCell {
+    type Target = AtomicBool;
+    fn deref(&self) -> &AtomicBool {
+        &self.0
+    }
+}
+
+/// Per core: waiting in [`wait_halted`], where a write to its [`HALTED`] cell ends the wait.
+static MWAITING: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// The idle bracket's `mwait` form: sleep until a waker's CAS clears this core's [`HALTED`]
+/// cell or an interrupt arrives, so a wake needs no IPI.
+///
+/// [`MWAITING`] is published before the monitor is armed and the cell rechecked
+/// (`akuma_cpu::park::wait_while`), and a kicker reads it after its CAS (both `SeqCst`). A kicker
+/// that reads `true` skips the IPI: either the recheck saw its write and the core does not sleep,
+/// or the write landed on the armed monitor and ended the `mwait`. One that reads `false` sends
+/// it, at worst an extra interrupt. **Caller checked `CPUID.01H:ECX.MONITOR`**
+/// (`sched::set_idle_mwait`).
+pub fn wait_halted() {
+    let cpu = cpu_index();
+    MWAITING[cpu].store(true, Ordering::SeqCst);
+    akuma_cpu::park::wait_while(&HALTED[cpu], true);
+    MWAITING[cpu].store(false, Ordering::SeqCst);
+}
 
 /// Wake IPIs sent.
 pub static WAKE_IPIS: AtomicU64 = AtomicU64::new(0);
@@ -913,6 +949,11 @@ fn kick_from(cpu: usize, site: usize) {
 fn try_kick(cpu: usize, site: usize) -> bool {
     if HALTED[cpu].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         KICKS[site].fetch_add(1, Ordering::Relaxed);
+        if MWAITING[cpu].load(Ordering::SeqCst) {
+            // The CAS above wrote the line that core is monitoring (`wait_halted`).
+            KICKS[KICK_SILENT].fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
         // Mask across the two ICR writes so a nested IPI cannot retarget this one.
         let flags = akuma_cpu::daif::save_and_mask_irq();
         lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);

@@ -934,10 +934,9 @@ static IDLE_MAX_TICKS: AtomicU32 = AtomicU32::new(crate::lapic::MAX_IDLE_SHOT_TI
 /// core's only writer, so a plain atomic per core needs no lock.
 static IDLE_QUIET_LAPS: [AtomicU32; crate::smp::MAX_CPUS] =
     [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
-/// `idlemwait`: idle with `sti; mwait; cli` instead of `sti; hlt; cli`. An
-/// experiment for the metal A/B, not a win in evidence: both are C1-class on
-/// Zen, and whether `mwait` exits differently at deeper package states is
-/// exactly what the A/B is for. Off unless the CPUID MONITOR bit is set.
+/// `idlemwait`: idle in `mwait` on the core's own `smp::HALTED` cell instead of
+/// `sti; hlt; cli`, so the waker's CAS of that cell is the wake and no IPI is
+/// sent (`smp::wait_halted`). Off unless the CPUID MONITOR bit is set.
 static IDLE_MWAIT: AtomicU32 = AtomicU32::new(0);
 
 /// Does this CPU have MONITOR/MWAIT (CPUID leaf 1, ECX bit 3)? Without it the
@@ -1359,9 +1358,10 @@ fn idle_halt(cpu: usize) {
         ports.enter((io - 1) as u8);
         akuma_cpu::park::wfi();
     } else if IDLE_MWAIT.load(Ordering::Relaxed) != 0 {
-        // The lightest MWAIT hint (`IDLE_MWAIT` is set only when CPUID
-        // advertises MONITOR/MWAIT).
-        akuma_cpu::park::wfi_mwait();
+        // `mwait` on this core's own `HALTED` cell: a waker's CAS ends it
+        // without an IPI (`IDLE_MWAIT` is set only when CPUID advertises
+        // MONITOR/MWAIT).
+        smp::wait_halted();
     } else {
         akuma_cpu::park::wfi();
     }

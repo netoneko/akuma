@@ -133,7 +133,7 @@
     "crates/akuma-alloc": 23,
     "crates/akuma-boot-aarch64": 6,
     "crates/akuma-boot-amd64": 14,
-    "crates/akuma-cpu": 80,
+    "crates/akuma-cpu": 82,
     "crates/akuma-dma": 14,
     "crates/akuma-el0-entry": 4,
     "crates/akuma-entry": 10,
