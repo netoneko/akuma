@@ -201,8 +201,8 @@ prologue and epilogue stay locked. Same boot, `futexbkl=0` -> `1`:
 
 | | lock held | body outside the lock |
 |---|---|---|
-| futex barrier, ~1 us work | 15.0 us | 8.5 us (Linux 3.2) |
-| futex barrier, ~9 us work | 12.8 us | 12.1 us (Linux 6.0) |
+| futex barrier, ~1 us work | 15.0 us | 8.5 us (Linux 7.2 on the same machine: 3.2 us) |
+| futex barrier, ~9 us work | 12.8 us | 12.1 us (Linux: 6.0 us) |
 | llama-server OpenMP passive / OpenMP / no OpenMP | 31.4 / 39.6 / 45.0 | 33.2 / 40.3 / 45.0 |
 
 `switches_without_bkl` 0, no `[BKL] stuck`; futexops, futexkey, futextest 7/7 and futexkill pass on amd64.
