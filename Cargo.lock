@@ -229,6 +229,7 @@ dependencies = [
  "akuma-dwi2c",
  "akuma-fbcon",
  "akuma-fbdev",
+ "akuma-gpudev",
  "akuma-hda",
  "akuma-hid",
  "akuma-i2c-hid",
@@ -480,6 +481,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-gpudev"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
+]
+
+[[package]]
 name = "akuma-hda"
 version = "0.1.0"
 
@@ -564,6 +572,7 @@ dependencies = [
  "akuma-fpcache-rw",
  "akuma-fpu-amd64",
  "akuma-gdt",
+ "akuma-gpudev",
  "akuma-idt-amd64",
  "akuma-irq-lock",
  "akuma-isolation",

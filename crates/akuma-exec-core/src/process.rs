@@ -267,6 +267,10 @@ pub enum FileDescriptor {
     /// kernel opens one; a read regenerates the two-line snapshot fresh, so
     /// there is no per-descriptor cursor state to keep.
     DevPower,
+    /// The GPU's raw device (`/dev/gpu0`) for a userspace driver: `GPU_IOC_INFO` and an `mmap`
+    /// of its BARs (`akuma-gpudev`). Only the amd64 kernel opens one, for the host root, one
+    /// owner at a time (2026-12-26).
+    DevGpu,
     /// The hypervisor's control device (`/dev/kvm0`): a VM spec or `stop`/`status` in, the
     /// guest's console out (`akuma-vm-spec`, `crates/akuma-kvm-amd64/src/ctl.rs`). Only the amd64 kernel
     /// opens one, and only when the hypervisor is armed (`kvmctl`); one VM at a time. The id is 0 for

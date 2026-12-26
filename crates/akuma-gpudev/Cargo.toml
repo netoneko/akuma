@@ -1,0 +1,11 @@
+[package]
+name = "akuma-gpudev"
+version = "0.1.0"
+edition = "2024"
+description = "The /dev/gpu0 decisions for a userspace GPU driver: which part of which BAR an mmap offset names, with what caching, what it may never cover (the console's framebuffer), the INFO ioctl's wire struct and the single-owner open. Pure; the PCI device, page tables and fd table stay in the kernel."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-pod = { path = "../akuma-pod" }

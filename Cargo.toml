@@ -14,6 +14,7 @@ default-members = [
     "crates/akuma-fpcache",
     "crates/akuma-fpcache-rw",
     "crates/akuma-fbdev",
+    "crates/akuma-gpudev",
     "crates/akuma-gic",
     "crates/akuma-psci",
     "crates/akuma-config",

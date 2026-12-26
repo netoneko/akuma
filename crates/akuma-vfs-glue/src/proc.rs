@@ -1106,6 +1106,7 @@ impl ProcFilesystem {
             FileDescriptor::DevFb | FileDescriptor::DevFbView => String::from("/dev/fb0"),
             FileDescriptor::DevWifi => String::from("/dev/wifi0"),
             FileDescriptor::DevPower => String::from("/dev/power"),
+            FileDescriptor::DevGpu => String::from("/dev/gpu0"),
             FileDescriptor::DevKvm(0) => String::from("/dev/kvm0"),
             FileDescriptor::DevKvm(_) => String::from("/dev/kvm"),
             FileDescriptor::DevMouse => String::from("/dev/input/mouse0"),

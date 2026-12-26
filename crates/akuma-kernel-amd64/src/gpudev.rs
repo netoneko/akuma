@@ -1,0 +1,95 @@
+//! `/dev/gpu0`: the GPU's BARs for a userspace driver (`proposals/AMDGPU_COMPUTE.md`, option K2).
+//!
+//! The GPU driver (`crates/akuma-drivers-amd64/src/amdgpu.rs`) offers the device here once it has
+//! probed it ([`register`]); the host root opens the node, reads [`akuma_gpudev::Info`] with
+//! `GPU_IOC_INFO` and maps the BARs it needs. Nothing else: no command submission, no memory
+//! management, no interrupts. The decisions (offset decoding, caching, the reserved ranges, one
+//! owner) are `akuma-gpudev`'s, host-tested; this module is the state and the user copy.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use akuma_gpudev::{Device, Open, GPU_IOC_INFO};
+
+use crate::fd::errno;
+
+static DEVICE: akuma_primitives::OnceCopy<Device> = akuma_primitives::OnceCopy::new();
+
+/// The owning thread group's id, or 0.
+static OWNER: AtomicU32 = AtomicU32::new(0);
+
+/// Offer the GPU. Boot-time, once (`OnceCopy`'s contract).
+pub fn register(d: Device) {
+    DEVICE.set(d);
+}
+
+/// The GPU, if a driver offered one.
+#[must_use]
+pub fn device() -> Option<Device> {
+    DEVICE.get()
+}
+
+/// Take the device for `tgid`: `ENODEV` without one, `EBUSY` while another live process owns it.
+/// An owner that died without closing (its exit never reached [`release`]) is replaced.
+pub fn open(tgid: u32) -> Result<(), u64> {
+    if device().is_none() {
+        return Err(errno::ENODEV);
+    }
+    loop {
+        let cur = OWNER.load(Ordering::Acquire);
+        if cur != 0 && cur != tgid && akuma_exec::process::lookup_process_shared(cur).is_none() {
+            let _ = OWNER.compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire);
+            continue;
+        }
+        match akuma_gpudev::open_decision(cur, tgid) {
+            Open::AlreadyOwner => return Ok(()),
+            Open::Busy => return Err(errno::EBUSY),
+            Open::Acquire => {
+                if OWNER.compare_exchange(0, tgid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// Give the device up if `tgid` owns it. Mappings already made stay; they are the process's.
+pub fn release(tgid: u32) {
+    if tgid != 0 {
+        let _ = OWNER.compare_exchange(tgid, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// `ioctl` on a `/dev/gpu0` descriptor.
+pub fn ioctl(req: u32, arg: u64) -> u64 {
+    let Some(d) = device() else { return errno::ENODEV };
+    match req {
+        GPU_IOC_INFO => {
+            if crate::uaccess::write_val(arg, d.info()) {
+                0
+            } else {
+                errno::EFAULT
+            }
+        }
+        _ => errno::ENOTTY,
+    }
+}
+
+/// `mmap` of a `/dev/gpu0` descriptor: a page-aligned piece of one BAR (`akuma_gpudev::mmap_plan`).
+pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
+    use akuma_gpudev::{Caching, MapRefusal};
+    use akuma_syscalls_linux::flags::map::MAP_SHARED;
+    use akuma_syscalls_linux::flags::prot::PROT_EXEC;
+    let Some(d) = device() else { return errno::ENODEV };
+    let plan = match akuma_gpudev::mmap_plan(&d, len, offset, flags & MAP_SHARED != 0, prot & PROT_EXEC != 0) {
+        Ok(p) => p,
+        Err(MapRefusal::Exec) => return errno::EACCES,
+        Err(MapRefusal::Invalid) => return errno::EINVAL,
+        Err(MapRefusal::NoBar) => return errno::ENODEV,
+        Err(MapRefusal::Reserved) => return errno::EPERM,
+    };
+    let attr = match plan.caching {
+        Caching::WriteCombine => akuma_mmu::MemAttr::WriteCombine,
+        Caching::Uncached => akuma_mmu::MemAttr::Device,
+    };
+    crate::mm::mmap_device_range(addr, flags, prot, plan.phys, plan.pages, attr)
+}

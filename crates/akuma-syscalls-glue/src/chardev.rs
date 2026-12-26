@@ -57,6 +57,7 @@ pub const fn is_chardev(d: &FileDescriptor) -> bool {
             | FileDescriptor::DevFbView
             | FileDescriptor::DevWifi
             | FileDescriptor::DevPower
+            | FileDescriptor::DevGpu
             | FileDescriptor::DevKvm(_)
             | FileDescriptor::DevTun
             | FileDescriptor::DevMouse

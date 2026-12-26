@@ -391,6 +391,7 @@ akuma-fpcache-rw = { path = "../akuma-fpcache-rw" }
 # `/dev/fb0`'s decisions (ioctl answers, FBIOPUT acceptance, single owner,
 # mmap bounds), host-tested. `src/fbdev.rs` is the device.
 akuma-fbdev = { path = "../akuma-fbdev" }
+akuma-gpudev = { path = "../akuma-gpudev" }
 # The shared MMU crate. Its x86 `UserAddressSpace` is **the** user-space page
 # table on this target since C1 step 5a: `mm.rs`, `idt.rs`, `loader.rs`,
 # `usermode.rs` and `fd.rs` all map through it, and `paging.rs` lost its own

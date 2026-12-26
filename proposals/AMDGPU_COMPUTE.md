@@ -1,6 +1,6 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
-**Status:** proposal, 2026-12-26. Nothing built yet.
+**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phase 1's kernel half is written (`/dev/gpu0`, `crates/akuma-gpudev`, `userspace/probes/amd64/gpuprobe`), not yet run on the yoga7.
 
 ## Why
 
