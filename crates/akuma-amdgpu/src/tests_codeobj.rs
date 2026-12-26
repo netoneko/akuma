@@ -57,7 +57,7 @@ fn refuses_what_it_cannot_load() {
 #[test]
 fn dispatch_programs_the_shader_registers_then_launches() {
     let k = codeobj::kernel(IOTA, "iota").unwrap();
-    let l = Launch { code: 0x80_1101_1500, kernargs: 0x80_1100_3300, grid: [4, 1, 1], block: [64, 1, 1] };
+    let l = Launch { code: 0x80_1101_1500, kernargs: 0x80_1100_3300, grid: [4, 1, 1], block: [64, 1, 1], dynamic_lds: 0 };
     let mut out = [0u32; 64];
     let n = codeobj::dispatch(&k.desc, &l, GC_SEG0, &mut out).unwrap();
     let p = &out[..n];
@@ -85,6 +85,10 @@ fn dispatch_programs_the_shader_registers_then_launches() {
     assert_ne!(acq[7] & compute::pm4::gcr::GLK_INV, 0);
     assert!(codeobj::dispatch(&k.desc, &Launch { code: l.code + 4, ..l }, GC_SEG0, &mut out).is_err());
     assert!(codeobj::dispatch(&k.desc, &Launch { grid: [0, 1, 1], ..l }, GC_SEG0, &mut out).is_err());
+    assert!(codeobj::dispatch(&k.desc, &Launch { dynamic_lds: codeobj::MAX_LDS + 1, ..l }, GC_SEG0, &mut out).is_err(), "LDS over 64 KiB");
+    let n = codeobj::dispatch(&k.desc, &Launch { dynamic_lds: 4096, ..l }, GC_SEG0, &mut out).unwrap();
+    let lds_granules = |o: &[u32]| o.windows(3).find(|w| w[1] == k.desc.compute_pgm_rsrc1).map(|w| (w[2] >> 15) & 0x1ff);
+    assert_eq!(lds_granules(&out[..n]), Some((k.desc.group_segment_fixed_size + 4096).div_ceil(512)), "dynamic LDS counted");
     assert!(codeobj::dispatch(&k.desc, &l, GC_SEG0, &mut [0u32; 8]).is_err());
 }
 

@@ -26,7 +26,8 @@ from a clang no newer than the one that links it.
 | `/bin/gpu` | `7385f84f4db6b5a7cd0449b192178afb` | akuma `amdgpu-user`, the `gpu gart frag= bigk=` commit after 13c956fb | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
 | ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
-| `/opt/hip/lib/libamdhip64.so` | `3b2343496968e6bfd44ce3fd465b3b26` | akuma `amdgpu-user`, the launch-path commit after b8d04967 (mode 3 default) | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
+| `/opt/hip/lib/libamdhip64.so` | `2d9c09953a3410c1152d88252d97260c` | akuma `amdgpu-user`, the ggml-hip surface commit after d45acacf (streams, events, host memory, properties, dynamic LDS) | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
+| ~~`/opt/hip/lib/libamdhip64.so`~~ | `3b2343496968e6bfd44ce3fd465b3b26` | superseded: 9a5aa60e (mode 3 default) | | ryzen |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `8ad002b5b3a7899599472d61c0672ad3` | superseded: akuma `amdgpu-user` 926bbb6d, `userspace/hip` | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, linker `x86_64-linux-musl-gcc` 11.2.1 (`~/.local/bin`), `-crt-static` off: needs `libc.so` + `libgcc_s.so.1` | ryzen, 2026-12-26 |
 | `/opt/hip/include` | (tree) | TheRock gfx1153 SDK 10.2.0 (`therock-gfx1153-10.2.0.tar.gz`, sha256 `6bd9cc39…`), HIP 7.17.26434 headers (MIT) | — | unpacked on ryzen |
 | `/opt/hip/amdgcn/bitcode/*.bc` | tar `e195f877557fc36e43cf73bdb5815e13`; `ocml.bc` `d1ef7057fda89941144a85aaea08f8ea`, `ockl.bc` `ce645e13ad1e25f3ce6b11ffbf2b602e` | ROCm/llvm-project `amd-staging` e09bb730 `amd/device-libs` (NCSA) | Alpine clang 23.1.6 in an Alpine 3.25.1 root under bwrap: `sh overlays/yoga7/hip-devlibs.sh DIR` | ryzen, 2026-12-26 |
@@ -56,3 +57,7 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 |---|---|---|---|---|
 | `/root/build-noomp/bin/llama-server` | `fda86ca1b8fd10636ff4e9089713aba7` | `/src/github.com/netoneko/llama.cpp` 05b3348 | Alpine gcc 15.2.0 (musl), Release, `BUILD_SHARED_LIBS=ON`, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF` | akuma |
 | `/root/build-noomp/bin/libggml-cpu.so` | `8a804d27d6eea4fbbb540f0bee1fd9cd` | same | same | akuma |
+| `/opt/llama-hip/libggml-hip.so` | `7610e23d2aecc2560a1672193b198965` | netoneko/llama.cpp `akuma-hip` 34db30ca6 (on `akuma` 877d0cb3c) | Alpine 3.25.1 clang 23.1.6 in the scratch Alpine root under bwrap (`overlays/yoga7/hip-devlibs.sh` layout), HIP language against `/opt/hip` with the minimal `hip`/`hip-lang` CMake packages beside `libamdhip64`, `GPU_TARGETS=gfx1153 GGML_HIP_NO_HIPBLAS=ON GGML_HIP_GRAPHS=OFF GGML_HIP_NO_VMM=ON GGML_NATIVE=OFF BUILD_SHARED_LIBS=ON`, Release | ryzen, 2026-12-26 |
+| `/opt/llama-hip/test-backend-ops` | `352fb264ea568ba34279ef855d800f37` | same | same | ryzen |
+| `/opt/llama-hip/llama-bench` | `5927d11bc3604c7b4244d4fdc28100c6` | same (with `libllama-bench-impl.so` and the other `lib*.so` in `/opt/llama-hip`) | same | ryzen |
+| `/opt/llama-hip/libggml-cpu.so` | `aaa11c803819b4d6eef2f1870da99ae5` | same (`GGML_NATIVE=OFF`: not the build to compare CPU speed with) | same | ryzen |

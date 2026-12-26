@@ -13,7 +13,9 @@ use std::slice;
 
 use akuma_hip::{Config, HipError};
 
-use crate::runtime::{self, refuse};
+use std::sync::atomic::AtomicBool;
+
+use crate::runtime::{self, Handle, refuse, refuse_once};
 use crate::{set_last, with};
 
 /// `dim3` / `uint3`.
@@ -207,15 +209,18 @@ pub extern "C" fn hipFree(ptr: *mut c_void) -> HipError {
     ret(with(|rt| rt.free(ptr as u64)))
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hipMemcpy(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int) -> HipError {
+/// One copy of `n` bytes, `kind` resolved; the body of every `hipMemcpy*`.
+///
+/// # Safety
+/// Whichever of `dst`/`src` is host memory is valid for `n` bytes (the C caller's contract).
+unsafe fn copy(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int) -> Result<(), HipError> {
     if n == 0 {
-        return ret(Ok(()));
+        return Ok(());
     }
     if dst.is_null() || src.is_null() {
-        return ret(Err(HipError::InvalidValue));
+        return Err(HipError::InvalidValue);
     }
-    let r = with(|rt| {
+    with(|rt| {
         let (d, s) = (dst as u64, src as u64);
         let kind = match kind {
             DEFAULT => match (rt.is_device(d), rt.is_device(s)) {
@@ -239,6 +244,66 @@ pub unsafe extern "C" fn hipMemcpy(dst: *mut c_void, src: *const c_void, n: usiz
             }
             k => Err(refuse(HipError::InvalidValue, &std::format!("hipMemcpy kind {k}"))),
         }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipMemcpy(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int) -> HipError {
+    // SAFETY: passed through from the caller, whose contract `copy` states.
+    ret(unsafe { copy(dst, src, n, kind) })
+}
+
+/// Check that `stream` is the null stream or a live one; the call that names it then runs now.
+fn on_stream(stream: *mut c_void, what: &str) -> Result<(), HipError> {
+    with(|rt| rt.check_handle(stream as u64, Handle::Stream, what))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipMemcpyAsync(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int, stream: *mut c_void) -> HipError {
+    // SAFETY: as `hipMemcpy`.
+    ret(on_stream(stream, "hipMemcpyAsync").and_then(|()| unsafe { copy(dst, src, n, kind) }))
+}
+
+/// Peer copies between devices 0 and 0: a device-to-device copy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipMemcpyPeerAsync(
+    dst: *mut c_void,
+    dst_device: c_int,
+    src: *const c_void,
+    src_device: c_int,
+    n: usize,
+    stream: *mut c_void,
+) -> HipError {
+    if dst_device != 0 || src_device != 0 {
+        return ret(Err(refuse(HipError::InvalidDevice, &std::format!("hipMemcpyPeerAsync({dst_device} <- {src_device})"))));
+    }
+    // SAFETY: as `hipMemcpy`, both sides device memory, which `copy` checks.
+    ret(on_stream(stream, "hipMemcpyPeerAsync").and_then(|()| unsafe { copy(dst, src, n, DEVICE_TO_DEVICE) }))
+}
+
+/// `height` rows of `width` bytes, `dpitch`/`spitch` apart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipMemcpy2DAsync(
+    dst: *mut c_void,
+    dpitch: usize,
+    src: *const c_void,
+    spitch: usize,
+    width: usize,
+    height: usize,
+    kind: c_int,
+    stream: *mut c_void,
+) -> HipError {
+    if width > dpitch || width > spitch {
+        return ret(Err(refuse(HipError::InvalidValue, &std::format!("hipMemcpy2DAsync: width {width} over pitch {dpitch}/{spitch}"))));
+    }
+    let r = on_stream(stream, "hipMemcpy2DAsync").and_then(|()| {
+        for row in 0..height {
+            let (d, s) = (dst as usize + row * dpitch, src as usize + row * spitch);
+            // SAFETY: the caller's 2-D contract: each row of `width` bytes at these pitches is
+            // valid; device rows are checked by `copy`.
+            unsafe { copy(d as *mut c_void, s as *const c_void, width, kind)? };
+        }
+        Ok(())
     });
     ret(r)
 }
@@ -249,6 +314,11 @@ pub extern "C" fn hipMemset(dst: *mut c_void, value: c_int, n: usize) -> HipErro
         return ret(Ok(()));
     }
     ret(with(|rt| rt.memset(dst as u64, value as u8, n as u64)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipMemsetAsync(dst: *mut c_void, value: c_int, n: usize, stream: *mut c_void) -> HipError {
+    ret(on_stream(stream, "hipMemsetAsync").and_then(|()| if n == 0 { Ok(()) } else { with(|rt| rt.memset(dst as u64, value as u8, n as u64)) }))
 }
 
 #[unsafe(no_mangle)]
@@ -289,6 +359,7 @@ fn error_cstr(e: HipError) -> *const c_char {
         HipError::NoDevice => c"hipErrorNoDevice",
         HipError::InvalidDevice => c"hipErrorInvalidDevice",
         HipError::InvalidHandle => c"hipErrorInvalidHandle",
+        HipError::PeerAccessUnsupported => c"hipErrorPeerAccessUnsupported",
         HipError::LaunchFailure => c"hipErrorLaunchFailure",
         HipError::NotSupported => c"hipErrorNotSupported",
         HipError::Unknown => c"hipErrorUnknown",
@@ -334,5 +405,239 @@ pub unsafe extern "C" fn hipMemGetInfo(free: *mut usize, total: *mut usize) -> H
         *free = f as usize;
         *total = t as usize;
     }
+    ret(r.map(|_| ()))
+}
+
+// Streams and events. A launch has finished when it returns, so a stream never has work queued
+// and an event is complete as soon as it is recorded; the handles are still checked.
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipStreamCreateWithFlags(stream: *mut *mut c_void, _flags: c_uint) -> HipError {
+    if stream.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    let r = with(|rt| Ok(rt.new_handle(Handle::Stream)));
+    // SAFETY: the caller's out-pointer.
+    unsafe { *stream = r.unwrap_or(0) as *mut c_void };
+    ret(r.map(|_| ()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipStreamDestroy(stream: *mut c_void) -> HipError {
+    ret(with(|rt| rt.drop_handle(stream as u64, Handle::Stream, "hipStreamDestroy")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipStreamSynchronize(stream: *mut c_void) -> HipError {
+    ret(on_stream(stream, "hipStreamSynchronize").and_then(|()| with(runtime::Runtime::synchronize)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipStreamWaitEvent(stream: *mut c_void, event: *mut c_void, _flags: c_uint) -> HipError {
+    ret(on_stream(stream, "hipStreamWaitEvent").and_then(|()| with(|rt| rt.check_handle(event as u64, Handle::Event, "hipStreamWaitEvent"))))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipEventCreateWithFlags(event: *mut *mut c_void, _flags: c_uint) -> HipError {
+    if event.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    let r = with(|rt| Ok(rt.new_handle(Handle::Event)));
+    // SAFETY: the caller's out-pointer.
+    unsafe { *event = r.unwrap_or(0) as *mut c_void };
+    ret(r.map(|_| ()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipEventDestroy(event: *mut c_void) -> HipError {
+    ret(with(|rt| rt.drop_handle(event as u64, Handle::Event, "hipEventDestroy")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipEventRecord(event: *mut c_void, stream: *mut c_void) -> HipError {
+    ret(on_stream(stream, "hipEventRecord").and_then(|()| with(|rt| rt.check_handle(event as u64, Handle::Event, "hipEventRecord"))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipEventSynchronize(event: *mut c_void) -> HipError {
+    ret(with(|rt| rt.check_handle(event as u64, Handle::Event, "hipEventSynchronize")))
+}
+
+/// Runs `f(data)` now: everything enqueued before it on `stream` has already finished.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipLaunchHostFunc(stream: *mut c_void, f: Option<unsafe extern "C" fn(*mut c_void)>, data: *mut c_void) -> HipError {
+    let Some(f) = f else { return ret(Err(HipError::InvalidValue)) };
+    if let Err(e) = on_stream(stream, "hipLaunchHostFunc") {
+        return ret(Err(e));
+    }
+    // SAFETY: the caller's host function and its argument, called as HIP would call it.
+    unsafe { f(data) };
+    ret(Ok(()))
+}
+
+static COOPERATIVE: AtomicBool = AtomicBool::new(false);
+
+/// Not offered (`hipDeviceAttributeCooperativeLaunch` is 0): a grid-wide barrier needs every
+/// workgroup resident at once, which nothing here arranges.
+#[unsafe(no_mangle)]
+pub extern "C" fn hipLaunchCooperativeKernel(
+    _function: *const c_void,
+    _grid: Dim3,
+    _block: Dim3,
+    _args: *mut *mut c_void,
+    _shared: c_uint,
+    _stream: *mut c_void,
+) -> HipError {
+    ret(Err(refuse_once(&COOPERATIVE, HipError::NotSupported, "hipLaunchCooperativeKernel")))
+}
+
+// Host memory. hipHostMalloc memory comes from the device arena, so it is mapped for the GPU at
+// the same address; registering arbitrary host memory is not offered yet (the zero-copy work).
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipHostMalloc(ptr: *mut *mut c_void, size: usize, _flags: c_uint) -> HipError {
+    // SAFETY: as `hipMalloc`.
+    unsafe { hipMalloc(ptr, size) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipHostFree(ptr: *mut c_void) -> HipError {
+    hipFree(ptr)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipMallocManaged(ptr: *mut *mut c_void, size: usize, _flags: c_uint) -> HipError {
+    // SAFETY: as `hipMalloc`.
+    unsafe { hipMalloc(ptr, size) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipMemAdvise(ptr: *const c_void, n: usize, _advice: c_int, device: c_int) -> HipError {
+    if device != 0 {
+        return ret(Err(HipError::InvalidDevice));
+    }
+    ret(with(|rt| rt.advise(ptr as u64, n as u64)))
+}
+
+static HOST_REGISTER: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipHostRegister(_ptr: *mut c_void, _size: usize, _flags: c_uint) -> HipError {
+    ret(Err(refuse_once(&HOST_REGISTER, HipError::NotSupported, "hipHostRegister")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipHostUnregister(_ptr: *mut c_void) -> HipError {
+    ret(Err(HipError::InvalidValue))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipHostGetDevicePointer(dev: *mut *mut c_void, host: *mut c_void, _flags: c_uint) -> HipError {
+    if dev.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    let r = with(|rt| rt.device_pointer(host as u64));
+    // SAFETY: the caller's out-pointer.
+    unsafe { *dev = r.unwrap_or(0) as *mut c_void };
+    ret(r.map(|_| ()))
+}
+
+// The device.
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipGetDevicePropertiesR0600(prop: *mut c_void, device: c_int) -> HipError {
+    if prop.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    if device != 0 {
+        return ret(Err(HipError::InvalidDevice));
+    }
+    let mut b = [0u8; crate::props::off::SIZE];
+    let r = with(|rt| {
+        rt.properties(&mut b);
+        Ok(())
+    });
+    if r.is_ok() {
+        // SAFETY: the caller's `hipDeviceProp_tR0600`, `off::SIZE` bytes (its header's size).
+        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), prop.cast::<u8>(), b.len()) };
+    }
+    ret(r)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipGetDeviceProperties(prop: *mut c_void, device: c_int) -> HipError {
+    // SAFETY: the same struct since HIP 6.0.
+    unsafe { hipGetDevicePropertiesR0600(prop, device) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipDeviceGetAttribute(value: *mut c_int, attribute: c_int, device: c_int) -> HipError {
+    if value.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    if device != 0 {
+        return ret(Err(HipError::InvalidDevice));
+    }
+    let Some(v) = crate::props::attribute(attribute) else {
+        return ret(Err(refuse(HipError::InvalidValue, &std::format!("hipDeviceGetAttribute({attribute})"))));
+    };
+    // SAFETY: the caller's out-pointer.
+    unsafe { *value = v };
+    ret(with(|_| Ok(())))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipDeviceGetPCIBusId(out: *mut c_char, len: c_int, device: c_int) -> HipError {
+    const ID: &[u8] = b"0000:c4:00.0\0";
+    if out.is_null() || len < ID.len() as c_int {
+        return ret(Err(HipError::InvalidValue));
+    }
+    if device != 0 {
+        return ret(Err(HipError::InvalidDevice));
+    }
+    // SAFETY: the caller's buffer of `len` bytes, checked to hold the id.
+    unsafe { core::ptr::copy_nonoverlapping(ID.as_ptr(), out.cast::<u8>(), ID.len()) };
+    ret(Ok(()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipDeviceCanAccessPeer(can: *mut c_int, _device: c_int, _peer: c_int) -> HipError {
+    if can.is_null() {
+        return ret(Err(HipError::InvalidValue));
+    }
+    // SAFETY: the caller's out-pointer.
+    unsafe { *can = 0 };
+    ret(Ok(()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hipDeviceEnablePeerAccess(peer: c_int, _flags: c_uint) -> HipError {
+    ret(Err(refuse(HipError::PeerAccessUnsupported, &std::format!("hipDeviceEnablePeerAccess({peer}): one device"))))
+}
+
+/// `hipFuncAttributeMaxDynamicSharedMemorySize`: checked against the 64 KiB a workgroup can
+/// have; other attributes are accepted as hints.
+#[unsafe(no_mangle)]
+pub extern "C" fn hipFuncSetAttribute(function: *const c_void, attribute: c_int, value: c_int) -> HipError {
+    const MAX_DYNAMIC_SHARED: c_int = 8;
+    if attribute != MAX_DYNAMIC_SHARED {
+        return ret(Ok(()));
+    }
+    ret(with(|rt| rt.allow_dynamic_lds(function as usize, i64::from(value))))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hipOccupancyMaxActiveBlocksPerMultiprocessor(
+    blocks: *mut c_int,
+    function: *const c_void,
+    block_size: c_int,
+    dynamic_shared: usize,
+) -> HipError {
+    if blocks.is_null() || block_size <= 0 {
+        return ret(Err(HipError::InvalidValue));
+    }
+    let r = with(|rt| rt.occupancy(function as usize, block_size as u32, dynamic_shared as u64));
+    // SAFETY: the caller's out-pointer.
+    unsafe { *blocks = r.map_or(0, |n| c_int::try_from(n).unwrap_or(c_int::MAX)) };
     ret(r.map(|_| ()))
 }

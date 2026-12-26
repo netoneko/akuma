@@ -13,6 +13,8 @@
 
 pub mod abi;
 #[forbid(unsafe_code)]
+pub mod props;
+#[forbid(unsafe_code)]
 pub mod runtime;
 
 use std::sync::Mutex;
@@ -93,6 +95,7 @@ fn from_i32(v: i32) -> HipError {
         NoDevice,
         InvalidDevice,
         InvalidHandle,
+        PeerAccessUnsupported,
         LaunchFailure,
         NotSupported,
     ]

@@ -124,6 +124,13 @@ impl Descriptor {
         Ok(())
     }
 
+    /// VGPRs each work-item uses: `COMPUTE_PGM_RSRC1.GRANULATED_WORKITEM_VGPR_COUNT` (bits 5:0)
+    /// counts granules of 8 for wave32 and 4 for wave64, minus one.
+    #[must_use]
+    pub const fn vgprs(&self) -> u32 {
+        ((self.compute_pgm_rsrc1 & 0x3f) + 1) * if self.wave32() { 8 } else { 4 }
+    }
+
     #[must_use]
     pub const fn wave32(&self) -> bool {
         self.kernel_code_properties & props::WAVEFRONT_SIZE32 != 0
@@ -291,7 +298,13 @@ pub struct Launch {
     pub kernargs: u64,
     pub grid: [u32; 3],
     pub block: [u32; 3],
+    /// Bytes of LDS the launch asks for beyond the kernel's fixed amount (HIP's dynamic
+    /// shared memory).
+    pub dynamic_lds: u32,
 }
+
+/// LDS one workgroup may have on gfx11.
+pub const MAX_LDS: u32 = 64 << 10;
 
 /// The dispatch's PM4, written into `out`; returns the dwords used. `gc_seg0` is GC's
 /// segment-0 base (IP discovery).
@@ -327,7 +340,8 @@ pub fn dispatch_with(desc: &Descriptor, l: &Launch, gc_seg0: u32, gcr: u32, out:
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_PGM_LO), (l.code >> 8) as u32, (l.code >> 40) as u32])?;
-    let lds = desc.group_segment_fixed_size.div_ceil(512);
+    let total = desc.group_segment_fixed_size.checked_add(l.dynamic_lds).filter(|&t| t <= MAX_LDS);
+    let lds = total.ok_or(Error::Unsupported("LDS over 64 KiB"))?.div_ceil(512);
     let rsrc2 = (desc.compute_pgm_rsrc2 & !sh::RSRC2_LDS_SIZE_MASK) | ((lds << sh::RSRC2_LDS_SIZE_SHIFT) & sh::RSRC2_LDS_SIZE_MASK);
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_PGM_RSRC1), desc.compute_pgm_rsrc1, rsrc2])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_PGM_RSRC3), desc.compute_pgm_rsrc3])?;

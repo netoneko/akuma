@@ -12,7 +12,9 @@
 //! Launches are synchronous for now: each waits for its fence, so a copy after a launch sees
 //! its results and `hipDeviceSynchronize` has nothing to wait for.
 
+use std::collections::BTreeMap;
 use std::format;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::vec::Vec;
 
 use akuma_amdgpu::codeobj::{self, Launch};
@@ -32,6 +34,28 @@ pub fn refuse(e: HipError, what: &str) -> HipError {
     gpu_run::refusal(WHO, &format!("{what} -> {}", e.name()));
     e
 }
+
+/// [`refuse`], logged the first time only: for a capability a caller is expected to probe and
+/// fall back from (ggml tries `hipHostRegister` on every batch copy).
+pub fn refuse_once(logged: &AtomicBool, e: HipError, what: &str) -> HipError {
+    if !logged.swap(true, Ordering::Relaxed) {
+        let _ = refuse(e, &format!("{what} (logged once)"));
+    }
+    e
+}
+
+/// Streams and events are handles, not objects: a launch is finished when it returns, so a
+/// stream has nothing queued and an event is complete when recorded. They are still checked,
+/// so a stale or foreign handle is refused rather than accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Stream,
+    Event,
+}
+
+/// Handles are fake addresses here, never dereferenced by anyone: below user space's usual
+/// mappings, 16 apart, never reused.
+const HANDLE_BASE: u64 = 0x0000_7a7a_0000_0000;
 
 pub struct Runtime {
     gpu: Gpu,
@@ -57,6 +81,8 @@ pub struct Runtime {
     scratch: u64,
     /// New code since the last full acquire.
     code_dirty: bool,
+    handles: BTreeMap<u64, Handle>,
+    next_handle: u64,
 }
 
 impl Runtime {
@@ -96,6 +122,8 @@ impl Runtime {
             launcher: None,
             scratch,
             code_dirty: true,
+            handles: BTreeMap::new(),
+            next_handle: HANDLE_BASE,
         })
     }
 
@@ -232,14 +260,15 @@ impl Runtime {
             .map(|(m, n)| (m, std::string::String::from(n)))
             .ok_or_else(|| refuse(HipError::InvalidDeviceFunction, &format!("launch of unregistered stub {host:#x}")))?;
         check_shape(grid, block).map_err(|e| refuse(e, &format!("{name}: grid {grid:?} block {block:?}")))?;
-        if shared != 0 {
-            return Err(refuse(HipError::NotSupported, &format!("{name}: {shared} bytes of dynamic shared memory")));
-        }
+        let dynamic_lds = u32::try_from(shared)
+            .ok()
+            .filter(|&d| d <= codeobj::MAX_LDS)
+            .ok_or_else(|| refuse(HipError::InvalidConfiguration, &format!("{name}: {shared} bytes of dynamic shared memory")))?;
         let at = self.load(m)?;
         let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
         let elf = hsameta::bundle_code_object(&module.bundle, "gfx1153").ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
         let kern = codeobj::kernel(elf, &name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
-        let shape = Shape { grid, block, dynamic_lds: 0 };
+        let shape = Shape { grid, block, dynamic_lds };
         let ka = akuma_hip::pack_args(elf, &name, &shape, read).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
         if ka.len() as u64 > Q_KERNARGS_BYTES {
             return Err(refuse(HipError::NotSupported, &format!("{name}: {} bytes of kernel arguments", ka.len())));
@@ -249,7 +278,7 @@ impl Runtime {
         if self.mode == 0 {
             akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
             store_fence();
-            let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block };
+            let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block, dynamic_lds };
             return self
                 .gpu
                 .dispatch_and_wait(&mut self.compute, &kern.desc, &launch, LAUNCH_TIMEOUT_US)
@@ -272,7 +301,7 @@ impl Runtime {
             let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
             self.launcher = Some(l);
         }
-        let launch = Launch { code, kernargs, grid, block };
+        let launch = Launch { code, kernargs, grid, block, dynamic_lds };
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
             .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence)
@@ -303,6 +332,107 @@ impl Runtime {
             return self.check_fault(&name);
         }
         Ok(())
+    }
+
+    /// The kernel descriptor behind host stub `host`.
+    fn descriptor(&self, host: usize, what: &str) -> Result<(std::string::String, codeobj::Descriptor), HipError> {
+        let (m, name) = self
+            .registry
+            .function(host)
+            .map(|(m, n)| (m, std::string::String::from(n)))
+            .ok_or_else(|| refuse(HipError::InvalidDeviceFunction, &format!("{what} of unregistered stub {host:#x}")))?;
+        let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
+        let elf = hsameta::bundle_code_object(&module.bundle, "gfx1153").ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
+        let kern = codeobj::kernel(elf, &name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
+        Ok((name, kern.desc))
+    }
+
+    /// `hipFuncSetAttribute(MaxDynamicSharedMemorySize)`: can `host` be launched with `bytes`
+    /// of dynamic LDS?
+    ///
+    /// # Errors
+    /// [`HipError::InvalidValue`] past the workgroup's 64 KiB (logged).
+    pub fn allow_dynamic_lds(&self, host: usize, bytes: i64) -> Result<(), HipError> {
+        let (name, d) = self.descriptor(host, "hipFuncSetAttribute")?;
+        let fits = u32::try_from(bytes).ok().and_then(|b| b.checked_add(d.group_segment_fixed_size)).is_some_and(|t| t <= codeobj::MAX_LDS);
+        if fits { Ok(()) } else { Err(refuse(HipError::InvalidValue, &format!("{name}: {bytes} bytes of dynamic LDS"))) }
+    }
+
+    /// `hipOccupancyMaxActiveBlocksPerMultiprocessor`: workgroups of `block` threads with
+    /// `dynamic` bytes of LDS that fit on one CU at once, limited by waves (2 SIMDs of 16), by
+    /// VGPRs (1024 per SIMD lane, assumed: the smaller RDNA3 register file), and by 64 KiB of
+    /// LDS. An estimate for grid sizing; ggml uses it for nothing else.
+    ///
+    /// # Errors
+    /// As [`descriptor`](Self::descriptor).
+    pub fn occupancy(&self, host: usize, block: u32, dynamic: u64) -> Result<u32, HipError> {
+        let (_, d) = self.descriptor(host, "hipOccupancyMaxActiveBlocksPerMultiprocessor")?;
+        let wave = if d.wave32() { 32 } else { 64 };
+        let waves_per_block = block.max(1).div_ceil(wave);
+        let waves_per_simd = (1024 / d.vgprs().max(1)).min(16);
+        let by_waves = 2 * waves_per_simd / waves_per_block;
+        let lds = u64::from(d.group_segment_fixed_size) + dynamic;
+        let by_lds = u64::from(codeobj::MAX_LDS).checked_div(lds).map_or(u32::MAX, |n| u32::try_from(n).unwrap_or(u32::MAX));
+        Ok(by_waves.min(by_lds))
+    }
+
+    /// A new stream or event handle.
+    pub fn new_handle(&mut self, kind: Handle) -> u64 {
+        self.next_handle += 16;
+        self.handles.insert(self.next_handle, kind);
+        self.next_handle
+    }
+
+    /// Check that `h` is a live handle of `kind`. Streams also accept HIP's reserved values: 0
+    /// the null stream, 1 `hipStreamLegacy`, 2 `hipStreamPerThread` (`hip_runtime_api.h`).
+    ///
+    /// # Errors
+    /// [`HipError::InvalidHandle`] (logged).
+    pub fn check_handle(&self, h: u64, kind: Handle, what: &str) -> Result<(), HipError> {
+        if (h <= 2 && kind == Handle::Stream) || self.handles.get(&h) == Some(&kind) {
+            Ok(())
+        } else {
+            Err(refuse(HipError::InvalidHandle, &format!("{what}: {h:#x} is not a live {kind:?}")))
+        }
+    }
+
+    /// Destroy handle `h` of `kind`.
+    ///
+    /// # Errors
+    /// As [`check_handle`](Self::check_handle).
+    pub fn drop_handle(&mut self, h: u64, kind: Handle, what: &str) -> Result<(), HipError> {
+        if h > 2 || kind == Handle::Event {
+            self.check_handle(h, kind, what)?;
+            self.handles.remove(&h);
+        }
+        Ok(())
+    }
+
+    /// The device pointer for host pointer `p`: memory from `hipHostMalloc` is the arena, where
+    /// both are the same address. Anything else is not mapped for the GPU.
+    ///
+    /// # Errors
+    /// [`HipError::InvalidValue`] (logged).
+    pub fn device_pointer(&self, p: u64) -> Result<u64, HipError> {
+        self.arena
+            .check(p, 0)
+            .map(|_| p)
+            .ok_or_else(|| refuse(HipError::InvalidValue, &format!("hipHostGetDevicePointer({p:#x}): not memory from hipHostMalloc")))
+    }
+
+    /// `hipMemAdvise`: a hint, accepted for live device memory.
+    ///
+    /// # Errors
+    /// [`HipError::InvalidDevicePointer`].
+    pub fn advise(&self, p: u64, len: u64) -> Result<(), HipError> {
+        self.device(p, len, "hipMemAdvise").map(|_| ())
+    }
+
+    /// `hipGetDeviceProperties`.
+    pub fn properties(&self, b: &mut [u8; crate::props::off::SIZE]) {
+        let (free, total) = self.mem_info();
+        let _ = free;
+        crate::props::fill(b, total, self.gpu.info.device);
     }
 
     fn check_fault(&mut self, name: &str) -> Result<(), HipError> {
