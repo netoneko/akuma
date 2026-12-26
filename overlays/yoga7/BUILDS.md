@@ -28,7 +28,8 @@ from a clang no newer than the one that links it.
 | ~~`/bin/gpu`~~ | `7385f84f4db6b5a7cd0449b192178afb` | superseded: d45acacf (`frag=`/`bigk=`) | | ryzen |
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
 | ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
-| `/opt/hip/lib/libamdhip64.so` | `30aaf03089be34f0c8f08d6bdf75c875` | akuma `amdgpu-user`, the `mtype`/GL2_INV/`AKUMA_HIP_STATS` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26 |
+| `/opt/hip/lib/libamdhip64.so` | `8219b26cbf25d6e7535bfa0ba866bd00` | akuma `amdgpu-user`, async launch mode 4 (default; `AKUMA_HIP_LAUNCH=3` for the synchronous path); the previous build is kept as `/root/libamdhip64.so.mode3-30aaf030` | same toolchain as the row below | ryzen, 2026-12-26 |
+| ~~`/opt/hip/lib/libamdhip64.so` | `30aaf03089be34f0c8f08d6bdf75c875` | akuma `amdgpu-user`, the `mtype`/GL2_INV/`AKUMA_HIP_STATS` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26~~ |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `7aa881282cb62eb5ae2a1d75eedef09e` | akuma `amdgpu-user`, the kernel-cache commit after d17d67c3 | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `a19c1613e16a716d405767a49f2267e0` | superseded: d17d67c3 (scratch, `SH_MEM_BASES`) | | ryzen |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `2d9c09953a3410c1152d88252d97260c` | superseded: 3c94e874 (ggml-hip surface) | | ryzen |
@@ -41,6 +42,7 @@ from a clang no newer than the one that links it.
 | `/lib/gpu/vadd.co`, `/root/hip/vadd-therock.co` | `417f421ec1c4bf7f8d86c5e7f6e1bb90` | `vadd.hip` (scratch probe) | TheRock AMD clang 24.0.0git (bdc35841) | ryzen |
 | `/root/hip/vadd-alpine.co` | `3de05ea084bf081e4a9bdeb6a1a66c03` | same `vadd.hip` | Alpine clang 23.1.6, `-nogpulib` | akuma |
 | `/root/hip/gpubench` | `4eedc40fc0008f76895502021f77485f` | akuma `userspace/hip/tests/gpubench.hip` (with the `rows`/shared-vector reads) | Alpine clang 23.1.6, `-O3`, device libs from `/opt/hip/amdgcn/bitcode`, linked as below | akuma |
+| `/root/hip/kqmv` | `8a8f70e3f0c68f6b3d931477274df465` | akuma `userspace/hip/tests/kqmv.hip` (Vulkan-style Q4_K/Q6_K mat-vec prototype) | as `gpubench` | akuma |
 | `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
 
 Compile line on Akuma (device math needs the bitcode and the version file):

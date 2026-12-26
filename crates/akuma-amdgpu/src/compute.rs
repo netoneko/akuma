@@ -476,6 +476,18 @@ pub mod pm4 {
         ]
     }
 
+    pub const EVENT_WRITE: u32 = 0x46;
+    /// `CS_PARTIAL_FLUSH` (`soc21_enum.h`) and its `EVENT_INDEX` (`nvd.h`).
+    pub const CS_PARTIAL_FLUSH: u32 = 0x07;
+    pub const EVENT_INDEX_CS_PARTIAL_FLUSH: u32 = 4;
+
+    /// Make the CP wait until every earlier dispatch on the queue has finished before it reads
+    /// on: the barrier between two dependent kernels queued back to back.
+    #[must_use]
+    pub const fn cs_partial_flush() -> [u32; 2] {
+        [header(EVENT_WRITE, 1), CS_PARTIAL_FLUSH | (EVENT_INDEX_CS_PARTIAL_FLUSH << 8)]
+    }
+
     pub const ACQUIRE_MEM: u32 = 0x58;
     /// `PACKET3_ACQUIRE_MEM_GCR_CNTL_*` (`nvd.h`): what an acquire invalidates or writes back.
     pub mod gcr {

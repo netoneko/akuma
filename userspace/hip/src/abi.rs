@@ -460,14 +460,14 @@ pub extern "C" fn hipEventRecord(event: *mut c_void, stream: *mut c_void) -> Hip
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hipEventSynchronize(event: *mut c_void) -> HipError {
-    ret(with(|rt| rt.check_handle(event as u64, Handle::Event, "hipEventSynchronize")))
+    ret(with(|rt| rt.check_handle(event as u64, Handle::Event, "hipEventSynchronize").and_then(|()| rt.synchronize())))
 }
 
-/// Runs `f(data)` now: everything enqueued before it on `stream` has already finished.
+/// Runs `f(data)` now, after everything queued before it has finished.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hipLaunchHostFunc(stream: *mut c_void, f: Option<unsafe extern "C" fn(*mut c_void)>, data: *mut c_void) -> HipError {
     let Some(f) = f else { return ret(Err(HipError::InvalidValue)) };
-    if let Err(e) = on_stream(stream, "hipLaunchHostFunc") {
+    if let Err(e) = on_stream(stream, "hipLaunchHostFunc").and_then(|()| with(runtime::Runtime::synchronize)) {
         return ret(Err(e));
     }
     // SAFETY: the caller's host function and its argument, called as HIP would call it.

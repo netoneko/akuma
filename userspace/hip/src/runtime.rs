@@ -60,6 +60,12 @@ const SCRATCH_WAVES: u32 = 32 * 4;
 /// hardware yet; `TMPRING_SIZE.WAVES` counts per engine, so a buffer for two is safe on one.
 const SCRATCH_SES: u64 = 2;
 
+/// Mode 4's ring of kernel-argument blocks in the arena: a block is reused only after the ring
+/// wraps, and a wrap waits for every queued launch.
+const KA_RING_BYTES: u64 = 1 << 20;
+/// Launches queued at most (mode 4): each is under 90 dwords of the 1024-dword command ring.
+const MAX_IN_FLIGHT: u64 = 10;
+
 /// Handles are fake addresses here, never dereferenced by anyone: below user space's usual
 /// mappings, 16 apart, never reused.
 const HANDLE_BASE: u64 = 0x0000_7a7a_0000_0000;
@@ -76,13 +82,24 @@ pub struct Runtime {
     mc_base: u64,
     pub registry: Registry,
     pub configs: Configs,
-    /// `AKUMA_HIP_LAUNCH` (default 3), for A/B measurement: 0 the one-shot
+    /// `AKUMA_HIP_LAUNCH` (default 4), for A/B measurement: 0 the one-shot
     /// `dispatch_and_wait` (21.7 us a launch); 1 a persistent [`Launcher`], fence in VRAM, full
     /// acquire (11.5); 2 as 1 with the fence in RAM (6.5); 3 as 2 with the kernel arguments in
     /// RAM and the full acquire only after new code (6.0). gpumem is mapped uncached for the
     /// GPU (`MTYPE_UC`, snooped), so a CPU write is never stale in GL2 and the narrow acquire
-    /// (L0/L1/scalar) is enough; new code in VRAM gets the full one.
+    /// (L0/L1/scalar) is enough; new code in VRAM gets the full one. 4 as 3 without waiting:
+    /// launches queue back to back (each behind a `CS_PARTIAL_FLUSH`), arguments in a ring, and
+    /// the host waits ([`Runtime::drain`]) only before it touches device memory or syncs.
     mode: u8,
+    /// The last fence sequence queued, and the last one seen written.
+    last_seq: u64,
+    done_seq: u64,
+    /// Mode 4's argument ring (arena address) and the next free byte in it.
+    ka_ring: u64,
+    ka_next: u64,
+    /// The host wrote device memory since the last launch: the next acquire writes back and
+    /// invalidates GL2 too.
+    host_wrote: bool,
     launcher: Option<Launcher>,
     /// A page of the arena for the fence (offset 0) and the kernel arguments (offset 256).
     scratch: u64,
@@ -173,7 +190,8 @@ impl Runtime {
         }
         let mut arena = Arena::new(gart.va, gart.bytes);
         let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?;
-        let mode = std::env::var("AKUMA_HIP_LAUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(3u8).min(3);
+        let ka_ring = arena.alloc(KA_RING_BYTES).ok_or(HipError::OutOfMemory)?;
+        let mode = std::env::var("AKUMA_HIP_LAUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(4u8).min(4);
         Ok(Self {
             gpu,
             compute,
@@ -185,6 +203,11 @@ impl Runtime {
             registry: Registry::new(),
             configs: Configs::new(),
             mode,
+            last_seq: 0,
+            done_seq: 0,
+            ka_ring,
+            ka_next: 0,
+            host_wrote: false,
             launcher: None,
             scratch,
             code_dirty: true,
@@ -215,6 +238,7 @@ impl Runtime {
     /// # Errors
     /// [`HipError::InvalidDevicePointer`] for a pointer that starts no live allocation (logged).
     pub fn free(&mut self, ptr: u64) -> Result<(), HipError> {
+        self.drain()?;
         self.arena.free(ptr).map(|_| ()).ok_or_else(|| refuse(HipError::InvalidDevicePointer, &format!("hipFree({ptr:#x})")))
     }
 
@@ -236,8 +260,10 @@ impl Runtime {
     ///
     /// # Errors
     /// [`HipError::InvalidDevicePointer`].
-    pub fn to_device(&self, dst: u64, src: &[u8]) -> Result<(), HipError> {
+    pub fn to_device(&mut self, dst: u64, src: &[u8]) -> Result<(), HipError> {
         let off = self.device(dst, src.len() as u64, "copy to device")?;
+        self.drain()?;
+        self.host_wrote = true;
         self.ram.write(off, src);
         Ok(())
     }
@@ -246,8 +272,9 @@ impl Runtime {
     ///
     /// # Errors
     /// [`HipError::InvalidDevicePointer`].
-    pub fn from_device(&self, src: u64, dst: &mut [u8]) -> Result<(), HipError> {
+    pub fn from_device(&mut self, src: u64, dst: &mut [u8]) -> Result<(), HipError> {
         let off = self.device(src, dst.len() as u64, "copy from device")?;
+        self.drain()?;
         self.ram.read(off, dst);
         Ok(())
     }
@@ -256,9 +283,11 @@ impl Runtime {
     ///
     /// # Errors
     /// [`HipError::InvalidDevicePointer`].
-    pub fn device_to_device(&self, dst: u64, src: u64, n: u64) -> Result<(), HipError> {
+    pub fn device_to_device(&mut self, dst: u64, src: u64, n: u64) -> Result<(), HipError> {
         let s = self.device(src, n, "copy device to device (source)")?;
         let d = self.device(dst, n, "copy device to device (destination)")?;
+        self.drain()?;
+        self.host_wrote = true;
         let mut buf = std::vec![0u8; 1 << 20];
         let mut done = 0usize;
         let n = usize::try_from(n).map_err(|_| HipError::InvalidValue)?;
@@ -275,8 +304,10 @@ impl Runtime {
     ///
     /// # Errors
     /// [`HipError::InvalidDevicePointer`].
-    pub fn memset(&self, dst: u64, byte: u8, n: u64) -> Result<(), HipError> {
+    pub fn memset(&mut self, dst: u64, byte: u8, n: u64) -> Result<(), HipError> {
         let off = self.device(dst, n, "memset")?;
+        self.drain()?;
+        self.host_wrote = true;
         self.ram.fill(off, usize::try_from(n).map_err(|_| HipError::InvalidValue)?, byte);
         Ok(())
     }
@@ -370,6 +401,15 @@ impl Runtime {
                 .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")));
         }
         let scratch_off = usize::try_from(self.scratch - self.arena_base()).map_err(|_| HipError::Unknown)?;
+        if self.launcher.is_none() {
+            // A fence value an earlier process (or boot) left must not satisfy a wait of ours.
+            self.ram.write(scratch_off, &0u64.to_le_bytes());
+            let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+            self.launcher = Some(l);
+        }
+        if self.mode >= 4 {
+            return self.launch_queued(&name, (m, host), &kern.desc, &ka, Launch { code, kernargs: 0, grid, block, dynamic_lds, scratch }, t0);
+        }
         let kernargs = if self.mode >= 3 {
             self.ram.write(scratch_off + 256, &ka);
             self.scratch + 256
@@ -384,10 +424,6 @@ impl Runtime {
         // write would be stale. The previous fence wrote GL2 back, so this only drops clean lines.
         let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV | gcr::GL2_INV };
         self.code_dirty = false;
-        if self.launcher.is_none() {
-            let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
-            self.launcher = Some(l);
-        }
         let launch = Launch { code, kernargs, grid, block, dynamic_lds, scratch };
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
@@ -425,6 +461,102 @@ impl Runtime {
         Ok(())
     }
 
+    /// Mode 4: queue the launch and return. Its arguments go to the next block of the ring (a
+    /// wrap drains first); at most [`MAX_IN_FLIGHT`] launches are queued.
+    fn launch_queued(
+        &mut self,
+        name: &str,
+        key: (usize, usize),
+        desc: &codeobj::Descriptor,
+        ka: &[u8],
+        mut launch: Launch,
+        t0: u64,
+    ) -> Result<(), HipError> {
+        let len = (ka.len() as u64).max(1);
+        let mut at = self.ka_next.next_multiple_of(64);
+        if at + len > KA_RING_BYTES {
+            self.drain()?;
+            at = 0;
+        }
+        self.ka_next = at + len;
+        let ring_off = usize::try_from(self.ka_ring - self.arena_base() + at).map_err(|_| HipError::Unknown)?;
+        self.ram.write(ring_off, ka);
+        launch.kernargs = self.ka_ring + at;
+        if self.last_seq - self.done_seq >= MAX_IN_FLIGHT {
+            let want = self.last_seq - (MAX_IN_FLIGHT - 1);
+            self.wait_for(want, name)?;
+        }
+        store_fence();
+        let mask = if self.code_dirty {
+            gcr::ALL
+        } else if self.host_wrote {
+            gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV | gcr::GL2_WB | gcr::GL2_INV
+        } else {
+            gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV
+        };
+        self.code_dirty = false;
+        self.host_wrote = false;
+        let fence = self.scratch;
+        let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
+        let seq = l.launch(&self.gpu, &mut self.compute, desc, &launch, mask, fence).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+        if self.done_seq == 0 {
+            self.done_seq = seq - 1;
+        }
+        self.last_seq = seq;
+        if self.stats.every > 0 {
+            self.stats.launch(key, name, akuma_gpu_map::sys::monotonic_us() - t0, 0);
+        }
+        Ok(())
+    }
+
+    /// The fence's current value (mode 2 and later keep it in the arena).
+    fn fence_now(&self) -> u64 {
+        let mut b = [0u8; 8];
+        self.ram.read(usize::try_from(self.scratch - self.arena_base()).unwrap_or(0), &mut b);
+        u64::from_le_bytes(b)
+    }
+
+    /// Wait until the fence reaches `seq` (sequences only grow within a process).
+    fn wait_for(&mut self, seq: u64, what: &str) -> Result<(), HipError> {
+        if self.done_seq >= seq {
+            return Ok(());
+        }
+        let start = akuma_gpu_map::sys::monotonic_us();
+        loop {
+            let got = self.fence_now();
+            if got >= seq && got <= self.last_seq {
+                self.done_seq = got;
+                break;
+            }
+            if akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
+                let (active, rptr, wptr) = self.gpu.hqd_state();
+                let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
+                return Err(refuse(
+                    HipError::LaunchFailure,
+                    &format!("{what}: timeout waiting for fence {seq:#x} (at {got:#x}), hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}"),
+                ));
+            }
+            core::hint::spin_loop();
+        }
+        if self.stats.every > 0 {
+            self.stats.wait_us += akuma_gpu_map::sys::monotonic_us() - start;
+        }
+        Ok(())
+    }
+
+    /// Wait for every queued launch, then report a VM fault any of them caused. Every host
+    /// access to device memory and every sync point goes through here.
+    ///
+    /// # Errors
+    /// [`HipError::LaunchFailure`] for a timeout or a fault (logged).
+    pub fn drain(&mut self) -> Result<(), HipError> {
+        if self.last_seq > self.done_seq {
+            self.wait_for(self.last_seq, "drain")?;
+            return self.check_fault("drain");
+        }
+        Ok(())
+    }
+
     /// Times a copy for `AKUMA_HIP_STATS` (`f` runs either way).
     pub fn timed_copy<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> T) -> T {
         if self.stats.every == 0 {
@@ -449,6 +581,7 @@ impl Runtime {
             Some((at, have)) if have >= need => (at, have),
             old => {
                 if let Some((at, _)) = old {
+                    self.drain()?;
                     self.arena.free(at);
                     self.scratch_buf = None;
                 }
@@ -576,6 +709,7 @@ impl Runtime {
     /// # Errors
     /// [`HipError::LaunchFailure`].
     pub fn synchronize(&mut self) -> Result<(), HipError> {
+        self.drain()?;
         self.check_fault("synchronize")
     }
 

@@ -515,13 +515,15 @@ impl Launcher {
 
     /// Queue one dispatch followed by a fence that writes the returned sequence number to
     /// `fence` (a GPU address); does not wait. `gcr`: the caches to invalidate first
-    /// ([`codeobj::dispatch_with`]).
+    /// ([`codeobj::dispatch_with`]). The dispatch starts only after every earlier one on the
+    /// queue has finished (`CS_PARTIAL_FLUSH`), so launches may be queued back to back.
     ///
     /// # Errors
     /// [`Error::Dispatch`].
     pub fn launch(&mut self, g: &Gpu, win: &mut Window, desc: &Descriptor, launch: &Launch, gcr: u32, fence: u64) -> Result<u64, Error> {
-        let mut pkt = [0u32; 72];
-        let used = codeobj::dispatch_with(desc, launch, g.gc.bases[0], gcr, &mut pkt).map_err(Error::Dispatch)?;
+        let mut pkt = [0u32; 2 + 72 + 8];
+        pkt[..2].copy_from_slice(&pm4::cs_partial_flush());
+        let used = 2 + codeobj::dispatch_with(desc, launch, g.gc.bases[0], gcr, &mut pkt[2..2 + 72]).map_err(Error::Dispatch)?;
         self.seq += 1;
         pkt[used..used + 8].copy_from_slice(&pm4::release_mem(fence, self.seq));
         self.sub.put(win, &pkt[..used + 8]);
