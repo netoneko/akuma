@@ -74,8 +74,9 @@ impl HipError {
 pub struct Arena {
     base: u64,
     len: u64,
-    /// start -> size, of live allocations.
-    live: BTreeMap<u64, u64>,
+    /// start -> (bytes asked for, bytes taken), of live allocations: checks use the first,
+    /// the free list the second.
+    live: BTreeMap<u64, (u64, u64)>,
     /// start -> size, of free runs, coalesced.
     free: BTreeMap<u64, u64>,
 }
@@ -107,14 +108,14 @@ impl Arena {
         if run > want {
             self.free.insert(at + want, run - want);
         }
-        self.live.insert(at, want);
+        self.live.insert(at, (size, want));
         Some(at)
     }
 
-    /// Free the allocation that starts at `addr`; its size. `None` if `addr` starts no live
-    /// allocation (a double free, an interior pointer, a foreign pointer).
+    /// Free the allocation that starts at `addr`; the bytes it took. `None` if `addr` starts no
+    /// live allocation (a double free, an interior pointer, a foreign pointer).
     pub fn free(&mut self, addr: u64) -> Option<u64> {
-        let size = self.live.remove(&addr)?;
+        let (_, size) = self.live.remove(&addr)?;
         let (mut at, mut run) = (addr, size);
         if let Some((&next, &n)) = self.free.range(at + run..).next()
             && next == at + run
@@ -133,11 +134,11 @@ impl Arena {
         Some(size)
     }
 
-    /// Is `[addr, addr + len)` inside one live allocation? Its offset from the arena's base if so.
-    /// `len` 0 still needs `addr` inside one.
+    /// Is `[addr, addr + len)` inside one live allocation, as asked for (the rounding is not
+    /// the caller's)? Its offset from the arena's base if so. `len` 0 still needs `addr` inside.
     #[must_use]
     pub fn check(&self, addr: u64, len: u64) -> Option<u64> {
-        let (&start, &size) = self.live.range(..=addr).next_back()?;
+        let (&start, &(size, _)) = self.live.range(..=addr).next_back()?;
         let end = addr.checked_add(len.max(1))?;
         (end <= start + size).then(|| addr - self.base)
     }
@@ -152,7 +153,7 @@ impl Arena {
     /// Bytes in live allocations.
     #[must_use]
     pub fn used(&self) -> u64 {
-        self.live.values().sum()
+        self.live.values().map(|&(_, taken)| taken).sum()
     }
 
     /// Bytes free.

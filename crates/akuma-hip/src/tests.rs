@@ -43,6 +43,9 @@ fn pointers_are_checked_against_live_allocations() {
     assert_eq!(a.check(x + 100, 100), Some(100), "interior pointer, in bounds");
     assert_eq!(a.check(x + 4000, 200), None, "runs past the end into the next allocation");
     assert_eq!(a.check(y + 4096, 1), None, "past the last allocation");
+    let z = a.alloc(4000).unwrap();
+    assert_eq!(a.check(z + 3984, 16), Some(z - BASE + 3984), "the last bytes asked for");
+    assert_eq!(a.check(z + 3984, 64), None, "into the rounding: not the caller's");
     assert_eq!(a.check(BASE - 1, 1), None, "below the arena");
     assert_eq!(a.check(0xdead_0000, 4), None, "a host pointer");
     assert_eq!(a.check(u64::MAX - 2, 8), None, "wrapping");

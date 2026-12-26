@@ -23,14 +23,17 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| `/bin/gpu` | `b5f5931886d019915f6fd9a8b4ab00a0` | akuma `amdgpu-user`, between ccc1f639 and 436d2453 (commit not recorded at the time) | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
-| `/opt/hip/lib/libamdhip64.so` | `8ad002b5b3a7899599472d61c0672ad3` | akuma `amdgpu-user` 926bbb6d, `userspace/hip` | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, linker `x86_64-linux-musl-gcc` 11.2.1 (`~/.local/bin`), `-crt-static` off: needs `libc.so` + `libgcc_s.so.1` | ryzen, 2026-12-26 |
+| `/bin/gpu` | `c8559df49104a7612c0f6c101aba4c88` | akuma `amdgpu-user`, the launch-path commit after b8d04967 (HDP read-back in `Submitter::ring`) | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
+| ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
+| `/opt/hip/lib/libamdhip64.so` | `3b2343496968e6bfd44ce3fd465b3b26` | akuma `amdgpu-user`, the launch-path commit after b8d04967 (mode 3 default) | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
+| ~~`/opt/hip/lib/libamdhip64.so`~~ | `8ad002b5b3a7899599472d61c0672ad3` | superseded: akuma `amdgpu-user` 926bbb6d, `userspace/hip` | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, linker `x86_64-linux-musl-gcc` 11.2.1 (`~/.local/bin`), `-crt-static` off: needs `libc.so` + `libgcc_s.so.1` | ryzen, 2026-12-26 |
 | `/opt/hip/include` | (tree) | TheRock gfx1153 SDK 10.2.0 (`therock-gfx1153-10.2.0.tar.gz`, sha256 `6bd9cc39…`), HIP 7.17.26434 headers (MIT) | — | unpacked on ryzen |
 | `/opt/hip/amdgcn/bitcode/*.bc` | tar `e195f877557fc36e43cf73bdb5815e13`; `ocml.bc` `d1ef7057fda89941144a85aaea08f8ea`, `ockl.bc` `ce645e13ad1e25f3ce6b11ffbf2b602e` | ROCm/llvm-project `amd-staging` e09bb730 `amd/device-libs` (NCSA) | Alpine clang 23.1.6 in an Alpine 3.25.1 root under bwrap: `sh overlays/yoga7/hip-devlibs.sh DIR` | ryzen, 2026-12-26 |
 | `/opt/hip/share/hip/version` | — | written by `hip-devlibs.sh` (7.17.26434, matching the headers) | — | ryzen |
 | `/opt/hip/lib/llvm/amdgcn/bitcode` | — | **superseded**: TheRock's LLVM-24 bitcode; warns on every clang23 link. Use `--rocm-device-lib-path=/opt/hip/amdgcn/bitcode` | AMD clang 24.0.0git | TheRock |
 | `/lib/gpu/vadd.co`, `/root/hip/vadd-therock.co` | `417f421ec1c4bf7f8d86c5e7f6e1bb90` | `vadd.hip` (scratch probe) | TheRock AMD clang 24.0.0git (bdc35841) | ryzen |
 | `/root/hip/vadd-alpine.co` | `3de05ea084bf081e4a9bdeb6a1a66c03` | same `vadd.hip` | Alpine clang 23.1.6, `-nogpulib` | akuma |
+| `/root/hip/gpubench` | `ce56ddfdfb9e778d9756824c5dec2a31` | akuma `userspace/hip/tests/gpubench.hip` | Alpine clang 23.1.6, `-O3`, device libs from `/opt/hip/amdgcn/bitcode`, linked as below | akuma |
 | `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
 
 Compile line on Akuma (device math needs the bitcode and the version file):

@@ -19,7 +19,8 @@ use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::hsameta::{self, Shape};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
 use akuma_hip::{Arena, Configs, HipError, Registry, check_shape};
-use gpu_run::{CODE, CODE_BYTES, COMPUTE, GART_VA, Gpu, Q_KERNARGS, Q_KERNARGS_BYTES, Window};
+use akuma_amdgpu::compute::pm4::gcr;
+use gpu_run::{CODE, CODE_BYTES, COMPUTE, GART_VA, Gpu, Launcher, Q_FENCE, Q_KERNARGS, Q_KERNARGS_BYTES, Window};
 
 /// Name used in refusal lines.
 const WHO: &str = "hip";
@@ -44,6 +45,18 @@ pub struct Runtime {
     mc_base: u64,
     pub registry: Registry,
     pub configs: Configs,
+    /// `AKUMA_HIP_LAUNCH` (default 3), for A/B measurement: 0 the one-shot
+    /// `dispatch_and_wait` (21.7 us a launch); 1 a persistent [`Launcher`], fence in VRAM, full
+    /// acquire (11.5); 2 as 1 with the fence in RAM (6.5); 3 as 2 with the kernel arguments in
+    /// RAM and the full acquire only after new code (6.0). gpumem is mapped uncached for the
+    /// GPU (`MTYPE_UC`, snooped), so a CPU write is never stale in GL2 and the narrow acquire
+    /// (L0/L1/scalar) is enough; new code in VRAM gets the full one.
+    mode: u8,
+    launcher: Option<Launcher>,
+    /// A page of the arena for the fence (offset 0) and the kernel arguments (offset 256).
+    scratch: u64,
+    /// New code since the last full acquire.
+    code_dirty: bool,
 }
 
 impl Runtime {
@@ -63,16 +76,26 @@ impl Runtime {
         let offset = akuma_gpudev::bar_offset(akuma_gpudev::SYSMEM, 0);
         let ram = Mapping::new_at(GART_VA as usize, gpu.fd.raw(), offset, len, true, Kind::Ram)
             .map_err(|e| refuse(HipError::NoDevice, &format!("init: gpumem at {GART_VA:#x} refused: errno {e}")))?;
+        if gart.va != GART_VA {
+            return Err(refuse(HipError::NoDevice, &format!("init: the GART maps {:#x}, not {GART_VA:#x}", gart.va)));
+        }
+        let mut arena = Arena::new(gart.va, gart.bytes);
+        let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?;
+        let mode = std::env::var("AKUMA_HIP_LAUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(3u8).min(3);
         Ok(Self {
             gpu,
             compute,
             code,
             code_next: 0,
             ram,
-            arena: Arena::new(gart.va, gart.bytes),
+            arena,
             mc_base,
             registry: Registry::new(),
             configs: Configs::new(),
+            mode,
+            launcher: None,
+            scratch,
+            code_dirty: true,
         })
     }
 
@@ -181,6 +204,7 @@ impl Runtime {
         akuma_amdgpu::psp::Vram::write(&mut self.code, CODE + at, &placed);
         akuma_amdgpu::psp::Vram::fence(&mut self.code);
         self.code_next = at + span;
+        self.code_dirty = true;
         if let Some(module) = self.registry.module_mut(m) {
             module.loaded = Some(at);
         }
@@ -220,14 +244,84 @@ impl Runtime {
         if ka.len() as u64 > Q_KERNARGS_BYTES {
             return Err(refuse(HipError::NotSupported, &format!("{name}: {} bytes of kernel arguments", ka.len())));
         }
-        akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
-        store_fence();
         let base = self.mc_base;
-        let launch = Launch { code: base + CODE + at + kern.code_at, kernargs: base + COMPUTE + Q_KERNARGS, grid, block };
-        self.gpu
-            .dispatch_and_wait(&mut self.compute, &kern.desc, &launch, LAUNCH_TIMEOUT_US)
-            .map(|_| ())
-            .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))
+        let code = base + CODE + at + kern.code_at;
+        if self.mode == 0 {
+            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
+            store_fence();
+            let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block };
+            return self
+                .gpu
+                .dispatch_and_wait(&mut self.compute, &kern.desc, &launch, LAUNCH_TIMEOUT_US)
+                .map(|_| ())
+                .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")));
+        }
+        let scratch_off = usize::try_from(self.scratch - self.arena_base()).map_err(|_| HipError::Unknown)?;
+        let kernargs = if self.mode >= 3 {
+            self.ram.write(scratch_off + 256, &ka);
+            self.scratch + 256
+        } else {
+            akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
+            base + COMPUTE + Q_KERNARGS
+        };
+        store_fence();
+        let fence = if self.mode >= 2 { self.scratch } else { base + COMPUTE + Q_FENCE };
+        let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV };
+        self.code_dirty = false;
+        if self.launcher.is_none() {
+            let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+            self.launcher = Some(l);
+        }
+        let launch = Launch { code, kernargs, grid, block };
+        let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
+        let seq = l
+            .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence)
+            .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+        let start = akuma_gpu_map::sys::monotonic_us();
+        loop {
+            let got = if self.mode >= 2 {
+                let mut b = [0u8; 8];
+                self.ram.read(scratch_off, &mut b);
+                u64::from_le_bytes(b)
+            } else {
+                self.compute.u64_at(COMPUTE + Q_FENCE)
+            };
+            if got == seq {
+                break;
+            }
+            if akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
+                let (active, rptr, wptr) = self.gpu.hqd_state();
+                let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
+                return Err(refuse(
+                    HipError::LaunchFailure,
+                    &format!("{name}: timeout, hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}"),
+                ));
+            }
+            core::hint::spin_loop();
+        }
+        if self.mode < 3 {
+            return self.check_fault(&name);
+        }
+        Ok(())
+    }
+
+    fn check_fault(&mut self, name: &str) -> Result<(), HipError> {
+        match self.gpu.vm_fault() {
+            (0, _) => Ok(()),
+            (status, page) => Err(refuse(HipError::LaunchFailure, &format!("{name}: VM fault status {status:#x} page {page:#x}"))),
+        }
+    }
+
+    /// `hipDeviceSynchronize`: launches have finished; report a VM fault any of them caused.
+    ///
+    /// # Errors
+    /// [`HipError::LaunchFailure`].
+    pub fn synchronize(&mut self) -> Result<(), HipError> {
+        self.check_fault("synchronize")
+    }
+
+    fn arena_base(&self) -> u64 {
+        GART_VA
     }
 
     /// Unused bytes of the code area (for reporting).

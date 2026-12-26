@@ -254,7 +254,7 @@ pub extern "C" fn hipMemset(dst: *mut c_void, value: c_int, n: usize) -> HipErro
 #[unsafe(no_mangle)]
 pub extern "C" fn hipDeviceSynchronize() -> HipError {
     // Launches are synchronous: nothing is outstanding. Still a HIP call, so it initializes.
-    ret(with(|_| Ok(())))
+    ret(with(runtime::Runtime::synchronize))
 }
 
 #[unsafe(no_mangle)]

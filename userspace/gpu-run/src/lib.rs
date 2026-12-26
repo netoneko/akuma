@@ -448,13 +448,85 @@ impl Submitter {
     }
 
     pub fn submit(&mut self, w: &mut Window, words: &[u32]) {
+        self.put(w, words);
+        self.ring(w);
+    }
+
+    /// Copy `words` into the ring without telling the GPU (one write per contiguous run).
+    pub fn put(&mut self, w: &mut Window, words: &[u32]) {
         let ring_dw = u64::from(Q_RING_BYTES / 4);
-        for x in words {
-            psp::Vram::write(w, COMPUTE + Q_RING + (self.wptr % ring_dw) * 4, &x.to_le_bytes());
-            self.wptr += 1;
+        let mut rest = words;
+        while !rest.is_empty() {
+            let at = self.wptr % ring_dw;
+            let n = rest.len().min((ring_dw - at) as usize);
+            let mut buf = [0u8; Q_RING_BYTES as usize];
+            for (i, x) in rest[..n].iter().enumerate() {
+                buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+            }
+            psp::Vram::write(w, COMPUTE + Q_RING + at * 4, &buf[..n * 4]);
+            self.wptr += n as u64;
+            rest = &rest[n..];
         }
+    }
+
+    /// Publish the write pointer and ring the doorbell once.
+    ///
+    /// The ring, the arguments and the write pointer are written through BAR0, which passes
+    /// the GPU's host data path (HDP): a read back through the same BAR makes the writes
+    /// before it land before the doorbell does.
+    pub fn ring(&mut self, w: &mut Window) {
         psp::Vram::write(w, COMPUTE + Q_WPTR, &self.wptr.to_le_bytes());
         psp::Vram::fence(w);
+        let _ = w.u32_at(COMPUTE + Q_WPTR);
         self.doorbell.write64(Q_DOORBELL_DW as usize * 4, self.wptr);
     }
 }
+
+/// A queue kept open across launches: the doorbell mapped and the shader registers set once,
+/// each launch one burst into the ring and one doorbell.
+pub struct Launcher {
+    sub: Submitter,
+    seq: u64,
+}
+
+impl Launcher {
+    /// # Errors
+    /// [`Error::Map`] for the doorbell page.
+    pub fn new(g: &mut Gpu, win: &mut Window) -> Result<Self, Error> {
+        Self::setup(g);
+        let sub = Submitter::new(g, win)?;
+        // Unique per process: the fence's memory outlives the process, so a sequence that
+        // restarts would match a fence an earlier run left behind.
+        let seq = 0x5_0000_0000_0000 | (sys::monotonic_us() & 0xffff_ffff) << 16;
+        Ok(Self { sub, seq })
+    }
+
+    /// Write the shader registers a launch depends on (`compute::shader_setup`) again.
+    pub fn setup(g: &mut Gpu) {
+        let gc = g.gc;
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        compute::shader_setup(&mut b);
+    }
+
+    /// The queue's write pointer as this launcher last published it.
+    pub fn wptr(&self) -> u64 {
+        self.sub.wptr
+    }
+
+    /// Queue one dispatch followed by a fence that writes the returned sequence number to
+    /// `fence` (a GPU address); does not wait. `gcr`: the caches to invalidate first
+    /// ([`codeobj::dispatch_with`]).
+    ///
+    /// # Errors
+    /// [`Error::Dispatch`].
+    pub fn launch(&mut self, g: &Gpu, win: &mut Window, desc: &Descriptor, launch: &Launch, gcr: u32, fence: u64) -> Result<u64, Error> {
+        let mut pkt = [0u32; 72];
+        let used = codeobj::dispatch_with(desc, launch, g.gc.bases[0], gcr, &mut pkt).map_err(Error::Dispatch)?;
+        self.seq += 1;
+        pkt[used..used + 8].copy_from_slice(&pm4::release_mem(fence, self.seq));
+        self.sub.put(win, &pkt[..used + 8]);
+        self.sub.ring(win);
+        Ok(self.seq)
+    }
+}
+

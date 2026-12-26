@@ -300,6 +300,18 @@ pub struct Launch {
 /// An unsupported descriptor, a code address not 256-aligned, an empty grid or block, or
 /// `out` too short.
 pub fn dispatch(desc: &Descriptor, l: &Launch, gc_seg0: u32, out: &mut [u32]) -> Result<usize, Error> {
+    dispatch_with(desc, l, gc_seg0, crate::compute::pm4::gcr::ALL, out)
+}
+
+/// [`dispatch`], with the caches the leading acquire invalidates as `gcr`.
+///
+/// `gcr` is a [`gcr`](crate::compute::pm4::gcr) mask; 0 for no acquire. Narrow it only when what the
+/// kernel reads (its code, its arguments, memory the CPU wrote) cannot be stale in the caches
+/// left out.
+///
+/// # Errors
+/// As [`dispatch`].
+pub fn dispatch_with(desc: &Descriptor, l: &Launch, gc_seg0: u32, gcr: u32, out: &mut [u32]) -> Result<usize, Error> {
     desc.check()?;
     if !l.code.is_multiple_of(256) || l.grid.contains(&0) || l.block.contains(&0) {
         return Err(Error::BadDescriptor);
@@ -307,8 +319,10 @@ pub fn dispatch(desc: &Descriptor, l: &Launch, gc_seg0: u32, out: &mut [u32]) ->
     let mut w = Writer { out, n: 0 };
     let reg = |off: u32| gc_seg0 + off - SH_REG_START;
     // The acquire an HSA dispatch packet carries: the code and arguments may be new.
-    let acquire = crate::compute::pm4::acquire_mem(crate::compute::pm4::gcr::ALL);
-    w.packet(crate::compute::pm4::ACQUIRE_MEM, &acquire[1..])?;
+    if gcr != 0 {
+        let acq = crate::compute::pm4::acquire_mem(gcr);
+        w.packet(crate::compute::pm4::ACQUIRE_MEM, &acq[1..])?;
+    }
     // Every CU in every shader engine may run this queue's waves.
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff, 0xffff_ffff])?;
