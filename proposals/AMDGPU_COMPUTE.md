@@ -1,19 +1,37 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
-**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0 and 1 done on the yoga7 (results below); next is phase 2, the PSP ring and firmware load, in a userspace Rust driver. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
+**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0-4 done on the yoga7: the PSP loads the
+firmware, a compute queue runs PM4, and a Rust-built `gfx1153` kernel (`gpu run iota`) runs and checks out. Next is
+phase 5, our own ggml backend (R2). Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
 
 ## Why
 
-LFM3-1.7B Q4_K_M on the yoga7, same model, same machine:
+LFM3-1.7B on the yoga7, same machine, measured 2026-12-26. All numbers are `llama-bench` pp512 / tg128 in tok/s.
 
-| | prefill tok/s | decode tok/s | source |
+| | Q4_K_M | Q4_0 | source |
 |---|---:|---:|---|
-| Akuma, llama.cpp on the CPU (6 threads, one per core) | ~300 | 50.5 | `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md` |
-| Linux, llama.cpp b13710 Vulkan (RADV) on the Radeon 840M | 697 (pp512) | 66.0 | gym `docs/lfm3.md` § "yoga7: the integrated GPU" |
+| Akuma, llama.cpp on the CPU (prefill 11 threads, decode 6 pinned, fabric clock at max) | 317 / 50.4 | 286 / 54.7 | gym `evidence/lfm3/yoga/cpu-akuma-2026-12-26` |
+| Linux, llama.cpp b13710 Vulkan (RADV) on the Radeon 840M | 695 / 65.9 | 902 / 69.5 | gym `evidence/lfm3/gpu/hrx-2026-12-26` (A/B/A) |
+| Linux, llama.cpp HRX on the 840M (fork `akuma` 877d0cb3c, gfx1153 patch) | 134 / 31.3 | 485 / 9.5 | the same |
 
-CPU decode now matches Linux's CPU decode, so the CPU path has little left to give. The GPU gives 2.3x the prefill
-and 1.3x the decode on the same memory: at 66 tok/s it streams the 1.02 GiB of weights at ~70 GB/s, against
-~50 GB/s for the CPU. Power was not measured on either path.
+- **The CPU has little left to give.** Its decode matches Linux's.
+- **What the GPU adds:** on the same memory, Vulkan gives 2.2x the prefill and 1.3x the decode on Q4_K_M, and 3.2x
+  the prefill on Q4_0. At 66 tok/s it streams the 1.02 GiB of weights at ~70 GB/s, against ~50 GB/s for the CPU.
+- **Decode depends on the memory fabric clock.** On the CPU it is 50-55 tok/s with the fabric at max, 32-34 under
+  powersaved's trial governor and 11 with nothing set.
+- **Power** was not measured on either path.
+
+**HRX is not a shortcut on this chip.** Three things limit it:
+
+- **Missing kernels.** Its ggml backend has matmuls only for Q4_0 weights and no `SSM_CONV` kernel. On Q4_K_M,
+  every one of the 176 matmuls in a token runs on the CPU, across 247 graph splits.
+- **Slow decode even with its kernels.** On Q4_0, with its matmuls on the GPU, decode falls to 9.5 tok/s. Its
+  tuning targets gfx1151, a 40-CU part, and the 840M has 4 CUs.
+- **Blocking waits.** It blocks in `AMDKFD_IOC_WAIT_EVENTS` (6633 calls in 80 tokens). RADV mostly polls its sync
+  objects instead.
+
+**Where llama.cpp's own HIP kernels stand.** On a sister chip, a Radeon 840M reporting gfx1152, they decode about
+7% slower than Vulkan and prefill 1.15-1.6x faster (unslothai/unsloth PR 21611). That is the case for R2 below.
 
 ## The hardware
 
