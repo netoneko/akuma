@@ -65,6 +65,11 @@ const SCRATCH_SES: u64 = 2;
 const KA_RING_BYTES: u64 = 1 << 20;
 /// Launches queued at most (mode 4): each is under 90 dwords of the 1024-dword command ring.
 const MAX_IN_FLIGHT: u64 = 10;
+/// Launches queued before one doorbell publishes the whole batch. The BAR0 read-back and
+/// doorbell write that order the ring are paid once per batch instead of once per launch;
+/// the GPU cannot start a batch until its ring, so batches must stay small against
+/// [`MAX_IN_FLIGHT`] and any wait for a fence (`wait_for` rings first).
+const BATCH_RING: u32 = 4;
 
 /// Handles are fake addresses here, never dereferenced by anyone: below user space's usual
 /// mappings, 16 apart, never reused.
@@ -103,6 +108,8 @@ pub struct Runtime {
     /// The host wrote device memory since the last launch: the next acquire writes back and
     /// invalidates GL2 too.
     host_wrote: bool,
+    /// Launches queued since the last doorbell ([`BATCH_RING`] batches them).
+    unrung: u32,
     launcher: Option<Launcher>,
     /// A page of the arena for the fence (offset 0) and the kernel arguments (offset 256).
     scratch: u64,
@@ -217,6 +224,7 @@ impl Runtime {
             ka_ring,
             ka_next: 0,
             host_wrote: false,
+            unrung: 0,
             launcher: None,
             scratch,
             code_dirty: true,
@@ -451,7 +459,7 @@ impl Runtime {
         let launch = Launch { code, kernargs, grid, block, dynamic_lds, scratch };
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
-            .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence)
+            .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence, true)
             .map_err(|e| refuse(HipError::LaunchFailure, &format!("{}: {e}", kern.name)))?;
         let start = akuma_gpu_map::sys::monotonic_us();
         loop {
@@ -522,7 +530,11 @@ impl Runtime {
         self.host_wrote = false;
         let fence = self.scratch;
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
-        let seq = l.launch(&self.gpu, &mut self.compute, desc, &launch, mask, fence).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+        let ring_now = self.unrung + 1 >= BATCH_RING;
+        let seq = l
+            .launch(&self.gpu, &mut self.compute, desc, &launch, mask, fence, ring_now)
+            .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+        self.unrung = if ring_now { 0 } else { self.unrung + 1 };
         if self.done_seq == 0 {
             self.done_seq = seq - 1;
         }
@@ -540,8 +552,22 @@ impl Runtime {
         u64::from_le_bytes(b)
     }
 
+    /// Publish any batch of queued launches whose doorbell is still held back: the fence they
+    /// will write cannot move until the GPU sees their commands. Every wait goes through
+    /// here, so this is also where the batching invariant lives.
+    fn ring_pending(&mut self) {
+        if self.unrung == 0 {
+            return;
+        }
+        if let Some(l) = self.launcher.as_mut() {
+            l.ring(&mut self.compute);
+        }
+        self.unrung = 0;
+    }
+
     /// Wait until the fence reaches `seq` (sequences only grow within a process).
     fn wait_for(&mut self, seq: u64, what: &str) -> Result<(), HipError> {
+        self.ring_pending();
         if self.done_seq >= seq {
             return Ok(());
         }

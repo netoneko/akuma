@@ -484,10 +484,12 @@ impl Submitter {
 }
 
 /// A queue kept open across launches: the doorbell mapped and the shader registers set once,
-/// each launch one burst into the ring and one doorbell.
+/// each launch one burst into the ring and (unless deferred) one doorbell.
 pub struct Launcher {
     sub: Submitter,
     seq: u64,
+    /// A `launch(.., ring: false)` has left a burst in the ring, unpublished.
+    unrung: bool,
 }
 
 impl Launcher {
@@ -499,7 +501,7 @@ impl Launcher {
         // Unique per process: the fence's memory outlives the process, so a sequence that
         // restarts would match a fence an earlier run left behind.
         let seq = 0x5_0000_0000_0000 | (sys::monotonic_us() & 0xffff_ffff) << 16;
-        Ok(Self { sub, seq })
+        Ok(Self { sub, seq, unrung: false })
     }
 
     /// Write the shader registers a launch depends on (`compute::shader_setup`) again.
@@ -519,17 +521,37 @@ impl Launcher {
     /// ([`codeobj::dispatch_with`]). The dispatch starts only after every earlier one on the
     /// queue has finished (`CS_PARTIAL_FLUSH`), so launches may be queued back to back.
     ///
+    /// `ring`: publish the write pointer and ring the doorbell now. `false` leaves the burst
+    /// in the ring for [`Launcher::ring`] to publish with one doorbell for a batch of
+    /// launches — the GPU cannot see any of them until then, and nothing may wait for their
+    /// fences before that ring.
+    ///
     /// # Errors
     /// [`Error::Dispatch`].
-    pub fn launch(&mut self, g: &Gpu, win: &mut Window, desc: &Descriptor, launch: &Launch, gcr: u32, fence: u64) -> Result<u64, Error> {
+    pub fn launch(&mut self, g: &Gpu, win: &mut Window, desc: &Descriptor, launch: &Launch, gcr: u32, fence: u64, ring: bool) -> Result<u64, Error> {
         let mut pkt = [0u32; 2 + 72 + 8];
         pkt[..2].copy_from_slice(&pm4::cs_partial_flush());
         let used = 2 + codeobj::dispatch_with(desc, launch, g.gc.bases[0], gcr, &mut pkt[2..2 + 72]).map_err(Error::Dispatch)?;
         self.seq += 1;
         pkt[used..used + 8].copy_from_slice(&pm4::release_mem(fence, self.seq));
         self.sub.put(win, &pkt[..used + 8]);
-        self.sub.ring(win);
+        if ring {
+            self.ring(win);
+        } else {
+            self.unrung = true;
+        }
         Ok(self.seq)
+    }
+
+    /// Publish everything [`launch`](Self::launch) (`ring: false`) has left in the ring: the
+    /// write pointer, one read-back and one doorbell for the whole batch. No-op when nothing
+    /// is waiting.
+    pub fn ring(&mut self, win: &mut Window) {
+        if !self.unrung {
+            return;
+        }
+        self.sub.ring(win);
+        self.unrung = false;
     }
 }
 
