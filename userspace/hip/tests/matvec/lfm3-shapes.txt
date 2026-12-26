@@ -1,0 +1,57 @@
+kv general.architecture = lfm3
+kv general.type = model
+kv general.sampling.top_k = 50
+kv general.sampling.temp = 0.10000000149011612
+kv general.sampling.penalty_repeat = 1.100000023841858
+kv general.name = LFM3 1.7B
+kv general.basename = LFM3
+kv general.size_label = 1.7B
+kv general.license = other
+kv general.license.name = lfm1.0
+kv general.license.link = LICENSE
+kv general.base_model.count = 1
+kv general.base_model.0.name = LFM3 1.7B Base
+kv general.base_model.0.organization = LiquidAI
+kv general.base_model.0.repo_url = https://huggingface.co/LiquidAI/LFM3-1.7B-Base
+kv general.tags = ['liquid', 'lfm3', 'edge', 'conversational', 'custom_code', 'text-generation']
+kv general.languages = ['en', 'ar', 'zh', 'fr', 'de', 'it', 'ja', 'ko', 'pt', 'es', 'vi', 'th', 'id', 'hi', 'ru', 'pl']
+kv lfm3.block_count = 24
+kv lfm3.context_length = 262144
+kv lfm3.embedding_length = 2048
+kv lfm3.feed_forward_length = 7680
+kv lfm3.attention.head_count = 16
+kv lfm3.attention.head_count_kv = [0, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0]
+kv lfm3.rope.freq_base = 1000000.0
+kv lfm3.rope.freq_base_swa = 10000.0
+kv lfm3.attention.layer_norm_rms_epsilon = 9.999999747378752e-06
+kv lfm3.attention.key_length = 128
+kv lfm3.attention.value_length = 128
+kv lfm3.rope.dimension_count = 128
+kv lfm3.attention.sliding_window_pattern = [False, False, False, False, True, False, False, False, True, False, False, False, True, False, False, False, True, False, False, False, True, False, False, False]
+kv lfm3.attention.sliding_window = 256
+kv lfm3.shortconv.l_cache = 7
+kv general.quantization_version = 2
+kv general.file_type = 15
+tensors 287
+ 11 x attn_gate.weight             (2048, 16)         q4_K
+ 11 x attn_k.weight                (2048, 512)        q4_K
+ 11 x attn_k_norm.weight           (128,)             f32
+ 24 x attn_norm.weight             (2048,)            f32
+ 11 x attn_output.weight           (2048, 2048)       q4_K
+ 11 x attn_q.weight                (2048, 2048)       q4_K
+ 11 x attn_q_norm.weight           (128,)             f32
+  6 x attn_v.weight                (2048, 512)        q4_K
+  5 x attn_v.weight                (2048, 512)        q6_K
+ 12 x ffn_down.weight              (7680, 2048)       q4_K
+ 12 x ffn_down.weight              (7680, 2048)       q6_K
+ 24 x ffn_gate.weight              (2048, 7680)       q4_K
+ 24 x ffn_norm.weight              (2048,)            f32
+ 24 x ffn_up.weight                (2048, 7680)       q4_K
+  1 x output_norm.weight           (2048,)            f32
+ 24 x post_attention_norm.weight   (2048,)            f32
+ 24 x post_ffw_norm.weight         (2048,)            f32
+  1 x rope_freqs.weight            (64,)              f32
+ 13 x shortconv.conv.weight        (7, 2048)          f32
+ 13 x shortconv.in_proj.weight     (2048, 6144)       q4_K
+ 13 x shortconv.out_proj.weight    (2048, 2048)       q4_K
+  1 x token_embd.weight            (2048, 128000)     q6_K
