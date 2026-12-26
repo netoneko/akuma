@@ -166,6 +166,10 @@ struct Parsed {
     desc: codeobj::Descriptor,
     code_at: u64,
     layout: akuma_hip::ArgLayout,
+    /// The kernel's name, from the registry: stats and error messages need it on every
+    /// launch, and the registry lookup alone answers with a borrow, so keep an owned copy
+    /// made once instead of a fresh `String` per launch.
+    name: std::string::String,
 }
 
 impl Runtime {
@@ -315,15 +319,19 @@ impl Runtime {
     /// Load module `m`'s gfx1153 code object into the code area, once; its VRAM offset.
     /// Host stub `host`'s kernel (`name` in module `m`), parsed on its first launch and cached:
     /// the descriptor, its code offset and the argument layout.
-    fn kernel(&mut self, host: usize, m: usize, name: &str) -> Result<std::sync::Arc<Parsed>, HipError> {
+    fn kernel(&mut self, host: usize, m: usize) -> Result<std::sync::Arc<Parsed>, HipError> {
         if let Some(k) = self.kernels.get(&(m, host)) {
             return Ok(k.clone());
         }
+        let name = match self.registry.function(host) {
+            Some((_, n)) => std::string::String::from(n),
+            None => return Err(HipError::InvalidDeviceFunction),
+        };
         let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
         let elf = hsameta::bundle_code_object(&module.bundle, "gfx1153").ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
-        let k = codeobj::kernel(elf, name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
-        let layout = akuma_hip::ArgLayout::new(elf, name).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
-        let parsed = std::sync::Arc::new(Parsed { desc: k.desc, code_at: k.code_at, layout });
+        let k = codeobj::kernel(elf, &name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
+        let layout = akuma_hip::ArgLayout::new(elf, &name).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
+        let parsed = std::sync::Arc::new(Parsed { desc: k.desc, code_at: k.code_at, layout, name });
         self.kernels.insert((m, host), parsed.clone());
         Ok(parsed)
     }
@@ -370,24 +378,29 @@ impl Runtime {
         read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), HipError> {
         let t0 = if self.stats.every > 0 { akuma_gpu_map::sys::monotonic_us() } else { 0 };
-        let (m, name) = self
-            .registry
-            .function(host)
-            .map(|(m, n)| (m, std::string::String::from(n)))
-            .ok_or_else(|| refuse(HipError::InvalidDeviceFunction, &format!("launch of unregistered stub {host:#x}")))?;
-        check_shape(grid, block).map_err(|e| refuse(e, &format!("{name}: grid {grid:?} block {block:?}")))?;
+        let m = match self.registry.function(host) {
+            Some((m, _)) => m,
+            None => return Err(refuse(HipError::InvalidDeviceFunction, &format!("launch of unregistered stub {host:#x}"))),
+        };
+        if let Err(e) = check_shape(grid, block) {
+            let name = self.registry.function(host).map_or("", |(_, n)| n);
+            return Err(refuse(e, &format!("{name}: grid {grid:?} block {block:?}")));
+        }
         let dynamic_lds = u32::try_from(shared)
             .ok()
             .filter(|&d| d <= codeobj::MAX_LDS)
-            .ok_or_else(|| refuse(HipError::InvalidConfiguration, &format!("{name}: {shared} bytes of dynamic shared memory")))?;
+            .ok_or_else(|| {
+                let name = self.registry.function(host).map_or("", |(_, n)| n);
+                refuse(HipError::InvalidConfiguration, &format!("{name}: {shared} bytes of dynamic shared memory"))
+            })?;
         let at = self.load(m)?;
-        let kern = self.kernel(host, m, &name)?;
+        let kern = self.kernel(host, m)?;
         let shape = Shape { grid, block, dynamic_lds };
-        let ka = kern.layout.pack(&shape, read).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
+        let ka = kern.layout.pack(&shape, read).map_err(|e| refuse(e, &format!("{}: kernel arguments", kern.name)))?;
         if ka.len() as u64 > Q_KERNARGS_BYTES {
-            return Err(refuse(HipError::NotSupported, &format!("{name}: {} bytes of kernel arguments", ka.len())));
+            return Err(refuse(HipError::NotSupported, &format!("{}: {} bytes of kernel arguments", kern.name, ka.len())));
         }
-        let scratch = self.scratch_for(&kern.desc, &name)?;
+        let scratch = self.scratch_for(&kern.desc, &kern.name)?;
         let base = self.mc_base;
         let code = base + CODE + at + kern.code_at;
         if self.mode == 0 {
@@ -398,17 +411,18 @@ impl Runtime {
                 .gpu
                 .dispatch_and_wait(&mut self.compute, &kern.desc, &launch, LAUNCH_TIMEOUT_US)
                 .map(|_| ())
-                .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")));
+                .map_err(|e| refuse(HipError::LaunchFailure, &format!("{}: {e}", kern.name)));
         }
         let scratch_off = usize::try_from(self.scratch - self.arena_base()).map_err(|_| HipError::Unknown)?;
         if self.launcher.is_none() {
             // A fence value an earlier process (or boot) left must not satisfy a wait of ours.
             self.ram.write(scratch_off, &0u64.to_le_bytes());
-            let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+            let l = Launcher::new(&mut self.gpu, &mut self.compute)
+                .map_err(|e| refuse(HipError::LaunchFailure, &format!("{}: {e}", kern.name)))?;
             self.launcher = Some(l);
         }
         if self.mode >= 4 {
-            return self.launch_queued(&name, (m, host), &kern.desc, &ka, Launch { code, kernargs: 0, grid, block, dynamic_lds, scratch }, t0);
+            return self.launch_queued(&kern.name, (m, host), &kern.desc, &ka, Launch { code, kernargs: 0, grid, block, dynamic_lds, scratch }, t0);
         }
         let kernargs = if self.mode >= 3 {
             self.ram.write(scratch_off + 256, &ka);
@@ -428,7 +442,7 @@ impl Runtime {
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
             .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence)
-            .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+            .map_err(|e| refuse(HipError::LaunchFailure, &format!("{}: {e}", kern.name)))?;
         let start = akuma_gpu_map::sys::monotonic_us();
         loop {
             let got = if self.mode >= 2 {
@@ -446,17 +460,17 @@ impl Runtime {
                 let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
                 return Err(refuse(
                     HipError::LaunchFailure,
-                    &format!("{name}: timeout, hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}"),
+                    &format!("{}: timeout, hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}", kern.name),
                 ));
             }
             core::hint::spin_loop();
         }
         if self.stats.every > 0 {
             let done = akuma_gpu_map::sys::monotonic_us();
-            self.stats.launch((m, host), &name, start - t0, done - start);
+            self.stats.launch((m, host), &kern.name, start - t0, done - start);
         }
         if self.mode < 3 {
-            return self.check_fault(&name);
+            return self.check_fault(&kern.name);
         }
         Ok(())
     }
