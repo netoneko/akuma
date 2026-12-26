@@ -1,4 +1,4 @@
-# LFM3 decode on the Radeon 840M: 24 to 54 tok/s (2026-12-26)
+# LFM3 decode on the Radeon 840M: 24 to 66 tok/s (2026-12-26)
 
 LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma's HIP runtime, yoga7 on the charger.
 
@@ -10,6 +10,9 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + packed gate/up and Q6_K down | 42 sustained, 55 for the first ~8 s | |
 | + no 2900 MHz GPU clock floor (measured at 2400) | **54.3 +- 0.5** (10 runs back to back) | **718 +- 43** |
 | + activation loads in batches, packed Q4_K down | **57.9** (57.6-58.2, 3 runs of 4) | |
+| + two rows per lane group for plain Q4_K | **66.35 +- 0.94** (15 repetitions) | **749 +- 9** |
+
+Linux Vulkan on the same machine: 66 and ~900.
 
 ## Q6_K ran on the CPU
 
@@ -58,6 +61,19 @@ down 217 -> 195 us, Q6_K down 182 -> 163, head 2772 -> 2593, gate/up 259 -> 248 
 `__syncthreads()` after it also invalidated L0 for every workgroup, because it fences global memory; an LDS-only
 barrier is enough, though alone it measured within noise.
 
+## Two rows per lane group
+
+By throughput the mat-vecs fell into tiers: Q6_K down 91 GB/s, head 85, fused gate/up 74, and every plain Q4_K one at
+33-42, although gate/up does the same arithmetic. It streams two matrices against one activation block. Giving a single
+matrix that loop, on rows r and r + 16 of a 32-row tile (`q4_matvec_pair`), medians on packed weights: 6144x2048 157 ->
+105 us, 2048x2048 61 -> 43.5, 2048x7680 195 -> 125. The same on Q6_K (down 166 -> 182, head 2528 -> 2518) and on four
+gate/up streams (249 -> 264) does not pay.
+
+Three chat prompts, 200 greedy tokens each, against ggml's kernels: they part after 118, 16 and 172 tokens, each time
+between two tokens within 0.1 in log-probability; up to there log-probabilities agree within 0.21. No perplexity run.
+
+Every packed copy together is ~870 MB beside the 1.04 GB model in the 2 GB `gpumem=`: a long context needs more.
+
 ## Batched doorbells
 
 The runtime commits from the launch-path hunt (no per-launch allocation, a doorbell per four launches) measured within
@@ -67,7 +83,7 @@ token are ~10, not ~110, now that no weights are on the CPU, so tracking which c
 ## Still open
 
 - `llama-server` hung on SIGTERM once with a GPU build; not investigated.
-- Packed weights are a second copy (~580 MB of the 2 GB `gpumem=`); MMQ would have to read the packed layout to drop it.
+- Packed weights are a second copy (~870 MB of the 2 GB `gpumem=`); MMQ would have to read the packed layout to drop it.
 - Correctness of the FP16 activation: 200 greedy tokens matched ggml's kernels (log-probability within 0.024), on
   repetitive text. No perplexity run yet.
 

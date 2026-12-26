@@ -21,7 +21,7 @@ constexpr int q6_qh = 128;
 constexpr int q6_scales = 192;
 constexpr int q6_d = 208;
 
-enum class Variant { native4, packed4, packed2, decoded4 };
+enum class Variant { native4, packed4, packed2, decoded4, pair_native4, pair_packed4 };
 
 #if defined(__HIP__)
 #define MV_HD __host__ __device__

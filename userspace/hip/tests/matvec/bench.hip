@@ -272,7 +272,7 @@ struct Choice {
 
 constexpr Choice choices[] = {
     {Variant::native4, "native4"}, {Variant::packed4, "packed4"}, {Variant::packed2, "packed2"},
-    {Variant::decoded4, "decoded4"},
+    {Variant::decoded4, "decoded4"}, {Variant::pair_native4, "pairn4"}, {Variant::pair_packed4, "pairp4"},
 };
 
 bool supports(Kind kind, Variant id) {
@@ -280,7 +280,12 @@ bool supports(Kind kind, Variant id) {
 }
 
 Variant storage(Variant id) {
-    return id == Variant::packed2 ? Variant::packed4 : id;
+    switch (id) {
+        case Variant::packed2:
+        case Variant::pair_packed4: return Variant::packed4;
+        case Variant::pair_native4: return Variant::native4;
+        default: return id;
+    }
 }
 
 struct Options {

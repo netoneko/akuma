@@ -116,6 +116,43 @@ __global__ __launch_bounds__(threads) void q6_matvec(const uint8_t *__restrict__
     }
 }
 
+// Two output rows per lane group from one activation (see q4_matvec_pair).
+template<int K, int Lanes, bool Packed>
+__global__ __launch_bounds__(threads) void q6_matvec_pair(const uint8_t *__restrict__ weights,
+                                                          int rows, const float *__restrict__ x,
+                                                          float *__restrict__ y) {
+    constexpr int blocks = K / block_k;
+    constexpr int half = threads / Lanes;
+    __shared__ H2 pairs[K / 2];
+    stage_x<K, false>(x, pairs, nullptr);
+
+    const int row0 = int(blockIdx.x) * 2 * half + int(threadIdx.x) / Lanes;
+    const int row1 = row0 + half;
+    const int lane = int(threadIdx.x) % Lanes;
+    if (row0 >= rows) {
+        return;
+    }
+    const int src1 = row1 < rows ? row1 : row0;
+    const size_t count = padded_blocks(rows, blocks);
+    float acc0 = 0;
+    float acc1 = 0;
+    #pragma unroll 1
+    for (int b = 0; b < blocks; ++b) {
+        const auto w0 = load_q6<Lanes, Packed>(weights, row0, b, blocks, count, lane);
+        const auto w1 = load_q6<Lanes, Packed>(weights, src1, b, blocks, count, lane);
+        acc0 = sum_q6(w0, pairs + 128 * b, lane, acc0);
+        acc1 = sum_q6(w1, pairs + 128 * b, lane, acc1);
+    }
+    acc0 = reduce_row<Lanes>(acc0);
+    acc1 = reduce_row<Lanes>(acc1);
+    if (lane == 0) {
+        y[row0] = acc0;
+        if (row1 < rows) {
+            y[row1] = acc1;
+        }
+    }
+}
+
 template<int K>
 static hipError_t launch(Variant variant, int rows, const uint8_t *weights,
                          const float *x, float *y, hipStream_t stream) {
@@ -128,6 +165,12 @@ static hipError_t launch(Variant variant, int rows, const uint8_t *weights,
             break;
         case Variant::packed2:
             q6_matvec<K, 16, true><<<grid_size<16>(rows), threads, 0, stream>>>(weights, rows, x, y);
+            break;
+        case Variant::pair_native4:
+            q6_matvec_pair<K, 8, false><<<(rows + 31) / 32, threads, 0, stream>>>(weights, rows, x, y);
+            break;
+        case Variant::pair_packed4:
+            q6_matvec_pair<K, 8, true><<<(rows + 31) / 32, threads, 0, stream>>>(weights, rows, x, y);
             break;
         default:
             return hipErrorInvalidValue;
