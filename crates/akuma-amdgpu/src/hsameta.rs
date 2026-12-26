@@ -467,7 +467,16 @@ pub fn fill_hidden(k: &KernelMeta<'_>, shape: &Shape, kernargs: &mut [u8]) -> Re
     if kernargs.len() < k.kernarg_segment_size as usize {
         return Err(Error::Kernargs);
     }
-    for a in k.args() {
+    fill_hidden_args(k.args(), shape, kernargs)
+}
+
+/// [`fill_hidden`] over arguments already decoded (a launcher's cached copy of
+/// [`KernelMeta::args`]), so a launch need not walk the metadata again.
+///
+/// # Errors
+/// As [`fill_hidden`], except for the segment size, which the caller sized `kernargs` from.
+pub fn fill_hidden_args(args: impl IntoIterator<Item = Result<Arg, Error>>, shape: &Shape, kernargs: &mut [u8]) -> Result<(), Error> {
+    for a in args {
         let a = a?;
         let Kind::Hidden(h) = a.kind else { continue };
         let value: u64 = match h {

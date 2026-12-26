@@ -93,6 +93,16 @@ pub struct Runtime {
     /// The scratch buffer: its address and bytes per wave slot. Launches are synchronous, so it
     /// is replaced, never resized under a running kernel.
     scratch_buf: Option<(u64, u32)>,
+    /// Kernels parsed so far, by (module, host stub): a stub address reused by a later module
+    /// cannot find an earlier module's kernel.
+    kernels: BTreeMap<(usize, usize), std::sync::Arc<Parsed>>,
+}
+
+/// One kernel as the launch path needs it.
+struct Parsed {
+    desc: codeobj::Descriptor,
+    code_at: u64,
+    layout: akuma_hip::ArgLayout,
 }
 
 impl Runtime {
@@ -135,6 +145,7 @@ impl Runtime {
             handles: BTreeMap::new(),
             next_handle: HANDLE_BASE,
             scratch_buf: None,
+            kernels: BTreeMap::new(),
         })
     }
 
@@ -224,6 +235,21 @@ impl Runtime {
     }
 
     /// Load module `m`'s gfx1153 code object into the code area, once; its VRAM offset.
+    /// Host stub `host`'s kernel (`name` in module `m`), parsed on its first launch and cached:
+    /// the descriptor, its code offset and the argument layout.
+    fn kernel(&mut self, host: usize, m: usize, name: &str) -> Result<std::sync::Arc<Parsed>, HipError> {
+        if let Some(k) = self.kernels.get(&(m, host)) {
+            return Ok(k.clone());
+        }
+        let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
+        let elf = hsameta::bundle_code_object(&module.bundle, "gfx1153").ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
+        let k = codeobj::kernel(elf, name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
+        let layout = akuma_hip::ArgLayout::new(elf, name).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
+        let parsed = std::sync::Arc::new(Parsed { desc: k.desc, code_at: k.code_at, layout });
+        self.kernels.insert((m, host), parsed.clone());
+        Ok(parsed)
+    }
+
     fn load(&mut self, m: usize) -> Result<u64, HipError> {
         let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
         if let Some(at) = module.loaded {
@@ -276,11 +302,9 @@ impl Runtime {
             .filter(|&d| d <= codeobj::MAX_LDS)
             .ok_or_else(|| refuse(HipError::InvalidConfiguration, &format!("{name}: {shared} bytes of dynamic shared memory")))?;
         let at = self.load(m)?;
-        let module = self.registry.module(m).ok_or(HipError::InvalidHandle)?;
-        let elf = hsameta::bundle_code_object(&module.bundle, "gfx1153").ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
-        let kern = codeobj::kernel(elf, &name).map_err(|e| refuse(HipError::InvalidDeviceFunction, &format!("{name}: {e:?}")))?;
+        let kern = self.kernel(host, m, &name)?;
         let shape = Shape { grid, block, dynamic_lds };
-        let ka = akuma_hip::pack_args(elf, &name, &shape, read).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
+        let ka = kern.layout.pack(&shape, read).map_err(|e| refuse(e, &format!("{name}: kernel arguments")))?;
         if ka.len() as u64 > Q_KERNARGS_BYTES {
             return Err(refuse(HipError::NotSupported, &format!("{name}: {} bytes of kernel arguments", ka.len())));
         }

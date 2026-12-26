@@ -352,20 +352,54 @@ pub fn check_shape(grid: [u32; 3], block: [u32; 3]) -> Result<(), HipError> {
 /// # Errors
 /// [`HipError::InvalidDeviceFunction`] for metadata this cannot read or a hidden argument that
 /// needs a runtime service the shim does not provide (printf, hostcall, device heap).
-pub fn pack_args(image: &[u8], kernel: &str, shape: &Shape, mut read: impl FnMut(usize, &mut [u8])) -> Result<Vec<u8>, HipError> {
-    let k = hsameta::kernel(image, kernel).ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
-    let mut ka = alloc::vec![0u8; k.kernarg_segment_size as usize];
-    let mut i = 0;
-    for a in k.args() {
-        let a = a.map_err(|_| HipError::InvalidDeviceFunction)?;
-        if matches!(a.kind, Kind::Hidden(_)) {
-            continue;
+pub fn pack_args(image: &[u8], kernel: &str, shape: &Shape, read: impl FnMut(usize, &mut [u8])) -> Result<Vec<u8>, HipError> {
+    ArgLayout::new(image, kernel)?.pack(shape, read)
+}
+
+/// A kernel's argument block, decoded from its metadata once: a launch packs from this rather
+/// than walking a code object's msgpack note (thousands of kernels in ggml's) every time.
+#[derive(Clone, Debug)]
+pub struct ArgLayout {
+    size: usize,
+    args: Vec<hsameta::Arg>,
+}
+
+impl ArgLayout {
+    /// The layout of `kernel` in code object `image`.
+    ///
+    /// # Errors
+    /// [`HipError::InvalidDeviceFunction`] for a kernel absent from the metadata, metadata this
+    /// cannot read, or an argument outside the segment.
+    pub fn new(image: &[u8], kernel: &str) -> Result<Self, HipError> {
+        let k = hsameta::kernel(image, kernel).ok().flatten().ok_or(HipError::InvalidDeviceFunction)?;
+        let size = k.kernarg_segment_size as usize;
+        let args = k.args().collect::<Result<Vec<_>, _>>().map_err(|_| HipError::InvalidDeviceFunction)?;
+        if args.iter().any(|a| (a.offset as usize).checked_add(a.size as usize).is_none_or(|end| end > size)) {
+            return Err(HipError::InvalidDeviceFunction);
         }
-        let (at, n) = (a.offset as usize, a.size as usize);
-        let dst = ka.get_mut(at..at + n).ok_or(HipError::InvalidDeviceFunction)?;
-        read(i, dst);
-        i += 1;
+        Ok(Self { size, args })
     }
-    hsameta::fill_hidden(&k, shape, &mut ka).map_err(|_| HipError::InvalidDeviceFunction)?;
-    Ok(ka)
+
+    /// Bytes in the block (`kernarg_segment_size`).
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The block for one launch: the kernel's own arguments in declaration order, each read by
+    /// `read(i, dst)`, then the hidden ones for `shape`.
+    ///
+    /// # Errors
+    /// [`HipError::InvalidDeviceFunction`] for a hidden argument needing a runtime service the
+    /// shim does not provide.
+    pub fn pack(&self, shape: &Shape, mut read: impl FnMut(usize, &mut [u8])) -> Result<Vec<u8>, HipError> {
+        let mut ka = alloc::vec![0u8; self.size];
+        for (i, a) in self.args.iter().filter(|a| !matches!(a.kind, Kind::Hidden(_))).enumerate() {
+            let (at, n) = (a.offset as usize, a.size as usize);
+            let dst = ka.get_mut(at..at + n).ok_or(HipError::InvalidDeviceFunction)?;
+            read(i, dst);
+        }
+        hsameta::fill_hidden_args(self.args.iter().copied().map(Ok), shape, &mut ka).map_err(|_| HipError::InvalidDeviceFunction)?;
+        Ok(ka)
+    }
 }
