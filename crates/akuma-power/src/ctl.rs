@@ -29,6 +29,9 @@ pub enum Ctl {
     /// `0..=100`; `0` turns the long idle sleep off (the boot default without
     /// `idlesleep` on the command line).
     IdleSleep(u8),
+    /// `placement=0|1` — the core-aware wake placement on a hybrid amd64 part
+    /// (`akuma-sched-amd64`): `0` falls back to the first-halted-core wake.
+    Placement(bool),
     /// Allow a private anonymous demand fault to skip the BKL on amd64.
     AnonFault(bool),
     /// Allow a complete read-only cached file window to be mapped without the BKL on amd64.
@@ -187,6 +190,11 @@ pub fn parse(line: &[u8]) -> Parsed {
         b"filebatch" => match value {
             b"0" => Parsed::Ok(Ctl::FileBatch(false)),
             b"1" => Parsed::Ok(Ctl::FileBatch(true)),
+            _ => Parsed::Invalid,
+        },
+        b"placement" => match value {
+            b"0" => Parsed::Ok(Ctl::Placement(false)),
+            b"1" => Parsed::Ok(Ctl::Placement(true)),
             _ => Parsed::Invalid,
         },
         b"idlemwait" => match value {
@@ -380,6 +388,9 @@ mod tests {
         assert_eq!(parse(b"idlesleep=0"), Parsed::Ok(Ctl::IdleSleep(0)));
         assert_eq!(parse(b"idlesleep=100"), Parsed::Ok(Ctl::IdleSleep(100)));
         assert_eq!(parse(b"idlesleep=101"), Parsed::Invalid);
+        assert_eq!(parse(b"placement=0"), Parsed::Ok(Ctl::Placement(false)));
+        assert_eq!(parse(b"placement=1"), Parsed::Ok(Ctl::Placement(true)));
+        assert_eq!(parse(b"placement=2"), Parsed::Invalid);
         assert_eq!(parse(b"idlemwait=1"), Parsed::Ok(Ctl::IdleMwait(true)));
         assert_eq!(parse(b"idlemwait=0\n"), Parsed::Ok(Ctl::IdleMwait(false)));
         assert_eq!(parse(b"idlemwait=2"), Parsed::Invalid);

@@ -244,12 +244,17 @@ fn draw(t_ms: u64) {
 extern "C" fn splash_daemon() -> ! {
     loop {
         pulse();
-        let idle = !active();
-        // Parked for a second once it has ended; for a frame while it runs. The
-        // `timer_running` guard is the pump's: against a clock that does not move,
-        // a deadline never arrives.
+        // Once the splash has ended there is nothing left to draw: end the thread
+        // rather than park it, since every timed park wakes the halted cores for its
+        // deadline (`lapic::arm_deadline`).
+        if !active() {
+            DAEMON.store(false, Ordering::Release);
+            crate::sched::finish();
+        }
+        // A frame's wait while it runs. The `timer_running` guard is the pump's:
+        // against a clock that does not move, a deadline never arrives.
         if crate::lapic::timer_running() {
-            let wait = if idle { 1_000_000 } else { tick_ms() * 1000 };
+            let wait = tick_ms() * 1000;
             crate::sched::block_until_deadline(crate::net::uptime_us() + wait);
         } else {
             crate::sched::yield_now();

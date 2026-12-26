@@ -175,6 +175,68 @@ static CPPC_EPP: AtomicU8 = AtomicU8::new(0);
 /// The last `cppc_max=` (`0`: no cap), applied with the preference by [`cppc_apply_local`].
 static CPPC_MAX: AtomicU8 = AtomicU8::new(0);
 /// Per core: the [`CPPC_GEN`] it last applied.
+/// Each core's `APERF`/`MPERF` at its last timer tick, written only by that core
+/// ([`sample_eff_local`]). Zero until the first tick, or where the MSRs are absent.
+static EFF_APERF: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static EFF_MPERF: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+/// `APERF`/`MPERF` exist (CPUID 6 ECX bit 0), checked once on the BSP.
+static EFF_OK: AtomicU8 = AtomicU8::new(0);
+
+/// Record this core's `APERF`/`MPERF`; called from every timer tick, because a busy
+/// core never reaches the idle loop. Two `rdmsr` where supported, one relaxed load
+/// where not. `/proc/power`'s `aperf_mperf=` line prints them; two reads a few
+/// seconds apart give each core's effective clock (`ΔA / ΔM × tsc_khz`).
+pub fn sample_eff_local() {
+    use akuma_cpu::msr::{read, Msr};
+    let ok = match EFF_OK.load(Ordering::Relaxed) {
+        0 => {
+            let ok = akuma_cpu::msr::eff_freq_supported();
+            EFF_OK.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+            ok
+        }
+        v => v == 1,
+    };
+    let cpu = crate::smp::cpu_index();
+    if !ok || cpu >= crate::smp::MAX_CPUS {
+        return;
+    }
+    EFF_MPERF[cpu].store(read(Msr::Mperf), Ordering::Relaxed);
+    EFF_APERF[cpu].store(read(Msr::Aperf), Ordering::Relaxed);
+}
+
+/// `/proc/power`'s `tsc_khz=` and `aperf_mperf=<A>/<M> ...` (one pair per CPU, in
+/// thousands of counts), once a tick has sampled.
+fn render_eff(out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    if EFF_OK.load(Ordering::Relaxed) != 1 {
+        return 0;
+    }
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = writeln!(w, "tsc_khz={}", crate::lapic::tsc_hz() / 1000);
+    let _ = writeln!(w, "lapic_count={} per {}us", akuma_lapic_amd64::calibrated_count(), akuma_lapic_amd64::US_PER_TICK_TARGET);
+    let now = crate::net::uptime_us();
+    // Microseconds until the earliest sleeper's deadline; negative when already due.
+    let (slot, earliest) = akuma_threading::earliest_waker().map_or((usize::MAX, i128::MAX), |(s, d)| (s, i128::from(d) - i128::from(now)));
+    let _ = writeln!(w, "oneshot_arms={} earliest_wake_in_us={earliest} slot={slot} entry={:#x}",
+        crate::lapic::ONESHOT_ARMS.load(Ordering::Relaxed), crate::sched::entry_of(slot));
+    let _ = write!(w, "ticks=");
+    for c in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
+        let _ = write!(w, "{}{}", if c == 0 { "" } else { " " }, crate::smp::ticks_on(c));
+    }
+    let _ = writeln!(w);
+    let _ = write!(w, "aperf_mperf=");
+    for c in 0..crate::smp::online_cpus().min(crate::smp::MAX_CPUS) {
+        let a = EFF_APERF[c].load(Ordering::Relaxed) / 1000;
+        let m = EFF_MPERF[c].load(Ordering::Relaxed) / 1000;
+        let _ = write!(w, "{}{a}/{m}", if c == 0 { "" } else { " " });
+    }
+    let _ = writeln!(w);
+    pos
+}
+
 static CPPC_APPLIED: [AtomicU32; crate::smp::MAX_CPUS] = [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
 
 fn cppc_init() {
@@ -687,7 +749,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
     let lines = || text.split(|&c| c == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace));
     for line in lines() {
         match parse(line) {
-            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
+            Parsed::Ok(Ctl::AnonFault(_) | Ctl::FileFault(_) | Ctl::FileBatch(_) | Ctl::Dim(_) | Ctl::IdleSleep(_) | Ctl::Placement(_) | Ctl::NetParkMs(_) | Ctl::PumpParkMs(_) | Ctl::Ext2FlushMs(_)
                 | Ctl::DeadlineBsp(_) | Ctl::IdleMwait(false) | Ctl::IdleIo(0) | Ctl::Aspm(_)) => {}
             Parsed::Ok(Ctl::Epp(_) | Ctl::CppcMax(_)) if CPPC_OK.load(Ordering::Acquire) => {}
             Parsed::Ok(Ctl::Fans | Ctl::FanRpm(_)) if MODE.load(Ordering::Acquire) == MODE_ECMM => {}
@@ -712,6 +774,7 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
             Parsed::Ok(Ctl::FileFault(on)) => akuma_bkl::policy::set_file_fault_bkl_drop_enabled(on),
             Parsed::Ok(Ctl::FileBatch(on)) => crate::mm::set_file_batch(on),
             Parsed::Ok(Ctl::IdleSleep(ticks)) => crate::sched::set_idle_sleep_ticks(ticks),
+            Parsed::Ok(Ctl::Placement(on)) => crate::smp::set_placement(on),
             Parsed::Ok(Ctl::IdleMwait(on)) => {
                 // Checked above; a `false` here only means the CPU lost MWAIT.
                 let _ = crate::sched::set_idle_mwait(on);
@@ -896,6 +959,8 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let m = *SMU_METRICS.lock();
     let n = n + akuma_amdgpu::metrics::render(&mut out[n..], m);
     let n = n + render_fans(&mut out[n..]);
+    let n = n + render_eff(&mut out[n..]);
+    let n = n + crate::smp::render_kicks(&mut out[n..]);
     n + render_smu_last(&mut out[n..])
 }
 

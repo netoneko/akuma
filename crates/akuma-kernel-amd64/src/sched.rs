@@ -103,6 +103,16 @@ type Machine = akuma_sched_amd64::Machine<UserCtx>;
 
 /// The machine table, indexed by crate thread slot. Every writer is kernel code, kernel code holds
 /// the BKL, and a switch keeps it held, so the table sees one core at a time.
+/// Each slot's entry function at spawn, for naming a kernel thread in diagnostics.
+static ENTRY_OF: [core::sync::atomic::AtomicUsize; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_TASKS];
+
+/// Slot `slot`'s entry function address at spawn (0: unknown).
+#[must_use]
+pub fn entry_of(slot: usize) -> usize {
+    ENTRY_OF.get(slot).map_or(0, |e| e.load(Ordering::Relaxed))
+}
+
 static MACHINE: [Machine; MAX_TASKS] = [const { Machine::new(UserCtx::new()) }; MAX_TASKS];
 
 /// Page-frame bits of a page-table root, matching what `akuma-mmu` records in
@@ -2062,6 +2072,7 @@ fn spawn_unpublished(
     large: bool,
 ) -> Option<usize> {
     let slot = threading::claim_slot()?;
+    ENTRY_OF[slot].store(entry as usize, Ordering::Relaxed);
 
     // The stacks and every default the picker reads — shared with the crate's
     // own `spawn_user_closure_initializing`, so this target's spawn path and

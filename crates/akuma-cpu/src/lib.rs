@@ -433,6 +433,13 @@ pub mod msr {
         /// performance, 8 bits each; bits 63:32 reserved. Written only through
         /// [`set_cppc_request`]; same CPUID gate for reads.
         CppcRequest = 0xC001_02B3,
+        /// `IA32_MPERF` (`0xE7`): counts at the core's fixed reference (P0) rate
+        /// while it is in C0. Only safe to read where [`eff_freq_supported`].
+        Mperf = 0xE7,
+        /// `IA32_APERF` (`0xE8`): counts at the core's actual clock while in C0;
+        /// `ΔAPERF / ΔMPERF` is the effective clock over the reference rate.
+        /// Only safe to read where [`eff_freq_supported`].
+        Aperf = 0xE8,
     }
 
     /// A 64-bit address is canonical when bits 63:47 are all equal (48-bit
@@ -559,6 +566,19 @@ pub mod msr {
     /// write was not attempted: the MSRs would `#GP`.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct NoCppc;
+
+    /// CPUID `6` ECX bit 0 (EffFreq / `HW_FEEDBACK` on AMD; "hardware
+    /// coordination feedback" on Intel): `APERF` and `MPERF` exist. `false` off
+    /// x86_64 bare metal.
+    #[must_use]
+    pub fn eff_freq_supported() -> bool {
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        {
+            core::arch::x86_64::__cpuid(0).eax >= 6 && core::arch::x86_64::__cpuid(6).ecx & 1 != 0
+        }
+        #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+        false
+    }
 
     /// CPUID `8000_0008h` EBX bit 27: AMD's CPPC MSRs exist. `false` off x86_64
     /// bare metal and on CPUs whose extended leaves stop short of `8000_0008h`.

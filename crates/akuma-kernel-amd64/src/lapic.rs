@@ -90,6 +90,8 @@ pub fn on_tick() {
     // A hundred samples a second, costing two atomics: which thread was on the
     // CPU when the tick landed. See `sched::note_tick_sample`.
     crate::sched::note_tick_sample();
+    // Effective clock: this core's APERF/MPERF, for `/proc/power`.
+    crate::power::sample_eff_local();
     // An idle long shot fires here: credit the periodic ticks it replaced
     // before the BSP block below counts the firing tick and pets the
     // watchdog, so `ticks()` and the pet cadence stay on wall time.

@@ -738,7 +738,41 @@ fn install_placement(online: usize) {
 // A late VM CPU start invalidates the boot snapshot. Keep the old scheduler
 // in that case, including its last-core kick for pinned threads.
 fn topology() -> Option<Topology<MAX_CPUS>> {
+    if PLACEMENT_OFF.load(Ordering::Relaxed) {
+        return None;
+    }
     TOPOLOGY.get().filter(|t| t.online() == online_cpus())
+}
+
+/// `/dev/power`'s `placement=0`: the scheduler behaves as if no topology were known.
+static PLACEMENT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// `/dev/power`'s `placement=0|1`.
+pub fn set_placement(on: bool) {
+    PLACEMENT_OFF.store(!on, Ordering::Relaxed);
+}
+
+/// Wake IPIs sent, by who asked: [`kick_halted_core`], [`kick_if_halted`] (a thread's
+/// last core), placement's `wake_ready`, `defer_ready` and `migrate_running`, and
+/// [`kick_core`].
+static KICKS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+const KICK_HALTED: usize = 0;
+const KICK_LAST: usize = 1;
+const KICK_WAKE: usize = 2;
+const KICK_DEFER: usize = 3;
+const KICK_MIGRATE: usize = 4;
+const KICK_DIRECT: usize = 5;
+
+/// `/proc/power`'s `kicks=` line: wake IPIs sent since boot, by call site.
+pub fn render_kicks(out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let k = |i: usize| KICKS[i].load(Ordering::Relaxed);
+    let mut pos = 0;
+    let mut w = akuma_primitives::console::FmtBuf { buf: out, pos: &mut pos };
+    let _ = writeln!(w, "kicks=halted:{} last:{} wake:{} defer:{} migrate:{} direct:{} placement:{}",
+        k(KICK_HALTED), k(KICK_LAST), k(KICK_WAKE), k(KICK_DEFER), k(KICK_MIGRATE), k(KICK_DIRECT),
+        u8::from(!PLACEMENT_OFF.load(Ordering::Relaxed)));
+    pos
 }
 
 pub fn ranked() -> bool {
@@ -764,7 +798,7 @@ fn wake_ready(slot: usize) -> bool {
     // Each successful CAS takes a CPU out of the next waker's idle set.
     // A concurrent waker can beat us, so try the remaining CPUs too.
     while let Some(i) = t.best(idle, None, |i| sched::can_run_on(slot, i)) {
-        if try_kick(i) {
+        if try_kick(i, KICK_WAKE) {
             break;
         }
         idle &= !(1 << i);
@@ -785,7 +819,7 @@ fn defer_ready(slot: usize, displacing: bool) -> bool {
         }
     }
     if let Some(i) = t.preferred_peer(idle, me, displacing, |i| sched::can_run_on(slot, i)) {
-        kick_if_halted(i);
+        kick_from(i, KICK_DEFER);
         return true;
     }
     false
@@ -808,7 +842,7 @@ fn migrate_running(slot: usize) -> bool {
     }
     match t.preferred_peer(idle, me, false, |i| sched::can_run_on(slot, i)) {
         Some(i) => {
-            kick_if_halted(i);
+            kick_from(i, KICK_MIGRATE);
             true
         }
         None => false,
@@ -852,7 +886,7 @@ pub fn kick_halted_core() {
         if i == me {
             continue;
         }
-        if try_kick(i) {
+        if try_kick(i, KICK_HALTED) {
             return;
         }
     }
@@ -866,14 +900,19 @@ pub fn kick_halted_core() {
 /// sleep under `deadline_bsp` (`docs/archive/SCHED_WAKE_TARGETING.md`). A core that is not halted
 /// will reach its scheduler without help; the CAS claims a halted one, as [`kick_halted_core`]'s does.
 pub fn kick_if_halted(cpu: usize) {
+    kick_from(cpu, KICK_LAST);
+}
+
+fn kick_from(cpu: usize, site: usize) {
     if cpu == cpu_index() || cpu >= ONLINE.load(Ordering::Acquire).min(MAX_CPUS) {
         return;
     }
-    try_kick(cpu);
+    try_kick(cpu, site);
 }
 
-fn try_kick(cpu: usize) -> bool {
+fn try_kick(cpu: usize, site: usize) -> bool {
     if HALTED[cpu].compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        KICKS[site].fetch_add(1, Ordering::Relaxed);
         // Mask across the two ICR writes so a nested IPI cannot retarget this one.
         let flags = akuma_cpu::daif::save_and_mask_irq();
         lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
@@ -899,6 +938,7 @@ pub fn kick_core(cpu: usize) {
     lapic::send_fixed(PERCPU[cpu].head.lapic_id.load(Ordering::Relaxed), WAKE_VECTOR);
     akuma_cpu::daif::restore(flags);
     WAKE_IPIS.fetch_add(1, Ordering::Relaxed);
+    KICKS[KICK_DIRECT].fetch_add(1, Ordering::Relaxed);
 }
 
 /// Install [`WAKE_VECTOR`] in the shared IDT. Called from `lapic::init`, next

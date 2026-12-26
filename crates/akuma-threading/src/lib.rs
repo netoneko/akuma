@@ -3231,6 +3231,22 @@ pub fn earliest_wake_time() -> Option<u64> {
     (best != u64::MAX).then_some(best)
 }
 
+/// [`earliest_wake_time`] with the slot that holds it, for diagnostics.
+#[must_use]
+pub fn earliest_waker() -> Option<(usize, u64)> {
+    let mut best: Option<(usize, u64)> = None;
+    for i in 0..MAX_THREADS {
+        if THREAD_STATES[i].load(Ordering::Relaxed) != thread_state::WAITING {
+            continue;
+        }
+        let t = WAKE_TIMES[i].load(Ordering::Relaxed);
+        if t != 0 && best.is_none_or(|(_, b)| t < b) {
+            best = Some((i, t));
+        }
+    }
+    best
+}
+
 /// Is a parked thread's deadline (`earliest`, from [`earliest_wake_time`])
 /// already due at `now_us`?
 ///
