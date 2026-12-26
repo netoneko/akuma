@@ -173,6 +173,10 @@ its CPU. The IPI is ruled out too: `idlemwait=1` now waits on the core's own `HA
 (`smp::wait_halted`), so 802k wakes went out with no IPI, and neither the probe nor the server moved.
 The ~10 us is software on the futex wake path.
 
+Linux measured with the no-OpenMP build too (llama-bench tg128): t4 on 2-5 49.7, t6 one per core
+50.5, t6 free 51.5, t8 free 49.9, the same as its OpenMP build within noise. Akuma without OpenMP:
+46.9, 49.9, 48.7, 48.0. Best against best, 49.9 vs 51.6: 3.4 %, down from 15 %.
+
 The passive OpenMP row was 12.5 on one boot and 31.2 on two later ones; the earlier boot had the
 :8080 production server (8 threads, idle) running. Unexplained.
 
