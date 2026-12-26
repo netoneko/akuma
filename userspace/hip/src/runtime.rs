@@ -70,6 +70,9 @@ const MAX_IN_FLIGHT: u64 = 10;
 /// mappings, 16 apart, never reused.
 const HANDLE_BASE: u64 = 0x0000_7a7a_0000_0000;
 
+/// The staging chunk a device-to-device copy goes through, bytes.
+const D2D_CHUNK: usize = 1 << 16;
+
 pub struct Runtime {
     gpu: Gpu,
     compute: Window,
@@ -113,6 +116,8 @@ pub struct Runtime {
     /// Kernels parsed so far, by (module, host stub): a stub address reused by a later module
     /// cannot find an earlier module's kernel.
     kernels: BTreeMap<(usize, usize), std::sync::Arc<Parsed>>,
+    /// Device-to-device copies stage through this buffer, grown once, reused across calls.
+    d2d: std::vec::Vec<u8>,
     stats: Stats,
 }
 
@@ -219,6 +224,7 @@ impl Runtime {
             next_handle: HANDLE_BASE,
             scratch_buf: None,
             kernels: BTreeMap::new(),
+            d2d: std::vec::Vec::new(),
             stats: Stats { every: std::env::var("AKUMA_HIP_STATS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), ..Stats::default() },
         })
     }
@@ -292,13 +298,17 @@ impl Runtime {
         let d = self.device(dst, n, "copy device to device (destination)")?;
         self.drain()?;
         self.host_wrote = true;
-        let mut buf = std::vec![0u8; 1 << 20];
-        let mut done = 0usize;
         let n = usize::try_from(n).map_err(|_| HipError::InvalidValue)?;
+        // A staging chunk reused across calls: a fresh `vec![0; 1 MiB]` per copy spent a
+        // heap round trip and a megabyte of zeroing on a copy that is often a few kilobytes.
+        if self.d2d.len() < n.min(D2D_CHUNK) {
+            self.d2d.resize(n.min(D2D_CHUNK), 0);
+        }
+        let mut done = 0usize;
         while done < n {
-            let k = (n - done).min(buf.len());
-            self.ram.read(s + done, &mut buf[..k]);
-            self.ram.write(d + done, &buf[..k]);
+            let k = (n - done).min(self.d2d.len());
+            self.ram.read(s + done, &mut self.d2d[..k]);
+            self.ram.write(d + done, &self.d2d[..k]);
             done += k;
         }
         Ok(())
