@@ -197,6 +197,11 @@ impl Window {
     pub fn u64_at(&mut self, off: u64) -> u64 {
         u64::from(self.u32_at(off)) | (u64::from(self.u32_at(off + 4)) << 32)
     }
+
+    /// The little-endian dwords in `words`, at VRAM `off`.
+    pub fn write_u32s(&mut self, off: u64, words: &[u32]) {
+        self.map.write32s(self.off(off), words);
+    }
 }
 
 impl psp::Vram for Window {
@@ -452,18 +457,14 @@ impl Submitter {
         self.ring(w);
     }
 
-    /// Copy `words` into the ring without telling the GPU (one write per contiguous run).
+    /// Copy `words` into the ring without telling the GPU (one dword store per dword).
     pub fn put(&mut self, w: &mut Window, words: &[u32]) {
         let ring_dw = u64::from(Q_RING_BYTES / 4);
         let mut rest = words;
         while !rest.is_empty() {
             let at = self.wptr % ring_dw;
             let n = rest.len().min((ring_dw - at) as usize);
-            let mut buf = [0u8; Q_RING_BYTES as usize];
-            for (i, x) in rest[..n].iter().enumerate() {
-                buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
-            }
-            psp::Vram::write(w, COMPUTE + Q_RING + at * 4, &buf[..n * 4]);
+            w.write_u32s(COMPUTE + Q_RING + at * 4, &rest[..n]);
             self.wptr += n as u64;
             rest = &rest[n..];
         }

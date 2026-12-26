@@ -165,6 +165,18 @@ impl Mapping {
         unsafe { p.write_volatile(v) }
     }
 
+    /// Volatile writes of the little-endian dwords in `words` at `off`: one store per dword,
+    /// for command rings (BAR0 passes the device's host data path, and a dword store reaches
+    /// it as one access where four byte stores would be four).
+    #[track_caller]
+    pub fn write32s(&self, off: usize, words: &[u32]) {
+        let p = self.at(off, words.len() * 4, 4) as *mut u32;
+        for (i, v) in words.iter().enumerate() {
+            // SAFETY: `at` checked the whole range, which is dword aligned.
+            unsafe { p.add(i).write_volatile(v.to_le()) }
+        }
+    }
+
     /// Copy `src` to `off`.
     #[track_caller]
     pub fn write(&self, off: usize, src: &[u8]) {
