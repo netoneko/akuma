@@ -209,9 +209,45 @@ prologue and epilogue stay locked. Same boot, `futexbkl=0` -> `1`:
 The woken core still waits ~3 us for the lock: what queues now is the syscall prologues and epilogues and
 the three idle cores' locked laps.
 
+## The last 3%: daemons holding the BKL while idle cores queue (2026-12-26, 05:00-05:40)
+
+With the decode threads one per core (CPUs 0-5), the SMT siblings 6-11 sat 10-14% busy against Linux's ~1%.
+Busy siblings cost a lot: holding all six in a `pause` loop took decode from 49.5 to 31.7 tok/s. The runtime
+timer knobs (`deadline_bsp=1`, `pumppark_ms=1000`) did not change the 12%. A tick that took the BKL only when
+a signal was pending (`ticklockless`, tried and reverted) changed nothing either.
+
+Measured instead, with counters added to the new `/proc/bkl` (`locking.md` § amd64: `/proc/bkl`):
+
+- `idlelap=`: each idle core's locked lap held the BKL for ~15 us but **waited ~460 us** for it, 2,000 laps/s:
+  about one CPU's worth of time spinning on the lock, on an idle machine.
+- `bklwait=` put 64% of that waiting behind tag 501 "irq/sched". That tag is a catch-all: every tick
+  stamps the core with it until the next switch.
+- `bklsite=` (per `bkl_enter` call site): 16% of wall time held from `sched.rs` `allow_tick`'s re-acquire,
+  218 us per hold. `bklslot=`: all of it the boot core's task, slot 0, whose park loop holds the lock while
+  it switches into the threads pinned to core 0.
+- `runslot=` named them: the console pump (91 laps/s of **0.9 ms**, the touchpad's I2C input report) and the
+  mt7925 station daemon (426 laps/s of 0.2 ms), 8% of wall time each, both BKL-held. Both keep their state
+  behind locks of their own.
+
+Fix (akuma, this branch): the touchpad poll and the station daemon's steady-state lap run in dropped-BKL
+windows; the daemon's nap closes its window before parking.
+
+| no-OpenMP llama-bench tg128, t6 one per core | tok/s | idle-lap BKL wait |
+|---|---|---|
+| before | 49.1-49.6 | 455 us |
+| touchpad poll unlocked | 50.03, 50.22 | 103 us |
+| + station lap unlocked | **50.55, 50.46** | 98 us |
+| Linux 7.2, same placement | 50.45 | |
+
+The best free placements are still apart (Linux t6 unpinned 51.5); that run is not repeated here. Wifi
+stayed up (ssh at once, 20 MB in 8.8 s); the touchpad kept polling.
+
 ## Still open
 
 - Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
+- The idle cores still wait ~100 us per locked lap: syscall entries (5%) and slot 0's own laps hold it.
+  The boot core's task parks by switching into core 0's threads with the lock held; giving it a real idle
+  thread would end that.
 - The rest of the futex wake: the woken idle core still waits ~3 us for the BKL. Next: let the idle
   loop's lockless lap go straight to `try_yield` when work arrived and housekeeping is not due, and audit
   amd64's syscall prologue/epilogue so an opted-out call skips the lock entirely as on AArch64.

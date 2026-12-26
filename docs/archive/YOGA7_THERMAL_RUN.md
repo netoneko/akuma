@@ -76,8 +76,10 @@ became zombies with `ppid 0` that nobody reaps, because Akuma does not reparent 
 
 ## Still open
 
-- **Orphans are not reparented to init.** A process whose parent dies before reaping it stays a
-  zombie forever (`ppid 0`, state `Z`). Linux hands it to pid 1 (or a subreaper).
+- ~~Orphans are not reparented to init.~~ Corrected 2026-12-26: they are (`finish_process`, both
+  kernels), and herd's sweep reaps them. `userspace/probes/forktest/c_stress/orphanprobe.c` passes on
+  the yoga7 for `_exit`, `SIGKILL` and `SIGPIPE`, including a child already a zombie when its parent
+  died. What made the `ppid 0` zombies seen here is not known; it has not recurred.
 - **Why the EC's own curve stops at ~4300 rpm.** Linux saw 4700 under the `balanced` platform
   profile; the Lenovo WMI power mode probably selects the EC's table. Not needed while powersaved
   sets the target.
