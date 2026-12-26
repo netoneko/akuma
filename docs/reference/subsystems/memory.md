@@ -133,6 +133,7 @@ Every refusal is counted (`claims::refusals()`, should stay 0) and logged as
 cannot answer "does the process own this?" (a claimed page is write-back RAM, like an owned one),
 so **never decide ownership from the leaf's memory type alone**: ask `claims::claimed_by(pa)`.
 Claims are never released; the lookup is lock-free over a fixed table of 8.
+Why: `docs/archive/CLAIMED_RAM_FORK_COW.md` (fork made gpumem copy-on-write and freed a page of it).
 
 ### Frame lifecycle: the free pipeline
 

@@ -13,14 +13,14 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1853
-- **Docs contributing at least one fix:** 576
+- **Total distinct fixes counted:** 1854
+- **Docs contributing at least one fix:** 577
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
-| Memory & Virtual Memory | 214 | 11.5% | 77 |
+| Syscall / ABI Compatibility Audits | 290 | 15.6% | 61 |
+| Memory & Virtual Memory | 215 | 11.6% | 78 |
 | Scheduler & Process Management | 170 | 9.2% | 61 |
 | SMP & Locking | 147 | 7.9% | 65 |
 | Networking | 136 | 7.3% | 49 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1853** | **100.0%** | **576** |
+| **Total** | **1854** | **100.0%** | **577** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -432,7 +432,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/SELECT_NFDS0_NO_SLEEP.md
 - `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
 
-## Memory & Virtual Memory (214 fixes, 77 docs)
+## Memory & Virtual Memory (215 fixes, 78 docs)
+
+### docs/archive/CLAIMED_RAM_FORK_COW.md
+- amd64 `fork` decided page ownership from the leaf's cache type, so `gpumem=`/`kvmmem=` RAM (write-back, held by its owner for the boot) was made copy-on-write: the parent's writes went to a private copy the GPU never saw, and a child that took the frame in place handed a gpumem page to the allocator at exit; fixed by `akuma_pmm::claims`, one registry the free/`cow_ref_inc` paths refuse (and log) and fork treats as device memory. Verified with `gpu forkcheck` on the yoga7.
 
 ### docs/archive/AMD64_EXIT_GROUP_MEMBERS_LEAK.md
 - amd64 `run_process` is `-> !` and ended in `sched::finish()` with `group_members` (a `collect_pids` `Vec` reserved at `MAX_PROCESSES`) still live, so every process exit leaked 2 KiB of kernel heap until the 1 GiB heap ran out (~500 000 exits); the exit work moved into `exit_teardown`, whose locals drop before `finish`. Found by the `leak-instr` histogram and an amd64 `rbp` chain walk.
