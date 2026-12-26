@@ -132,7 +132,9 @@ pub fn halt_exit() {
     if !ON {
         return;
     }
-    HALT_EXIT[crate::smp::cpu_index()].store(now(), Ordering::Relaxed);
+    let t = now();
+    HALT_EXIT[crate::smp::cpu_index()].store(t, Ordering::Relaxed);
+    AWAKE_FROM[crate::smp::cpu_index()].store(t, Ordering::Relaxed);
 }
 
 /// Per core: the idle loop's checkpoints after a halt exit (1 loop top, 2 before `bkl_enter`,
@@ -142,13 +144,60 @@ static MARK: [[AtomicU64; 5]; MAX_CPUS] = [const { [const { AtomicU64::new(0) };
 static S_SEG: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static N_SEG: AtomicU64 = AtomicU64::new(0);
 
+/// Per core: the idle loop's locked lap (count, TSC waiting for the BKL, TSC holding it when the lap
+/// ends without a switch), and its awake spells (halt exit to the next halt with no thread run between).
+static LAP_N: AtomicU64 = AtomicU64::new(0);
+static LAP_WAIT: AtomicU64 = AtomicU64::new(0);
+static LAP_HOLD_N: AtomicU64 = AtomicU64::new(0);
+static LAP_HOLD: AtomicU64 = AtomicU64::new(0);
+static AWAKE_N: AtomicU64 = AtomicU64::new(0);
+static AWAKE: AtomicU64 = AtomicU64::new(0);
+/// Per core: the halt exit an awake spell started at, 0 once a thread was switched in.
+static AWAKE_FROM: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// The idle loop's locked lap ends on this core without a switch (just before its `bkl_leave`).
+pub fn lap_end() {
+    if !ON {
+        return;
+    }
+    let m = &MARK[crate::smp::cpu_index()];
+    let (a, b) = (m[2].load(Ordering::Relaxed), m[3].load(Ordering::Relaxed));
+    let t = now();
+    if a != 0 && a <= b && b <= t {
+        LAP_HOLD_N.fetch_add(1, Ordering::Relaxed);
+        LAP_HOLD.fetch_add(t - b, Ordering::Relaxed);
+    }
+}
+
+/// This core's idle thread is about to halt.
+pub fn halt_begin() {
+    if !ON {
+        return;
+    }
+    let from = AWAKE_FROM[crate::smp::cpu_index()].swap(0, Ordering::Relaxed);
+    let t = now();
+    if from != 0 && from <= t {
+        AWAKE_N.fetch_add(1, Ordering::Relaxed);
+        AWAKE.fetch_add(t - from, Ordering::Relaxed);
+    }
+}
+
 /// Idle-loop checkpoint `k` (1..=4) on this core.
 pub fn mark(k: usize) {
     if !ON {
         return;
     }
-    if let Some(m) = MARK[crate::smp::cpu_index()].get(k) {
-        m.store(now(), Ordering::Relaxed);
+    let cpu = crate::smp::cpu_index();
+    let t = now();
+    if let Some(m) = MARK[cpu].get(k) {
+        m.store(t, Ordering::Relaxed);
+    }
+    if k == 3 {
+        let a = MARK[cpu][2].load(Ordering::Relaxed);
+        if a != 0 && a <= t {
+            LAP_N.fetch_add(1, Ordering::Relaxed);
+            LAP_WAIT.fetch_add(t - a, Ordering::Relaxed);
+        }
     }
 }
 
@@ -162,6 +211,7 @@ pub fn switched_in(to: usize) {
     }
     let t = now();
     let cpu = crate::smp::cpu_index();
+    AWAKE_FROM[cpu].store(0, Ordering::Relaxed);
     let halt = HALT_EXIT[cpu].load(Ordering::Relaxed);
     SWITCH_IN[to].store(t, Ordering::Relaxed);
     SWITCH_HALT_EXIT[to].store(halt, Ordering::Relaxed);
@@ -195,6 +245,18 @@ pub fn render(out: &mut [u8]) -> usize {
         w,
         "wakeidle=n:{} halt>top:{} top>bkl:{} bkl_enter:{} bkl>yield:{} yield>switch:{}",
         ns_seg, seg(0), seg(1), seg(2), seg(3), seg(4)
+    );
+    let (ln, lhn, an) = (LAP_N.load(Ordering::Relaxed), LAP_HOLD_N.load(Ordering::Relaxed), AWAKE_N.load(Ordering::Relaxed));
+    let _ = writeln!(
+        w,
+        "idlelap=locked:{} wait:{} hold:{}(n {}) awake:{}(n {}) tsc_s:{}",
+        ln,
+        ns(LAP_WAIT.load(Ordering::Relaxed), ln),
+        ns(LAP_HOLD.load(Ordering::Relaxed), lhn),
+        lhn,
+        ns(AWAKE.load(Ordering::Relaxed), an),
+        an,
+        now() / hz,
     );
     let _ = writeln!(
         w,

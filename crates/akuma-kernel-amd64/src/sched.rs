@@ -1290,10 +1290,12 @@ pub fn idle_loop() -> ! {
             smp::set_halted(true);
             if threading::runnable_exists() {
                 smp::set_halted(false);
+                crate::wakepath::lap_end();
                 smp::bkl_leave();
                 IDLE_QUIET_LAPS[smp::cpu_index()].store(0, Ordering::Relaxed);
                 continue;
             }
+            crate::wakepath::lap_end();
             smp::bkl_leave();
             idle_halt(smp::cpu_index());
         } else {
@@ -1323,6 +1325,7 @@ fn idle_housekeeping_due(cpu: usize) -> bool {
 /// the wait instruction, and the accounting around it. Entered with `smp::set_halted(true)`
 /// already published and the runnable recheck done, **without** the BKL.
 fn idle_halt(cpu: usize) {
+    crate::wakepath::halt_begin();
     IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
     // The halt is not CPU time: without crediting it back this thread
     // is billed for every second it sleeps and `/proc/stat` shows no
