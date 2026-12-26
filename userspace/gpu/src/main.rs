@@ -250,6 +250,10 @@ fn health(g: &mut Gpu) {
         u8::from(boot & gc11::BOOTLOAD_RLC_GPM_IRAM_DONE != 0),
         u8::from(boot & gc11::BOOTLOAD_GFX_INIT_DONE != 0),
     ));
+    // `/proc/power` shows the SMU table as of the last `smu_metrics=1`; ask for a fresh one.
+    if !power_ctl(b"smu_metrics=1\n") {
+        print("smu: metrics refresh refused; the lines below may be old\n");
+    }
     match read_file("/proc/power") {
         Some(p) => {
             for line in String::from_utf8_lossy(&p).lines() {
@@ -286,15 +290,19 @@ fn discovery_list(g: &Gpu) {
     }
 }
 
-fn gfxoff(allow: bool) {
+/// One `key=value` line to `/dev/power`; false when it cannot be opened or is refused.
+fn power_ctl(line: &[u8]) -> bool {
     let fd = open("/dev/power", open_flags::O_WRONLY | open_flags::O_CLOEXEC);
     if fd < 0 {
-        fail("cannot open /dev/power");
+        return false;
     }
-    let cmd: &[u8] = if allow { b"gfxoff=1\n" } else { b"gfxoff=0\n" };
-    let n = write_fd(fd, cmd);
+    let n = write_fd(fd, line);
     close(fd);
-    if n < 0 {
+    n >= 0
+}
+
+fn gfxoff(allow: bool) {
+    if !power_ctl(if allow { b"gfxoff=1\n" } else { b"gfxoff=0\n" }) {
         fail("the SMU refused the gfxoff request");
     }
 }

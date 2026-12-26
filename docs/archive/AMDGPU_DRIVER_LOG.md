@@ -170,5 +170,9 @@ GC offsets are wrong. Next, both read-only: read the same registers on Pop throu
 `amdgpu_regs` to check the offsets against a running GC, and work out what powers GFX up on SMU
 14.0.x beyond `DisallowGfxOff`. Raw output: the `psp-*-run1.txt` files from the session.
 
-`/proc/power`'s `smu_metrics` values looked identical before and after the ring step, so treat it as
-a sample, not a live reading, until that is checked.
+`/proc/power`'s `smu_metrics` line is a snapshot: the kernel renders the table copied at the last
+`smu_metrics=1` written to `/dev/power` (`crates/akuma-kernel-amd64/src/power.rs`), so the
+health readings above are older than the steps. `gpu health` now asks for a fresh table first.
+Three readings a second apart then changed every time (socket 2735/2717/2741 mW) and still showed
+**`gfxclk:0 gfx_mw:0`**, with gfxoff forbidden and after autoload. That is live evidence that GFX is not
+powered, which favours the power-gate explanation over wrong offsets.
