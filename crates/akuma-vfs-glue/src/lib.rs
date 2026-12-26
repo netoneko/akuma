@@ -1759,8 +1759,8 @@ pub(crate) fn bkl_renderer() -> Option<fn(&mut [u8]) -> usize> {
     *BKL_RENDER.lock()
 }
 
-/// Bytes `/proc/bkl` renders into: a dozen lines.
-pub(crate) const BKL_BUF: usize = 4096;
+/// Bytes `/proc/bkl` renders into: a dozen lines and one entry per thread that held the lock.
+pub(crate) const BKL_BUF: usize = 16 * 1024;
 
 /// The buffer `/proc/bkl` renders into: static, so the file does not allocate. One reader at a time.
 pub(crate) static BKL_SCRATCH: spinning_top::Spinlock<[u8; BKL_BUF]> = spinning_top::Spinlock::new([0; BKL_BUF]);

@@ -320,7 +320,34 @@ fn now_us() -> u64 {
 
 fn nap(ms: u64) {
     PROGRESS_US.store(now_us(), Ordering::Release);
+    // A park inside a dropped-BKL window breaks the resume protocol: step back into the lock
+    // for it when the lap is running unlocked (`unlocked`).
+    let relock = UNLOCKED.swap(false, Ordering::Relaxed);
+    if relock {
+        akuma_kernel_amd64::drivers::services::smp::bkl_window_close();
+    }
     akuma_kernel_amd64::drivers::services::sched::block_until_deadline(now_us() + ms * 1000);
+    if relock {
+        akuma_kernel_amd64::drivers::services::smp::bkl_window_open();
+        UNLOCKED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The daemon is inside [`unlocked`]. Only the daemon thread reads or writes it.
+static UNLOCKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Run `f` with the BKL released: the steady-state lap (draining the rings, handing frames to
+/// `LINK`, the stats snapshot), whose state sits behind this daemon's own locks (`CARD`, held for
+/// its whole life; `LINK`, `aggregation::RX`, `STATUS`). Held, the lap was 8.5% of an idle
+/// yoga7's wall time with the BKL taken, 426 laps/s of 200 us, and every idle core's locked lap
+/// queued behind it (`/proc/bkl` `runslot=`). Scan, join and connect stay locked: they nap.
+fn unlocked<R>(f: impl FnOnce() -> R) -> R {
+    akuma_kernel_amd64::drivers::services::smp::bkl_window_open();
+    UNLOCKED.store(true, Ordering::Relaxed);
+    let r = f();
+    UNLOCKED.store(false, Ordering::Relaxed);
+    akuma_kernel_amd64::drivers::services::smp::bkl_window_close();
+    r
 }
 
 fn park_forever() -> ! {
@@ -567,13 +594,13 @@ extern "C" fn daemon() -> ! {
                 st.disconnect(card);
             }
             None => {
-                st.idle(card);
+                unlocked(|| st.idle(card));
                 if st.reconnect.due(now_us()) {
                     st.join_wanted(card);
                 }
             }
         }
-        st.publish_stats(card);
+        unlocked(|| st.publish_stats(card));
         if req.is_some() {
             REQUEST.lock().finish();
         }

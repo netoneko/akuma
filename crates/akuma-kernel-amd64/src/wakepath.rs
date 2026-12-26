@@ -11,7 +11,7 @@
 //!
 //! plus the waker's own `FUTEX_WAKE`, entry to return. Stamps are per slot and per core, relaxed atomics, single
 //! writer each; a sample whose stamps are out of order (a wake that was not this wait's) is
-//! dropped. Read with `/proc/power`'s `wakepath=` and `wakeidle=` lines (the idle loop's steps
+//! dropped. Read with `/proc/bkl`'s `wakepath=` and `wakeidle=` lines (the idle loop's steps
 //! between the halt exit and the switch in); all times in ns. `power-stats` builds only.
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +21,82 @@ use crate::smp::MAX_CPUS;
 
 /// Stamps are taken only in a `power-stats` build; elsewhere every hook is an empty function.
 pub const ON: bool = cfg!(feature = "power-stats");
+
+/// BKL acquisitions by `smp::bkl_enter` call site: the site, how many times it took the lock (not
+/// counting a nested enter), the TSC spent waiting for it and holding it (enter to this core's
+/// next `bkl_leave`; a syscall's hold includes any dropped window glue opened inside it).
+const SITES: usize = 24;
+/// The sites, in order of first use. Read and claimed with `try_lock` only: a sample that loses the
+/// race is skipped rather than spun for (`bkl_enter` runs in trap handlers too).
+static SITE_LOC: spinning_top::Spinlock<[Option<&'static core::panic::Location<'static>>; SITES]> =
+    spinning_top::Spinlock::new([None; SITES]);
+static SITE_N: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+static SITE_WAIT: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+static SITE_HOLD: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+/// Per thread slot: TSC it held the BKL from a `bkl_enter` site, and how many holds.
+static SLOT_HOLD: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+static SLOT_HOLD_N: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+/// Per thread slot: TSC it ran (switch in to the next switch on that core) and how many times it
+/// was switched in. Per core: the slot running (index + 1) and since when.
+static SLOT_RUN: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+static SLOT_RUN_N: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+static RUN_SLOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static RUN_FROM: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// Per core: the site holding the BKL (index + 1, 0 none) and since when.
+static HOLD_SITE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static HOLD_FROM: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Before `smp::bkl_enter` takes the lock: the call site's slot and the TSC, or `None` when this
+/// core already holds it (a nested enter) or the table is full.
+pub fn bkl_site_begin(loc: &'static core::panic::Location<'static>) -> Option<(usize, u64)> {
+    if !ON || akuma_bkl::bkl::held_by_current() {
+        return None;
+    }
+    // Not held, so any open record on this core was released by a path that bypassed `bkl_leave`.
+    HOLD_SITE[crate::smp::cpu_index()].store(0, Ordering::Relaxed);
+    let mut sites = SITE_LOC.try_lock()?;
+    for (i, slot) in sites.iter_mut().enumerate() {
+        match slot {
+            Some(cur) if core::ptr::eq(*cur, loc) => return Some((i, now())),
+            Some(_) => {}
+            None => {
+                *slot = Some(loc);
+                return Some((i, now()));
+            }
+        }
+    }
+    None
+}
+
+/// `smp::bkl_enter` got the lock.
+pub fn bkl_site_held(site: Option<(usize, u64)>) {
+    let Some((i, t0)) = site else { return };
+    let cpu = crate::smp::cpu_index();
+    let t = now();
+    SITE_N[i].fetch_add(1, Ordering::Relaxed);
+    SITE_WAIT[i].fetch_add(t.saturating_sub(t0), Ordering::Relaxed);
+    HOLD_SITE[cpu].store(i as u64 + 1, Ordering::Relaxed);
+    HOLD_FROM[cpu].store(t, Ordering::Relaxed);
+}
+
+/// `smp::bkl_leave` is about to release it.
+pub fn bkl_site_release() {
+    if !ON {
+        return;
+    }
+    let cpu = crate::smp::cpu_index();
+    let s = HOLD_SITE[cpu].swap(0, Ordering::Relaxed);
+    if s == 0 || !akuma_bkl::bkl::held_by_current() {
+        return;
+    }
+    let t = now();
+    let d = t.saturating_sub(HOLD_FROM[cpu].load(Ordering::Relaxed));
+    SITE_HOLD[(s - 1) as usize].fetch_add(d, Ordering::Relaxed);
+    if let Some(h) = SLOT_HOLD.get(crate::sched::current_task()) {
+        h.fetch_add(d, Ordering::Relaxed);
+        SLOT_HOLD_N[crate::sched::current_task()].fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Per core: TSC at the running thread's `futex` entry (0 outside one).
 static FUTEX_ENTER: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -211,6 +287,12 @@ pub fn switched_in(to: usize) {
     }
     let t = now();
     let cpu = crate::smp::cpu_index();
+    let prev = RUN_SLOT[cpu].swap(to as u64 + 1, Ordering::Relaxed);
+    let from = RUN_FROM[cpu].swap(t, Ordering::Relaxed);
+    if prev != 0 && from != 0 && from <= t {
+        SLOT_RUN[(prev - 1) as usize].fetch_add(t - from, Ordering::Relaxed);
+    }
+    SLOT_RUN_N[to].fetch_add(1, Ordering::Relaxed);
     AWAKE_FROM[cpu].store(0, Ordering::Relaxed);
     let halt = HALT_EXIT[cpu].load(Ordering::Relaxed);
     SWITCH_IN[to].store(t, Ordering::Relaxed);
@@ -254,7 +336,55 @@ pub fn render(out: &mut [u8]) -> usize {
                 top[i] = (v, tag);
             }
         }
-        let _ = write!(w, "bklwait=");
+        let sites = *SITE_LOC.lock();
+    for (i, loc) in sites.iter().enumerate() {
+        let Some(loc) = loc else { continue };
+        let n = SITE_N[i].load(Ordering::Relaxed);
+        let file = loc.file().rsplit('/').next().unwrap_or("");
+        let _ = writeln!(
+            w,
+            "bklsite={}:{} n={} wait_ns={} hold_ns={}",
+            file,
+            loc.line(),
+            n,
+            u128::from(SITE_WAIT[i].load(Ordering::Relaxed)) * 1_000_000_000 / u128::from(hz),
+            u128::from(SITE_HOLD[i].load(Ordering::Relaxed)) * 1_000_000_000 / u128::from(hz),
+        );
+    }
+    // Every slot that ever held it, with its entry point (`nm` names a kernel thread; ring-3 tasks
+    // share the user trampoline's): `bklslot=<slot>:<entry>:<holds>:<hold ns>`.
+    let _ = write!(w, "bklslot=");
+    for (slot, h) in SLOT_HOLD.iter().enumerate() {
+        let v = h.load(Ordering::Relaxed);
+        if v > 0 {
+            let _ = write!(
+                w,
+                "{}:{:#x}:{}:{} ",
+                slot,
+                crate::sched::entry_of(slot),
+                SLOT_HOLD_N[slot].load(Ordering::Relaxed),
+                u128::from(v) * 1_000_000_000 / u128::from(hz)
+            );
+        }
+    }
+    let _ = writeln!(w);
+    // Run time per slot: `runslot=<slot>:<entry>:<switches in>:<ran ns>` (idle threads included).
+    let _ = write!(w, "runslot=");
+    for (slot, r) in SLOT_RUN.iter().enumerate() {
+        let v = r.load(Ordering::Relaxed);
+        if v > 0 {
+            let _ = write!(
+                w,
+                "{}:{:#x}:{}:{} ",
+                slot,
+                crate::sched::entry_of(slot),
+                SLOT_RUN_N[slot].load(Ordering::Relaxed),
+                u128::from(v) * 1_000_000_000 / u128::from(hz)
+            );
+        }
+    }
+    let _ = writeln!(w);
+    let _ = write!(w, "bklwait=");
         for (v, tag) in top.iter().filter(|t| t.0 > 0) {
             let _ = write!(w, "{tag}:{v} ");
         }

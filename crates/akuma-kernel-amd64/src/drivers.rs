@@ -1153,7 +1153,7 @@ pub mod services {
     /// Cores: which one, how many, waking and starting them, the BKL window.
     pub mod smp {
         pub use crate::smp::{
-            bkl_drop_window, cpu_index, ensure_started, is_deferred, kick_core, online_cpus,
+            bkl_drop_window, bkl_window_close, bkl_window_open, cpu_index, ensure_started, is_deferred, kick_core, online_cpus,
             MAX_CPUS,
         };
         pub use crate::shootdown::masked_wait_assist;

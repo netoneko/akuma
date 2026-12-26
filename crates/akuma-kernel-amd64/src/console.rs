@@ -250,7 +250,16 @@ const PUMP_OUT: usize = 256;
 pub fn pump_once() -> bool {
     // The touchpad is polled whether or not a console process is attached: its
     // consumer is `/dev/input/mouse0`, not the tty.
+    //
+    // **Outside the BKL.** The poll is an I2C read of the pad's input report, ~0.9 ms at
+    // 400 kHz, every 16 ms, and the driver keeps its state (the controller included) behind
+    // its own lock (`touchpad::PAD`, `try_lock` with interrupts masked), so the BKL bought it
+    // nothing. Held, it was 8% of an idle yoga7's wall time with the BKL taken, and every idle
+    // core's locked lap queued behind it (`/proc/bkl` `runslot=`: the pump, 91 laps/s of
+    // 886 us). The EC poll below stays locked: `/proc/power` reads the same EC.
+    akuma_bkl::bkl::dropped_window_open();
     crate::drivers::pointer_poll();
+    akuma_bkl::bkl::dropped_window_close();
     // EC events (brightness keys): one status-port read when nothing is pending.
     crate::drivers::platform_events_poll();
     let Some(ch) = channel() else {

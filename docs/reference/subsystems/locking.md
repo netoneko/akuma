@@ -961,6 +961,36 @@ whole-boot view is diluted by bringup and idle.
 cargo build --profile release-smp-shared --features no-tests,bkl-profile
 ```
 
+### amd64: `/proc/bkl`
+
+amd64 turns the holder profiler on at every boot (`boot.rs`, `set_profiling(true)`), so the tags
+are always there. A `power-stats` build (`build-profiles.md`; the yoga7 image) renders them, and
+the idle loop's and the futex wake path's timings, as `/proc/bkl`: `key=value` lines, every count
+since boot, so read it twice and subtract. (Not Linux's `/proc/lock_stat`, whose per-class table it
+does not follow; hence not its name.) Without `power-stats` the file does not exist and the hooks are
+empty functions.
+
+| line | what |
+|---|---|
+| `bklsite=<file>:<line> n= wait_ns= hold_ns=` | per `smp::bkl_enter` call site (`#[track_caller]`): acquisitions, total wait for and hold of the lock. A hold runs to this core's next `bkl_leave`, so it includes threads switched into meanwhile and any dropped window opened without `bkl_leave` |
+| `bklslot=<slot>:<entry>:<holds>:<ns>` | the same holds per thread slot; `<entry>` names a kernel thread with `nm` (0 for ring-3 tasks) |
+| `runslot=<slot>:<entry>:<switches in>:<ns>` | each slot's run time, switch in to switch out, idle threads included: what actually ran inside a long `bklslot` hold |
+| `bklwait=<tag>:<spins> ...` | the ten holder tags BKL waiters spun behind most (tags as above; `502` idle) |
+| `idlelap=locked:<n> wait:<ns> hold:<ns>(n ..) awake:<ns>(n ..)` | idle-loop locked laps, their mean wait for and hold of the BKL, and the mean awake spell between halts that ran no thread |
+| `wakeidle=n: ...` | a woken idle core's hops: halt exit, loop top, `bkl_enter`, `try_yield`, switch (mean ns) |
+| `wakepath=n: ...` | futex wake: waker entry to `wake_ready`, kick to halt exit, pick, return; `FUTEX_WAKE`'s own cost |
+
+**Kernel daemons do their slow work outside the BKL** when it sits behind their own locks:
+the touchpad's I2C poll in the console pump (`console::pump_once`) and the Wi-Fi station
+daemon's steady-state lap (`mt7925_sta::unlocked`, through `drivers::services::smp::bkl_window_{open,close}`).
+A daemon's lap under the BKL is a lap every idle core's locked lap queues behind; on the yoga7
+those two were 8% each of wall time. Park only with the lock held: a daemon's `nap` closes its
+window first.
+
+`/dev/power` `futexbkl=0|1` switches the futex body's dropped window (above) at runtime, for a
+same-boot A/B. The worked example (an idle core spinning 0.5 ms per lap; the futex barrier 15.0 →
+8.5 us): [`LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md`](../../archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md).
+
 Driving workload: `net4` (concurrent downloads → net + ext2 write), `read4`
 (concurrent reads with a working set bigger than the block cache), `cp2`
 (read+write in one process), `rm` (mutating syscalls). See

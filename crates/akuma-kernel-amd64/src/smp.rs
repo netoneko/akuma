@@ -326,13 +326,31 @@ const DROP_WINDOW_SPINS: u32 = 4;
 /// Enter the kernel: take the BKL. Reentrant by owner core — a timer tick that
 /// lands while this core already holds the lock (kernel task code with `IF`
 /// set) nests rather than deadlocks.
+#[track_caller]
 pub fn bkl_enter() {
+    let site = crate::wakepath::bkl_site_begin(core::panic::Location::caller());
     akuma_bkl::bkl::enter_kernel();
+    crate::wakepath::bkl_site_held(site);
 }
 
 /// Leave the kernel: release the BKL. Idempotent if this core does not hold it.
 pub fn bkl_leave() {
+    crate::wakepath::bkl_site_release();
     akuma_bkl::bkl::leave_kernel();
+}
+
+/// Open a dropped-BKL window for the calling kernel thread.
+///
+/// The lock stays released until [`bkl_window_close`]. For a driver daemon whose work sits behind its own locks (the
+/// station daemon's lap). **Never park inside one** — close it first; a park inside a dropped
+/// window broke the resume protocol at SMP (`net::netpoll_daemon`).
+pub fn bkl_window_open() {
+    akuma_bkl::bkl::dropped_window_open();
+}
+
+/// Close the window [`bkl_window_open`] opened, taking the BKL back.
+pub fn bkl_window_close() {
+    akuma_bkl::bkl::dropped_window_close();
 }
 
 /// Does this core hold the BKL? For assertions and diagnostics.
