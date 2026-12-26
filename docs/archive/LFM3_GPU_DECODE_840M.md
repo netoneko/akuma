@@ -82,11 +82,28 @@ time (so through these kernels), 12 chunks of 512 tokens of `docs/reference`: 43
 
 Every packed copy together is ~870 MB beside the 1.04 GB model, so the yoga7 now boots with `gpumem=4096`.
 
-## Batched doorbells
+## The runtime: draining, parking, and a comparison that was not one
 
-The runtime commits from the launch-path hunt (no per-launch allocation, a doorbell per four launches) measured within
-noise: decode is GPU-bound. As written, the batching never rang the doorbell in the synchronous modes; fixed. Copies per
-token are ~10, not ~110, now that no weights are on the CPU, so tracking which copies need a drain was not done.
+Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
+soname, so the linker had recorded its absolute path in `libggml-hip.so` and `LD_LIBRARY_PATH` did not apply. "Batched
+doorbells: no gain" was therefore never measured. The library now has a soname; a consumer linked before that still
+needs the file itself replaced. Measured that way, 4 repetitions each, twice:
+
+| runtime | tg128 tok/s | cores, W | GPU, W | fence reads per 20 000 launches |
+|---|---:|---:|---:|---:|
+| mode 4 as first written | 66.1, 66.3 | 3.7 | 26.2 | |
+| + batched doorbells, no per-launch allocation, drain, spinning | 66.4, 66.1 | 3.3 | 26.5 | 21.8 million |
+| the same, parked on the fence | 66.3, 66.5 | 2.55 | 27.0 | 16 thousand (13 thousand waits) |
+
+- **Parking.** `MONITORX`/`MWAITX` on the fence's line, bounded at 100 000 TSC ticks: the GPU's coherent write wakes the
+  core, with no kernel or interrupt involved. It is the default; `AKUMA_HIP_WAIT=0` spins. The power goes to the GPU at the
+  42 W limit, and decode does not get faster for it: memory is what it waits for.
+- **Draining.** A killed process's launches keep running, and the next process fills the same arena. `Runtime::init` now
+  queues a bare fence and waits for it first. Four `kill -9`s in the middle of a run, each followed at once by a new
+  run: 66.5-67.1 tok/s. A stuck queue fails `init` with what to do, and after one timeout every later call fails at once
+  instead of after its own 10 s.
+- **The fence read** was a plain copy in a loop, which a compiler may read once. It is volatile now.
+- Copies per token are ~10, not ~110, now that no weights are on the CPU, so tracking which need a drain was not done.
 
 ## Still open
 

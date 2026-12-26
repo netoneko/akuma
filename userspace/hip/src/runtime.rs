@@ -65,6 +65,9 @@ const SCRATCH_SES: u64 = 2;
 const KA_RING_BYTES: u64 = 1 << 20;
 /// Launches queued at most (mode 4): each is under 90 dwords of the 1024-dword command ring.
 const MAX_IN_FLIGHT: u64 = 10;
+/// How long one park on the fence may last, TSC ticks (~50 us at 2 GHz). The GPU's write of the
+/// fence ends it, so this only bounds a missed wake: ~1.2 polls a wait in a decode.
+const PARK_TICKS: u32 = 100_000;
 /// Launches queued before one doorbell publishes the whole batch. The BAR0 read-back and
 /// doorbell write that order the ring are paid once per batch instead of once per launch;
 /// the GPU cannot start a batch until its ring, so batches must stay small against
@@ -111,6 +114,12 @@ pub struct Runtime {
     /// Launches queued since the last doorbell ([`BATCH_RING`] batches them).
     unrung: u32,
     launcher: Option<Launcher>,
+    /// A wait timed out: the queue is stuck and nothing queued after it will run. Every later
+    /// launch and wait fails at once rather than after its own [`LAUNCH_TIMEOUT_US`].
+    wedged: bool,
+    /// `AKUMA_HIP_WAIT=<TSC ticks>` ([`PARK_TICKS`]): park on the fence (`MWAITX`) for up to that
+    /// long between polls; 0 spins.
+    park: u32,
     /// A page of the arena for the fence (offset 0) and the kernel arguments (offset 256).
     scratch: u64,
     /// New code since the last full acquire.
@@ -140,6 +149,9 @@ struct Stats {
     launches: u64,
     host_us: u64,
     wait_us: u64,
+    /// Waits that found the fence behind, and how often they read it.
+    waits: u64,
+    polls: u64,
     copies: u64,
     copy_bytes: u64,
     copy_us: u64,
@@ -162,8 +174,8 @@ impl Stats {
     fn report(&mut self) {
         let n = self.launches.max(1);
         std::eprintln!(
-            "hip-stats: {} launches, host {} us ({} a launch), gpu wait {} us ({} a launch), {} copies {} B {} us",
-            self.launches, self.host_us, self.host_us / n, self.wait_us, self.wait_us / n, self.copies, self.copy_bytes, self.copy_us
+            "hip-stats: {} launches, host {} us ({} a launch), gpu wait {} us ({} a launch), {} waits {} polls, {} copies {} B {} us",
+            self.launches, self.host_us, self.host_us / n, self.wait_us, self.wait_us / n, self.waits, self.polls, self.copies, self.copy_bytes, self.copy_us
         );
         let mut top: std::vec::Vec<_> = self.kernels.values().collect();
         top.sort_by_key(|k| core::cmp::Reverse(k.2));
@@ -211,7 +223,7 @@ impl Runtime {
         let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?;
         let ka_ring = arena.alloc(KA_RING_BYTES).ok_or(HipError::OutOfMemory)?;
         let mode = std::env::var("AKUMA_HIP_LAUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(4u8).min(4);
-        Ok(Self {
+        let mut rt = Self {
             gpu,
             compute,
             code,
@@ -229,6 +241,8 @@ impl Runtime {
             host_wrote: false,
             unrung: 0,
             launcher: None,
+            wedged: false,
+            park: std::env::var("AKUMA_HIP_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(PARK_TICKS),
             scratch,
             code_dirty: true,
             handles: BTreeMap::new(),
@@ -238,7 +252,11 @@ impl Runtime {
             d2d: std::vec::Vec::new(),
             ka_buf: std::vec::Vec::new(),
             stats: Stats { every: std::env::var("AKUMA_HIP_STATS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), ..Stats::default() },
-        })
+        };
+        if mode >= 2 {
+            rt.take_queue()?;
+        }
+        Ok(rt)
     }
 
     /// The device's memory: (free, total).
@@ -400,6 +418,7 @@ impl Runtime {
         read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), HipError> {
         let t0 = if self.stats.every > 0 { akuma_gpu_map::sys::monotonic_us() } else { 0 };
+        self.check_wedged()?;
         let m = match self.registry.function(host) {
             Some((m, _)) => m,
             None => return Err(refuse(HipError::InvalidDeviceFunction, &format!("launch of unregistered stub {host:#x}"))),
@@ -471,9 +490,7 @@ impl Runtime {
         let start = akuma_gpu_map::sys::monotonic_us();
         loop {
             let got = if self.mode >= 2 {
-                let mut b = [0u8; 8];
-                self.ram.read(scratch_off, &mut b);
-                u64::from_le_bytes(b)
+                self.fence_now()
             } else {
                 self.compute.u64_at(COMPUTE + Q_FENCE)
             };
@@ -483,6 +500,7 @@ impl Runtime {
             if akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
                 let (active, rptr, wptr) = self.gpu.hqd_state();
                 let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
+                self.wedged = true;
                 return Err(refuse(
                     HipError::LaunchFailure,
                     &format!("{}: timeout, hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}", kern.name),
@@ -555,9 +573,8 @@ impl Runtime {
 
     /// The fence's current value (mode 2 and later keep it in the arena).
     fn fence_now(&self) -> u64 {
-        let mut b = [0u8; 8];
-        self.ram.read(usize::try_from(self.scratch - self.arena_base()).unwrap_or(0), &mut b);
-        u64::from_le_bytes(b)
+        // Volatile: the GPU writes it, and a plain copy could be read once and kept across the wait loop.
+        u64::from_le(self.ram.read64(usize::try_from(self.scratch - self.arena_base()).unwrap_or(0)))
     }
 
     /// Publish any batch of queued launches whose doorbell is still held back: the fence they
@@ -573,12 +590,34 @@ impl Runtime {
         self.unrung = 0;
     }
 
+    const fn check_wedged(&self) -> Result<(), HipError> {
+        if self.wedged { Err(HipError::LaunchFailure) } else { Ok(()) }
+    }
+
+    /// Open the queue and wait out whatever an earlier process left on it. A killed process's
+    /// launches still run, and they write to the arena this one is about to fill.
+    ///
+    /// # Errors
+    /// [`HipError::NoDevice`] if the queue will not open or does not drain (it needs a reload).
+    fn take_queue(&mut self) -> Result<(), HipError> {
+        let at = usize::try_from(self.scratch - self.arena_base()).map_err(|_| HipError::Unknown)?;
+        self.ram.write64(at, 0);
+        let mut l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::NoDevice, &format!("init: {e}")))?;
+        let seq = l.fence(&mut self.compute, self.scratch);
+        self.launcher = Some(l);
+        self.done_seq = seq - 1;
+        self.last_seq = seq;
+        self.wait_for(seq, "init, draining the queue")
+            .map_err(|_| refuse(HipError::NoDevice, "init: the queue is stuck on an earlier process's launch; reload it: gpu queue; gpu gart"))
+    }
+
     /// Wait until the fence reaches `seq` (sequences only grow within a process).
     fn wait_for(&mut self, seq: u64, what: &str) -> Result<(), HipError> {
         self.ring_pending();
         if self.done_seq >= seq {
             return Ok(());
         }
+        self.check_wedged()?;
         let start = akuma_gpu_map::sys::monotonic_us();
         let mut polls = 0u64;
         loop {
@@ -589,18 +628,25 @@ impl Runtime {
             }
             // The fence is polled each time round, the clock (for the timeout) every 32nd.
             polls += 1;
-            if polls % 32 == 0 && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
+            if (self.park > 0 || polls % 32 == 0) && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
                 let (active, rptr, wptr) = self.gpu.hqd_state();
                 let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
+                self.wedged = true;
                 return Err(refuse(
                     HipError::LaunchFailure,
                     &format!("{what}: timeout waiting for fence {seq:#x} (at {got:#x}), hqd active={active} rptr={rptr:#x} wptr={wptr:#x}, published wptr={ours:#x}"),
                 ));
             }
-            core::hint::spin_loop();
+            if self.park > 0 {
+                self.ram.park64(usize::try_from(self.scratch - self.arena_base()).unwrap_or(0), got, self.park);
+            } else {
+                core::hint::spin_loop();
+            }
         }
         if self.stats.every > 0 {
             self.stats.wait_us += akuma_gpu_map::sys::monotonic_us() - start;
+            self.stats.waits += 1;
+            self.stats.polls += polls;
         }
         Ok(())
     }

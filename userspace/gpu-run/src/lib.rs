@@ -542,6 +542,19 @@ impl Launcher {
         Ok(self.seq)
     }
 
+    /// A fence with no dispatch: `fence` gets the returned sequence number once everything
+    /// queued before it has finished, an earlier process's launches included. Rung at once.
+    pub fn fence(&mut self, win: &mut Window, fence: u64) -> u64 {
+        self.seq += 1;
+        let mut pkt = [0u32; 10];
+        pkt[..2].copy_from_slice(&pm4::cs_partial_flush());
+        pkt[2..].copy_from_slice(&pm4::release_mem(fence, self.seq));
+        self.sub.put(win, &pkt);
+        self.unrung = true;
+        self.ring(win);
+        self.seq
+    }
+
     /// Publish everything [`launch`](Self::launch) (`ring: false`) has left in the ring: the
     /// write pointer, one read-back and one doorbell for the whole batch. No-op when nothing
     /// is waiting.

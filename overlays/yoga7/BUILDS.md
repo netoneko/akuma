@@ -28,8 +28,9 @@ from a clang no newer than the one that links it.
 | ~~`/bin/gpu`~~ | `7385f84f4db6b5a7cd0449b192178afb` | superseded: d45acacf (`frag=`/`bigk=`) | | ryzen |
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
 | ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
-| `/opt/hip/variants/batch/libamdhip64.so` | `bbd0ee29a5a98a1f49d9b2a5207b07bb` | akuma `amdgpu-user`, batched doorbells and no per-launch allocations; tg128 within noise of the default, so not installed | same toolchain as the rows below | ryzen, 2026-12-26 |
-| `/opt/hip/lib/libamdhip64.so` | `8219b26cbf25d6e7535bfa0ba866bd00` | akuma `amdgpu-user`, async launch mode 4 (default; `AKUMA_HIP_LAUNCH=3` for the synchronous path); the previous build is kept as `/root/libamdhip64.so.mode3-30aaf030` | same toolchain as the row below | ryzen, 2026-12-26 |
+| `/opt/hip/variants/batch/libamdhip64.so` | `bbd0ee29a5a98a1f49d9b2a5207b07bb` | akuma `amdgpu-user`, batched doorbells and no per-launch allocations; never actually loaded by a test (no soname) | same toolchain as the rows below | ryzen, 2026-12-26 |
+| `/opt/hip/lib/libamdhip64.so`, `variants/park/` | `5c2cec872084c52f7dd4f8b59e4d071d` | akuma `amdgpu-user`: drains the queue at start, parks on the fence (`AKUMA_HIP_WAIT`), soname; the one before is `variants/mode4/` | same toolchain as the rows below | ryzen, 2026-12-27 |
+| ~~`/opt/hip/lib/libamdhip64.so`~~ | `8219b26cbf25d6e7535bfa0ba866bd00` | akuma `amdgpu-user`, async launch mode 4 (default; `AKUMA_HIP_LAUNCH=3` for the synchronous path); the previous build is kept as `/root/libamdhip64.so.mode3-30aaf030` | same toolchain as the row below | ryzen, 2026-12-26 |
 | ~~`/opt/hip/lib/libamdhip64.so` | `30aaf03089be34f0c8f08d6bdf75c875` | akuma `amdgpu-user`, the `mtype`/GL2_INV/`AKUMA_HIP_STATS` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26~~ |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `7aa881282cb62eb5ae2a1d75eedef09e` | akuma `amdgpu-user`, the kernel-cache commit after d17d67c3 | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `a19c1613e16a716d405767a49f2267e0` | superseded: d17d67c3 (scratch, `SH_MEM_BASES`) | | ryzen |

@@ -4,6 +4,7 @@
 > turning off the unused Q8_1 output (`GGML_CUDA_CONVERT_SCRATCH=0`) gained nothing (54.9 against 54.6 tok/s, 3 runs each); and
 > the prototype's 183 us for Q4_K down did not reproduce later the same evening (226 us, `userspace/hip/tests/matvec/README.md`), so
 > the ~0.97 ms "recover the prototype times" figure is too high.
+> Where it says batching doorbells measured no gain: that test loaded the old library (`LFM3_GPU_DECODE_840M.md`).
 
 # One LFM3 decode token on the Radeon 840M
 

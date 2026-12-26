@@ -54,6 +54,21 @@ pub struct Mapping {
     _not_sync: PhantomData<core::cell::Cell<()>>,
 }
 
+/// Whether the CPU has `MONITORX`/`MWAITX` (CPUID `8000_0001` ECX bit 29).
+#[must_use]
+pub fn has_mwaitx() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static KNOWN: AtomicU8 = AtomicU8::new(0);
+    match KNOWN.load(Ordering::Relaxed) {
+        0 => {
+            let yes = core::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 29) != 0;
+            KNOWN.store(1 + u8::from(yes), Ordering::Relaxed);
+            yes
+        }
+        v => v == 2,
+    }
+}
+
 impl Mapping {
     /// Map `len` bytes (rounded up to whole pages) at `offset` of the device file `fd`,
     /// `MAP_SHARED`, readable and, if `writable`, writable.
@@ -155,6 +170,31 @@ impl Mapping {
         let p = self.at(off, 8, 8) as *const u64;
         // SAFETY: as `read32`, 8 bytes.
         unsafe { p.read_volatile() }
+    }
+
+    /// Park this core until the `u64` at `off` may have changed from `seen`, or `ticks` of the TSC
+    /// have passed (AMD `MONITORX`/`MWAITX`, usable from user mode). It can return early for any
+    /// reason, so the caller reads the value again. Returns at once without the instructions
+    /// ([`has_mwaitx`]). The memory must be write-back RAM: a device's coherent write to the line
+    /// ends the wait.
+    #[track_caller]
+    pub fn park64(&self, off: usize, seen: u64, ticks: u32) {
+        let p = self.at(off, 8, 8) as *const u64;
+        if self.kind != Kind::Ram || !has_mwaitx() {
+            return;
+        }
+        // SAFETY: `at` checked the address; MONITORX only reads it (as a load), and changes no register or memory.
+        unsafe { core::arch::asm!("monitorx", in("rax") p, in("ecx") 0, in("edx") 0, options(nostack, preserves_flags)) };
+        // A write between the caller's read and the arming would be missed without this second look.
+        if self.read64(off) != seen {
+            return;
+        }
+        // SAFETY: waits, bounded by the timer (ECX bit 1, EBX the TSC ticks). EAX 0 asks for C1. RBX is LLVM's, so
+        // it is swapped in and back.
+        unsafe {
+            core::arch::asm!("xchg rbx, {t}", "mwaitx", "xchg rbx, {t}", t = inout(reg) u64::from(ticks) => _,
+                in("eax") 0, in("ecx") 2, options(nostack, preserves_flags));
+        }
     }
 
     /// Volatile write of the `u64` at `off` (a 64-bit doorbell is one store).
