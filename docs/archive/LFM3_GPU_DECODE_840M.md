@@ -14,6 +14,13 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 
 Linux Vulkan on the same machine: 66 and ~900.
 
+The same model on the same boot, one after the other, with the package power the firmware reports (`gpumem=4096`):
+
+| | decode tok/s | W | J/token | prefill tok/s | W | J/token |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU | 66.6 | 44.3 | 0.67 | 736 | 42.1 | 0.057 |
+| CPU (6 threads decode, 12 prefill) | 50.4 | 31.0 | 0.61 | 310 | 42.4 | 0.137 |
+
 ## Q6_K ran on the CPU
 
 ggml's MMQ rule leaves Q6_K above 256 columns to hipBLAS on RDNA3.5. Our build has none, so `supports_op` refused such a
@@ -70,9 +77,10 @@ matrix that loop, on rows r and r + 16 of a 32-row tile (`q4_matvec_pair`), medi
 gate/up streams (249 -> 264) does not pay.
 
 Three chat prompts, 200 greedy tokens each, against ggml's kernels: they part after 118, 16 and 172 tokens, each time
-between two tokens within 0.1 in log-probability; up to there log-probabilities agree within 0.21. No perplexity run.
+between two tokens within 0.1 in log-probability; up to there log-probabilities agree within 0.21. Perplexity one token at a
+time (so through these kernels), 12 chunks of 512 tokens of `docs/reference`: 43.118 against 43.120.
 
-Every packed copy together is ~870 MB beside the 1.04 GB model in the 2 GB `gpumem=`: a long context needs more.
+Every packed copy together is ~870 MB beside the 1.04 GB model, so the yoga7 now boots with `gpumem=4096`.
 
 ## Batched doorbells
 
@@ -83,8 +91,6 @@ token are ~10, not ~110, now that no weights are on the CPU, so tracking which c
 ## Still open
 
 - `llama-server` hung on SIGTERM once with a GPU build; not investigated.
-- Packed weights are a second copy (~870 MB of the 2 GB `gpumem=`); MMQ would have to read the packed layout to drop it.
-- Correctness of the FP16 activation: 200 greedy tokens matched ggml's kernels (log-probability within 0.024), on
-  repetitive text. No perplexity run yet.
+- Packed weights are a second copy (~870 MB); MMQ would have to read the packed layout to drop it.
 
 Where each part of a token goes, function by function, and what could be cut: `LFM3_DECODE_TOKEN_CATALOGUE.md`.
