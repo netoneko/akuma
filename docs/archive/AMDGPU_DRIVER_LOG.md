@@ -147,3 +147,28 @@ on the yoga.
   Linux loaded); no apk on the box owns those files. `gc_11_5_3_imu.bin` is a symlink to
   `gc_11_5_2_imu.bin` upstream.
 - Not yet run: `gpu psp ring` and `gpu psp load` (they write GPU state).
+
+### 2026-12-26 — first PSP run on the yoga7 (user at the machine)
+
+Each step was run separately with `gpu health` before and after it.
+
+| step | result |
+|---|---|
+| `gpu psp ring` | C2PMSG_64 `0x80c00000` -> `0x80c20000` (flag, status 0); ring at MC 0x8010000000, 64 KiB |
+| `gpu psp load toc` | `LOAD_TOC` ok, **TMR size 0x1100000**: the size Linux reserved on this machine |
+| `gpu psp load tmr` | `SETUP_TMR` ok at MC 0x801c000000, status 0 |
+| `gpu psp load fw` | all 13 `LOAD_IP_FW` ok; the PSP reports each piece inside the TMR (0x801c610000-0x801c6c4000); IMU_I/IMU_D report address 0 |
+| `gpu psp load` | `AUTOLOAD_RLC` ok, then **RLC bootload status 0 after 2 s**; CP_STAT, GRBM_STATUS and the VM fault status all 0 |
+
+The PSP side works end to end: every command frame, fence and response field is as `psp.rs`
+encodes it. The machine stayed responsive throughout; the PSP still reads ready, there are no
+throttle flags, and the SoC stayed at 36 °C.
+
+Open: every GC register reads exactly 0, before and after autoload, and `gfxclk`/`gfx_mw` are 0
+even with gfxoff forbidden. Either GC is still power-gated (reads of a gated block return 0), or the
+GC offsets are wrong. Next, both read-only: read the same registers on Pop through
+`amdgpu_regs` to check the offsets against a running GC, and work out what powers GFX up on SMU
+14.0.x beyond `DisallowGfxOff`. Raw output: the `psp-*-run1.txt` files from the session.
+
+`/proc/power`'s `smu_metrics` values looked identical before and after the ring step, so treat it as
+a sample, not a live reading, until that is checked.
