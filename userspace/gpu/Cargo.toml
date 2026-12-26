@@ -12,7 +12,7 @@ workspace = true
 # subcommand, so a run stops exactly where it was told to.
 [features]
 default = ["akuma"]
-akuma = ["dep:libakuma"]
+akuma = ["dep:libakuma", "dep:akuma-gpu-map"]
 
 [[bin]]
 name = "gpu"
@@ -21,6 +21,8 @@ required-features = ["akuma"]
 
 [dependencies]
 libakuma = { path = "../libakuma", optional = true }
+# The only unsafe: /dev/gpu0 mappings as owned, bounds-checked windows.
+akuma-gpu-map = { path = "../gpu-map", optional = true }
 akuma-amdgpu = { path = "../../crates/akuma-amdgpu" }
 akuma-gpudev = { path = "../../crates/akuma-gpudev" }
 akuma-pod = { path = "../../crates/akuma-pod" }

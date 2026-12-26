@@ -707,6 +707,7 @@ pub fn render(out: &mut [u8], smu_fw: Option<u32>, gfxoff: Option<bool>) -> usiz
 pub mod discovery;
 pub mod codeobj;
 pub mod compute;
+pub mod gart;
 pub mod gc11;
 pub mod hsameta;
 pub mod msgpack;
@@ -723,3 +724,5 @@ mod tests_compute;
 mod tests_codeobj;
 #[cfg(test)]
 mod tests_hsameta;
+#[cfg(test)]
+mod tests_gart;

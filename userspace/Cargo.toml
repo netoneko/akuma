@@ -40,6 +40,7 @@ members = [
     "copypaste",
     "probes/vfatprobe",
     "gpu",
+    "gpu-map",
 ]
 
 # selfhost_repro is intentionally NOT a member: it is a throwaway crate built

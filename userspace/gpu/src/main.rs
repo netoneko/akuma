@@ -13,6 +13,10 @@
 //!                         ring test), then WRITE_DATA to VRAM; reads both back
 //! gpu run iota [wgs]      WRITES: load /lib/gpu/kernels.elf, launch `iota` on `wgs` (default
 //!                         4) workgroups of 64 threads, fence, check out[i] == i
+//! gpu gart               WRITES: context 0's page table over the gpumem= RAM block (the GART),
+//!                         at GPU address GART_VA; needs a kernel booted with gpumem=<MiB>
+//! gpu run vadd [n]        WRITES: load /lib/gpu/vadd.co (a HIP-built offload bundle), add two
+//!                         n-float arrays (default 4096) that live in gpumem RAM, check c = a + b
 //! gpu gfxoff allow|forbid WRITES: let the SMU power GFX down, or keep it up (/dev/power)
 //! ```
 //!
@@ -30,15 +34,13 @@ use alloc::vec::Vec;
 
 use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::compute::{self, Block, Hub, Queue, pm4, regs as cr};
-use akuma_amdgpu::{Regs, discovery, gc11, psp, smu14, ucode};
+use akuma_amdgpu::{Regs, discovery, gart, gc11, hsameta, psp, smu14, ucode};
 use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
-use libakuma::{close, eprint, exit, mmap_file, open, open_flags, print, read_fd, uptime, write_fd};
+use akuma_gpu_map::{Kind, Mapping, store_fence};
+use libakuma::{close, eprint, exit, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu run vadd [n] | gpu gfxoff allow|forbid\n";
 
-const PROT_READ: u32 = 0x1;
-const PROT_WRITE: u32 = 0x2;
-const MAP_SHARED: u32 = 0x1;
 
 /// The driver's work area in VRAM: ring, command buffer, fence, firmware staging. Clear of the
 /// fbcon framebuffer and the SMU pages (`/dev/gpu0` refuses those anyway).
@@ -78,6 +80,15 @@ const Q_CODE_BYTES: usize = 0x1_0000;
 const Q_OUT: u64 = 0x2_0000;
 const Q_OUT_BYTES: u64 = 0x1_0000;
 const KERNELS: &str = "/lib/gpu/kernels.elf";
+/// The HIP-built `vadd` (`crates/akuma-amdgpu/src/testdata/vadd.hip`), as clang's offload bundle.
+const VADD: &str = "/lib/gpu/vadd.co";
+const VADD_KERNEL: &str = "_Z4vaddPKfS0_Pfi";
+/// Where the GART's PTE array lives in VRAM: after the compute area, clear of the TMR (0x1c00_0000);
+/// room for 128 MiB of PTEs, enough for 64 GiB of RAM.
+const GART_TABLE: u64 = 0x1200_0000;
+const GART_TABLE_MAX: u64 = 0x0800_0000;
+/// Where the gpumem= block appears in the GPU's address space: 1 TiB, far from VRAM's 512 GiB.
+const GART_VA: u64 = 0x100_0000_0000;
 const HUB_DEFAULT_PAGE: u64 = 0x4000;
 const HUB_FAULT_PAGE: u64 = 0x5000;
 const HUB_PAGE_TABLE: u64 = 0x6000;
@@ -92,21 +103,15 @@ fn fail(msg: &str) -> ! {
 }
 
 /// The register BAR, mapped.
-struct Mmio {
-    base: *mut u32,
-    dwords: u32,
-}
+/// BAR5, the registers, as dword-indexed `Regs`.
+struct Mmio(Mapping);
 
 impl Regs for Mmio {
     fn read(&mut self, index: u32) -> u32 {
-        assert!(index < self.dwords, "register outside BAR5");
-        // SAFETY: `base` maps `dwords` registers of BAR5 (MAP_SHARED, uncached); `index` is in it.
-        unsafe { self.base.add(index as usize).read_volatile() }
+        self.0.read32(index as usize * 4)
     }
     fn write(&mut self, index: u32, value: u32) {
-        assert!(index < self.dwords, "register outside BAR5");
-        // SAFETY: as `read`; the mapping is writable.
-        unsafe { self.base.add(index as usize).write_volatile(value) }
+        self.0.write32(index as usize * 4, value);
     }
     fn delay_us(&mut self, us: u32) {
         let until = uptime() + u64::from(us);
@@ -118,38 +123,28 @@ impl Regs for Mmio {
 
 /// A window `[start, start + len)` of VRAM, mapped write-combining.
 struct Window {
-    base: *mut u8,
+    map: Mapping,
+    /// The VRAM offset of the mapping's first byte.
     start: u64,
-    len: u64,
 }
 
 impl Window {
-    fn at(&self, offset: u64, n: usize) -> *mut u8 {
-        assert!(offset >= self.start && offset + n as u64 <= self.start + self.len, "VRAM access outside the window");
-        // SAFETY: in bounds of the mapping, checked above.
-        unsafe { self.base.add((offset - self.start) as usize) }
+    fn off(&self, offset: u64) -> usize {
+        let rel = offset.checked_sub(self.start).unwrap_or_else(|| fail(&format!("VRAM {offset:#x} below the window")));
+        usize::try_from(rel).unwrap_or(usize::MAX)
     }
 }
 
 impl psp::Vram for Window {
     fn write(&mut self, offset: u64, bytes: &[u8]) {
-        let p = self.at(offset, bytes.len());
-        for (i, b) in bytes.iter().enumerate() {
-            // SAFETY: `at` checked the whole range.
-            unsafe { p.add(i).write_volatile(*b) }
-        }
+        self.map.write(self.off(offset), bytes);
     }
     fn read(&mut self, offset: u64, out: &mut [u8]) {
-        let p = self.at(offset, out.len());
-        for (i, b) in out.iter_mut().enumerate() {
-            // SAFETY: `at` checked the whole range.
-            *b = unsafe { p.add(i).read_volatile() };
-        }
+        self.map.read(self.off(offset), out);
     }
     fn fence(&mut self) {
         // Drain the write-combining buffers before the doorbell-like register write.
-        // SAFETY: `sfence` has no preconditions.
-        unsafe { core::arch::x86_64::_mm_sfence() }
+        store_fence();
     }
 }
 
@@ -164,13 +159,12 @@ struct Gpu {
     nbif: discovery::Ip,
 }
 
-fn map(fd: i32, bar: usize, at: u64, len: u64, prot: u32) -> *mut u8 {
-    let off = bar_offset(bar, at);
-    let p = mmap_file(0, len as usize, prot, MAP_SHARED, fd, off as usize);
-    if p == usize::MAX || p > usize::MAX - 4096 {
-        fail(&format!("mmap of bar{bar} at {at:#x} (+{len:#x}) refused: {}", -p.cast_signed()));
-    }
-    p as *mut u8
+/// Map `len` bytes at `at` of BAR `bar` (or `akuma_gpudev::SYSMEM`).
+fn map(fd: i32, bar: usize, at: u64, len: u64, writable: bool) -> Mapping {
+    let kind = if bar == akuma_gpudev::SYSMEM { Kind::Ram } else { Kind::Device };
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
+    Mapping::new(fd, bar_offset(bar, at), len, writable, kind)
+        .unwrap_or_else(|e| fail(&format!("mmap of bar{bar} at {at:#x} (+{len:#x}) refused: errno {e}")))
 }
 
 fn open_gpu() -> Gpu {
@@ -193,15 +187,12 @@ fn open_gpu() -> Gpu {
     }
     let regs_bar = info.bars[5];
     let vram = info.bars[usize::from(info.wc_bar)];
-    let regs = Mmio { base: map(fd, 5, 0, regs_bar.size, PROT_READ | PROT_WRITE).cast(), dwords: (regs_bar.size / 4) as u32 };
+    let regs = Mmio(map(fd, 5, 0, regs_bar.size, true));
     let vram_bytes = vram.size;
     // The discovery table: the top 64 KiB of VRAM, read only.
-    let top = map(fd, usize::from(info.wc_bar), vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, PROT_READ);
+    let top = map(fd, usize::from(info.wc_bar), vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, false);
     let mut table = alloc::vec![0u8; discovery::TABLE_BYTES];
-    for (i, b) in table.iter_mut().enumerate() {
-        // SAFETY: `top` maps 64 KiB; the table is the first 10 KiB.
-        *b = unsafe { top.add(i).read_volatile() };
-    }
+    top.read(0, &mut table);
     let find = |id, name| match discovery::find(&table, id, 0) {
         Ok(Some(ip)) => ip,
         Ok(None) => fail(&format!("IP discovery has no {name}")),
@@ -216,8 +207,7 @@ fn open_gpu() -> Gpu {
 
 impl Gpu {
     fn work_window(&self) -> Window {
-        let p = map(self.fd, usize::from(self.info.wc_bar), WORK, WORK_BYTES, PROT_READ | PROT_WRITE);
-        Window { base: p, start: WORK, len: WORK_BYTES }
+        Window { map: map(self.fd, usize::from(self.info.wc_bar), WORK, WORK_BYTES, true), start: WORK }
     }
 
     fn addressing(&mut self) -> psp::Addressing {
@@ -308,12 +298,9 @@ fn health(g: &mut Gpu) {
 }
 
 fn discovery_list(g: &Gpu) {
-    let top = map(g.fd, usize::from(g.info.wc_bar), g.vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, PROT_READ);
+    let top = map(g.fd, usize::from(g.info.wc_bar), g.vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, false);
     let mut table = alloc::vec![0u8; discovery::TABLE_BYTES];
-    for (i, b) in table.iter_mut().enumerate() {
-        // SAFETY: `top` maps 64 KiB.
-        *b = unsafe { top.add(i).read_volatile() };
-    }
+    top.read(0, &mut table);
     let r = discovery::for_each_ip(&table, |ip| {
         print(&format!(
             "hw_id {:3} inst {} v{}.{}.{} bases {:x?}\n",
@@ -445,8 +432,7 @@ fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
 
 impl Gpu {
     fn compute_window(&self) -> Window {
-        let p = map(self.fd, usize::from(self.info.wc_bar), COMPUTE, COMPUTE_BYTES, PROT_READ | PROT_WRITE);
-        Window { base: p, start: COMPUTE, len: COMPUTE_BYTES }
+        Window { map: map(self.fd, usize::from(self.info.wc_bar), COMPUTE, COMPUTE_BYTES, true), start: COMPUTE }
     }
 
     fn queue_desc(&mut self) -> Queue {
@@ -520,9 +506,7 @@ fn ping(g: &mut Gpu) {
         fail("the HQD is not active: run `gpu queue` first");
     }
     let mut w = g.compute_window();
-    // `mmap` returns a page-aligned address, so the u64 view is aligned.
-    #[allow(clippy::cast_ptr_alignment)]
-    let doorbell = map(g.fd, 2, 0, 4096, PROT_READ | PROT_WRITE).cast::<u64>();
+    let doorbell = map(g.fd, 2, 0, 4096, true);
     let mut wptr = u64::from(u32_at(&mut w, COMPUTE + Q_WPTR)) | (u64::from(u32_at(&mut w, COMPUTE + Q_WPTR + 4)) << 32);
     let ring_dw = u64::from(Q_RING_BYTES / 4);
     let mut submit = |w: &mut Window, words: &[u32], what: &str| {
@@ -532,8 +516,7 @@ fn ping(g: &mut Gpu) {
         }
         psp::Vram::write(w, COMPUTE + Q_WPTR, &wptr.to_le_bytes());
         psp::Vram::fence(w);
-        // SAFETY: `doorbell` maps the first page of the doorbell BAR; dword 6 is in it.
-        unsafe { doorbell.add((Q_DOORBELL_DW / 2) as usize).write_volatile(wptr) };
+        doorbell.write64(Q_DOORBELL_DW as usize * 4, wptr);
         print(&format!("{what}: submitted, wptr {wptr}\n"));
     };
 
@@ -603,15 +586,13 @@ fn ping(g: &mut Gpu) {
 
 /// The queue's write pointer, kept in VRAM between runs, and a submit that rings the doorbell.
 struct Submitter {
-    doorbell: *mut u64,
+    doorbell: Mapping,
     wptr: u64,
 }
 
 impl Submitter {
     fn new(g: &Gpu, w: &mut Window) -> Self {
-        // `mmap` returns a page-aligned address, so the u64 view is aligned.
-        #[allow(clippy::cast_ptr_alignment)]
-        let doorbell = map(g.fd, 2, 0, 4096, PROT_READ | PROT_WRITE).cast::<u64>();
+        let doorbell = map(g.fd, 2, 0, 4096, true);
         let wptr = u64::from(u32_at(w, COMPUTE + Q_WPTR)) | (u64::from(u32_at(w, COMPUTE + Q_WPTR + 4)) << 32);
         Self { doorbell, wptr }
     }
@@ -624,8 +605,7 @@ impl Submitter {
         }
         psp::Vram::write(w, COMPUTE + Q_WPTR, &self.wptr.to_le_bytes());
         psp::Vram::fence(w);
-        // SAFETY: `doorbell` maps the first page of the doorbell BAR; dword 6 is in it.
-        unsafe { self.doorbell.add((Q_DOORBELL_DW / 2) as usize).write_volatile(self.wptr) };
+        self.doorbell.write64(Q_DOORBELL_DW as usize * 4, self.wptr);
     }
 }
 
@@ -705,6 +685,193 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
     }
 }
 
+fn gart_desc(g: &mut Gpu) -> gart::Gart {
+    let sm = g.info.sysmem;
+    if sm.size == 0 {
+        fail("no gpumem= RAM: boot the kernel with gpumem=<MiB>");
+    }
+    let table = g.addressing().sys_base + GART_TABLE;
+    let frag = if sm.phys.is_multiple_of(2 << 20) && sm.size.is_multiple_of(2 << 20) { 9 } else { 0 };
+    gart::Gart { va: GART_VA, ram: sm.phys, bytes: sm.size, table, mtype: gart::Mtype::Uncached, frag }
+}
+
+fn gart_on(g: &mut Gpu) {
+    let desc = gart_desc(g);
+    let tbytes = gart::table_bytes(desc.bytes);
+    if tbytes > GART_TABLE_MAX {
+        fail(&format!("gpumem= too large for the table area ({tbytes:#x} bytes of PTEs)"));
+    }
+    let gc = g.gc;
+    let keep_out = {
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        let k = gart::untranslated(&mut b);
+        print(&format!(
+            "hub: fb {:#x}..{:#x}, system aperture {:#x}..{:#x}, l2_cntl3 {:#010x}, context0_cntl {:#010x}\n",
+            k.fb.0,
+            k.fb.1,
+            k.aperture.0,
+            k.aperture.1,
+            b.read(gart::regs::GCVM_L2_CNTL3),
+            b.read(cr::GCVM_CONTEXT0_CNTL)
+        ));
+        k
+    };
+    if let Err(e) = desc.check(&keep_out) {
+        fail(&format!("gart: {e:?}"));
+    }
+    let w = Window { map: map(g.fd, usize::from(g.info.wc_bar), GART_TABLE, tbytes, true), start: GART_TABLE };
+    let mut chunk = [0u64; 512];
+    let pages = desc.bytes / gart::PAGE;
+    let mut first = 0;
+    while first < pages {
+        let n = (pages - first).min(chunk.len() as u64) as usize;
+        gart::fill(&desc, first, &mut chunk[..n]).unwrap_or_else(|e| fail(&format!("gart fill: {e:?}")));
+        let mut bytes = [0u8; 512 * 8];
+        for (d, e) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(&chunk[..n]) {
+            d.copy_from_slice(&e.to_le_bytes());
+        }
+        w.map.write((first * 8) as usize, &bytes[..n * 8]);
+        first += n as u64;
+    }
+    store_fence();
+    print(&format!(
+        "gart: {pages} PTEs ({tbytes:#x} bytes) at VRAM {GART_TABLE:#x}: GPU {:#x}..{:#x} -> RAM {:#x}, mtype {:?}, fragment {}\n",
+        desc.va,
+        desc.va + desc.bytes,
+        desc.ram,
+        desc.mtype,
+        desc.frag
+    ));
+    let mut b = Block { regs: &mut g.regs, ip: &gc };
+    match gart::enable(&mut b, &desc) {
+        Ok(()) => print("gart: context 0 on, VMID 0 invalidated\n"),
+        Err(e) => fail(&format!("gart: {e:?}")),
+    }
+}
+
+/// The fault status, cleared-or-not; nonzero means a GPU access missed.
+fn vm_fault(g: &mut Gpu) -> u32 {
+    let st = g.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_STATUS);
+    if st != 0 {
+        let lo = g.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_ADDR_LO32);
+        let hi = g.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_ADDR_HI32);
+        print(&format!("vm fault: status {st:#010x}, page {:#x}\n", (u64::from(hi) << 32 | u64::from(lo)) << 12));
+    }
+    st
+}
+
+fn run_vadd(gpu: &mut Gpu, n: u32) {
+    let g = gpu;
+    const BLOCK: u32 = 64;
+    if n == 0 || n > 1 << 22 {
+        fail("n: 1..=4194304");
+    }
+    let (active, _, _) = g.hqd_state();
+    if active & 1 == 0 {
+        fail("the HQD is not active: run `gpu queue` first");
+    }
+    let desc = gart_desc(g);
+    if g.gc_read(cr::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32) != (desc.va >> 12) as u32 {
+        fail("context 0 does not map gpumem: run `gpu gart` first");
+    }
+    let bundle = read_file(VADD).unwrap_or_else(|| fail(&format!("cannot read {VADD}")));
+    let elf = match hsameta::bundle_code_object(&bundle, "gfx1153") {
+        Ok(Some(e)) => e,
+        Ok(None) => fail(&format!("{VADD}: no gfx1153 code object")),
+        Err(e) => fail(&format!("{VADD}: {e:?}")),
+    };
+    let kern = codeobj::kernel(elf, VADD_KERNEL).unwrap_or_else(|e| fail(&format!("{VADD}: {e:?}")));
+    let meta = match hsameta::kernel(elf, VADD_KERNEL) {
+        Ok(Some(m)) => m,
+        Ok(None) => fail(&format!("{VADD}: {VADD_KERNEL} not in the metadata")),
+        Err(e) => fail(&format!("{VADD}: {e:?}")),
+    };
+    let mut placed = alloc::vec![0u8; Q_CODE_BYTES];
+    let bytes = codeobj::place(elf, &mut placed).unwrap_or_else(|e| fail(&format!("{VADD}: {e:?}")));
+
+    // a, b, c in the gpumem block, each page aligned.
+    let len = u64::from(n) * 4;
+    let stride = len.next_multiple_of(4096);
+    let ram = map(g.fd, akuma_gpudev::SYSMEM, 0, 3 * stride, true);
+    let mut buf = alloc::vec![0u8; len as usize];
+    for (k, scale) in [(0u64, 1.0f32), (1, 2.0)] {
+        for (i, d) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *d = (i as f32 * scale).to_le_bytes();
+        }
+        ram.write((k * stride) as usize, &buf);
+    }
+    ram.fill((2 * stride) as usize, len as usize, 0xa5);
+    store_fence();
+
+    let mc = g.addressing().mc_base + COMPUTE;
+    let gc = g.gc;
+    {
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        compute::shader_setup(&mut b);
+    }
+    let groups = n.div_ceil(BLOCK);
+    let mut ka = alloc::vec![0u8; meta.kernarg_segment_size as usize];
+    for (k, at) in [(0u64, 0usize), (1, 8), (2, 16)] {
+        ka[at..at + 8].copy_from_slice(&desc.gpu_addr(k * stride).to_le_bytes());
+    }
+    ka[24..28].copy_from_slice(&n.to_le_bytes());
+    let shape = hsameta::Shape { grid: [groups, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0 };
+    hsameta::fill_hidden(&meta, &shape, &mut ka).unwrap_or_else(|e| fail(&format!("kernargs: {e:?}")));
+    let mut win = g.compute_window();
+    psp::Vram::write(&mut win, COMPUTE + Q_CODE, &placed[..bytes as usize]);
+    psp::Vram::write(&mut win, COMPUTE + Q_KERNARGS, &ka);
+    psp::Vram::write(&mut win, COMPUTE + Q_FENCE, &0u64.to_le_bytes());
+    psp::Vram::fence(&mut win);
+    print(&format!(
+        "vadd: {bytes}-byte image, {} kernarg bytes, a/b/c at GPU {:#x}/{:#x}/{:#x}, {groups} x {BLOCK} threads\n",
+        ka.len(),
+        desc.gpu_addr(0),
+        desc.gpu_addr(stride),
+        desc.gpu_addr(2 * stride)
+    ));
+
+    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [groups, 1, 1], block: [BLOCK, 1, 1] };
+    let mut pkt = [0u32; 64];
+    let used = codeobj::dispatch(&kern.desc, &launch, gc.bases[0], &mut pkt).unwrap_or_else(|e| fail(&format!("dispatch: {e:?}")));
+    let seq = 0x3_0000_0000 | (uptime() & 0xffff_ffff);
+    let mut sub = Submitter::new(g, &mut win);
+    sub.submit(&mut win, &pkt[..used]);
+    sub.submit(&mut win, &pm4::release_mem(mc + Q_FENCE, seq));
+    let start = uptime();
+    loop {
+        let v = u64::from(u32_at(&mut win, COMPUTE + Q_FENCE)) | (u64::from(u32_at(&mut win, COMPUTE + Q_FENCE + 4)) << 32);
+        if v == seq {
+            print(&format!("fence: done after {} us\n", uptime() - start));
+            break;
+        }
+        if uptime() - start > 2_000_000 {
+            let (active, rptr, wptr) = g.hqd_state();
+            print(&format!("fence: not signalled after 2 s (hqd active={active} rptr={rptr} wptr={wptr})\n"));
+            vm_fault(g);
+            exit(1);
+        }
+    }
+    ram.read((2 * stride) as usize, &mut buf);
+    let mut bad = 0u32;
+    for (i, d) in buf.as_chunks::<4>().0.iter().enumerate() {
+        let v = f32::from_le_bytes(*d);
+        // Small integers are exact in f32: compare the bits.
+        if v.to_bits() != (i as f32 * 3.0).to_bits() {
+            if bad < 4 {
+                print(&format!("c[{i}] = {v} ({:#010x}), want {}\n", v.to_bits(), i as f32 * 3.0));
+            }
+            bad += 1;
+        }
+    }
+    let fault = vm_fault(g);
+    if bad == 0 && fault == 0 {
+        print(&format!("vadd: all {n} sums correct -- a HIP kernel read and wrote system RAM through the GART\n"));
+    } else {
+        print(&format!("vadd: {bad} of {n} wrong\n"));
+        exit(1);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     let a = |i| libakuma::arg(i).unwrap_or("");
@@ -720,6 +887,11 @@ pub extern "C" fn main() {
         ("run", "iota", n) => {
             let wgs = if n.is_empty() { 4 } else { n.parse().unwrap_or_else(|_| fail("workgroups: a number")) };
             run_iota(&mut open_gpu(), wgs);
+        }
+        ("gart", "", "") => gart_on(&mut open_gpu()),
+        ("run", "vadd", n) => {
+            let n = if n.is_empty() { 4096 } else { n.parse().unwrap_or_else(|_| fail("n: a number")) };
+            run_vadd(&mut open_gpu(), n);
         }
         ("gfxoff", "allow", "") => gfxoff(true),
         ("gfxoff", "forbid", "") => gfxoff(false),

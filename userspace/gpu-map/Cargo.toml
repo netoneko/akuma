@@ -1,0 +1,11 @@
+[package]
+name = "akuma-gpu-map"
+version = "0.1.0"
+edition = "2024"
+description = "The userspace GPU driver's mappings of /dev/gpu0 (BARs and the gpumem= RAM block) as owned, bounds-checked windows: the driver's only unsafe."
+
+[lints]
+workspace = true
+
+[dependencies]
+libakuma = { path = "../libakuma" }

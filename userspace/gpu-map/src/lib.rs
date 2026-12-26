@@ -1,0 +1,202 @@
+//! The GPU driver's mappings of `/dev/gpu0`, as owned, bounds-checked windows.
+//!
+//! This crate is where the userspace GPU driver's `unsafe` lives, and the reason it is
+//! sound is one fact: a [`Mapping`] is made only by asking the kernel for one (`mmap` of the
+//! device file), and the kernel's answer is the proof that `len` bytes at that address are
+//! mapped for this process. The value owns the mapping (dropping it unmaps it), so the
+//! address cannot outlive it, and every access through it is checked against `len` and the
+//! access's alignment, panicking like a slice index otherwise.
+//!
+//! Two kinds of memory come out of `/dev/gpu0` (`akuma-gpudev`):
+//!
+//! - [`Kind::Device`]: a BAR (registers, doorbells, the VRAM window). Every access is volatile
+//!   and has the width asked for, because the device sees each one.
+//! - [`Kind::Ram`]: the `gpumem=` block, ordinary write-back RAM the GPU reaches through its
+//!   page table, snooping the CPU's caches. Copies in and out are plain `memcpy`s.
+//!
+//! What no check here can rule out is the GPU writing the same bytes the CPU is copying: read
+//! a result only after the fence that says the GPU finished writing it. A torn read is the
+//! worst that does; no Rust reference to this memory is ever made.
+
+#![no_std]
+
+use core::marker::PhantomData;
+
+const PROT_READ: u32 = 0x1;
+const PROT_WRITE: u32 = 0x2;
+const MAP_SHARED: u32 = 0x1;
+const PAGE: usize = 4096;
+
+/// How the mapped memory is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A BAR: volatile accesses of the width asked for.
+    Device,
+    /// RAM: plain copies.
+    Ram,
+}
+
+/// One mapping of `/dev/gpu0`, unmapped on drop.
+///
+/// Not `Sync`: two threads copying into the same RAM through `&self` would race. Share one
+/// behind a lock.
+#[derive(Debug)]
+pub struct Mapping {
+    base: usize,
+    len: usize,
+    kind: Kind,
+    _not_sync: PhantomData<*mut u8>,
+}
+
+impl Mapping {
+    /// Map `len` bytes (rounded up to whole pages) at `offset` of the device file `fd`,
+    /// `MAP_SHARED`, readable and, if `writable`, writable.
+    ///
+    /// # Errors
+    /// The kernel's errno (positive), or `EINVAL` for an empty length.
+    pub fn new(fd: i32, offset: u64, len: usize, writable: bool, kind: Kind) -> Result<Self, u64> {
+        const EINVAL: u64 = 22;
+        let len = len.checked_next_multiple_of(PAGE).ok_or(EINVAL)?;
+        if len == 0 {
+            return Err(EINVAL);
+        }
+        let offset = usize::try_from(offset).map_err(|_| EINVAL)?;
+        let prot = PROT_READ | if writable { PROT_WRITE } else { 0 };
+        let p = libakuma::mmap_file(0, len, prot, MAP_SHARED, fd, offset);
+        // An errno comes back as `-errno`, in the top page of the address space.
+        if p > usize::MAX - PAGE {
+            return Err((p as u64).wrapping_neg());
+        }
+        if p == 0 || !p.is_multiple_of(PAGE) || p.checked_add(len).is_none() {
+            return Err(EINVAL);
+        }
+        Ok(Self { base: p, len, kind, _not_sync: PhantomData })
+    }
+
+    /// The CPU address of byte 0 (for printing, and for the CPU-side address of a buffer).
+    #[must_use]
+    pub const fn addr(&self) -> usize {
+        self.base
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The address of `[off, off + n)`, which must lie inside the mapping and be aligned to
+    /// `align`.
+    #[track_caller]
+    fn at(&self, off: usize, n: usize, align: usize) -> usize {
+        let end = off.checked_add(n);
+        assert!(end.is_some_and(|e| e <= self.len), "gpu mapping: [{off:#x}, +{n:#x}) outside {:#x} bytes", self.len);
+        assert!(off.is_multiple_of(align), "gpu mapping: offset {off:#x} not {align}-aligned");
+        self.base + off
+    }
+
+    /// Volatile read of the `u32` at `off`.
+    #[track_caller]
+    #[must_use]
+    pub fn read32(&self, off: usize) -> u32 {
+        let p = self.at(off, 4, 4) as *const u32;
+        // SAFETY: `at` checked that the 4 aligned bytes are inside the mapping this value owns.
+        unsafe { p.read_volatile() }
+    }
+
+    /// Volatile write of the `u32` at `off`.
+    #[track_caller]
+    pub fn write32(&self, off: usize, v: u32) {
+        let p = self.at(off, 4, 4) as *mut u32;
+        // SAFETY: as `read32`. A read-only mapping faults the process, which is not unsound.
+        unsafe { p.write_volatile(v) }
+    }
+
+    /// Volatile read of the `u64` at `off`.
+    #[track_caller]
+    #[must_use]
+    pub fn read64(&self, off: usize) -> u64 {
+        let p = self.at(off, 8, 8) as *const u64;
+        // SAFETY: as `read32`, 8 bytes.
+        unsafe { p.read_volatile() }
+    }
+
+    /// Volatile write of the `u64` at `off` (a 64-bit doorbell is one store).
+    #[track_caller]
+    pub fn write64(&self, off: usize, v: u64) {
+        let p = self.at(off, 8, 8) as *mut u64;
+        // SAFETY: as `write32`, 8 bytes.
+        unsafe { p.write_volatile(v) }
+    }
+
+    /// Copy `src` to `off`.
+    #[track_caller]
+    pub fn write(&self, off: usize, src: &[u8]) {
+        let p = self.at(off, src.len(), 1) as *mut u8;
+        match self.kind {
+            // SAFETY: `at` checked the range; `src` is a separate Rust allocation, so the two
+            // cannot overlap.
+            Kind::Ram => unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), p, src.len()) },
+            Kind::Device => {
+                for (i, b) in src.iter().enumerate() {
+                    // SAFETY: `at` checked the whole range.
+                    unsafe { p.add(i).write_volatile(*b) }
+                }
+            }
+        }
+    }
+
+    /// Copy `dst.len()` bytes from `off` into `dst`.
+    #[track_caller]
+    pub fn read(&self, off: usize, dst: &mut [u8]) {
+        let p = self.at(off, dst.len(), 1) as *const u8;
+        match self.kind {
+            // SAFETY: as `write`, in the other direction.
+            Kind::Ram => unsafe { core::ptr::copy_nonoverlapping(p, dst.as_mut_ptr(), dst.len()) },
+            Kind::Device => {
+                for (i, b) in dst.iter_mut().enumerate() {
+                    // SAFETY: `at` checked the whole range.
+                    *b = unsafe { p.add(i).read_volatile() };
+                }
+            }
+        }
+    }
+
+    /// Set `n` bytes at `off` to `byte`.
+    #[track_caller]
+    pub fn fill(&self, off: usize, n: usize, byte: u8) {
+        let p = self.at(off, n, 1) as *mut u8;
+        match self.kind {
+            // SAFETY: `at` checked the range.
+            Kind::Ram => unsafe { core::ptr::write_bytes(p, byte, n) },
+            Kind::Device => {
+                for i in 0..n {
+                    // SAFETY: `at` checked the whole range.
+                    unsafe { p.add(i).write_volatile(byte) }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        let _ = libakuma::munmap(self.base, self.len);
+    }
+}
+
+/// Drain the CPU's write-combining buffers and order earlier stores before later ones: call it
+/// between filling memory the GPU will read and ringing the doorbell that tells it to.
+pub fn store_fence() {
+    // SAFETY: `sfence` has no preconditions (SSE is baseline on x86_64).
+    unsafe { core::arch::x86_64::_mm_sfence() }
+}
