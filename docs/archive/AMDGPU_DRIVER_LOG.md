@@ -225,3 +225,24 @@ The whole chain works: PSP firmware, the SMU's GFX power-up, the RLC, the MEC, t
 doorbell, the CP's packet fetch, register writes, and memory writes through the GFX hub. Next:
 a `RELEASE_MEM` fence, then the first shader (each thread stores its index), with code built by
 the nightly rustc's LLVM for `gfx1153`.
+
+### 2026-12-26 — the first shader: `iota` on the 840M (7bc0c142)
+
+`userspace/gpu/kernels` is Rust built for `gfx1153` by the nightly rustc's own LLVM. `iota`
+makes each thread store its global index: 11 instructions, 3 VGPRs and 3 SGPRs, wave32. The
+user watched at the machine.
+
+`gpu run iota [wgs]` loads `/lib/gpu/kernels.elf` (`akuma_amdgpu::codeobj`: PT_LOAD placement
+through `akuma-elf-exec`, `iota.kd` from `.dynsym`, the kernel descriptor), runs
+`shader_setup` (TCP_CNTL golden bit, GRBM_CNTL.READ_TIMEOUT, SH_MEM_CONFIG for VMID 0), fills
+the output with poison, and submits `SET_SH_REG` x9 + `DISPATCH_DIRECT` + `RELEASE_MEM`.
+
+| launch | fence | result |
+|---|---|---|
+| 4 x 64 threads | 20 us | all 256 values correct |
+| 64 x 64 | 20 us | all 4096 correct |
+| 256 x 64 | 50 us | all 16384 correct |
+
+Descriptor as loaded: rsrc1 0xe0af0000, rsrc2 0x00000084 (2 user SGPRs, TGID_X). Health
+afterwards: no VM fault, GRBM idle, 37 °C. **Phase 3 is done.** Next is phase 4: GPU page tables
+for system memory, and pinned pages from Akuma.
