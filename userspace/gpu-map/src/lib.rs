@@ -43,14 +43,15 @@ pub enum Kind {
 
 /// One mapping of `/dev/gpu0`, unmapped on drop.
 ///
-/// Not `Sync`: two threads copying into the same RAM through `&self` would race. Share one
-/// behind a lock.
+/// `Send`, not `Sync`: two threads copying into the same RAM through `&self` would race.
+/// Share one behind a lock.
 #[derive(Debug)]
 pub struct Mapping {
     base: usize,
     len: usize,
     kind: Kind,
-    _not_sync: PhantomData<*mut u8>,
+    /// `Send` (a mapping may move to another thread) but not `Sync`.
+    _not_sync: PhantomData<core::cell::Cell<()>>,
 }
 
 impl Mapping {

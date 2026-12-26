@@ -497,6 +497,13 @@ name = "akuma-hid"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-hip"
+version = "0.1.0"
+dependencies = [
+ "akuma-amdgpu",
+]
+
+[[package]]
 name = "akuma-i2c-hid"
 version = "0.1.0"
 

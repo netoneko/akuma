@@ -1,0 +1,11 @@
+[package]
+name = "akuma-hip"
+version = "0.1.0"
+edition = "2024"
+description = "The HIP runtime's decisions for the libamdhip64 shim: device-pointer validation over an allocation arena, fat-binary length and registry, launch configuration, kernel-argument packing."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-amdgpu = { path = "../akuma-amdgpu" }

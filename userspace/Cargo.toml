@@ -49,6 +49,7 @@ members = [
 # proc-macro2 build-script deadlock (docs §7f). Exclude it so the host workspace
 # never tries to build it.
 exclude = [
+    "hip",
     "probes/forktest/selfhost_repro",
 ]
 

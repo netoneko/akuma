@@ -148,6 +148,15 @@ pub struct Kernel {
     pub image_bytes: u64,
 }
 
+/// The bytes `image` spans once laid out at address 0: the end of its highest segment, the
+/// buffer [`place`] needs.
+///
+/// # Errors
+/// Not an AMDGPU ELF, or unreadable segments.
+pub fn image_span(image: &[u8]) -> Result<u64, Error> {
+    Ok(segments(image)?.iter().flatten().map(|s| s.vaddr + s.memsz).max().unwrap_or(0))
+}
+
 /// Lay `image` out at address 0 into `out` (zeroed first), returning the bytes it spans.
 ///
 /// # Errors

@@ -1,0 +1,8 @@
+# libamdhip64.so links against musl's libc.so (dynamically, like every Alpine program on Akuma),
+# not a static copy of it: two libcs in one process would each own a heap.
+[build]
+target = "x86_64-unknown-linux-musl"
+
+[target.x86_64-unknown-linux-musl]
+linker = "x86_64-linux-musl-gcc"
+rustflags = ["-C", "target-feature=-crt-static"]

@@ -274,13 +274,29 @@ pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64)
 /// tracks; `fork` maps a non-write-back leaf verbatim). The caller has checked the range.
 #[must_use]
 pub fn mmap_device_range(addr: u64, flags: u32, prot: u32, phys: u64, pages: u64, attr: akuma_mmu::MemAttr) -> u64 {
-    use akuma_syscalls_linux::flags::map::MAP_FIXED;
+    use akuma_syscalls_linux::flags::map::{MAP_FIXED, MAP_FIXED_NOREPLACE};
     let Ok(pages) = usize::try_from(pages) else { return errno::EINVAL };
     if !have_address_space() {
         return errno::ESRCH;
     }
     let byte_len = pages * PAGE_SIZE as usize;
-    let base = if flags & MAP_FIXED != 0 {
+    let base = if flags & MAP_FIXED_NOREPLACE != 0 && flags & MAP_FIXED == 0 {
+        // Exactly `addr`, or EEXIST if anything already maps a byte of the range
+        // (the device path's only honoured hint; a plain hint still picks freely).
+        let want = addr as usize;
+        if !want.is_multiple_of(PAGE_SIZE as usize) || want.saturating_add(byte_len) > USER_VA_LIMIT {
+            return errno::EINVAL;
+        }
+        let end = want + byte_len;
+        let taken = usermode::with_current_regions(|regions| {
+            regions.iter().any(|r| r.start_va < end && want < r.start_va + r.pages * PAGE_SIZE as usize)
+        })
+        .unwrap_or(true);
+        if taken {
+            return errno::EEXIST;
+        }
+        want
+    } else if flags & MAP_FIXED != 0 {
         let want = addr as usize;
         if want.saturating_add(byte_len) > USER_VA_LIMIT {
             return errno::EINVAL;
