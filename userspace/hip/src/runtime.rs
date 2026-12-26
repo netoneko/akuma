@@ -535,8 +535,10 @@ impl Runtime {
         self.code_dirty = false;
         self.host_wrote = false;
         let fence = self.scratch;
+        // An idle GPU starts now: a held-back doorbell only pays while earlier work covers it.
+        let idle = self.last_seq == 0 || self.fence_now() + u64::from(self.unrung) >= self.last_seq;
+        let ring_now = idle || self.unrung + 1 >= BATCH_RING;
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
-        let ring_now = self.unrung + 1 >= BATCH_RING;
         let seq = l
             .launch(&self.gpu, &mut self.compute, desc, &launch, mask, fence, ring_now)
             .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
@@ -585,8 +587,7 @@ impl Runtime {
                 self.done_seq = got;
                 break;
             }
-            // 32 spins between reads: the fence is coherent RAM, so every read that misses is
-            // a snoop round trip; polling at full speed burns that for nothing between fences.
+            // The fence is polled each time round, the clock (for the timeout) every 32nd.
             polls += 1;
             if polls % 32 == 0 && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
                 let (active, rptr, wptr) = self.gpu.hqd_state();

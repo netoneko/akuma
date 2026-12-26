@@ -535,10 +535,9 @@ impl Launcher {
         self.seq += 1;
         pkt[used..used + 8].copy_from_slice(&pm4::release_mem(fence, self.seq));
         self.sub.put(win, &pkt[..used + 8]);
+        self.unrung = true;
         if ring {
             self.ring(win);
-        } else {
-            self.unrung = true;
         }
         Ok(self.seq)
     }
