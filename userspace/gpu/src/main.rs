@@ -5,7 +5,8 @@
 //! gpu discovery           read-only: the IP blocks and their register bases
 //! gpu psp ring            WRITES: create the PSP's kernel-mode ring (or adopt ours)
 //! gpu psp load [step]     WRITES: keep GFX powered, LOAD_TOC, SETUP_TMR, LOAD_IP_FW x13,
-//!                         AUTOLOAD_RLC; `step` = toc | tmr | fw stops after that step
+//!                         AUTOLOAD_RLC, SMU EnableGfxImu, wait for the RLC;
+//!                         `step` = toc | tmr | fw stops after that step
 //! gpu gfxoff allow|forbid WRITES: let the SMU power GFX down, or keep it up (/dev/power)
 //! ```
 //!
@@ -21,7 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use akuma_amdgpu::{Regs, discovery, gc11, psp, ucode};
+use akuma_amdgpu::{Regs, discovery, gc11, psp, smu14, ucode};
 use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
 use libakuma::{close, eprint, exit, mmap_file, open, open_flags, print, read_fd, uptime, write_fd};
 
@@ -382,6 +383,12 @@ fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
     }
     p.autoload_rlc().unwrap_or_else(|e| psp_err("AUTOLOAD_RLC", e));
     print("AUTOLOAD_RLC: ok\n");
+    // GFX has no power until the SMU brings it up through the IMU (`smu_hw_init` on APUs).
+    let line = format!("smu=p:{:x}:{:x}\n", smu14::MSG_ENABLE_GFX_IMU, smu14::ENABLE_IMU_ARG_GFXOFF_ENABLE);
+    if !power_ctl(line.as_bytes()) {
+        fail("the SMU refused EnableGfxImu");
+    }
+    print("EnableGfxImu: sent\n");
     let start = uptime();
     loop {
         let boot = g.gc_read(gc11::RLC_RLCS_BOOTLOAD_STATUS);

@@ -176,3 +176,24 @@ health readings above are older than the steps. `gpu health` now asks for a fres
 Three readings a second apart then changed every time (socket 2735/2717/2741 mW) and still showed
 **`gfxclk:0 gfx_mw:0`**, with gfxoff forbidden and after autoload. That is live evidence that GFX is not
 powered, which favours the power-gate explanation over wrong offsets.
+
+### 2026-12-26 — GFX up: RLC autoload complete after `EnableGfxImu`
+
+The missing step was the SMU's, not the PSP's. On APUs with PSP loading, AMD's `smu_hw_init`
+sends `PPSMC_MSG_EnableGfxImu` (0x16, argument 1, `smu_v14_0_set_gfx_power_up_by_imu`); the device
+init order is COMMON/IH, then the PSP (through `AUTOLOAD_RLC`), then the SMU, then GFX, which waits
+for the RLC. powersaved was ruled out first: it never writes `gfxoff`, and `/proc/power` read
+`gfxoff=0` (our forbid) throughout.
+
+Sent by hand with the user at the machine: `echo smu=p:16:1 > /dev/power`, answer
+`resp=0x1 ret=0x1`. Within a second:
+
+- `RLC_RLCS_BOOTLOAD_STATUS = 0xc000001d`: complete, GPM IRAM loaded and done, GFX init done;
+  `CP_STAT = 0`. This is AMD's autoload-complete condition.
+- `GRBM_STATUS = 0x0000302c`: alive and idle (every GC register had read 0 while GFX was
+  unpowered, which also confirms the GC offsets).
+- gfxclk 0 -> 383 -> 596 MHz, gfx 0 -> 352 mW, socket 2.7 -> 3.3 W, GFX 35.4 -> 36.4 °C, no
+  throttle, no VM fault, PSP still ready.
+
+`gpu psp load` now sends `EnableGfxImu` after `AUTOLOAD_RLC` (`smu14::MSG_ENABLE_GFX_IMU`).
+Phase 2 is done. Next is phase 3: GFX hub/VMID 0 setup and a MEC compute queue.

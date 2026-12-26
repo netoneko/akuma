@@ -55,6 +55,13 @@ pub mod smu14 {
     pub const MSG_TEST: u16 = 0x01;
     /// The PMFW version in the argument register.
     pub const MSG_GET_PMFW_VERSION: u16 = 0x02;
+    /// `PPSMC_MSG_EnableGfxImu`: power GFX up through its IMU.
+    ///
+    /// With PSP firmware loading the argument is [`ENABLE_IMU_ARG_GFXOFF_ENABLE`]; it is sent
+    /// after `AUTOLOAD_RLC`, before waiting for the RLC (`smu_v14_0_set_gfx_power_up_by_imu`,
+    /// `smu_hw_init`). Until it is sent GFX stays unpowered and every GC register reads 0.
+    pub const MSG_ENABLE_GFX_IMU: u16 = 0x16;
+    pub const ENABLE_IMU_ARG_GFXOFF_ENABLE: u32 = 1;
     /// Allow the firmware to power the graphics engine off when it is idle.
     pub const MSG_ALLOW_GFXOFF: u16 = 0x19;
     /// Keep the graphics engine powered.
