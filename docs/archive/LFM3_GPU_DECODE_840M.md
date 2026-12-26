@@ -9,6 +9,7 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + RDNA3.5 mat-vec kernels (`userspace/hip/tests/matvec`) | ~40 sustained, 50.7 at best | 505 |
 | + packed gate/up and Q6_K down | 42 sustained, 55 for the first ~8 s | |
 | + no 2900 MHz GPU clock floor (measured at 2400) | **54.3 +- 0.5** (10 runs back to back) | **718 +- 43** |
+| + activation loads in batches, packed Q4_K down | **57.9** (57.6-58.2, 3 runs of 4) | |
 
 ## Q6_K ran on the CPU
 
@@ -48,6 +49,14 @@ twelve is 8.3 % and the threshold is 8 %. Sleeping while the GPU works would hav
 middle of a decode. `policy::Fabric` now takes the firmware's `gfx_mw`: 2 W or more puts the ceiling at 1200, and it
 stays until the GPU is under 1 W. Decode under `policy=trial`, on the charger: 54.6-55.5 tok/s, old and new daemon
 alike (the old one still sees the spinning thread). Not yet run unplugged.
+
+## The activation was loaded one vector at a time
+
+Every mat-vec workgroup copies the activation to LDS first. The loop waited for each load before issuing the next: 4
+round trips to memory for K = 2048, 15 for K = 7680. With up to five in flight (`stage_x`), medians on the 840M: Q4_K
+down 217 -> 195 us, Q6_K down 182 -> 163, head 2772 -> 2593, gate/up 259 -> 248 (`userspace/hip/tests/matvec`).
+`__syncthreads()` after it also invalidated L0 for every workgroup, because it fences global memory; an LDS-only
+barrier is enough, though alone it measured within noise.
 
 ## Batched doorbells
 
