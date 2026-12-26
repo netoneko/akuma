@@ -40,7 +40,9 @@ pub mod pte {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Mtype {
-    /// `MTYPE_C_RW_US`: cached in the GPU's L2, not kept coherent by the GPU.
+    /// `MTYPE_NC` (= `MTYPE_C_RW_US`): cached in the GPU's L2, not kept coherent by the GPU;
+    /// `gmc_v11_0_get_vm_pte`'s default. A host write is seen after a `GL2_INV`, a GPU write
+    /// by the host after a `GL2_WB` (the fence's `RELEASE_MEM` does one).
     Cached = 0,
     /// `MTYPE_UC`: every access goes to memory (and, snooped, to the CPU's caches).
     Uncached = 3,

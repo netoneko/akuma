@@ -96,6 +96,52 @@ pub struct Runtime {
     /// Kernels parsed so far, by (module, host stub): a stub address reused by a later module
     /// cannot find an earlier module's kernel.
     kernels: BTreeMap<(usize, usize), std::sync::Arc<Parsed>>,
+    stats: Stats,
+}
+
+/// `AKUMA_HIP_STATS=N`: every N launches, one line on stderr of where the time went since the
+/// last one (host-side launch work, waiting for the GPU, copies), and the kernels that waited
+/// longest. Off (0) by default; costs two clock reads a launch when on.
+#[derive(Default)]
+struct Stats {
+    every: u64,
+    launches: u64,
+    host_us: u64,
+    wait_us: u64,
+    copies: u64,
+    copy_bytes: u64,
+    copy_us: u64,
+    kernels: BTreeMap<(usize, usize), (std::string::String, u64, u64)>,
+}
+
+impl Stats {
+    fn launch(&mut self, key: (usize, usize), name: &str, host_us: u64, wait_us: u64) {
+        self.launches += 1;
+        self.host_us += host_us;
+        self.wait_us += wait_us;
+        let e = self.kernels.entry(key).or_insert_with(|| (std::string::String::from(name), 0, 0));
+        e.1 += 1;
+        e.2 += wait_us;
+        if self.launches >= self.every {
+            self.report();
+        }
+    }
+
+    fn report(&mut self) {
+        let n = self.launches.max(1);
+        std::eprintln!(
+            "hip-stats: {} launches, host {} us ({} a launch), gpu wait {} us ({} a launch), {} copies {} B {} us",
+            self.launches, self.host_us, self.host_us / n, self.wait_us, self.wait_us / n, self.copies, self.copy_bytes, self.copy_us
+        );
+        let mut top: std::vec::Vec<_> = self.kernels.values().collect();
+        top.sort_by_key(|k| core::cmp::Reverse(k.2));
+        for (name, count, wait) in top.into_iter().take(6) {
+            let short: std::string::String = name.chars().take(70).collect();
+            std::eprintln!("hip-stats:   {wait:>9} us {count:>6} x {short}");
+        }
+        let every = self.every;
+        *self = Self { every, ..Self::default() };
+    }
 }
 
 /// One kernel as the launch path needs it.
@@ -146,6 +192,7 @@ impl Runtime {
             next_handle: HANDLE_BASE,
             scratch_buf: None,
             kernels: BTreeMap::new(),
+            stats: Stats { every: std::env::var("AKUMA_HIP_STATS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), ..Stats::default() },
         })
     }
 
@@ -291,6 +338,7 @@ impl Runtime {
         shared: u64,
         read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), HipError> {
+        let t0 = if self.stats.every > 0 { akuma_gpu_map::sys::monotonic_us() } else { 0 };
         let (m, name) = self
             .registry
             .function(host)
@@ -331,7 +379,10 @@ impl Runtime {
         };
         store_fence();
         let fence = if self.mode >= 2 { self.scratch } else { base + COMPUTE + Q_FENCE };
-        let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV };
+        // GL2_INV: the host writes device memory directly (a device pointer is its own address),
+        // so with the GART's pages cached in L2 (`gpu gart mtype=nc`) a line read before that
+        // write would be stale. The previous fence wrote GL2 back, so this only drops clean lines.
+        let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV | gcr::GL2_INV };
         self.code_dirty = false;
         if self.launcher.is_none() {
             let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
@@ -364,10 +415,27 @@ impl Runtime {
             }
             core::hint::spin_loop();
         }
+        if self.stats.every > 0 {
+            let done = akuma_gpu_map::sys::monotonic_us();
+            self.stats.launch((m, host), &name, start - t0, done - start);
+        }
         if self.mode < 3 {
             return self.check_fault(&name);
         }
         Ok(())
+    }
+
+    /// Times a copy for `AKUMA_HIP_STATS` (`f` runs either way).
+    pub fn timed_copy<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> T) -> T {
+        if self.stats.every == 0 {
+            return f(self);
+        }
+        let t = akuma_gpu_map::sys::monotonic_us();
+        let r = f(self);
+        self.stats.copies += 1;
+        self.stats.copy_bytes += bytes as u64;
+        self.stats.copy_us += akuma_gpu_map::sys::monotonic_us() - t;
+        r
     }
 
     /// The scratch buffer for a kernel with private memory, grown (replaced) when this kernel

@@ -231,7 +231,7 @@ unsafe fn copy(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int) -> R
             },
             k => k,
         };
-        match kind {
+        rt.timed_copy(n, |rt| match kind {
             // SAFETY: the caller's host source is valid for `n` bytes.
             HOST_TO_DEVICE => rt.to_device(d, unsafe { slice::from_raw_parts(src.cast::<u8>(), n) }),
             // SAFETY: the caller's host destination is valid for `n` bytes and not aliased.
@@ -243,7 +243,7 @@ unsafe fn copy(dst: *mut c_void, src: *const c_void, n: usize, kind: c_int) -> R
                 Ok(())
             }
             k => Err(refuse(HipError::InvalidValue, &std::format!("hipMemcpy kind {k}"))),
-        }
+        })
     })
 }
 

@@ -477,8 +477,9 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
     }
 }
 
-/// `gpu gart [frag=N] [bigk=N]`: the PTEs' fragment (default: 9 when the block allows it) and
-/// the L2 TLB's big-page fragment size (default: leave it), for A/B measurement.
+/// `gpu gart [frag=N] [bigk=N] [mtype=uc|nc]`: the PTEs' fragment (default: 9 when the block
+/// allows it), the L2 TLB's big-page fragment size (default: leave it) and the pages' memory
+/// type (default `uc`: every access to DRAM; `nc` caches in the GPU's L2), for A/B measurement.
 fn gart_on(g: &mut Gpu, opts: &[&str]) {
     let mut desc = g.gart_desc().or_die();
     let mut bigk = None;
@@ -487,7 +488,9 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
         match o.split_once('=') {
             Some(("frag", v)) => desc.frag = num(v),
             Some(("bigk", v)) => bigk = Some(num(v)),
-            _ => fail("usage: gpu gart [frag=N] [bigk=N]"),
+            Some(("mtype", "uc")) => desc.mtype = gart::Mtype::Uncached,
+            Some(("mtype", "nc")) => desc.mtype = gart::Mtype::Cached,
+            _ => fail("usage: gpu gart [frag=N] [bigk=N] [mtype=uc|nc]"),
         }
     }
     let tbytes = gart::table_bytes(desc.bytes);
