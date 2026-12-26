@@ -152,10 +152,36 @@ Two separate deficits:
    CPUs 2-5 during a barrier is the next measurement.
 2. **Compute 18 % slower** with memory bandwidth equal: the llama-bench gap. Unexplained.
 
+## The barrier is OpenMP's wait (2026-12-26, 02:30-04:00)
+
+Compute threads strict on 2-5 (`-C 3c --cpu-strict 1`), the rest of llama-server elsewhere; same
+musl binary on both systems; raw numbers in the gym (`docs/runs/20261226T030000Z-lfm3-barrier-cost-akuma-vs-linux.md`).
+
+| llama-server | Akuma | Linux |
+|---|---|---|
+| process mask CPU 1 (libgomp sees 1 CPU for 4 threads and stops spinning) | 14.5 tok/s | 45.7 |
+| process unpinned | 39.7 | 47.5 |
+| unpinned, `OMP_WAIT_POLICY=passive` (every barrier a futex sleep) | 12.5-31.2 | 45.3 |
+| **built with `GGML_OPENMP=OFF`** (ggml's spinning threadpool), unpinned | **45.6** | not run |
+| llama-bench `3c` t4, OpenMP / no OpenMP | 41.8 / **45.7** | 49.7 (OpenMP) |
+
+Barrier time per thread with ggml's own threadpool: 0.16-0.30 s, Linux's figure. The wake itself is
+what is slow: `barprobe` (4 self-pinned threads, no OpenMP) costs 12.5-14.6 us per futex barrier
+round on Akuma against 3.2-6.0 on Linux; spin barriers 1.6 vs 0.45 us. Migration is ruled out: a
+single-CPU process mask before the threads self-pin changes nothing and no thread is ever seen off
+its CPU. The IPI is ruled out too: `idlemwait=1` now waits on the core's own `HALTED` line
+(`smp::wait_halted`), so 802k wakes went out with no IPI, and neither the probe nor the server moved.
+The ~10 us is software on the futex wake path.
+
+The passive OpenMP row was 12.5 on one boot and 31.2 on two later ones; the earlier boot had the
+:8080 production server (8 threads, idle) running. Unexplained.
+
 ## Still open
 
 - Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
-- Barrier wait 10x Linux's in llama-server (above): what runs on the compute CPUs during a barrier.
+- A futex wake round trip is ~10 us more than Linux's and it is not the IPI: timestamp each hop
+  (syscall entry, `wake_ready`, the target's pick, return to user) with `barprobe futex`.
+- Build llama.cpp with `GGML_OPENMP=OFF` on Akuma (45.6 vs 39.7 tok/s); measure that build on Linux too.
 - Compute 18 % slower at equal clocks and bandwidth.
 - The idle wake storm: only one core should arm for another thread's deadline (`deadline_bsp=1` measured as a
   no-op, its own bug), and the mixer and MT7925 daemons should not poll sub-millisecond.
