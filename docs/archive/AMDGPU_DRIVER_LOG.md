@@ -130,3 +130,20 @@ on the yoga.
 
 - `proposals/AMDGPU_COMPUTE.md`: the plan, options and phases.
 - `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md`: the CPU decode work that set the 50.5 tok/s baseline.
+
+### 2026-12-26 — phase 2 code: discovery, firmware, PSP ring (465e9e08)
+
+- `akuma-amdgpu` gained `discovery`, `ucode`, `psp`, `gc11`; 28 host tests including a fake PSP that
+  checks ring create, every command frame, the fence and write-pointer wrap, and ring adoption by a
+  later run.
+- `userspace/gpu`: `health` and `discovery` run on the yoga7 under Akuma. Discovery prints the same
+  IP list as phase 0. Health before any write: PSP `ring_cmd=0x80c00000` (ready), no ring,
+  GRBM/CP/RLC bootload/VM fault all 0, gfxclk 0, socket 3962 mW, SoC 36 °C.
+- C2PMSG_81 is not a version: it read 0x0024c904 then 0x00291698 an hour later. It counts — the
+  sOS heartbeat. `gpu` labels it `sos_alive`; nonzero is all the driver checks.
+- With PSP loading, AMD's GC 11 path touches no IMU register: it only waits for
+  `RLC_RLCS_BOOTLOAD_STATUS` bit 31 with `CP_STAT == 0` (`gfx_v11_0.c`). Phase 2 ends at that read.
+- Firmware for the run is in the yoga's `/lib/firmware/amdgpu/`, copied from Pop's (same versions
+  Linux loaded); no apk on the box owns those files. `gc_11_5_3_imu.bin` is a symlink to
+  `gc_11_5_2_imu.bin` upstream.
+- Not yet run: `gpu psp ring` and `gpu psp load` (they write GPU state).
