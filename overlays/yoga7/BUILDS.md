@@ -1,0 +1,54 @@
+# What is on the yoga, built from what, with what, where
+
+Every binary placed on the yoga7 (192.168.1.183) by hand, outside the rootfs image `build.sh`
+makes. One row per artifact: where it lives, its md5 (check with `md5sum` before trusting it),
+its source, the toolchain, and the machine that built it. **Add or update the row in the same
+change that ships the file**, and mark a row superseded rather than deleting it.
+
+Machines: **ryzen** = the workstation (Pop!_OS x86_64); **akuma** = the yoga's own Akuma (Alpine
+latest-stable userland, `apk`), building natively; **pop** = the yoga's Pop!_OS.
+
+Why it is a mess: three compilers produce GPU code (TheRock's AMD clang 24, Alpine clang 23,
+the TheRock bitcode), two libcs exist (musl on Akuma, glibc on Pop), and host code comes from
+both ryzen (Rust, cross) and the yoga (C/C++, native). A HIP object's device bitcode must come
+from a clang no newer than the one that links it.
+
+## Kernel
+
+| On the yoga | md5 | Source | Toolchain | Built on |
+|---|---|---|---|---|
+| ESP `EFI/akuma/akuma-amd64` | `e60e4ca06e139e4bd6b05df8d5c77cd6` | akuma `amdgpu-user` 926bbb6d | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (30.9 MB, mt7925 present) | ryzen, 2026-12-26 |
+
+## GPU userspace (Akuma)
+
+| On the yoga | md5 | Source | Toolchain | Built on |
+|---|---|---|---|---|
+| `/bin/gpu` | `b5f5931886d019915f6fd9a8b4ab00a0` | akuma `amdgpu-user`, between ccc1f639 and 436d2453 (commit not recorded at the time) | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
+| `/opt/hip/lib/libamdhip64.so` | `8ad002b5b3a7899599472d61c0672ad3` | akuma `amdgpu-user` 926bbb6d, `userspace/hip` | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, linker `x86_64-linux-musl-gcc` 11.2.1 (`~/.local/bin`), `-crt-static` off: needs `libc.so` + `libgcc_s.so.1` | ryzen, 2026-12-26 |
+| `/opt/hip/include` | (tree) | TheRock gfx1153 SDK 10.2.0 (`therock-gfx1153-10.2.0.tar.gz`, sha256 `6bd9cc39…`), HIP 7.17.26434 headers (MIT) | — | unpacked on ryzen |
+| `/opt/hip/amdgcn/bitcode/*.bc` | tar `e195f877557fc36e43cf73bdb5815e13`; `ocml.bc` `d1ef7057fda89941144a85aaea08f8ea`, `ockl.bc` `ce645e13ad1e25f3ce6b11ffbf2b602e` | ROCm/llvm-project `amd-staging` e09bb730 `amd/device-libs` (NCSA) | Alpine clang 23.1.6 in an Alpine 3.25.1 root under bwrap: `sh overlays/yoga7/hip-devlibs.sh DIR` | ryzen, 2026-12-26 |
+| `/opt/hip/share/hip/version` | — | written by `hip-devlibs.sh` (7.17.26434, matching the headers) | — | ryzen |
+| `/opt/hip/lib/llvm/amdgcn/bitcode` | — | **superseded**: TheRock's LLVM-24 bitcode; warns on every clang23 link. Use `--rocm-device-lib-path=/opt/hip/amdgcn/bitcode` | AMD clang 24.0.0git | TheRock |
+| `/lib/gpu/vadd.co`, `/root/hip/vadd-therock.co` | `417f421ec1c4bf7f8d86c5e7f6e1bb90` | `vadd.hip` (scratch probe) | TheRock AMD clang 24.0.0git (bdc35841) | ryzen |
+| `/root/hip/vadd-alpine.co` | `3de05ea084bf081e4a9bdeb6a1a66c03` | same `vadd.hip` | Alpine clang 23.1.6, `-nogpulib` | akuma |
+| `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
+
+Compile line on Akuma (device math needs the bitcode and the version file):
+
+```sh
+/usr/lib/llvm23/bin/clang++ -x hip --offload-arch=gfx1153 -O2 -I/opt/hip/include \
+    --rocm-path=/opt/hip --rocm-device-lib-path=/opt/hip/amdgcn/bitcode -c x.hip
+/usr/lib/llvm23/bin/clang++ x.o -o x -L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib
+```
+
+## Toolchains on Akuma (apk, Alpine latest-stable)
+
+`clang23` 23.1.6, `lld23`, `llvm23`, `clang23-extra-tools` (`clang-offload-bundler`), `gcc` 15.2.0
+(`build-base`). Installed 2026-12-26.
+
+## llama.cpp
+
+| On the yoga | md5 | Source | Toolchain | Built on |
+|---|---|---|---|---|
+| `/root/build-noomp/bin/llama-server` | `fda86ca1b8fd10636ff4e9089713aba7` | `/src/github.com/netoneko/llama.cpp` 05b3348 | Alpine gcc 15.2.0 (musl), Release, `BUILD_SHARED_LIBS=ON`, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF` | akuma |
+| `/root/build-noomp/bin/libggml-cpu.so` | `8a804d27d6eea4fbbb540f0bee1fd9cd` | same | same | akuma |
