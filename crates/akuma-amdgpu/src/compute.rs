@@ -398,6 +398,33 @@ pub mod pm4 {
         [header(SET_UCONFIG_REG, 2), reg - super::UCONFIG_REG_START, value]
     }
 
+    pub const RELEASE_MEM: u32 = 0x49;
+    /// `CACHE_FLUSH_AND_INV_TS_EVENT` (`soc21_enum.h`).
+    pub const CACHE_FLUSH_AND_INV_TS_EVENT: u32 = 0x14;
+
+    /// A fence (`gfx_v11_0_ring_emit_fence`, 64-bit, no interrupt): once all earlier work is
+    /// done, write back GL2 and write `seq` to `addr` (8-byte aligned).
+    #[must_use]
+    pub const fn release_mem(addr: u64, seq: u64) -> [u32; 8] {
+        let gcr_seq = 1 << 22;
+        let gcr_gl2_wb = 1 << 21;
+        let gcr_glm_inv = 1 << 13;
+        let gcr_glm_wb = 1 << 12;
+        let cache_policy = 3 << 25;
+        let event = CACHE_FLUSH_AND_INV_TS_EVENT | (5 << 8);
+        let data_sel_64 = 2 << 29;
+        [
+            header(RELEASE_MEM, 7),
+            gcr_seq | gcr_gl2_wb | gcr_glm_inv | gcr_glm_wb | cache_policy | event,
+            data_sel_64,
+            addr as u32,
+            (addr >> 32) as u32,
+            seq as u32,
+            (seq >> 32) as u32,
+            0,
+        ]
+    }
+
     /// Write `value` to GPU address `addr` (dword aligned), waiting for the write to land.
     #[must_use]
     pub const fn write_data(addr: u64, value: u32) -> [u32; 5] {

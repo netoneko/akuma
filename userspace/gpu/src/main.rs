@@ -65,6 +65,8 @@ const Q_RPTR: u64 = 0x3000;
 const Q_WPTR: u64 = 0x3008;
 /// `WRITE_DATA`'s target.
 const Q_TEST: u64 = 0x3100;
+/// `RELEASE_MEM`'s 64-bit fence.
+const Q_FENCE: u64 = 0x3200;
 const HUB_DEFAULT_PAGE: u64 = 0x4000;
 const HUB_FAULT_PAGE: u64 = 0x5000;
 const HUB_PAGE_TABLE: u64 = 0x6000;
@@ -565,6 +567,24 @@ fn ping(g: &mut Gpu) {
         }
         if uptime() - start > 1_000_000 {
             print(&format!("vram: still {v:#010x} after 1 s\n"));
+            exit(1);
+        }
+    }
+
+    // 3. A fence: RELEASE_MEM writes a 64-bit sequence number once everything before it is done.
+    let seq = 0x1_0000_0000 | (uptime() & 0xffff_ffff); // fresh each run
+    psp::Vram::write(&mut w, COMPUTE + Q_FENCE, &0u64.to_le_bytes());
+    psp::Vram::fence(&mut w);
+    submit(&mut w, &pm4::release_mem(desc.ring - Q_RING + Q_FENCE, seq), "RELEASE_MEM");
+    let start = uptime();
+    loop {
+        let v = u64::from(u32_at(&mut w, COMPUTE + Q_FENCE)) | (u64::from(u32_at(&mut w, COMPUTE + Q_FENCE + 4)) << 32);
+        if v == seq {
+            print(&format!("fence: {seq:#x} after {} us -- the GPU signalled completion\n", uptime() - start));
+            break;
+        }
+        if uptime() - start > 1_000_000 {
+            print(&format!("fence: still {v:#x} after 1 s (want {seq:#x})\n"));
             exit(1);
         }
     }
