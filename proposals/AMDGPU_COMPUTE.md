@@ -1,6 +1,6 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
-**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phase 1's kernel half is written (`/dev/gpu0`, `crates/akuma-gpudev`, `userspace/probes/amd64/gpuprobe`), not yet run on the yoga7.
+**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0 and 1 done on the yoga7 (results below); next is phase 2, the PSP ring and firmware load, in a userspace Rust driver.
 
 ## Why
 
@@ -178,6 +178,36 @@ Each phase ends on a number or a visible result.
    - **Targets:** decode ≥ 60 tok/s, prefill ≥ 600 tok/s.
 7. **Into the kernel** (K1): the crate, the feature, `/dev/gpu0`, the `forbid`/`unsafe` budget. `powersaved` learns
    GPU load.
+
+## Results
+
+### Phase 0 (2026-12-26, Pop, Linux 7.3.9, observation only)
+
+Read from amdgpu's sysfs and debugfs; raw files kept on the yoga7 in `/root/gpu-phase0`.
+
+- **BARs** (`resource`): BAR0 VRAM `0x4800000000`, 512 MiB; BAR2 doorbells `0xb0000000`, 2 MiB; BAR5 registers
+  `0xb0400000`, 512 KiB.
+- **IP discovery** (`amdgpu_discovery`, 10 KiB) starts with `0x28211407` and is the same table as the top 64 KiB of
+  VRAM; it has an `IPDS` header at 0x3c. The driver can locate every block's registers from it without Linux's tables.
+- **Firmware loaded by Linux:** MEC 0x24, ME 0x21, PFP 0x35, RLC/RLCP 0x1154050a, IMU 0x0b342600, SDMA0 0x0b, MES 0x96,
+  MES_KIQ 0x75, TOC 0x0b, SMU 101.61.0, DMCUB 0x09005a00, VCN 0x09118037. **SOS is 0**: there is no PSP SOS stage to
+  load; the platform firmware starts the PSP, as expected.
+- **Linux runs MES.** This driver will not (phase 3 programs an MEC HQD directly).
+- **Clocks:** sclk 600 / 678 / 2900 MHz; mclk 400 / 800 / 1000 MHz; fclk 400..2000 MHz in 8 steps.
+- `mem_info_vram_total` 512 MiB, all of it CPU-visible; GTT 7.47 GiB.
+
+### Phase 1 (2026-12-26, Akuma, kernel 443c11d5, `gpuprobe`)
+
+`/dev/gpu0` offered at boot. Every `gpuprobe` check passed on the hardware:
+
+- INFO: `1002:1902` rev `c0`, `vram_mc_base 0x8000000000`; the BARs match Linux's `resource` exactly.
+- Reserved ranges: the fbcon framebuffer `[0x4800000000, 0x48008ca000)` and the SMU pages `[0x4800a00000, 0x4800a02000)`.
+- BAR5 mapped: SMU `C2PMSG_90` reads 1.
+- The top 64 KiB of VRAM, mapped write-combining: `28211407 00000001 057870c9 6637003c ...`, byte-for-byte the head of
+  Linux's `amdgpu_discovery`.
+- Refusals: framebuffer EPERM, `MAP_PRIVATE` EINVAL, `PROT_EXEC` EACCES, second owner EBUSY.
+
+Open: `/dev/gpu0` opens but `ls /dev/gpu0` does not list it (it is a control path, like the other host-root nodes).
 
 ## Open questions
 
