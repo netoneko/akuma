@@ -572,13 +572,17 @@ impl Runtime {
             return Ok(());
         }
         let start = akuma_gpu_map::sys::monotonic_us();
+        let mut polls = 0u64;
         loop {
             let got = self.fence_now();
             if got >= seq && got <= self.last_seq {
                 self.done_seq = got;
                 break;
             }
-            if akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
+            // 32 spins between reads: the fence is coherent RAM, so every read that misses is
+            // a snoop round trip; polling at full speed burns that for nothing between fences.
+            polls += 1;
+            if polls % 32 == 0 && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
                 let (active, rptr, wptr) = self.gpu.hqd_state();
                 let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
                 return Err(refuse(
