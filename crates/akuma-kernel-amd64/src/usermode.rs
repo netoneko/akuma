@@ -1514,7 +1514,9 @@ fn share_parent_memory_into(
         // raw-entry walker cannot disagree. The arms below are its four classes, in its order.
         let in_shared = shared_ranges.iter().any(|(start, end)| va >= *start && va < *end);
         let class = akuma_user_tree::fork_leaf(
-            if leaf.attr == akuma_mmu::MemAttr::WriteBack {
+            // A claimed page (`gpumem=`, `kvmmem=`) is write-back RAM its owner holds, not the
+            // process: no share count, no copy-on-write, the same frame in the child.
+            if leaf.attr == akuma_mmu::MemAttr::WriteBack && akuma_pmm::claims::claimed_by(pa).is_none() {
                 akuma_user_tree::Backing::Ram
             } else {
                 akuma_user_tree::Backing::Device
@@ -1524,10 +1526,10 @@ fn share_parent_memory_into(
             leaf.cow,
         );
 
-        // A device page (`/dev/fb0`'s write-combining framebuffer) is not PMM
-        // RAM: no share count, no ledger entry, no copy-on-write — the child
-        // simply maps the same device memory the same way. Counting it would
-        // hand the framebuffer to the page allocator when the child exits.
+        // A device page (`/dev/fb0`'s write-combining framebuffer) or a claimed
+        // page is not the process's RAM: no share count, no ledger entry, no
+        // copy-on-write — the child simply maps the same memory the same way.
+        // Counting it would hand it to the page allocator when the child exits.
         if class == akuma_user_tree::ForkLeaf::Device {
             if !child_space.map_device_page(va, pa, leaf.prot, leaf.attr) {
                 ok = false;

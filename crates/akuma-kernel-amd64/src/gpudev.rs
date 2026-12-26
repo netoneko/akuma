@@ -22,14 +22,15 @@ static OWNER: AtomicU32 = AtomicU32::new(0);
 ///
 /// With `gpumem=<MiB>` on the command line this also takes that much contiguous RAM from the page
 /// allocator, while memory is unfragmented, and keeps it for the device's life: it is offered
-/// as `akuma_gpudev::SYSMEM` and never freed (the mappings of it are untracked device pages, as
-/// the BARs' are, so no teardown path hands it back).
+/// as `akuma_gpudev::SYSMEM` and never freed. The block is an `akuma_pmm::claims` claim, so the
+/// allocator refuses (and logs) any attempt to free or share-count a page of it, and `fork`
+/// gives a child the same frames rather than copy-on-write ones.
 pub fn register(mut d: Device) {
     use crate::serial;
     if let Some(bytes) = akuma_gpudev::sysmem_request(akuma_params::line()) {
         let align = akuma_gpudev::SYSMEM_ALIGN;
         let pages = usize::try_from((bytes + align) / akuma_gpudev::PAGE_SIZE).unwrap_or(usize::MAX);
-        if let Some(pa) = akuma_pmm::alloc_pages_contiguous_zeroed(pages) {
+        if let Some(pa) = akuma_pmm::claims::claim_contiguous_zeroed(pages, akuma_pmm::claims::Owner::Gpumem) {
             let phys = (pa as u64).next_multiple_of(align);
             d.sysmem = Some(akuma_gpudev::Bar { phys, size: bytes });
             serial::puts("  [gpu0] gpumem: 0x");

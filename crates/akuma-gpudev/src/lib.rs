@@ -11,9 +11,8 @@
 //!   ([`Device::sysmem`], [`sysmem_request`]): one physically contiguous range taken at boot,
 //!   offered as selector [`SYSMEM`] and mapped write-back. The driver points the GPU's page
 //!   table at it; the model's weights live there, as the VRAM carveout is too small for them.
-//!   **A process that maps it must not `fork`**: the amd64 fork classifies every write-back
-//!   leaf as RAM it owns and makes it copy-on-write, so the child's exit would hand a page of
-//!   the block to the page allocator (the hypervisor's `mmap_frames` pages share the hazard).
+//!   The block is an `akuma_pmm::claims` claim: the allocator refuses (and logs) any free or
+//!   share count of a page of it, and `fork` gives a child the same frames, not copies.
 //!
 //! This crate is those decisions. The PCI device, the page tables and the fd table stay in the
 //! kernel (`crates/akuma-kernel-amd64/src/gpudev.rs`).
