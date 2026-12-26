@@ -39,7 +39,7 @@ use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
 use libakuma::{close, eprint, exit, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu forkcheck | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
 
 
 /// The driver's work area in VRAM: ring, command buffer, fence, firmware staging. Clear of the
@@ -939,6 +939,56 @@ fn run_vadd(gpu: &mut Gpu, n: u32, mode: &str) {
     }
 }
 
+/// `gpu forkcheck`: does a forked child share the gpumem block with its parent, as the GPU
+/// does, or get copy-on-write copies of it? The kernel's `akuma_pmm::claims` says share.
+///
+/// The parent writes right after the fork (on a kernel that made the block CoW that write
+/// would move the parent onto a private copy, cut off from the GPU), the child writes later and
+/// exits; then the parent's mapping, and a fresh mapping of the same block, must both see the
+/// child's writes.
+fn fork_check() {
+    let fd = open("/dev/gpu0", open_flags::O_RDWR | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        fail("cannot open /dev/gpu0");
+    }
+    let m = map(fd, akuma_gpudev::SYSMEM, 0, 2 * 4096, true);
+    m.write32(0, 0x1111_1111);
+    m.write32(4096, 0x1111_1111);
+    let child = match libakuma::fork() {
+        Ok(libakuma::ForkResult::Child) => {
+            libakuma::sleep_ms(200);
+            m.write32(0, 0x2222_2222);
+            m.write32(4096, 0x3333_3333);
+            exit(0);
+        }
+        Ok(libakuma::ForkResult::Parent(pid)) => pid,
+        Err(e) => fail(&format!("fork: {e}")),
+    };
+    m.write32(0, 0xaaaa_aaaa);
+    let start = uptime();
+    let status = loop {
+        if let Some((_, code)) = libakuma::waitpid(child) {
+            break code;
+        }
+        if uptime() - start > 5_000_000 {
+            fail("the child did not exit in 5 s");
+        }
+        libakuma::sleep_ms(10);
+    };
+    let fresh = map(fd, akuma_gpudev::SYSMEM, 0, 2 * 4096, false);
+    let got = [m.read32(0), m.read32(4096), fresh.read32(0), fresh.read32(4096)];
+    print(&format!(
+        "forkcheck: child exit {status}; parent sees {:#010x} {:#010x}, a fresh mapping sees {:#010x} {:#010x}\n",
+        got[0], got[1], got[2], got[3]
+    ));
+    if got == [0x2222_2222, 0x3333_3333, 0x2222_2222, 0x3333_3333] {
+        print("forkcheck: parent and child share the gpumem frames -- no copy-on-write\n");
+    } else {
+        print("forkcheck: FAILED -- the parent's view and the block have come apart (copy-on-write?)\n");
+        exit(1);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     let a = |i| libakuma::arg(i).unwrap_or("");
@@ -956,6 +1006,7 @@ pub extern "C" fn main() {
             run_iota(&mut open_gpu(), wgs);
         }
         ("gart", "", "") => gart_on(&mut open_gpu()),
+        ("forkcheck", "", "") => fork_check(),
         ("run", "vadd", n) => {
             let n = if n.is_empty() { 4096 } else { n.parse().unwrap_or_else(|_| fail("n: a number")) };
             run_vadd(&mut open_gpu(), n, a(4));

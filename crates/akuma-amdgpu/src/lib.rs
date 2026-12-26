@@ -57,6 +57,11 @@ pub mod smu14 {
     /// `VBIOSSMC_Message_Count`: the display mailbox's are `1..DISPLAY_MSG_COUNT` (`dcn35_smu.c`).
     pub const DISPLAY_MSG_COUNT: u16 = 0x1E;
 
+    /// The code a refused message reports in place of a firmware response: no SMU answer is
+    /// this large (theirs are a byte), so a refusal is never mistaken for `0xfe`, the
+    /// firmware's own "unknown command".
+    pub const REFUSED: u32 = 0x8000_0000;
+
     /// Is `msg` one the firmware's interface defines?
     ///
     /// Anything else (an id past the documented set, or 0) is never sent: an undocumented message is a firmware path nobody has

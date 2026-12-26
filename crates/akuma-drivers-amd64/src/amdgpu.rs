@@ -357,7 +357,7 @@ pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
         serial::puts(" arg 0x");
         serial::put_hex(u64::from(arg));
         serial::puts(": not a documented message, not sent\n");
-        return Err(0xfe);
+        return Err(smu14::REFUSED);
     }
     let mut g = MAILBOX.lock();
     let Some(mb) = g.as_mut() else { return Err(u32::MAX) };

@@ -813,6 +813,10 @@ pub fn dev_write(buf: u64, len: usize) -> u64 {
                 };
                 SMU_LAST.store(u64::from(display) << 63 | u64::from(msg) << 32 | u64::from(arg), Ordering::Release);
                 SMU_LAST_ANSWER.store(u64::from(code) << 32 | u64::from(ret), Ordering::Release);
+                // Not a documented message: nothing reached the SMU (logged by the driver).
+                if code == akuma_amdgpu::smu14::REFUSED {
+                    return crate::fd::errno::EPERM;
+                }
             }
             Parsed::Ok(Ctl::DcfclkMin(mhz)) => {
                 let msg = akuma_amdgpu::smu14::DISPLAY_MSG_SET_HARD_MIN_DCFCLK;
