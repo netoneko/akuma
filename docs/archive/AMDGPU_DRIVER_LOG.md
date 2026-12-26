@@ -197,3 +197,31 @@ Sent by hand with the user at the machine: `echo smu=p:16:1 > /dev/power`, answe
 
 `gpu psp load` now sends `EnableGfxImu` after `AUTOLOAD_RLC` (`smu14::MSG_ENABLE_GFX_IMU`).
 Phase 2 is done. Next is phase 3: GFX hub/VMID 0 setup and a MEC compute queue.
+
+### 2026-12-26 — first packets: a compute queue runs PM4 under Akuma (0d935145)
+
+The user watched at the machine.
+
+`gpu queue` set up the following, following AMD's sequences in `akuma_amdgpu::compute`:
+
+- the GFX hub's VMID 0: system aperture (the firmware had already set the FB window and the
+  aperture), L1 TLB system-access mode 3, L2 cache, context 0 over an empty one-page table,
+  AGP off;
+- the NBIO doorbell aperture (it read 0);
+- the MEC unhalted (`CP_MEC_CNTL` 0x40000000 -> 0);
+- one compute queue, ME1 pipe 0 queue 0, loaded straight into its HQD registers with no MES and
+  no KIQ: a 4 KiB ring at MC 0x8011000000 and doorbell dword 6. The HQD reads active.
+
+`gpu ping` then submitted two packets:
+
+| packet | result |
+|---|---|
+| `SET_UCONFIG_REG SCRATCH_REG0 = 0xdeadbeef` (AMD's `ring_test_ring`; the CPU first wrote 0xcafedead) | read back 0xdeadbeef after **13 us**; HQD rptr = wptr = 3, rptr report 3 |
+| `WRITE_DATA` 0xcafef00d to VRAM (MC 0x8011003100) | the CPU read 0xcafef00d from VRAM after **10 us** |
+
+`gpu health` afterwards: no VM fault, GRBM idle, PSP ready, GFX 35 °C.
+
+The whole chain works: PSP firmware, the SMU's GFX power-up, the RLC, the MEC, the HQD, the
+doorbell, the CP's packet fetch, register writes, and memory writes through the GFX hub. Next:
+a `RELEASE_MEM` fence, then the first shader (each thread stores its index), with code built by
+the nightly rustc's LLVM for `gfx1153`.
