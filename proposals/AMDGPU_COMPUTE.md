@@ -172,6 +172,28 @@ OpenBSD's tree.
 
 **Recommendation: R2.** Then R1 if Akuma wants Vulkan for other reasons.
 
+**R2 as a HIP runtime shim (2026-12-26).** R2 is done as a thin `libamdhip64` over our driver rather than as a new
+ggml backend. llama.cpp's own `ggml-hip` then builds unchanged: every kernel, its launch choices, flash
+attention and `SSM_CONV`.
+
+- **The HIP surface it needs.** The prebuilt gfx1153 `libggml-hip.so` (AMD-Ecosystem, MIT) imports 51 HIP runtime
+  functions and 11 hipBLAS ones.
+  - About 30 of the runtime functions matter: device queries, malloc/free, memcpy/memset (a CPU copy and a fence
+    on unified memory), streams, events, fat-binary registration and `hipLaunchKernel`.
+  - Graph capture (6) is switched off with `GGML_HIP_GRAPHS=OFF`, and peer access (3) has nothing to do with one
+    GPU.
+  - hipBLAS serves only float matmuls; LFM3's quantized matmuls never call it.
+- **The toolchain.** Device code is built by the gfx1153 ROCm SDK tarball (TheRock `therock-dist-linux-gfx1153-10.2.0`,
+  AMD clang 24). It runs from a directory and needs no install.
+  - A HIP object carries a `.hip_fatbin` section: a `__CLANG_OFFLOAD_BUNDLE__` with the gfx1153 code object.
+  - That code object's `amdhsa.kernels` metadata note lists the kernel arguments, followed by hidden ones (block
+    counts, group sizes, remainders, ...) that the launcher fills in.
+- **What the driver adds:**
+  - Parsing the offload bundle and the metadata note (host-tested in `akuma-amdgpu`).
+  - Filling in the hidden arguments.
+  - Memory from GPU page tables over pinned process RAM, because the 1 GB model does not fit the 512 MiB carveout.
+  - Streams on the PM4 queue, with events as `RELEASE_MEM` fences.
+
 ## Phases
 
 Each phase ends on a number or a visible result.
@@ -189,9 +211,14 @@ Each phase ends on a number or a visible result.
 3. **GPUVM and one MEC queue.** Pass/fail: a `WRITE_DATA` PM4 packet writes a constant to a CPU buffer, then a
    `RELEASE_MEM` fence lands.
 4. **First dispatch.** Pass/fail: a clang-built `gfx1153` kernel adds two buffers and the CPU checks the result.
-5. **ggml-akuma mat-vec.**
-   - Q4_K mat-vec on the GPU, everything else on the CPU, in `llama-bench`.
-   - Compare against the CPU row (50.5) and against phase 0's estimate.
+5. **llama.cpp's ggml-hip over a HIP shim** (R2, shim form above).
+   - a. **Bundle and metadata.** Parse the offload bundle and the `amdhsa.kernels` note, and fill in the hidden
+     arguments. Pass/fail: a HIP-built `vadd` runs under `gpu` with the CPU checking the result.
+   - b. **GPU page tables for system RAM.** The 4-level GPUVM for VMID 1, and pinned pages from Akuma through
+     `/dev/gpu0`. Pass/fail: `vadd` reads and writes malloc'd process memory.
+   - c. **The shim.** About 30 HIP functions, built as `libamdhip64.so` for musl. Pass/fail: llama.cpp's
+     `test-backend-ops` passes for LFM3's 16 ops.
+   - d. **`llama-bench` on Akuma.** Compare against the CPU row (317 / 50.4) and Vulkan's (695 / 65.9).
 6. **More ops, fewer round trips.** Capture a token's graph into one IB so a token is one submission.
    - **Targets:** decode ≥ 60 tok/s, prefill ≥ 600 tok/s.
 7. **Into the kernel** (K1): the crate, the feature, `/dev/gpu0`, the `forbid`/`unsafe` budget. `powersaved` learns
