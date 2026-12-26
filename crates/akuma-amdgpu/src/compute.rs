@@ -461,6 +461,33 @@ pub mod pm4 {
         ]
     }
 
+    pub const ACQUIRE_MEM: u32 = 0x58;
+    /// `PACKET3_ACQUIRE_MEM_GCR_CNTL_*` (`nvd.h`): what an acquire invalidates or writes back.
+    pub mod gcr {
+        pub const GLI_INV: u32 = 1 << 0;
+        pub const GLM_WB: u32 = 1 << 4;
+        pub const GLM_INV: u32 = 1 << 5;
+        pub const GLK_WB: u32 = 1 << 6;
+        pub const GLK_INV: u32 = 1 << 7;
+        pub const GLV_INV: u32 = 1 << 8;
+        pub const GL1_INV: u32 = 1 << 9;
+        pub const GL2_INV: u32 = 1 << 14;
+        pub const GL2_WB: u32 = 1 << 15;
+        /// Everything: the instruction (GLI), scalar (GLK), vector (GLV), GL1, metadata (GLM)
+        /// and GL2 caches.
+        pub const ALL: u32 = GLI_INV | GLM_WB | GLM_INV | GLK_WB | GLK_INV | GLV_INV | GL1_INV | GL2_INV | GL2_WB;
+    }
+
+    /// Invalidate (and write back) the shader caches over the whole address space.
+    ///
+    /// What an HSA dispatch packet's acquire fence does. Without it a kernel
+    /// loaded where another one was runs the old one's instructions out of the instruction
+    /// cache, and reads the old kernel arguments out of the scalar cache.
+    #[must_use]
+    pub const fn acquire_mem(gcr_cntl: u32) -> [u32; 8] {
+        [header(ACQUIRE_MEM, 7), 0, 0xffff_ffff, 0x00ff_ffff, 0, 0, 0x0000_000a, gcr_cntl & 0x7ffff]
+    }
+
     /// Write `value` to GPU address `addr` (dword aligned), waiting for the write to land.
     #[must_use]
     pub const fn write_data(addr: u64, value: u32) -> [u32; 5] {

@@ -39,7 +39,7 @@ use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
 use libakuma::{close, eprint, exit, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu run vadd [n] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
 
 
 /// The driver's work area in VRAM: ring, command buffer, fence, firmware staging. Clear of the
@@ -795,12 +795,20 @@ fn vm_fault(g: &mut Gpu) -> u32 {
     st
 }
 
-fn run_vadd(gpu: &mut Gpu, n: u32) {
+fn run_vadd(gpu: &mut Gpu, n: u32, mode: &str) {
     let g = gpu;
     const BLOCK: u32 = 64;
     if n == 0 || n > 1 << 22 {
         fail("n: 1..=4194304");
     }
+    // Where a, b and c live: `ram` all three in gpumem (through the GART), `vram` all three in
+    // the carveout, `cvram` the inputs in RAM and the output in VRAM.
+    let in_vram: [bool; 3] = match mode {
+        "" | "ram" => [false; 3],
+        "vram" => [true; 3],
+        "cvram" => [false, false, true],
+        _ => fail("placement: ram | vram | cvram"),
+    };
     let (active, _, _) = g.hqd_state();
     if active & 1 == 0 {
         fail("the HQD is not active: run `gpu queue` first");
@@ -824,21 +832,30 @@ fn run_vadd(gpu: &mut Gpu, n: u32) {
     let mut placed = alloc::vec![0u8; Q_CODE_BYTES];
     let bytes = codeobj::place(elf, &mut placed).unwrap_or_else(|e| fail(&format!("{VADD}: {e:?}")));
 
-    // a, b, c in the gpumem block, each page aligned.
+    // a, b, c each page aligned: at `k * stride` in gpumem, or at Q_OUT + k * stride in VRAM.
     let len = u64::from(n) * 4;
     let stride = len.next_multiple_of(4096);
-    let ram = map(g.fd, akuma_gpudev::SYSMEM, 0, 3 * stride, true);
-    let mut buf = alloc::vec![0u8; len as usize];
-    for (k, scale) in [(0u64, 1.0f32), (1, 2.0)] {
-        for (i, d) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *d = (i as f32 * scale).to_le_bytes();
-        }
-        ram.write((k * stride) as usize, &buf);
+    if in_vram.contains(&true) && 3 * stride > Q_OUT_BYTES {
+        fail(&format!("in VRAM, n is at most {}", Q_OUT_BYTES / 3 / 4096 * 1024));
     }
-    ram.fill((2 * stride) as usize, len as usize, 0xa5);
+    let mc = g.addressing().mc_base + COMPUTE;
+    let ram = map(g.fd, akuma_gpudev::SYSMEM, 0, 3 * stride, true);
+    let mut win = g.compute_window();
+    let gpu_addr = |k: u64| if in_vram[k as usize] { mc + Q_OUT + k * stride } else { desc.gpu_addr(k * stride) };
+    let mut buf = alloc::vec![0u8; len as usize];
+    for (k, scale) in [(0u64, 1.0f32), (1, 2.0), (2, f32::NAN)] {
+        for (i, d) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // c is poisoned so a kernel that never stored cannot pass.
+            *d = if k == 2 { [0xa5; 4] } else { (i as f32 * scale).to_le_bytes() };
+        }
+        if in_vram[k as usize] {
+            psp::Vram::write(&mut win, COMPUTE + Q_OUT + k * stride, &buf);
+        } else {
+            ram.write((k * stride) as usize, &buf);
+        }
+    }
     store_fence();
 
-    let mc = g.addressing().mc_base + COMPUTE;
     let gc = g.gc;
     {
         let mut b = Block { regs: &mut g.regs, ip: &gc };
@@ -847,12 +864,11 @@ fn run_vadd(gpu: &mut Gpu, n: u32) {
     let groups = n.div_ceil(BLOCK);
     let mut ka = alloc::vec![0u8; meta.kernarg_segment_size as usize];
     for (k, at) in [(0u64, 0usize), (1, 8), (2, 16)] {
-        ka[at..at + 8].copy_from_slice(&desc.gpu_addr(k * stride).to_le_bytes());
+        ka[at..at + 8].copy_from_slice(&gpu_addr(k).to_le_bytes());
     }
     ka[24..28].copy_from_slice(&n.to_le_bytes());
     let shape = hsameta::Shape { grid: [groups, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0 };
     hsameta::fill_hidden(&meta, &shape, &mut ka).unwrap_or_else(|e| fail(&format!("kernargs: {e:?}")));
-    let mut win = g.compute_window();
     psp::Vram::write(&mut win, COMPUTE + Q_CODE, &placed[..bytes as usize]);
     psp::Vram::write(&mut win, COMPUTE + Q_KERNARGS, &ka);
     psp::Vram::write(&mut win, COMPUTE + Q_FENCE, &0u64.to_le_bytes());
@@ -860,9 +876,9 @@ fn run_vadd(gpu: &mut Gpu, n: u32) {
     print(&format!(
         "vadd: {bytes}-byte image, {} kernarg bytes, a/b/c at GPU {:#x}/{:#x}/{:#x}, {groups} x {BLOCK} threads\n",
         ka.len(),
-        desc.gpu_addr(0),
-        desc.gpu_addr(stride),
-        desc.gpu_addr(2 * stride)
+        gpu_addr(0),
+        gpu_addr(1),
+        gpu_addr(2)
     ));
 
     let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [groups, 1, 1], block: [BLOCK, 1, 1] };
@@ -886,21 +902,37 @@ fn run_vadd(gpu: &mut Gpu, n: u32) {
             exit(1);
         }
     }
-    ram.read((2 * stride) as usize, &mut buf);
-    let mut bad = 0u32;
-    for (i, d) in buf.as_chunks::<4>().0.iter().enumerate() {
-        let v = f32::from_le_bytes(*d);
-        // Small integers are exact in f32: compare the bits.
-        if v.to_bits() != (i as f32 * 3.0).to_bits() {
-            if bad < 4 {
-                print(&format!("c[{i}] = {v} ({:#010x}), want {}\n", v.to_bits(), i as f32 * 3.0));
+    let check = |buf: &[u8], say: bool| {
+        let mut bad = 0u32;
+        for (i, d) in buf.as_chunks::<4>().0.iter().enumerate() {
+            let v = f32::from_le_bytes(*d);
+            // Small integers are exact in f32: compare the bits.
+            if v.to_bits() != (i as f32 * 3.0).to_bits() {
+                if say && bad < 4 {
+                    print(&format!("c[{i}] = {v} ({:#010x}), want {}\n", v.to_bits(), i as f32 * 3.0));
+                }
+                bad += 1;
             }
-            bad += 1;
         }
-    }
+        bad
+    };
+    let bad = if in_vram[2] {
+        psp::Vram::read(&mut win, COMPUTE + Q_OUT + 2 * stride, &mut buf);
+        check(&buf, true)
+    } else {
+        // First as the cache has it, then from memory: a difference means the GPU's stores
+        // reached RAM without invalidating the CPU's copies.
+        ram.read((2 * stride) as usize, &mut buf);
+        let cached = check(&buf, false);
+        ram.flush_cpu_cache((2 * stride) as usize, len as usize);
+        ram.read((2 * stride) as usize, &mut buf);
+        let bad = check(&buf, true);
+        print(&format!("c: {cached} wrong as cached, {bad} wrong after clflush\n"));
+        bad
+    };
     let fault = vm_fault(g);
     if bad == 0 && fault == 0 {
-        print(&format!("vadd: all {n} sums correct -- a HIP kernel read and wrote system RAM through the GART\n"));
+        print(&format!("vadd ({}): all {n} sums correct\n", if mode.is_empty() { "ram" } else { mode }));
     } else {
         print(&format!("vadd: {bad} of {n} wrong\n"));
         exit(1);
@@ -926,7 +958,7 @@ pub extern "C" fn main() {
         ("gart", "", "") => gart_on(&mut open_gpu()),
         ("run", "vadd", n) => {
             let n = if n.is_empty() { 4096 } else { n.parse().unwrap_or_else(|_| fail("n: a number")) };
-            run_vadd(&mut open_gpu(), n);
+            run_vadd(&mut open_gpu(), n, a(4));
         }
         ("gfxoff", "allow", "") => gfxoff(true),
         ("gfxoff", "forbid", "") => gfxoff(false),

@@ -297,6 +297,9 @@ pub fn dispatch(desc: &Descriptor, l: &Launch, gc_seg0: u32, out: &mut [u32]) ->
     }
     let mut w = Writer { out, n: 0 };
     let reg = |off: u32| gc_seg0 + off - SH_REG_START;
+    // The acquire an HSA dispatch packet carries: the code and arguments may be new.
+    let acquire = crate::compute::pm4::acquire_mem(crate::compute::pm4::gcr::ALL);
+    w.packet(crate::compute::pm4::ACQUIRE_MEM, &acquire[1..])?;
     // Every CU in every shader engine may run this queue's waves.
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff, 0xffff_ffff])?;

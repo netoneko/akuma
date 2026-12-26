@@ -194,6 +194,24 @@ impl Drop for Mapping {
     }
 }
 
+impl Mapping {
+    /// Write back and drop the CPU's cached copies of `[off, off + n)` (`clflush` per line, then
+    /// `mfence`), so the next read comes from memory: for RAM the GPU wrote without snooping.
+    #[track_caller]
+    pub fn flush_cpu_cache(&self, off: usize, n: usize) {
+        let start = self.at(off, n, 1);
+        let mut line = start & !63;
+        while line < start + n {
+            // SAFETY: `clflush` of an address inside this mapping (checked by `at`; the line
+            // start may precede `off` but not the page-aligned mapping start).
+            unsafe { core::arch::x86_64::_mm_clflush(line as *const u8) };
+            line += 64;
+        }
+        // SAFETY: `mfence` has no preconditions.
+        unsafe { core::arch::x86_64::_mm_mfence() };
+    }
+}
+
 /// Drain the CPU's write-combining buffers and order earlier stores before later ones: call it
 /// between filling memory the GPU will read and ringing the doorbell that tells it to.
 pub fn store_fence() {

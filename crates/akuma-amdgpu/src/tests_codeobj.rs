@@ -76,6 +76,13 @@ fn dispatch_programs_the_shader_registers_then_launches() {
     let go = find(&[compute::pm4::header(codeobj::DISPATCH_DIRECT, 4), 4, 1, 1, 0x8005]).expect("4 workgroups, wave32");
     assert!(pgm < go && args < go && block < go);
     assert_eq!(go + 5, n, "DISPATCH_DIRECT is last");
+    // First of all, the acquire: every shader cache, the instruction cache above all, is
+    // invalidated, so a kernel loaded over another never runs the old one's code.
+    let acq = compute::pm4::acquire_mem(compute::pm4::gcr::ALL);
+    assert_eq!(&p[..8], &acq);
+    assert_eq!(acq[0] >> 8 & 0xff, 0x58);
+    assert_ne!(acq[7] & compute::pm4::gcr::GLI_INV, 0);
+    assert_ne!(acq[7] & compute::pm4::gcr::GLK_INV, 0);
     assert!(codeobj::dispatch(&k.desc, &Launch { code: l.code + 4, ..l }, GC_SEG0, &mut out).is_err());
     assert!(codeobj::dispatch(&k.desc, &Launch { grid: [0, 1, 1], ..l }, GC_SEG0, &mut out).is_err());
     assert!(codeobj::dispatch(&k.desc, &l, GC_SEG0, &mut [0u32; 8]).is_err());
