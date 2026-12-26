@@ -11,8 +11,9 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + no 2900 MHz GPU clock floor (measured at 2400) | **54.3 +- 0.5** (10 runs back to back) | **718 +- 43** |
 | + activation loads in batches, packed Q4_K down | **57.9** (57.6-58.2, 3 runs of 4) | |
 | + two rows per lane group for plain Q4_K | **66.35 +- 0.94** (15 repetitions) | **749 +- 9** |
+| + FP16 WMMA prefill (2026-12-27) | 66 | **1009 +- 2** |
 
-Linux Vulkan on the same machine: 66 and ~900.
+Linux Vulkan on the same machine: 66 and ~900 (stock llama.cpp).
 
 The same model on the same boot, one after the other, with the package power the firmware reports (`gpumem=4096`):
 
@@ -81,6 +82,23 @@ between two tokens within 0.1 in log-probability; up to there log-probabilities 
 time (so through these kernels), 12 chunks of 512 tokens of `docs/reference`: 43.118 against 43.120.
 
 Every packed copy together is ~870 MB beside the 1.04 GB model, so the yoga7 now boots with `gpumem=4096`.
+
+## Prefill: 760 to 1009 tok/s
+
+83 % of a prefill was ggml's MMQ. Ceilings measured with `userspace/hip/tests/matmul/ceilings.hip`: 2.79 TMAC/s for WMMA
+from registers, int8 and FP16 alike, 2.5 and 2.3 from LDS; MMQ ran at ~1.4. It scales and offsets in FP32 after every 32
+weights. `mm_wmma` unpacks weights to FP16 with the scales applied and has nothing but WMMA left.
+
+That alone was slower than MMQ (490-550 tok/s). `extract.py` builds the kernel without its loads or without its matrix
+instructions; with neither, a 7680x2048x512 product still took 4.6 of 10 ms, all of it writing results:
+
+| 7680x2048, 512 columns | us |
+|---|---:|
+| each result its own 4-byte store, a quarter superblock a load | 9961 |
+| results through LDS and out as whole lines, a superblock a load | 4439 |
+
+Two guesses before that measurement (transfer sizes, prefetch) were worth 10 %. Perplexity at a batch of 512: 45.319
+against 45.332. Decode reads for comparison, no arithmetic, packed Q4_K: 87-100 GB/s, where the kernels run at 70-80 % of it.
 
 ## The runtime: draining, parking, and a comparison that was not one
 
