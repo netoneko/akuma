@@ -1104,7 +1104,13 @@ fn process(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // this kernel had its own wait loop and waiter table over the same
         // `akuma-syscalls-sync` decisions, and one table is what lets a
         // kernel-internal wake and a user `FUTEX_WAKE` reach the same waiters.
-        Syscall::Futex => to_glue(call, [a1, a2, a3, a4, a5, a6]),
+        Syscall::Futex => {
+            let slot = crate::sched::current_task();
+            crate::wakepath::enter(slot, a2);
+            let r = to_glue(call, [a1, a2, a3, a4, a5, a6]);
+            crate::wakepath::exit(slot, a2);
+            r
+        }
         // `wait4(pid, wstatus, options, rusage)` — x86_64 61. **Served by
         // `akuma-syscalls-glue` since 2026-09-10**, which is the whole point of
         // this target registering an exit `ProcessChannel` per child

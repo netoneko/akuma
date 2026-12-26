@@ -198,6 +198,7 @@ impl akuma_sched_amd64::Platform for Amd64 {
         // slot with `SWITCH_INS == 0` provably never ran. See [`dump_slot_table`].
         if to < MAX_TASKS {
             SWITCH_INS[to].fetch_add(1, Ordering::Relaxed);
+            crate::wakepath::switched_in(to);
             LAST_CORE[to].store(smp::cpu_index() as u32, Ordering::Relaxed);
         }
     }
@@ -1067,6 +1068,7 @@ fn idle_budget_ticks(quiet_before: u32) -> u32 {
 /// cannot slip between them and leave the core asleep past it.
 pub fn idle_loop() -> ! {
     loop {
+        crate::wakepath::mark(1);
         // **The lockless lap.** Most wakes find nothing to do: a tick, or a kick for a
         // thread a peer already took. Taking the BKL for each of them — on every idle
         // core, ~1.3k times a second each on the yoga7 — made the idle cores the BKL's
@@ -1092,6 +1094,7 @@ pub fn idle_loop() -> ! {
             smp::set_halted(false);
         }
         IDLE_HOUSEKEEPING_US[cpu].store(crate::net::uptime_us(), Ordering::Relaxed);
+        crate::wakepath::mark(2);
         // BKL-hold attribution: the idle thread never passes a syscall entry,
         // so without this its (dropped-window, reclaim) holds read `tag=511`.
         akuma_bkl::sync::set_holder_tag(
@@ -1112,6 +1115,7 @@ pub fn idle_loop() -> ! {
         // lockless callers (the SSH-wedge fix), and nothing here touches
         // BKL-protected state outside the bracket.
         smp::bkl_enter();
+        crate::wakepath::mark(3);
         // 5b slice 1: the idle loop is reclaim site 2 (`process::reclaim`'s
         // vetted list). Every exit's terminal drain (`run_process`) and the
         // boot drive loop's `yield_now` keep the RETIRED set near-empty while
@@ -1278,6 +1282,7 @@ pub fn idle_loop() -> ! {
                 }
             }
         }
+        crate::wakepath::mark(4);
         if !threading::try_yield() {
             // Announce the halt, then look once more without switching: a wake
             // that landed after the pick above either shows up here or sees the
@@ -2308,6 +2313,7 @@ fn begin_halt() -> u64 {
 /// the halt once, and one that sees the total change retries.
 #[inline]
 fn note_halted(since: u64) {
+    crate::wakepath::halt_exit();
     let now = akuma_cpu::tsc::rdtsc();
     let spent = now.wrapping_sub(since);
     #[cfg(feature = "power-stats")]

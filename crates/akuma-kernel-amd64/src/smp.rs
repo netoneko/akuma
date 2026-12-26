@@ -787,6 +787,7 @@ fn running_idle(i: usize) -> bool {
 }
 
 fn wake_ready(slot: usize) -> bool {
+    crate::wakepath::readied(slot);
     let Some(t) = topology() else { return false };
     let mut idle = 0;
     for (i, flag) in HALTED[..t.online()].iter().enumerate() {

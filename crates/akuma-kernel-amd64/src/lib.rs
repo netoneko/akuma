@@ -154,6 +154,7 @@ mod splash;
 #[doc(hidden)]
 pub mod testing;
 mod watchdog;
+mod wakepath;
 
 #[cfg(target_arch = "x86_64")]
 pub use multiboot2::kmain_mb2;

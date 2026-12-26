@@ -961,6 +961,7 @@ pub fn render_proc(out: &mut [u8]) -> usize {
     let n = n + render_fans(&mut out[n..]);
     let n = n + render_eff(&mut out[n..]);
     let n = n + crate::smp::render_kicks(&mut out[n..]);
+    let n = n + crate::wakepath::render(&mut out[n..]);
     n + render_smu_last(&mut out[n..])
 }
 
