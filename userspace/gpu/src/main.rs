@@ -434,7 +434,7 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
         kern.code_at, kern.desc.compute_pgm_rsrc1, kern.desc.compute_pgm_rsrc2
     ));
 
-    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [wgs, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0 };
+    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [wgs, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0, scratch: None };
     let mut pkt = [0u32; 64];
     let used = codeobj::dispatch(&kern.desc, &launch, gc.bases[0], &mut pkt).unwrap_or_else(|e| fail(&format!("dispatch: {e:?}")));
     let seq = 0x2_0000_0000 | (uptime() & 0xffff_ffff);
@@ -641,7 +641,7 @@ fn run_vadd(gpu: &mut Gpu, n: u32, mode: &str) {
         gpu_addr(2)
     ));
 
-    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [groups, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0 };
+    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [groups, 1, 1], block: [BLOCK, 1, 1], dynamic_lds: 0, scratch: None };
     let mut pkt = [0u32; 64];
     let used = codeobj::dispatch(&kern.desc, &launch, gc.bases[0], &mut pkt).unwrap_or_else(|e| fail(&format!("dispatch: {e:?}")));
     let seq = 0x3_0000_0000 | (uptime() & 0xffff_ffff);

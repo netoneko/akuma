@@ -51,13 +51,13 @@ fn refuses_what_it_cannot_load() {
     assert_eq!(d.check(), Err(Error::Unsupported("dispatch pointer")));
     let mut d = codeobj::kernel(IOTA, "iota").unwrap().desc;
     d.private_segment_fixed_size = 16;
-    assert_eq!(d.check(), Err(Error::Unsupported("scratch memory")));
+    assert_eq!(d.check(), Ok(()), "scratch is the dispatch's question (it needs a buffer), not the descriptor's");
 }
 
 #[test]
 fn dispatch_programs_the_shader_registers_then_launches() {
     let k = codeobj::kernel(IOTA, "iota").unwrap();
-    let l = Launch { code: 0x80_1101_1500, kernargs: 0x80_1100_3300, grid: [4, 1, 1], block: [64, 1, 1], dynamic_lds: 0 };
+    let l = Launch { code: 0x80_1101_1500, kernargs: 0x80_1100_3300, grid: [4, 1, 1], block: [64, 1, 1], dynamic_lds: 0, scratch: None };
     let mut out = [0u32; 64];
     let n = codeobj::dispatch(&k.desc, &l, GC_SEG0, &mut out).unwrap();
     let p = &out[..n];
@@ -96,4 +96,29 @@ fn dispatch_programs_the_shader_registers_then_launches() {
 fn default_sh_mem_config_matches_amds() {
     // (ADDRESS_MODE_64 << 0) | (UNALIGNED 3 << 2) | (3 << 14).
     assert_eq!(compute::default_sh_mem_config(), 0x0000_c00c);
+}
+
+#[test]
+fn scratch_needs_a_buffer_and_programs_it() {
+    let mut d = codeobj::kernel(IOTA, "iota").unwrap().desc;
+    assert_eq!(d.scratch_wave_bytes(), 0, "iota has no scratch");
+    d.private_segment_fixed_size = 100; // bytes per lane
+    let need = d.scratch_wave_bytes();
+    assert_eq!(need % codeobj::SCRATCH_UNIT, 0);
+    assert!(need >= 100 * 32 && (need / codeobj::SCRATCH_UNIT) % 2 == 1, "covers the wave and is an odd count: {need}");
+    let l = Launch { code: 0x80_1101_1500, kernargs: 0x80_1100_3300, grid: [4, 1, 1], block: [64, 1, 1], dynamic_lds: 0, scratch: None };
+    let mut out = [0u32; 96];
+    assert!(codeobj::dispatch(&d, &l, GC_SEG0, &mut out).is_err(), "no buffer: refused");
+    let s = codeobj::Scratch { base: 0x100_0040_0000, wave_bytes: need, waves: 128 };
+    assert!(codeobj::dispatch(&d, &Launch { scratch: Some(codeobj::Scratch { wave_bytes: need - 256, ..s }), ..l }, GC_SEG0, &mut out).is_err());
+    assert!(codeobj::dispatch(&d, &Launch { scratch: Some(codeobj::Scratch { base: s.base + 16, ..s }), ..l }, GC_SEG0, &mut out).is_err());
+    let n = codeobj::dispatch(&d, &Launch { scratch: Some(s), ..l }, GC_SEG0, &mut out).unwrap();
+    let base_lo = GC_SEG0 + codeobj::sh::COMPUTE_DISPATCH_SCRATCH_BASE_LO - codeobj::SH_REG_START;
+    let tmpring = GC_SEG0 + codeobj::sh::COMPUTE_TMPRING_SIZE - codeobj::SH_REG_START;
+    let pk = &out[..n];
+    let at = pk.windows(3).find(|w| w[1] == base_lo).expect("scratch base set");
+    assert_eq!(at[2], (s.base >> 8) as u32);
+    let t = pk.windows(2).find(|w| w[0] == tmpring).expect("tmpring set")[1];
+    assert_eq!(t & 0xfff, 128);
+    assert_eq!(t >> 12, need / 256);
 }

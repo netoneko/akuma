@@ -23,10 +23,12 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| `/bin/gpu` | `7385f84f4db6b5a7cd0449b192178afb` | akuma `amdgpu-user`, the `gpu gart frag= bigk=` commit after 13c956fb | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
+| `/bin/gpu` | `9d24fdf66ae08cc418321495a514deb5` | akuma `amdgpu-user`, the scratch + `SH_MEM_BASES` commit after 3c94e874 | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
+| ~~`/bin/gpu`~~ | `7385f84f4db6b5a7cd0449b192178afb` | superseded: d45acacf (`frag=`/`bigk=`) | | ryzen |
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
 | ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
-| `/opt/hip/lib/libamdhip64.so` | `2d9c09953a3410c1152d88252d97260c` | akuma `amdgpu-user`, the ggml-hip surface commit after d45acacf (streams, events, host memory, properties, dynamic LDS) | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
+| `/opt/hip/lib/libamdhip64.so` | `a19c1613e16a716d405767a49f2267e0` | akuma `amdgpu-user`, the scratch + `SH_MEM_BASES` commit after 3c94e874 | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, as below | ryzen, 2026-12-26 |
+| ~~`/opt/hip/lib/libamdhip64.so`~~ | `2d9c09953a3410c1152d88252d97260c` | superseded: 3c94e874 (ggml-hip surface) | | ryzen |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `3b2343496968e6bfd44ce3fd465b3b26` | superseded: 9a5aa60e (mode 3 default) | | ryzen |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `8ad002b5b3a7899599472d61c0672ad3` | superseded: akuma `amdgpu-user` 926bbb6d, `userspace/hip` | rustc nightly above, `x86_64-unknown-linux-musl` cdylib, linker `x86_64-linux-musl-gcc` 11.2.1 (`~/.local/bin`), `-crt-static` off: needs `libc.so` + `libgcc_s.so.1` | ryzen, 2026-12-26 |
 | `/opt/hip/include` | (tree) | TheRock gfx1153 SDK 10.2.0 (`therock-gfx1153-10.2.0.tar.gz`, sha256 `6bd9cc39…`), HIP 7.17.26434 headers (MIT) | — | unpacked on ryzen |

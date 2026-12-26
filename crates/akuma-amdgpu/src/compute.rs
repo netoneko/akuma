@@ -239,6 +239,16 @@ pub fn mec_unhalt<R: Regs>(gc: &mut Block<'_, R>) {
 
 /// `SH_MEM_CONFIG`, `GRBM_CNTL` and `TCP_CNTL` (GC segment 1, 0, 1) and their fields.
 pub const SH_MEM_CONFIG: (usize, u32) = (1, 0x09e4);
+pub const SH_MEM_BASES: (usize, u32) = (1, 0x09e3);
+pub const SH_MEM_BASES__PRIVATE_BASE: u32 = 0x0000_ffff;
+pub const SH_MEM_BASES__SHARED_BASE: u32 = 0xffff_0000;
+/// The apertures AMD gives every compute VMID, as bits 63:48 of each base.
+///
+/// From `gfx_v11_0_init_compute_vmid`: `LDS_APP_BASE` 0x1, `SCRATCH_APP_BASE` 0x2. Generic (flat) pointers
+/// to LDS land in 0x0001_xxxx_xxxx_xxxx and to scratch in 0x0002_xxxx_xxxx_xxxx, far above the
+/// GART window.
+pub const LDS_APP_BASE: u32 = 0x1;
+pub const SCRATCH_APP_BASE: u32 = 0x2;
 pub const SH_MEM_CONFIG__ADDRESS_MODE: u32 = 0x0000_0001;
 pub const SH_MEM_CONFIG__ALIGNMENT_MODE: u32 = 0x0000_000c;
 pub const SH_MEM_CONFIG__INITIAL_INST_PREFETCH: u32 = 0x0000_c000;
@@ -263,14 +273,19 @@ pub const fn default_sh_mem_config() -> u32 {
 /// What shaders need before the first dispatch, for VMID 0.
 ///
 /// The GC 11 golden `TCP_CNTL` bit
-/// (`gfx_v11_0_init_golden_registers`), `GRBM_CNTL.READ_TIMEOUT` and `SH_MEM_CONFIG`
-/// (`gfx_v11_0_constants_init`; VMID 0 keeps the firmware's `SH_MEM_BASES`, as AMD's does).
-/// Idempotent.
+/// (`gfx_v11_0_init_golden_registers`), `GRBM_CNTL.READ_TIMEOUT`, `SH_MEM_CONFIG`
+/// (`gfx_v11_0_constants_init`) and `SH_MEM_BASES`.
+///
+/// AMD leaves VMID 0's bases at 0 because it
+/// runs no compute there; we do, and with both bases 0 the LDS and scratch apertures coincide at
+/// address 0, so a kernel that reaches scratch through a generic pointer faults at page 0. VMID
+/// 0 gets the compute VMIDs' apertures instead. Idempotent.
 pub fn shader_setup<R: Regs>(gc: &mut Block<'_, R>) {
     gc.modify(TCP_CNTL, |v| v | TCP_CNTL_GOLDEN);
     gc.modify(GRBM_CNTL, |v| set(v, GRBM_CNTL__READ_TIMEOUT, 0xff));
     grbm_select(gc, 0, 0, 0);
     gc.write(SH_MEM_CONFIG, default_sh_mem_config());
+    gc.write(SH_MEM_BASES, field(SH_MEM_BASES__SHARED_BASE, LDS_APP_BASE) | field(SH_MEM_BASES__PRIVATE_BASE, SCRATCH_APP_BASE));
 }
 
 /// `soc21_grbm_select`: which ME/pipe/queue the banked `CP_HQD_*` registers address.

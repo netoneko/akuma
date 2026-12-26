@@ -118,10 +118,19 @@ impl Descriptor {
                 return Err(Error::Unsupported(name));
             }
         }
-        if self.private_segment_fixed_size != 0 {
-            return Err(Error::Unsupported("scratch memory"));
-        }
         Ok(())
+    }
+
+    /// Bytes of scratch one wave needs: the per-lane private segment times the wave's lanes, in
+    /// 256-byte units, plus one unit so the count is odd (spreads waves over memory channels;
+    /// Mesa's `ac_compute_scratch_wavesize`, MIT). 0 for a kernel without scratch.
+    #[must_use]
+    pub const fn scratch_wave_bytes(&self) -> u32 {
+        if self.private_segment_fixed_size == 0 {
+            return 0;
+        }
+        let lanes = if self.wave32() { 32 } else { 64 };
+        (self.private_segment_fixed_size * lanes).next_multiple_of(SCRATCH_UNIT) | SCRATCH_UNIT
     }
 
     /// VGPRs each work-item uses: `COMPUTE_PGM_RSRC1.GRANULATED_WORKITEM_VGPR_COUNT` (bits 5:0)
@@ -268,6 +277,11 @@ pub mod sh {
     pub const COMPUTE_DISPATCH_INITIATOR: u32 = 0x1ba0;
     pub const COMPUTE_START_X: u32 = 0x1ba4;
     pub const COMPUTE_PGM_LO: u32 = 0x1bac;
+    pub const COMPUTE_DISPATCH_SCRATCH_BASE_LO: u32 = 0x1bb0;
+    pub const COMPUTE_TMPRING_SIZE: u32 = 0x1bb8;
+    pub const TMPRING_WAVES_MASK: u32 = 0x0000_0fff;
+    pub const TMPRING_WAVESIZE_SHIFT: u32 = 12;
+    pub const TMPRING_WAVESIZE_MASK: u32 = 0x07ff_f000;
     pub const COMPUTE_PGM_RSRC1: u32 = 0x1bb2;
     pub const COMPUTE_RESOURCE_LIMITS: u32 = 0x1bb5;
     pub const COMPUTE_STATIC_THREAD_MGMT_SE0: u32 = 0x1bb6;
@@ -301,10 +315,32 @@ pub struct Launch {
     /// Bytes of LDS the launch asks for beyond the kernel's fixed amount (HIP's dynamic
     /// shared memory).
     pub dynamic_lds: u32,
+    /// The scratch buffer, for a kernel with private memory; `None` refuses such a kernel.
+    pub scratch: Option<Scratch>,
 }
 
 /// LDS one workgroup may have on gfx11.
 pub const MAX_LDS: u32 = 64 << 10;
+
+/// `COMPUTE_TMPRING_SIZE.WAVESIZE`'s unit on gfx11, bytes.
+pub const SCRATCH_UNIT: u32 = 256;
+
+/// The scratch buffer a dispatch of a kernel with private memory runs on.
+///
+/// gfx1153 has architected flat scratch (LLVM `AMDGPUUsage`): with the descriptor's
+/// `ENABLE_PRIVATE_SEGMENT` set, the hardware points each wave's `FLAT_SCRATCH` at `base` plus
+/// that wave's slot, so the driver only supplies the buffer: `COMPUTE_DISPATCH_SCRATCH_BASE`
+/// and `COMPUTE_TMPRING_SIZE` (Mesa `radv_emit_compute_scratch`, MIT).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scratch {
+    /// GPU address of the buffer, 256-aligned.
+    pub base: u64,
+    /// Bytes per wave slot, a multiple of [`SCRATCH_UNIT`].
+    pub wave_bytes: u32,
+    /// Wave slots per shader engine (`TMPRING_SIZE.WAVES` counts per SE on gfx11); the buffer
+    /// holds `waves * shader engines` slots.
+    pub waves: u32,
+}
 
 /// The dispatch's PM4, written into `out`; returns the dwords used. `gc_seg0` is GC's
 /// segment-0 base (IP discovery).
@@ -340,6 +376,22 @@ pub fn dispatch_with(desc: &Descriptor, l: &Launch, gc_seg0: u32, gcr: u32, out:
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff, 0xffff_ffff])?;
     w.packet(SET_SH_REG, &[reg(sh::COMPUTE_PGM_LO), (l.code >> 8) as u32, (l.code >> 40) as u32])?;
+    let need = desc.scratch_wave_bytes();
+    if need != 0 {
+        let s = l.scratch.ok_or(Error::Unsupported("scratch memory without a scratch buffer"))?;
+        let wavesize = s.wave_bytes / SCRATCH_UNIT;
+        if s.wave_bytes < need
+            || !s.wave_bytes.is_multiple_of(SCRATCH_UNIT)
+            || !s.base.is_multiple_of(256)
+            || s.waves == 0
+            || s.waves > sh::TMPRING_WAVES_MASK
+            || wavesize > sh::TMPRING_WAVESIZE_MASK >> sh::TMPRING_WAVESIZE_SHIFT
+        {
+            return Err(Error::Unsupported("scratch buffer too small or misaligned"));
+        }
+        w.packet(SET_SH_REG, &[reg(sh::COMPUTE_DISPATCH_SCRATCH_BASE_LO), (s.base >> 8) as u32, (s.base >> 40) as u32])?;
+        w.packet(SET_SH_REG, &[reg(sh::COMPUTE_TMPRING_SIZE), s.waves | (wavesize << sh::TMPRING_WAVESIZE_SHIFT)])?;
+    }
     let total = desc.group_segment_fixed_size.checked_add(l.dynamic_lds).filter(|&t| t <= MAX_LDS);
     let lds = total.ok_or(Error::Unsupported("LDS over 64 KiB"))?.div_ceil(512);
     let rsrc2 = (desc.compute_pgm_rsrc2 & !sh::RSRC2_LDS_SIZE_MASK) | ((lds << sh::RSRC2_LDS_SIZE_SHIFT) & sh::RSRC2_LDS_SIZE_MASK);

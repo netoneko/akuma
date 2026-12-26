@@ -53,6 +53,13 @@ pub enum Handle {
     Event,
 }
 
+/// Scratch wave slots per shader engine: Mesa's `max_scratch_waves`, 32 per CU, over the
+/// 840M's 4 CUs (`props::CUS`).
+const SCRATCH_WAVES: u32 = 32 * 4;
+/// Shader engines the scratch buffer is sized for. The 840M's count is not read from the
+/// hardware yet; `TMPRING_SIZE.WAVES` counts per engine, so a buffer for two is safe on one.
+const SCRATCH_SES: u64 = 2;
+
 /// Handles are fake addresses here, never dereferenced by anyone: below user space's usual
 /// mappings, 16 apart, never reused.
 const HANDLE_BASE: u64 = 0x0000_7a7a_0000_0000;
@@ -83,6 +90,9 @@ pub struct Runtime {
     code_dirty: bool,
     handles: BTreeMap<u64, Handle>,
     next_handle: u64,
+    /// The scratch buffer: its address and bytes per wave slot. Launches are synchronous, so it
+    /// is replaced, never resized under a running kernel.
+    scratch_buf: Option<(u64, u32)>,
 }
 
 impl Runtime {
@@ -124,6 +134,7 @@ impl Runtime {
             code_dirty: true,
             handles: BTreeMap::new(),
             next_handle: HANDLE_BASE,
+            scratch_buf: None,
         })
     }
 
@@ -273,12 +284,13 @@ impl Runtime {
         if ka.len() as u64 > Q_KERNARGS_BYTES {
             return Err(refuse(HipError::NotSupported, &format!("{name}: {} bytes of kernel arguments", ka.len())));
         }
+        let scratch = self.scratch_for(&kern.desc, &name)?;
         let base = self.mc_base;
         let code = base + CODE + at + kern.code_at;
         if self.mode == 0 {
             akuma_amdgpu::psp::Vram::write(&mut self.compute, COMPUTE + Q_KERNARGS, &ka);
             store_fence();
-            let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block, dynamic_lds };
+            let launch = Launch { code, kernargs: base + COMPUTE + Q_KERNARGS, grid, block, dynamic_lds, scratch };
             return self
                 .gpu
                 .dispatch_and_wait(&mut self.compute, &kern.desc, &launch, LAUNCH_TIMEOUT_US)
@@ -301,7 +313,7 @@ impl Runtime {
             let l = Launcher::new(&mut self.gpu, &mut self.compute).map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
             self.launcher = Some(l);
         }
-        let launch = Launch { code, kernargs, grid, block, dynamic_lds };
+        let launch = Launch { code, kernargs, grid, block, dynamic_lds, scratch };
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
             .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence)
@@ -332,6 +344,31 @@ impl Runtime {
             return self.check_fault(&name);
         }
         Ok(())
+    }
+
+    /// The scratch buffer for a kernel with private memory, grown (replaced) when this kernel
+    /// needs more per wave than any before it.
+    fn scratch_for(&mut self, d: &codeobj::Descriptor, name: &str) -> Result<Option<codeobj::Scratch>, HipError> {
+        let need = d.scratch_wave_bytes();
+        if need == 0 {
+            return Ok(None);
+        }
+        let (base, wave_bytes) = match self.scratch_buf {
+            Some((at, have)) if have >= need => (at, have),
+            old => {
+                if let Some((at, _)) = old {
+                    self.arena.free(at);
+                    self.scratch_buf = None;
+                }
+                let bytes = u64::from(need) * u64::from(SCRATCH_WAVES) * SCRATCH_SES;
+                let at = self.arena.alloc(bytes).ok_or_else(|| {
+                    refuse(HipError::OutOfMemory, &format!("{name}: {bytes} bytes of scratch ({need} a wave)"))
+                })?;
+                self.scratch_buf = Some((at, need));
+                (at, need)
+            }
+        };
+        Ok(Some(codeobj::Scratch { base, wave_bytes, waves: SCRATCH_WAVES }))
     }
 
     /// The kernel descriptor behind host stub `host`.
