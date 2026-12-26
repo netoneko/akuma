@@ -99,6 +99,16 @@ on the yoga.
     - `net/tap0`, left out on purpose for rump boxes.
   - **Handled by name in `openat`:** `stdin`, `stdout`, `stderr`.
   - `kvm0` and `kvm` are in the table, gated on the hypervisor being armed.
+- **PSP state under Akuma, before any write** (`gpupeek psp`, new read-only tool):
+
+  | Mailbox | Value | Meaning |
+  |---|---|---|
+  | C2PMSG_81 | `0x0024c904` | the sOS (the PSP's secure OS) is running: the platform firmware started it |
+  | C2PMSG_64 | `0x80c00000` | bit 31 is set: the sOS is ready for a ring |
+  | C2PMSG_67, 69, 70, 71 | 0 | no KM ring has been created; nobody has talked to the PSP since boot |
+  | C2PMSG_35, 36 | `0xffffffff` | the bootloader mailbox is locked (expected once the sOS runs) |
+
+  So phase 2 starts at "create the ring". There is no SOS to load and no ring to destroy first.
 - **Next: phase 2**, the PSP ring and firmware load, from a userspace driver. It is the first step that writes
   GPU state.
 

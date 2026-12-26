@@ -23,6 +23,7 @@ userspace/probes/amd64/wakelat/wakelat.c         C, not built by build.rs: how l
 userspace/probes/amd64/avx512probe/avx512probe.c C, not built by build.rs: is AVX-512 state on (`XCR0`), and do zmm0-31 and k0-7 survive yields, preemption and a clobbering signal handler? (`gcc -static -O2 -mavx512f -pthread -o avx512probe avx512probe.c`; docs/archive/AMD64_AVX512_STATE.md)
 userspace/probes/amd64/slirpsock/slirpsock.c     C, not built by build.rs: the socket calls libslirp (QEMU's user network) makes that Akuma got wrong, `MSG_ERRQUEUE` and zero-length `send`/`recv` (docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md)
 userspace/probes/amd64/gpuprobe/gpuprobe.c       C, not built by build.rs: `/dev/gpu0` for the userspace GPU driver - INFO, the register BAR, the IP discovery table at the top of VRAM, and the refusals (`x86_64-linux-musl-gcc -static -O2 -o gpuprobe gpuprobe.c`; proposals/AMDGPU_COMPUTE.md phase 1)
+userspace/probes/amd64/gpupeek/gpupeek.c         C, not built by build.rs: read GPU registers through `/dev/gpu0` (BAR5 mapped `PROT_READ`, never writes) - `gpupeek psp` prints the PSP mailbox, `gpupeek <dword>...` any register (`x86_64-linux-musl-gcc -static -O2 -o gpupeek gpupeek.c`; docs/archive/AMDGPU_DRIVER_LOG.md)
 ```
 
 ## `ruststd` is not like the others
