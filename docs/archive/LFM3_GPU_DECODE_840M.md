@@ -100,6 +100,12 @@ instructions; with neither, a 7680x2048x512 product still took 4.6 of 10 ms, all
 Two guesses before that measurement (transfer sizes, prefetch) were worth 10 %. Perplexity at a batch of 512: 45.319
 against 45.332. Decode reads for comparison, no arithmetic, packed Q4_K: 87-100 GB/s, where the kernels run at 70-80 % of it.
 
+## Merging small launches buys little
+
+The five launches in the middle of each short convolution are one kernel now (12 of 13 layers; the last falls to an overlap
+check): 48 launches a token fewer for ~0.1 ms, 66.4 -> 66.9 tok/s, about the noise. So a small launch costs a batched
+decode ~2-3 us. Grouping Q, K, V and the attention gate would remove at most 33 more, ~0.1 ms, and was not built.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
