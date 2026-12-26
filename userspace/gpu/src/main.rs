@@ -7,6 +7,10 @@
 //! gpu psp load [step]     WRITES: keep GFX powered, LOAD_TOC, SETUP_TMR, LOAD_IP_FW x13,
 //!                         AUTOLOAD_RLC, SMU EnableGfxImu, wait for the RLC;
 //!                         `step` = toc | tmr | fw stops after that step
+//! gpu queue               WRITES: GFX hub VMID 0, doorbell aperture, MEC unhalt, one compute
+//!                         queue (ME1 pipe 0 queue 0) loaded into its HQD
+//! gpu ping                WRITES: through the queue, SET_UCONFIG_REG to SCRATCH_REG0 (AMD's
+//!                         ring test), then WRITE_DATA to VRAM; reads both back
 //! gpu gfxoff allow|forbid WRITES: let the SMU power GFX down, or keep it up (/dev/power)
 //! ```
 //!
@@ -22,11 +26,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use akuma_amdgpu::compute::{self, Block, Hub, Queue, pm4, regs as cr};
 use akuma_amdgpu::{Regs, discovery, gc11, psp, smu14, ucode};
 use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
 use libakuma::{close, eprint, exit, mmap_file, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu gfxoff allow|forbid\n";
 
 const PROT_READ: u32 = 0x1;
 const PROT_WRITE: u32 = 0x2;
@@ -46,6 +51,25 @@ const MMHUB_FB_OFFSET: u32 = 0x9d7;
 const MMHUB_FB_LOCATION_BASE: u32 = 0x9ec;
 
 const FW_DIR: &str = "/lib/firmware/amdgpu/";
+
+/// The compute queue's area in VRAM, apart from the PSP's (whose ring stays live).
+const COMPUTE: u64 = 0x1100_0000;
+const COMPUTE_BYTES: u64 = 0x1_0000;
+const Q_RING: u64 = 0x0000;
+const Q_RING_BYTES: u32 = 4096;
+const Q_EOP: u64 = 0x1000;
+const Q_MQD: u64 = 0x2000;
+const Q_RPTR: u64 = 0x3000;
+/// Where this driver keeps the queue's write pointer (in dwords) between runs; also the
+/// HQD's poll address, with polling off.
+const Q_WPTR: u64 = 0x3008;
+/// `WRITE_DATA`'s target.
+const Q_TEST: u64 = 0x3100;
+const HUB_DEFAULT_PAGE: u64 = 0x4000;
+const HUB_FAULT_PAGE: u64 = 0x5000;
+const HUB_PAGE_TABLE: u64 = 0x6000;
+/// `AMDGPU_NAVI10_DOORBELL_MEC_RING0` (64-bit doorbell 3), in dwords.
+const Q_DOORBELL_DW: u32 = 3 * 2;
 
 fn fail(msg: &str) -> ! {
     eprint("gpu: ");
@@ -124,6 +148,7 @@ struct Gpu {
     mp0: u32,
     gc: discovery::Ip,
     mmhub: discovery::Ip,
+    nbif: discovery::Ip,
 }
 
 fn map(fd: i32, bar: usize, at: u64, len: u64, prot: u32) -> *mut u8 {
@@ -172,7 +197,8 @@ fn open_gpu() -> Gpu {
     let mp0 = find(discovery::hw_id::MP0, "MP0");
     let gc = find(discovery::hw_id::GC, "GC");
     let mmhub = find(discovery::hw_id::MMHUB, "MMHUB");
-    Gpu { fd, info, regs, vram_bytes, mp0: mp0.bases[0], gc, mmhub }
+    let nbif = find(discovery::hw_id::NBIF, "NBIF");
+    Gpu { fd, info, regs, vram_bytes, mp0: mp0.bases[0], gc, mmhub, nbif }
 }
 
 impl Gpu {
@@ -404,6 +430,146 @@ fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
     }
 }
 
+impl Gpu {
+    fn compute_window(&self) -> Window {
+        let p = map(self.fd, usize::from(self.info.wc_bar), COMPUTE, COMPUTE_BYTES, PROT_READ | PROT_WRITE);
+        Window { base: p, start: COMPUTE, len: COMPUTE_BYTES }
+    }
+
+    fn queue_desc(&mut self) -> Queue {
+        let mc = self.addressing().mc_base + COMPUTE;
+        Queue {
+            me: 1,
+            pipe: 0,
+            queue: 0,
+            ring: mc + Q_RING,
+            ring_bytes: Q_RING_BYTES,
+            eop: mc + Q_EOP,
+            mqd: mc + Q_MQD,
+            rptr_report: mc + Q_RPTR,
+            wptr_poll: mc + Q_WPTR,
+            doorbell_dw: Q_DOORBELL_DW,
+        }
+    }
+
+    fn hqd_state(&mut self) -> (u32, u32, u32) {
+        let gc = self.gc;
+        let mut b = Block { regs: &mut self.regs, ip: &gc };
+        compute::grbm_select(&mut b, 1, 0, 0);
+        let s = (b.read(cr::CP_HQD_ACTIVE), b.read(cr::CP_HQD_PQ_RPTR), b.read(cr::CP_HQD_PQ_WPTR_LO));
+        compute::grbm_select(&mut b, 0, 0, 0);
+        s
+    }
+}
+
+fn u32_at(w: &mut Window, off: u64) -> u32 {
+    let mut b = [0u8; 4];
+    psp::Vram::read(w, off, &mut b);
+    u32::from_le_bytes(b)
+}
+
+fn queue(g: &mut Gpu) {
+    let addr = g.addressing();
+    let q = g.queue_desc();
+    let mut w = g.compute_window();
+    // Zero the whole area: ring, EOP, MQD, pointers, the hub's pages.
+    psp::Vram::write(&mut w, COMPUTE, &alloc::vec![0u8; COMPUTE_BYTES as usize]);
+    psp::Vram::fence(&mut w);
+    let sys = |off: u64| addr.sys_base + COMPUTE + off;
+    let hub = Hub { default_page: sys(HUB_DEFAULT_PAGE), fault_page: sys(HUB_FAULT_PAGE), page_table: sys(HUB_PAGE_TABLE) };
+    let gc = g.gc;
+    let nbif = g.nbif;
+    {
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        compute::hub_enable(&mut b, &hub);
+        print("hub: VMID 0 on (system aperture, L1 TLB mode 3, L2 cache, context 0)\n");
+    }
+    {
+        let mut n = Block { regs: &mut g.regs, ip: &nbif };
+        n.modify(compute::NBIO_DOORBELL_APER_EN, |v| v | compute::BIF_DOORBELL_APER_EN);
+        print(&format!("nbio: doorbell aperture {:#x}\n", n.read(compute::NBIO_DOORBELL_APER_EN)));
+    }
+    let mut b = Block { regs: &mut g.regs, ip: &gc };
+    compute::mec_unhalt(&mut b);
+    print(&format!("mec: CP_MEC_CNTL {:#010x}\n", b.read(cr::CP_MEC_CNTL)));
+    if let Err(e) = compute::hqd_load(&mut b, &q) {
+        fail(&format!("hqd load: {e:?}"));
+    }
+    let (active, rptr, wptr) = g.hqd_state();
+    print(&format!("queue: ME1 pipe 0 queue 0, ring {:#x} ({Q_RING_BYTES} bytes), doorbell dword {Q_DOORBELL_DW}; HQD active={active} rptr={rptr} wptr={wptr}\n", q.ring));
+}
+
+fn ping(g: &mut Gpu) {
+    let desc = g.queue_desc();
+    let gc = g.gc;
+    let (active, _, _) = g.hqd_state();
+    if active & 1 == 0 {
+        fail("the HQD is not active: run `gpu queue` first");
+    }
+    let mut w = g.compute_window();
+    // `mmap` returns a page-aligned address, so the u64 view is aligned.
+    #[allow(clippy::cast_ptr_alignment)]
+    let doorbell = map(g.fd, 2, 0, 4096, PROT_READ | PROT_WRITE).cast::<u64>();
+    let mut wptr = u64::from(u32_at(&mut w, COMPUTE + Q_WPTR)) | (u64::from(u32_at(&mut w, COMPUTE + Q_WPTR + 4)) << 32);
+    let ring_dw = u64::from(Q_RING_BYTES / 4);
+    let mut submit = |w: &mut Window, words: &[u32], what: &str| {
+        for x in words {
+            psp::Vram::write(w, COMPUTE + Q_RING + (wptr % ring_dw) * 4, &x.to_le_bytes());
+            wptr += 1;
+        }
+        psp::Vram::write(w, COMPUTE + Q_WPTR, &wptr.to_le_bytes());
+        psp::Vram::fence(w);
+        // SAFETY: `doorbell` maps the first page of the doorbell BAR; dword 6 is in it.
+        unsafe { doorbell.add((Q_DOORBELL_DW / 2) as usize).write_volatile(wptr) };
+        print(&format!("{what}: submitted, wptr {wptr}\n"));
+    };
+
+    // 1. AMD's ring test: the CPU writes 0xCAFEDEAD, the queue writes 0xDEADBEEF.
+    let scratch = {
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        let i = b.index(cr::SCRATCH_REG0);
+        b.write(cr::SCRATCH_REG0, 0xcafe_dead);
+        i
+    };
+    submit(&mut w, &pm4::set_uconfig_reg(scratch, 0xdead_beef), "SET_UCONFIG_REG");
+    let start = uptime();
+    let ok = loop {
+        let v = g.regs.read(scratch);
+        if v == 0xdead_beef {
+            break Some(uptime() - start);
+        }
+        if uptime() - start > 1_000_000 {
+            print(&format!("scratch: still {v:#010x} after 1 s\n"));
+            break None;
+        }
+    };
+    if let Some(us) = ok {
+        print(&format!("scratch: 0xdeadbeef after {us} us -- the queue ran a packet\n"));
+    }
+    let (active, rptr, hw_wptr) = g.hqd_state();
+    print(&format!("hqd: active={active} rptr={rptr} wptr={hw_wptr}; rptr report {}\n", u32_at(&mut w, COMPUTE + Q_RPTR)));
+    if ok.is_none() {
+        exit(1);
+    }
+
+    // 2. WRITE_DATA to VRAM.
+    psp::Vram::write(&mut w, COMPUTE + Q_TEST, &0u32.to_le_bytes());
+    psp::Vram::fence(&mut w);
+    submit(&mut w, &pm4::write_data(desc.ring - Q_RING + Q_TEST, 0xcafe_f00d), "WRITE_DATA");
+    let start = uptime();
+    loop {
+        let v = u32_at(&mut w, COMPUTE + Q_TEST);
+        if v == 0xcafe_f00d {
+            print(&format!("vram: 0xcafef00d after {} us -- the GPU wrote memory\n", uptime() - start));
+            break;
+        }
+        if uptime() - start > 1_000_000 {
+            print(&format!("vram: still {v:#010x} after 1 s\n"));
+            exit(1);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     let a = |i| libakuma::arg(i).unwrap_or("");
@@ -414,6 +580,8 @@ pub extern "C" fn main() {
         ("psp", "load", step) if matches!(step, "" | "toc" | "tmr" | "fw") => {
             psp_load(&mut open_gpu(), (!step.is_empty()).then_some(step));
         }
+        ("queue", "", "") => queue(&mut open_gpu()),
+        ("ping", "", "") => ping(&mut open_gpu()),
         ("gfxoff", "allow", "") => gfxoff(true),
         ("gfxoff", "forbid", "") => gfxoff(false),
         _ => {
