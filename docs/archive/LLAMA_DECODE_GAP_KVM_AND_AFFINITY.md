@@ -119,11 +119,46 @@ Performance profile) give 48.5 tok/s at `3c`, Linux's best llama.cpp configurati
 at the same placement, where the KVM A/B on Zen 4 found none. The difference is in how the compact cores run
 under Akuma (effective clock, C-states of the idle cores, prefetch), not in where threads go.
 
+## Narrowing the 15 % (2026-12-26, night)
+
+Each step below keeps the binary, the placement (`3c`, 4 threads) and the model fixed.
+
+| suspect | test | result |
+|---|---|---|
+| the build (musl, GCC 15) | Akuma's musl `llama-bench` on Linux through p5's loader, against Pop's glibc build | 49.7 vs 50.6 tok/s on Linux: not the build |
+| core clocks | APERF/MPERF per core (new `/proc/power` `aperf_mperf=`) against `turbostat` | 3411 MHz (Akuma) vs 3406 (Linux), 100 % busy |
+| idle-core wakes | `/proc/power` `oneshot_arms=`, `kicks=`; a build without `sound` | 19k timer one-shots/s at idle (every halted core arms for the earliest sleeper: `hda::mixer_daemon`, `mt7925_sta::daemon`, the console pump), idle CPUs 16 % in C0 against Linux's ~1 %; without sound 6.6k/s and 12 %. Decode unchanged (42.7) |
+| placement policy | `/dev/power` `placement=0` | unchanged |
+| OpenMP waits | `OMP_WAIT_POLICY=active`, `GOMP_SPINCOUNT=10M` | unchanged (`passive`: 36.3) |
+| faults, eviction | `[PSTATS]` over a 68 s decode, `/proc/meminfo` | faults only at load; MemFree and Cached flat; 0.5 % of the run in the kernel |
+| memory system | `membw` (same static binary on both): 4-thread stream, 1-thread stream, 1 GiB pointer chase, mmapped model read | 63.2/62.8 GB/s, 46.5/46.3 GB/s, 148/148-157 ns, 41-42/38 GB/s (Akuma/Linux): equal or better |
+
+**Where it is: llama-server's own per-thread stats** (`GGML_CPU_THREAD_STATS=1`; same musl binary, `-t 4 -tb 4
+-c 4096`, whole process on CPUs 2-5, two 256-token completions each):
+
+| | Linux | Akuma |
+|---|---|---|
+| decode | 46.5 tok/s | 27.1 tok/s |
+| compute per thread | 5.1 s | 6.0 s |
+| barrier wait per thread | 0.29 s | 2.9 s |
+| per graph node (139,294) | ~2 us of barrier | ~21 us of barrier |
+
+Two separate deficits:
+
+1. **Barriers 10x slower.** The threads are evenly loaded, so this is not imbalance. With the server's other
+   threads pinned to the same four CPUs, a thread that takes a compute thread's CPU at a barrier keeps it for a
+   round-robin slice (10 ms tick) while the other three wait; Linux preempts within microseconds. llama-bench has
+   no extra threads, which is why its gap was smaller. Hypothesis, not yet shown: a tick profile of what runs on
+   CPUs 2-5 during a barrier is the next measurement.
+2. **Compute 18 % slower** with memory bandwidth equal: the llama-bench gap. Unexplained.
+
 ## Still open
 
 - Linux decode on the yoga7 at 8/10/12 threads (Pop), to compare like with like.
-- The 15 % at `3c`: per-core effective clock (APERF/MPERF) under load on both systems, then idle-core
-  C-states and prefetcher MSRs.
+- Barrier wait 10x Linux's in llama-server (above): what runs on the compute CPUs during a barrier.
+- Compute 18 % slower at equal clocks and bandwidth.
+- The idle wake storm: only one core should arm for another thread's deadline (`deadline_bsp=1` measured as a
+  no-op, its own bug), and the mixer and MT7925 daemons should not poll sub-millisecond.
 - Akuma has no `/sys/devices/system/cpu`; Cera decides whether to pin from it, and libgomp's "Affinity not
   supported" may come from the same absence.
 - libgomp's "Affinity not supported on this configuration" on Akuma.
