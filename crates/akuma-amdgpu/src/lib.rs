@@ -705,6 +705,7 @@ pub fn render(out: &mut [u8], smu_fw: Option<u32>, gfxoff: Option<bool>) -> usiz
 }
 
 pub mod discovery;
+pub mod codeobj;
 pub mod compute;
 pub mod gc11;
 pub mod psp;
@@ -716,3 +717,5 @@ mod tests;
 mod tests_psp;
 #[cfg(test)]
 mod tests_compute;
+#[cfg(test)]
+mod tests_codeobj;

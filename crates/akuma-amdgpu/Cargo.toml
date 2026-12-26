@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 # console::FmtBuf: the one fmt::Write over a caller's buffer (the hook's console-print rule).
 akuma-primitives = { path = "../akuma-primitives" }
+# codeobj: PT_LOAD placement of a GPU code object (pure, dependency-free).
+akuma-elf-exec = { path = "../akuma-elf-exec" }

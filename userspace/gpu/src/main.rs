@@ -11,6 +11,8 @@
 //!                         queue (ME1 pipe 0 queue 0) loaded into its HQD
 //! gpu ping                WRITES: through the queue, SET_UCONFIG_REG to SCRATCH_REG0 (AMD's
 //!                         ring test), then WRITE_DATA to VRAM; reads both back
+//! gpu run iota [wgs]      WRITES: load /lib/gpu/kernels.elf, launch `iota` on `wgs` (default
+//!                         4) workgroups of 64 threads, fence, check out[i] == i
 //! gpu gfxoff allow|forbid WRITES: let the SMU power GFX down, or keep it up (/dev/power)
 //! ```
 //!
@@ -26,12 +28,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::compute::{self, Block, Hub, Queue, pm4, regs as cr};
 use akuma_amdgpu::{Regs, discovery, gc11, psp, smu14, ucode};
 use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
 use libakuma::{close, eprint, exit, mmap_file, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gfxoff allow|forbid\n";
 
 const PROT_READ: u32 = 0x1;
 const PROT_WRITE: u32 = 0x2;
@@ -54,7 +57,7 @@ const FW_DIR: &str = "/lib/firmware/amdgpu/";
 
 /// The compute queue's area in VRAM, apart from the PSP's (whose ring stays live).
 const COMPUTE: u64 = 0x1100_0000;
-const COMPUTE_BYTES: u64 = 0x1_0000;
+const COMPUTE_BYTES: u64 = 0x10_0000;
 const Q_RING: u64 = 0x0000;
 const Q_RING_BYTES: u32 = 4096;
 const Q_EOP: u64 = 0x1000;
@@ -67,6 +70,14 @@ const Q_WPTR: u64 = 0x3008;
 const Q_TEST: u64 = 0x3100;
 /// `RELEASE_MEM`'s 64-bit fence.
 const Q_FENCE: u64 = 0x3200;
+/// A kernel's arguments.
+const Q_KERNARGS: u64 = 0x3300;
+/// The code object's image (at most 64 KiB) and the kernels' output buffer.
+const Q_CODE: u64 = 0x1_0000;
+const Q_CODE_BYTES: usize = 0x1_0000;
+const Q_OUT: u64 = 0x2_0000;
+const Q_OUT_BYTES: u64 = 0x1_0000;
+const KERNELS: &str = "/lib/gpu/kernels.elf";
 const HUB_DEFAULT_PAGE: u64 = 0x4000;
 const HUB_FAULT_PAGE: u64 = 0x5000;
 const HUB_PAGE_TABLE: u64 = 0x6000;
@@ -590,6 +601,110 @@ fn ping(g: &mut Gpu) {
     }
 }
 
+/// The queue's write pointer, kept in VRAM between runs, and a submit that rings the doorbell.
+struct Submitter {
+    doorbell: *mut u64,
+    wptr: u64,
+}
+
+impl Submitter {
+    fn new(g: &Gpu, w: &mut Window) -> Self {
+        // `mmap` returns a page-aligned address, so the u64 view is aligned.
+        #[allow(clippy::cast_ptr_alignment)]
+        let doorbell = map(g.fd, 2, 0, 4096, PROT_READ | PROT_WRITE).cast::<u64>();
+        let wptr = u64::from(u32_at(w, COMPUTE + Q_WPTR)) | (u64::from(u32_at(w, COMPUTE + Q_WPTR + 4)) << 32);
+        Self { doorbell, wptr }
+    }
+
+    fn submit(&mut self, w: &mut Window, words: &[u32]) {
+        let ring_dw = u64::from(Q_RING_BYTES / 4);
+        for x in words {
+            psp::Vram::write(w, COMPUTE + Q_RING + (self.wptr % ring_dw) * 4, &x.to_le_bytes());
+            self.wptr += 1;
+        }
+        psp::Vram::write(w, COMPUTE + Q_WPTR, &self.wptr.to_le_bytes());
+        psp::Vram::fence(w);
+        // SAFETY: `doorbell` maps the first page of the doorbell BAR; dword 6 is in it.
+        unsafe { self.doorbell.add((Q_DOORBELL_DW / 2) as usize).write_volatile(self.wptr) };
+    }
+}
+
+fn run_iota(gpu: &mut Gpu, wgs: u32) {
+    let g = gpu;
+    const BLOCK: u32 = 64;
+    let count = u64::from(wgs) * u64::from(BLOCK);
+    if wgs == 0 || count * 4 > Q_OUT_BYTES {
+        fail(&format!("workgroups: 1..={}", Q_OUT_BYTES / 4 / u64::from(BLOCK)));
+    }
+    let (active, _, _) = g.hqd_state();
+    if active & 1 == 0 {
+        fail("the HQD is not active: run `gpu queue` first");
+    }
+    let image = read_file(KERNELS).unwrap_or_else(|| fail(&format!("cannot read {KERNELS}")));
+    let kern = codeobj::kernel(&image, "iota").unwrap_or_else(|e| fail(&format!("{KERNELS}: {e:?}")));
+    let mut placed = alloc::vec![0u8; Q_CODE_BYTES];
+    let bytes = codeobj::place(&image, &mut placed).unwrap_or_else(|e| fail(&format!("{KERNELS}: {e:?}")));
+    let mc = g.addressing().mc_base + COMPUTE;
+    let gc = g.gc;
+    {
+        let mut b = Block { regs: &mut g.regs, ip: &gc };
+        compute::shader_setup(&mut b);
+    }
+    let mut win = g.compute_window();
+    psp::Vram::write(&mut win, COMPUTE + Q_CODE, &placed[..bytes as usize]);
+    // Poison the output so a kernel that never ran cannot pass.
+    psp::Vram::write(&mut win, COMPUTE + Q_OUT, &alloc::vec![0xa5u8; (count * 4) as usize]);
+    psp::Vram::write(&mut win, COMPUTE + Q_KERNARGS, &(mc + Q_OUT).to_le_bytes());
+    psp::Vram::write(&mut win, COMPUTE + Q_FENCE, &0u64.to_le_bytes());
+    psp::Vram::fence(&mut win);
+    print(&format!(
+        "iota: {bytes}-byte image, code at +{:#x}, rsrc1 {:#010x} rsrc2 {:#010x}, {wgs} x {BLOCK} threads\n",
+        kern.code_at, kern.desc.compute_pgm_rsrc1, kern.desc.compute_pgm_rsrc2
+    ));
+
+    let launch = Launch { code: mc + Q_CODE + kern.code_at, kernargs: mc + Q_KERNARGS, grid: [wgs, 1, 1], block: [BLOCK, 1, 1] };
+    let mut pkt = [0u32; 64];
+    let used = codeobj::dispatch(&kern.desc, &launch, gc.bases[0], &mut pkt).unwrap_or_else(|e| fail(&format!("dispatch: {e:?}")));
+    let seq = 0x2_0000_0000 | (uptime() & 0xffff_ffff);
+    let mut sub = Submitter::new(g, &mut win);
+    sub.submit(&mut win, &pkt[..used]);
+    sub.submit(&mut win, &pm4::release_mem(mc + Q_FENCE, seq));
+    let start = uptime();
+    loop {
+        let v = u64::from(u32_at(&mut win, COMPUTE + Q_FENCE)) | (u64::from(u32_at(&mut win, COMPUTE + Q_FENCE + 4)) << 32);
+        if v == seq {
+            print(&format!("fence: done after {} us\n", uptime() - start));
+            break;
+        }
+        if uptime() - start > 2_000_000 {
+            let (active, rptr, wptr) = g.hqd_state();
+            print(&format!("fence: not signalled after 2 s (hqd active={active} rptr={rptr} wptr={wptr})\n"));
+            exit(1);
+        }
+    }
+    let mut bad = 0u64;
+    let mut first = [0u32; 8];
+    for i in 0..count {
+        let v = u32_at(&mut win, COMPUTE + Q_OUT + i * 4);
+        if let Some(f) = first.get_mut(i as usize) {
+            *f = v;
+        }
+        if u64::from(v) != i {
+            if bad < 4 {
+                print(&format!("out[{i}] = {v:#x}, want {i}\n"));
+            }
+            bad += 1;
+        }
+    }
+    print(&format!("out[0..8] = {first:?} ... out[{}] = {}\n", count - 1, u32_at(&mut win, COMPUTE + Q_OUT + (count - 1) * 4)));
+    if bad == 0 {
+        print(&format!("iota: all {count} values correct -- a shader ran on the GPU\n"));
+    } else {
+        print(&format!("iota: {bad} of {count} wrong\n"));
+        exit(1);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
     let a = |i| libakuma::arg(i).unwrap_or("");
@@ -602,6 +717,10 @@ pub extern "C" fn main() {
         }
         ("queue", "", "") => queue(&mut open_gpu()),
         ("ping", "", "") => ping(&mut open_gpu()),
+        ("run", "iota", n) => {
+            let wgs = if n.is_empty() { 4 } else { n.parse().unwrap_or_else(|_| fail("workgroups: a number")) };
+            run_iota(&mut open_gpu(), wgs);
+        }
         ("gfxoff", "allow", "") => gfxoff(true),
         ("gfxoff", "forbid", "") => gfxoff(false),
         _ => {

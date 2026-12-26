@@ -96,6 +96,7 @@ dependencies = [
 name = "akuma-amdgpu"
 version = "0.1.0"
 dependencies = [
+ "akuma-elf-exec",
  "akuma-primitives",
 ]
 

@@ -237,6 +237,42 @@ pub fn mec_unhalt<R: Regs>(gc: &mut Block<'_, R>) {
     gc.regs.delay_us(50);
 }
 
+/// `SH_MEM_CONFIG`, `GRBM_CNTL` and `TCP_CNTL` (GC segment 1, 0, 1) and their fields.
+pub const SH_MEM_CONFIG: (usize, u32) = (1, 0x09e4);
+pub const SH_MEM_CONFIG__ADDRESS_MODE: u32 = 0x0000_0001;
+pub const SH_MEM_CONFIG__ALIGNMENT_MODE: u32 = 0x0000_000c;
+pub const SH_MEM_CONFIG__INITIAL_INST_PREFETCH: u32 = 0x0000_c000;
+/// `SH_MEM_ADDRESS_MODE_64`, `SH_MEM_ALIGNMENT_MODE_UNALIGNED` (`soc21_enum.h`).
+pub const SH_MEM_ADDRESS_MODE_64: u32 = 0;
+pub const SH_MEM_ALIGNMENT_MODE_UNALIGNED: u32 = 3;
+pub const GRBM_CNTL: (usize, u32) = (0, 0x0da0);
+pub const GRBM_CNTL__READ_TIMEOUT: u32 = 0x0000_00ff;
+pub const TCP_CNTL: (usize, u32) = (1, 0x19a2);
+/// `golden_settings_gc_11_0`: `TCP_CNTL` bit 29 set.
+pub const TCP_CNTL_GOLDEN: u32 = 0x2000_0000;
+
+/// `DEFAULT_SH_MEM_CONFIG` (`gfx_v11_0.c`): 64-bit addressing, unaligned access allowed,
+/// instruction prefetch 3.
+#[must_use]
+pub const fn default_sh_mem_config() -> u32 {
+    field(SH_MEM_CONFIG__ADDRESS_MODE, SH_MEM_ADDRESS_MODE_64)
+        | field(SH_MEM_CONFIG__ALIGNMENT_MODE, SH_MEM_ALIGNMENT_MODE_UNALIGNED)
+        | field(SH_MEM_CONFIG__INITIAL_INST_PREFETCH, 3)
+}
+
+/// What shaders need before the first dispatch, for VMID 0.
+///
+/// The GC 11 golden `TCP_CNTL` bit
+/// (`gfx_v11_0_init_golden_registers`), `GRBM_CNTL.READ_TIMEOUT` and `SH_MEM_CONFIG`
+/// (`gfx_v11_0_constants_init`; VMID 0 keeps the firmware's `SH_MEM_BASES`, as AMD's does).
+/// Idempotent.
+pub fn shader_setup<R: Regs>(gc: &mut Block<'_, R>) {
+    gc.modify(TCP_CNTL, |v| v | TCP_CNTL_GOLDEN);
+    gc.modify(GRBM_CNTL, |v| set(v, GRBM_CNTL__READ_TIMEOUT, 0xff));
+    grbm_select(gc, 0, 0, 0);
+    gc.write(SH_MEM_CONFIG, default_sh_mem_config());
+}
+
 /// `soc21_grbm_select`: which ME/pipe/queue the banked `CP_HQD_*` registers address.
 pub fn grbm_select<R: Regs>(gc: &mut Block<'_, R>, me: u32, pipe: u32, queue: u32) {
     let v = field(GRBM_GFX_CNTL__PIPEID, pipe) | field(GRBM_GFX_CNTL__MEID, me) | field(GRBM_GFX_CNTL__QUEUEID, queue);

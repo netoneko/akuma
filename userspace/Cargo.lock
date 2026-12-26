@@ -53,6 +53,7 @@ dependencies = [
 name = "akuma-amdgpu"
 version = "0.1.0"
 dependencies = [
+ "akuma-elf-exec",
  "akuma-primitives",
 ]
 
@@ -65,6 +66,10 @@ dependencies = [
 
 [[package]]
 name = "akuma-cpu"
+version = "0.1.0"
+
+[[package]]
+name = "akuma-elf-exec"
 version = "0.1.0"
 
 [[package]]
