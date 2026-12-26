@@ -13,17 +13,17 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1851
-- **Docs contributing at least one fix:** 575
+- **Total distinct fixes counted:** 1853
+- **Docs contributing at least one fix:** 576
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
-| Memory & Virtual Memory | 214 | 11.6% | 77 |
+| Memory & Virtual Memory | 214 | 11.5% | 77 |
 | Scheduler & Process Management | 170 | 9.2% | 61 |
-| SMP & Locking | 145 | 7.8% | 64 |
-| Networking | 136 | 7.4% | 49 |
+| SMP & Locking | 147 | 7.9% | 65 |
+| Networking | 136 | 7.3% | 49 |
 | Userspace Apps & Libraries | 67 | 3.6% | 27 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 97 | 5.2% | 15 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.6% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.4% | 16 |
-| **Total** | **1851** | **100.0%** | **575** |
+| **Total** | **1853** | **100.0%** | **576** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1102,7 +1102,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/AMD64_AVX512_STATE.md
 - amd64 left AVX-512 state off in `XCR0` (0x7) while cpuid advertised AVX-512F, so ggml's `zen4` backend took `#UD` on its first `zmm` instruction on the yoga7; `XCR0` now adds opmask/`ZMM_Hi256`/`Hi16_ZMM` when the CPU can save them, and the per-thread FP area, signal frames and the KVM vCPU's host area carry the cpuid-sized image (2,432 bytes on Zen 5) instead of a fixed 832.
 
-## SMP & Locking (145 fixes, 64 docs)
+## SMP & Locking (147 fixes, 65 docs)
+
+### docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md
+- amd64 futex bodies ran under the BKL even with futex on the per-syscall opt-out list, so every barrier wake in llama.cpp's decode queued behind whatever held the lock (15.0 us per barrier against Linux's 3.2 us); the body now runs outside the BKL when futex is opted out (8.5 us).
+- The console pump's touchpad I2C poll (~0.9 ms, 91/s) and the MT7925 station daemon's idle lap (~0.2 ms, 426/s) ran holding the BKL, about 8 % of wall time each, so idle cores (the decode threads' SMT siblings) waited ~460 us per locked lap; both now run in a dropped window (idle-lap wait 98 us, decode 49.5 -> 50.5 tok/s, level with Linux).
 
 ### docs/archive/IDLE_TICK_BKL_CONVOY.md
 - amd64 idle cores queued on the BKL on every 1 ms tick (the tick's preemption path and the idle loop's housekeeping each took it), so a woken user thread waited behind a convoy of idle cores: `preempt_if_needed` no longer takes the BKL for an idle core, and the idle loop halts without it unless housekeeping is due (every 10 ms); `usleep(100)` 190 -> 125 us and thread create+join 160 -> 38 us under KVM.
@@ -3204,3 +3208,5 @@ Also scanned 2026-12-01 (`yoga7-power-wifi`, merged into main as `94563890`: MT7
 Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the yoga7 kiosk, bubblewrap 0.13, MicroPython with TLS, the unsafe-boundary rounds, yoga7 power, wifi and console). Counted above: SENDFILE_MISSING (1), SENDMMSG_MISSING (2), FIREFOX_MEMFD_SEALS (2), FIREFOX_PIPE2_NONBLOCK (2), GLYCIN_FD0_SO_PEERPIDFD (2), FIREFOX_FORKSERVER_CLONE_STACK (2), PDEATHSIG_IGNORED (1), FD_TABLE_SHOOTDOWN_DEADLOCK (1), UNSAFE_BOUNDARIES (1, the `OnceCopy` race), FIREFOX_KIOSK_PIPE_LEAKS (4), MEMFD_FTRUNCATE_SPARSE (3), EXT2_HTREE_INDEX_FLAG (1), AKUMA_YOGA7_MORE_IMPROVEMENTS (1, battery; its backlight and copy/paste sections are a check and a feature), MKDISK_BUSYBOX_LINK_COUNT (1), AKUMA_KERNEL_WASM_CORE_FORBID (2), BWRAP_013_OPENAT2 (2). Already counted before this pass: YOGA7_SLOW_BOOT_AND_CONSOLE_RESET, YOGA7_WIFI_PREFER_5GHZ, PYTHON_PIP_XATTR_ENOSYS, YOGA7_ALPINE_PURGE_AND_HELIX_VIM. MICROPYTHON_TLS_ON_AKUMA (1, the wasm kernel's `posix_spawn` clone; its `sendmmsg` is SENDMMSG_MISSING's). Zero fixes: FIREFOX_ON_AKUMA and CHROMIUM_ON_AKUMA (indexes of fixes counted elsewhere), AKUMA_NET_NIC_FORBID (unsafe removal, no bug), UNSAFE_PAGETABLE_LIFETIME_RESEARCH and WASM_KERNEL_TCC_RESEARCH (research), YOGA7_HX_ALLOC_FAILURES (open; only logging changed). Fix commits with no archive doc, uncounted: `8902cacd` (`SO_PEERPIDFD` without `sc-pidfd` broke the tokio runtime's build; the branch's own regression), `4ebe640e` (amd64 console write past 64 KiB answered `EFAULT`, now a short write), `2516c754` (fbcon: RIS clears every program mode), `2ddd5d20` (a shared address-space view keeps its page-table tree alive), `cdd84c01` (aarch64 self-tests read a terminated thread's slot after reuse), `c8b77cdf` (clippy).
 
 Also scanned 2026-12-15 (`merge-2026-12-15`: `wifi-fixes-2`, `linux-tid`, `servo-boa`, `wasm-port-timeline`, `python-compat`). Counted above: WIFI_RX_STALL (Networking, 7), EXT2_DIRENT_OVERRUN_PANIC (VFS & Filesystem, 3), KERNEL_STACK_FRAMES (Boot & Drivers, 1) and DEVBOX_ISSUES' `PR_SET_KEEPCAPS` section (Misc, 1). No counted fix: SERVO_ON_BOA (the write-up), SERVO_KIOSK_YOGA7 (`linux-tid` is a feature over a deliberate tid design; its two wrong turns never landed), SERVO_ON_BOA_AKUMA and SERVO_BOA_RUSTPYTHON (results; the `mozjs_boa` shim fixes are in the servo fork). Fix commits with no doc, uncounted: `f4ad394f` (`amd64/mkdisk.sh` 404s on stale Alpine pins), `348ae172` (the amd64 `server` image did not build) and `edc109c8` (a fuzz test's size constant).
+
+Also scanned 2026-12-26 (merging `lfm3-yoga`: the llama decode gap, the exit leak, SIGCHLD wait masks, the yoga7 thermal run, 2 MiB pages, anonfault/filefault default on). Counted above: LLAMA_DECODE_GAP_KVM_AND_AFFINITY (SMP & Locking, 2); already counted on the branch: AMD64_EXIT_GROUP_MEMBERS_LEAK, SIGCHLD_WAIT_MASK_WAKE, YOGA7_THERMAL_RUN, IDLE_TICK_BKL_CONVOY. No counted fix: AMD64_2MIB_PAGES_EVALUATION (measured, not built). The idle-mwait wake without an IPI (`72b32b53`), `/proc/bkl` and `/proc/cpuinfo` topology are capability and measurement, not fixes; the `orphans never reaped` item (FUTURE_WORK O3) turned out not to be a bug (`orphanprobe` passes).

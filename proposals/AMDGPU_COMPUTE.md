@@ -1,0 +1,201 @@
+# A minimal amdgpu compute driver for inference on the yoga7
+
+**Status:** proposal, 2026-12-26. Nothing built yet.
+
+## Why
+
+LFM3-1.7B Q4_K_M on the yoga7, same model, same machine:
+
+| | prefill tok/s | decode tok/s | source |
+|---|---:|---:|---|
+| Akuma, llama.cpp on the CPU (6 threads, one per core) | ~300 | 50.5 | `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md` |
+| Linux, llama.cpp b13710 Vulkan (RADV) on the Radeon 840M | 697 (pp512) | 66.0 | gym `docs/lfm3.md` § "yoga7: the integrated GPU" |
+
+CPU decode now matches Linux's CPU decode, so the CPU path has little left to give. The GPU gives 2.3x the prefill
+and 1.3x the decode on the same memory: at 66 tok/s it streams the 1.02 GiB of weights at ~70 GB/s, against
+~50 GB/s for the CPU. Power was not measured on either path.
+
+## The hardware
+
+- **GPU:** Radeon 840M. PCI `1002:1902`; RADV reports it as `GFX1153`.
+- **IP blocks:** GC 11.5.3 (RDNA 3.5), PSP 14.0.5, SDMA 6.1.3, SMU 14.0.5, DCN 3.6.0. The pairing comes from the
+  Linux 6.15 enablement list.
+  - **Verify on the box:** read `ip_discovery` under Pop.
+- **Memory:** an APU. The GPU reaches the same LPDDR5X as the CPU through GPUVM; a small carveout ("VRAM") holds the
+  GOP framebuffer.
+- **Already in Akuma:**
+  - `akuma-amdgpu` and `crates/akuma-drivers-amd64/src/amdgpu.rs` map the register BAR and talk to the SMU over
+    both mailboxes (GFXOFF, FCLK ceiling, metrics).
+  - They program DCN for stutter.
+  - Nothing initialises GFX.
+- **Firmware:** from `linux-firmware`, redistributable binaries, no source involved:
+  - `gc_11_5_3_{imu,rlc,mec,me,pfp,mes1,mes_2}.bin`
+  - `psp_14_0_5_{toc,ta}.bin`
+  - `sdma_6_1_3.bin`
+
+  There is **no `psp_14_0_5_sos.bin`**: on an APU the platform firmware has already started the PSP's secure OS, so the
+  driver only talks to its ring.
+
+## What a compute-only driver has to do
+
+The minimum to run one compute shader that writes to memory the CPU can read. In order:
+
+1. **PSP ring.** Create the ring through the `MPASP_SMN_C2PMSG_*` mailbox.
+2. **TMR.** Load the TOC to learn the TMR size, then set the TMR up in the carveout.
+3. **IP firmware.** Load each block's firmware with `LOAD_IP_FW`: RLC lists, MEC, IMU and SDMA. Then ask for RLC
+   autoload, which gfx11 needs.
+4. **GMC / GPUVM.**
+   - Set up the GC hub and the MM hub.
+   - Give VMID 0 a page table so the driver's own rings, MQDs and fences are mapped.
+   - Give a second VMID the user process's buffers. Those PTEs are system pages marked snooped, so the CPU and GPU
+     stay coherent without cache flushes.
+5. **GFX init, compute half only.**
+   - Program `SH_MEM_CONFIG`/`SH_MEM_BASES` per VMID.
+   - Set the MEC doorbell range and enable the MEC.
+6. **One compute queue, programmed straight into a hardware queue descriptor (HQD) on the MEC**, through an MQD and
+   `CP_HQD_*`.
+   - This skips MES entirely, as tinygrad's AM driver does on RDNA3.
+   - MES is the closed scheduler firmware, and it is the piece people have had trouble with.
+7. **PM4 submission.** Use `INDIRECT_BUFFER`, `SET_SH_REG` (kernel address, user SGPRs), `DISPATCH_DIRECT` and
+   `RELEASE_MEM` (fence write).
+   - Completion is polled; no interrupt handler (IH ring) at first.
+8. **Power.** Disallow GFXOFF while a queue is live and allow it again at idle; the message exists already.
+   `powersaved`'s FCLK ceiling must count GPU load as load, or decode will run at a 400 MHz fabric.
+
+**Not needed:** display (DCN stays as it is), graphics rings, SDMA (copies can be shaders, and the memory is shared
+anyway), VCN, MES, KIQ, RAS and interrupts.
+
+## Where the knowledge may come from
+
+The licence rule in `CLAUDE.md` applies, together with the 2026-12-19 decision about AMD's MIT-licensed files in
+OpenBSD's tree.
+
+- **Allowed:**
+  - Most of amdgpu's `.c` files and every `asic_reg` header, as imported into OpenBSD `sys/dev/pci/drm/amd/`, are
+    AMD-copyright MIT. Check each file's header, read them in OpenBSD's tree, and credit them.
+    - The relevant ones: `gfx_v11_0.c`, `gmc_v11_0.c`, `gfxhub_v11_5_0.c`, `mmhub_v3_3.c`, `psp_v14_0.c`,
+      `amdgpu_psp.c`, `soc21.c`, `nbio_v7_11.c` and `gc_11_5_0_{offset,sh_mask}.h`.
+  - **tinygrad**, MIT. `tinygrad/runtime/support/am/` is a complete userspace AMD driver in ~1,200 lines of Python:
+    PSP, GMC, IH, SDMA, GFX, and an MEC queue without MES. It targets discrete RDNA3/RDNA4 (`RCC_CONFIG_MEMSIZE`
+    VRAM, a SOS bootloader path), so the APU differences are ours to work out.
+  - **Mesa** (RADV, ACO, `ac_*`), MIT: PM4 packet layouts and gfx11 compute dispatch state.
+  - **LLVM**, Apache-2.0 with the LLVM exception, which covers the AMDGPU backend.
+  - AMD's RDNA 3.5 ISA guide.
+- **Allowed, by observation:** run Linux amdgpu on Pop and watch it.
+  - Dump registers through `amdgpu_regs` debugfs, as `overlays/yoga7/dcn-survey.py` already does for DCN.
+  - Read the firmware versions in `amdgpu_firmware_info`.
+  - Read the carveout size from `mem_info_vram_total`.
+- **Not allowed:** Linux's own tree, GPL `drm` core files and `amdkfd`. Some amdkfd files are GPL; check the header of
+  each.
+
+## Options
+
+### Where the driver lives
+
+**K1: in the kernel.**
+- What it is:
+  - A pure, host-tested crate (`akuma-amdgpu-gfx`: PSP command structs, MQD layout, PM4 encoder, GPUVM PTE format)
+    plus wiring in `akuma-drivers-amd64` under an `amdgpu-compute` feature.
+  - Userspace gets `/dev/gpu0` with five Akuma ioctls: create a buffer from user pages, map it, submit an IB, wait on
+    a fence, destroy.
+- **Good:** fits the tree's rules (`forbid(unsafe)`, MMIO through `MmioWindow`, DMA through `akuma-dma`). The kernel
+  can check what a process maps.
+- **Bad:** every bring-up step costs the yoga deploy cycle (reboot to Pop, stage, arm, reboot). PSP bring-up is all
+  trial and error, and that could be dozens of cycles.
+
+**K2: a userspace driver first, the kernel half later.**
+- What the kernel adds:
+  - A root-only `/dev/pci/0000:c1:00.0` with `mmap` of its BARs.
+  - A pinned, physically contiguous DMA allocator that reports physical addresses.
+  - A way to pin a user mapping (the model file) and get its frames.
+- The driver is then a userspace Rust program, which is how tinygrad works. A failed experiment is a process restart,
+  not a reboot.
+- **Bad:** with no IOMMU, it is root-equals-kernel: a buggy page table lets the GPU write anywhere. That is acceptable
+  on a one-user laptop for bring-up. The design is the same as K1, so the code moves into the kernel crate once it
+  works.
+
+**K3: pass the GPU through to a Linux guest under Akuma's SVM hypervisor.** Zero driver code.
+- It needs an AMD-Vi IOMMU driver, which Akuma does not have.
+- Integrated-GPU passthrough is fragile: a VBIOS image, no function-level reset, and the guest's amdgpu reprograms the
+  display Akuma is using.
+- Inference would run in the guest, not on Akuma. Listed for completeness; not recommended.
+
+**Recommendation: K2 for bring-up, then K1.**
+
+### What runs on it
+
+**R1: llama.cpp Vulkan, unmodified, over RADV, with Akuma implementing a subset of the amdgpu DRM uAPI.**
+- The header (`amdgpu_drm.h`) and `libdrm_amdgpu` are MIT.
+- **Good:** reproduces the Linux row exactly, so 66/697 is the target.
+- **Bad:**
+  - The uAPI is large: `AMDGPU_INFO` alone has dozens of queries, plus GEM, VA, CS, contexts and syncobj.
+  - RADV expects a graphics ring.
+  - The Vulkan loader and Mesa have to build against musl, and that is a big port.
+- The right end state if Akuma ever wants a general GPU. Too much for a first milestone.
+
+**R2: a ggml backend of our own (`ggml-akuma`), with kernels written in HIP C++ and compiled offline by clang
+(`-target amdgcn-amd-amdhsa -mcpu=gfx1153`) to code objects.**
+- **Runtime:** our loader reads the ELF, finds the kernel descriptor and dispatches it.
+- **Kernels:**
+  - Start with the ones decode spends its time in: Q4_K/Q6_K mat-vec, RMS norm, RoPE, attention and the LFM short
+    convolution.
+  - Report `supports_op` only for those, and ggml's scheduler leaves the rest on the CPU.
+- **Memory:** unified, so the weights are not copied; the model's `mmap` is mapped into GPUVM.
+- **Kernel sources:**
+  - llama.cpp's own CUDA/HIP kernels (`ggml-cuda`, MIT) compile for gfx11 under HIP and can be reused as source.
+  - Only the device code is needed, plus the MIT HIP headers. ROCr and the rest of ROCm are not.
+- **Good:** smallest runtime; reuses tuned kernels; one stage at a time.
+- **Bad:** a per-op round trip with the CPU costs ~60-100 dispatches per token.
+
+**R3: tinygrad on Akuma** (Python runs here), with a device backend over K2. tinygrad generates its own RDNA3 code.
+- The LFM3 architecture would have to be written in tinygrad.
+- Its kernels are not llama.cpp's, so comparing against the Linux row would be comparing two programs.
+- Useful as a bring-up oracle: run its AM driver's logic against our device files. Not as the product.
+
+**Recommendation: R2.** Then R1 if Akuma wants Vulkan for other reasons.
+
+## Phases
+
+Each phase ends on a number or a visible result.
+
+0. **Measure under Pop, no code.**
+   - Dump `ip_discovery`, `amdgpu_firmware_info`, the carveout size, and the GC/MM hub and CP registers after amdgpu
+     init, as an observed reference state.
+   - Run the Vulkan build with matmul-only offload (`-ot` / partial `-ngl`) to estimate what R2's first stage
+     (mat-vec only) would give.
+1. **The device file and DMA pinning** (K2 kernel half). Read the GPU's ID and `GRBM_STATUS` from userspace.
+2. **The PSP ring up.**
+   - TOC loaded and TMR set; `LOAD_IP_FW` for MEC/RLC/IMU, then RLC autoload completes (`RLC_RLCS_BOOTLOAD_STATUS`).
+   - **The riskiest phase.** If the APU sequence differs from the dGPU one in tinygrad, phase 0's register dump is the
+     reference.
+3. **GPUVM and one MEC queue.** Pass/fail: a `WRITE_DATA` PM4 packet writes a constant to a CPU buffer, then a
+   `RELEASE_MEM` fence lands.
+4. **First dispatch.** Pass/fail: a clang-built `gfx1153` kernel adds two buffers and the CPU checks the result.
+5. **ggml-akuma mat-vec.**
+   - Q4_K mat-vec on the GPU, everything else on the CPU, in `llama-bench`.
+   - Compare against the CPU row (50.5) and against phase 0's estimate.
+6. **More ops, fewer round trips.** Capture a token's graph into one IB so a token is one submission.
+   - **Targets:** decode ≥ 60 tok/s, prefill ≥ 600 tok/s.
+7. **Into the kernel** (K1): the crate, the feature, `/dev/gpu0`, the `forbid`/`unsafe` budget. `powersaved` learns
+   GPU load.
+
+## Open questions
+
+- Does the APU need IMU firmware loaded by the driver, or does the PSP's RLC autoload cover it? tinygrad loads
+  `gc_*_imu.bin` for gfx11 dGPUs.
+- Where does the TMR go: the carveout or system memory? How large is the carveout on this BIOS, and can it grow?
+- GFXOFF already works with no graphics driver. Does a live HQD survive the GFX block powering off, or must GFXOFF stay
+  disallowed while the device is open?
+- How do the GPU's and the CPU's bandwidth combine during prefill, when both are busy?
+- Does Akuma's DCN programming conflict with RLC/GFX init? It should not: DCN and GC are separate blocks. But the
+  stutter and watermark work showed that the fabric couples them.
+
+## Sources
+
+- tinygrad AM driver: https://docs.tinygrad.org/developer/am/ and `tinygrad/runtime/support/am/` (MIT).
+- IP versions: https://www.phoronix.com/news/AMDGPU-Linux-6.15 and the kernel's AMD hardware list,
+  https://www.kernel.org/doc/html/latest/gpu/amdgpu/amd-hardware-list-info.html (documentation, not source).
+- Firmware names: `linux-firmware` `amdgpu/` (as installed on the workstation).
+- Baseline numbers: gym `evidence/lfm3/gpu/llama-bench-b13710.md`.
+- Related: `docs/archive/POWER_EXPERIMENT_YOGA7.md` (SMU, GFXOFF, FCLK), `docs/reference/subsystems/power.md`,
+  `crates/akuma-amdgpu/`.
