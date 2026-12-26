@@ -2,7 +2,7 @@
 name = "akuma-amdgpu"
 version = "0.1.0"
 edition = "2024"
-description = "AMD integrated GPU power control without a graphics driver: the SMU (MP1) driver mailbox and the SMU 14.0.x messages Akuma sends (firmware version, GFXOFF)."
+description = "AMD integrated GPU, pure parts: the SMU (MP1) mailbox and messages, DCN 3.6 display state, and the userspace compute driver's IP discovery parser, firmware slicing and PSP 14 ring protocol."
 
 [lints]
 workspace = true

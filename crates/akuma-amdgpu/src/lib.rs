@@ -8,6 +8,12 @@
 //! messages Akuma sends. Mapping the register BAR and finding the device is the
 //! kernel's (`crates/akuma-drivers-amd64/src/amdgpu.rs`).
 //!
+//! The compute driver's pure half lives here too (`proposals/AMDGPU_COMPUTE.md`): [`discovery`]
+//! (where each IP block's registers are), [`ucode`] (firmware files cut into PSP pieces), [`psp`]
+//! (the PSP 14 ring and its commands, over [`Regs`] and [`psp::Vram`]) and [`gc11`] (GC 11.5
+//! status registers). `userspace/gpu` drives them through `/dev/gpu0`; their sources are listed
+//! in each module and in `THIRD_PARTY_NOTICES.md`.
+//!
 //! # Sources
 //!
 //! The SMU 14.0.0 message numbers, the mailbox register offsets and the
@@ -691,5 +697,12 @@ pub fn render(out: &mut [u8], smu_fw: Option<u32>, gfxoff: Option<bool>) -> usiz
     pos
 }
 
+pub mod discovery;
+pub mod gc11;
+pub mod psp;
+pub mod ucode;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_psp;

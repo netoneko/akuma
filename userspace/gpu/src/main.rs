@@ -1,0 +1,410 @@
+//! `gpu`: the userspace AMD GPU driver's command line (yoga7 Radeon 840M, GC 11.5.3).
+//!
+//! ```text
+//! gpu health              read-only: PSP mailbox, GC status, the SMU's clocks/power/temperatures
+//! gpu discovery           read-only: the IP blocks and their register bases
+//! gpu psp ring            WRITES: create the PSP's kernel-mode ring (or adopt ours)
+//! gpu psp load [step]     WRITES: keep GFX powered, LOAD_TOC, SETUP_TMR, LOAD_IP_FW x13,
+//!                         AUTOLOAD_RLC; `step` = toc | tmr | fw stops after that step
+//! gpu gfxoff allow|forbid WRITES: let the SMU power GFX down, or keep it up (/dev/power)
+//! ```
+//!
+//! The protocol is `akuma-amdgpu` (`psp`, `ucode`, `discovery`, `gc11`); this file maps the
+//! BARs through `/dev/gpu0` and turns them into its `Regs` and `Vram`. Process and log:
+//! docs/archive/AMDGPU_DRIVER_LOG.md.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use akuma_amdgpu::{Regs, discovery, gc11, psp, ucode};
+use akuma_gpudev::{GPU_IOC_INFO, Info, bar_offset};
+use libakuma::{close, eprint, exit, mmap_file, open, open_flags, print, read_fd, uptime, write_fd};
+
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu gfxoff allow|forbid\n";
+
+const PROT_READ: u32 = 0x1;
+const PROT_WRITE: u32 = 0x2;
+const MAP_SHARED: u32 = 0x1;
+
+/// The driver's work area in VRAM: ring, command buffer, fence, firmware staging. Clear of the
+/// fbcon framebuffer and the SMU pages (`/dev/gpu0` refuses those anyway).
+const WORK: u64 = 0x1000_0000;
+const WORK_BYTES: u64 = 0x20_0000;
+const LAYOUT: psp::Layout =
+    psp::Layout { ring: WORK, cmd: WORK + 0x1_0000, fence: WORK + 0x1_1000, fw: WORK + 0x10_0000 };
+/// Where Linux put the PSP TMR on this machine ("reserve 0x1100000 from 0x801c000000").
+const TMR: u64 = 0x1c00_0000;
+/// The MMHUB registers that say where VRAM is: `MMMC_VM_FB_OFFSET`, `_FB_LOCATION_BASE`
+/// (`mmhub_3_3_0`, segment 1; both in 16 MiB units).
+const MMHUB_FB_OFFSET: u32 = 0x9d7;
+const MMHUB_FB_LOCATION_BASE: u32 = 0x9ec;
+
+const FW_DIR: &str = "/lib/firmware/amdgpu/";
+
+fn fail(msg: &str) -> ! {
+    eprint("gpu: ");
+    eprint(msg);
+    eprint("\n");
+    exit(1);
+}
+
+/// The register BAR, mapped.
+struct Mmio {
+    base: *mut u32,
+    dwords: u32,
+}
+
+impl Regs for Mmio {
+    fn read(&mut self, index: u32) -> u32 {
+        assert!(index < self.dwords, "register outside BAR5");
+        // SAFETY: `base` maps `dwords` registers of BAR5 (MAP_SHARED, uncached); `index` is in it.
+        unsafe { self.base.add(index as usize).read_volatile() }
+    }
+    fn write(&mut self, index: u32, value: u32) {
+        assert!(index < self.dwords, "register outside BAR5");
+        // SAFETY: as `read`; the mapping is writable.
+        unsafe { self.base.add(index as usize).write_volatile(value) }
+    }
+    fn delay_us(&mut self, us: u32) {
+        let until = uptime() + u64::from(us);
+        while uptime() < until {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// A window `[start, start + len)` of VRAM, mapped write-combining.
+struct Window {
+    base: *mut u8,
+    start: u64,
+    len: u64,
+}
+
+impl Window {
+    fn at(&self, offset: u64, n: usize) -> *mut u8 {
+        assert!(offset >= self.start && offset + n as u64 <= self.start + self.len, "VRAM access outside the window");
+        // SAFETY: in bounds of the mapping, checked above.
+        unsafe { self.base.add((offset - self.start) as usize) }
+    }
+}
+
+impl psp::Vram for Window {
+    fn write(&mut self, offset: u64, bytes: &[u8]) {
+        let p = self.at(offset, bytes.len());
+        for (i, b) in bytes.iter().enumerate() {
+            // SAFETY: `at` checked the whole range.
+            unsafe { p.add(i).write_volatile(*b) }
+        }
+    }
+    fn read(&mut self, offset: u64, out: &mut [u8]) {
+        let p = self.at(offset, out.len());
+        for (i, b) in out.iter_mut().enumerate() {
+            // SAFETY: `at` checked the whole range.
+            *b = unsafe { p.add(i).read_volatile() };
+        }
+    }
+    fn fence(&mut self) {
+        // Drain the write-combining buffers before the doorbell-like register write.
+        // SAFETY: `sfence` has no preconditions.
+        unsafe { core::arch::x86_64::_mm_sfence() }
+    }
+}
+
+struct Gpu {
+    fd: i32,
+    info: Info,
+    regs: Mmio,
+    vram_bytes: u64,
+    mp0: u32,
+    gc: discovery::Ip,
+    mmhub: discovery::Ip,
+}
+
+fn map(fd: i32, bar: usize, at: u64, len: u64, prot: u32) -> *mut u8 {
+    let off = bar_offset(bar, at);
+    let p = mmap_file(0, len as usize, prot, MAP_SHARED, fd, off as usize);
+    if p == usize::MAX || p > usize::MAX - 4096 {
+        fail(&format!("mmap of bar{bar} at {at:#x} (+{len:#x}) refused: {}", -p.cast_signed()));
+    }
+    p as *mut u8
+}
+
+fn open_gpu() -> Gpu {
+    let fd = open("/dev/gpu0", open_flags::O_RDWR | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        fail("cannot open /dev/gpu0 (host root only; amdgpu must have offered it)");
+    }
+    let mut info = Info::default();
+    let r = libakuma::syscall(
+        libakuma::syscall::IOCTL,
+        fd as u64,
+        u64::from(GPU_IOC_INFO),
+        akuma_pod::bytes_of_mut(&mut info).as_mut_ptr() as u64,
+        0,
+        0,
+        0,
+    );
+    if r.cast_signed() < 0 {
+        fail("GPU_IOC_INFO failed");
+    }
+    let regs_bar = info.bars[5];
+    let vram = info.bars[usize::from(info.wc_bar)];
+    let regs = Mmio { base: map(fd, 5, 0, regs_bar.size, PROT_READ | PROT_WRITE).cast(), dwords: (regs_bar.size / 4) as u32 };
+    let vram_bytes = vram.size;
+    // The discovery table: the top 64 KiB of VRAM, read only.
+    let top = map(fd, usize::from(info.wc_bar), vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, PROT_READ);
+    let mut table = alloc::vec![0u8; discovery::TABLE_BYTES];
+    for (i, b) in table.iter_mut().enumerate() {
+        // SAFETY: `top` maps 64 KiB; the table is the first 10 KiB.
+        *b = unsafe { top.add(i).read_volatile() };
+    }
+    let find = |id, name| match discovery::find(&table, id, 0) {
+        Ok(Some(ip)) => ip,
+        Ok(None) => fail(&format!("IP discovery has no {name}")),
+        Err(e) => fail(&format!("IP discovery: {e:?}")),
+    };
+    let mp0 = find(discovery::hw_id::MP0, "MP0");
+    let gc = find(discovery::hw_id::GC, "GC");
+    let mmhub = find(discovery::hw_id::MMHUB, "MMHUB");
+    Gpu { fd, info, regs, vram_bytes, mp0: mp0.bases[0], gc, mmhub }
+}
+
+impl Gpu {
+    fn work_window(&self) -> Window {
+        let p = map(self.fd, usize::from(self.info.wc_bar), WORK, WORK_BYTES, PROT_READ | PROT_WRITE);
+        Window { base: p, start: WORK, len: WORK_BYTES }
+    }
+
+    fn addressing(&mut self) -> psp::Addressing {
+        let reg = |seg, off| self.mmhub.reg(seg, off).unwrap_or_else(|| fail("MMHUB segment missing"));
+        let (off_reg, base_reg) = (reg(1, MMHUB_FB_OFFSET), reg(1, MMHUB_FB_LOCATION_BASE));
+        let sys = u64::from(self.regs.read(off_reg)) << 24;
+        let mc = u64::from(self.regs.read(base_reg) & 0x00ff_ffff) << 24;
+        if mc != self.info.vram_mc_base {
+            fail(&format!("MMHUB says VRAM is at {mc:#x}, the kernel said {:#x}", self.info.vram_mc_base));
+        }
+        psp::Addressing { mc_base: mc, sys_base: sys }
+    }
+
+    fn gc_read(&mut self, (seg, off): (usize, u32)) -> u32 {
+        let i = self.gc.reg(seg, off).unwrap_or_else(|| fail("GC segment missing"));
+        self.regs.read(i)
+    }
+}
+
+fn print_psp(s: &psp::State) {
+    print(&format!(
+        "psp: sos_alive={:#010x} ring_cmd={:#010x} ({}) wptr={} ring={:#x} size={:#x}\n",
+        s.sos_version,
+        s.ring_cmd,
+        if s.ready() { "ready" } else { "busy/error" },
+        s.wptr,
+        s.ring_addr,
+        s.ring_size
+    ));
+}
+
+fn read_file(path: &str) -> Option<Vec<u8>> {
+    let fd = open(path, open_flags::O_RDONLY | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = read_fd(fd, &mut buf);
+        if n < 0 {
+            close(fd);
+            return None;
+        }
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    close(fd);
+    Some(out)
+}
+
+fn firmware(name: &str) -> Vec<u8> {
+    let path = format!("{FW_DIR}{name}");
+    read_file(&path).unwrap_or_else(|| fail(&format!("cannot read {path}")))
+}
+
+fn health(g: &mut Gpu) {
+    print_psp(&psp::state(&mut g.regs, g.mp0));
+    let grbm = g.gc_read(gc11::GRBM_STATUS);
+    let cp = g.gc_read(gc11::CP_STAT);
+    let boot = g.gc_read(gc11::RLC_RLCS_BOOTLOAD_STATUS);
+    let fault = g.gc_read(gc11::GCVM_L2_PROTECTION_FAULT_STATUS);
+    print(&format!(
+        "gc: grbm_status={grbm:#010x}{} cp_stat={cp:#010x} rlc_bootload={boot:#010x} (complete={} iram_loaded={} iram_done={} gfx_init={}) vm_fault={fault:#010x}\n",
+        if grbm & gc11::GRBM_GUI_ACTIVE != 0 { " busy" } else { "" },
+        u8::from(boot & gc11::BOOTLOAD_COMPLETE != 0),
+        u8::from(boot & gc11::BOOTLOAD_RLC_GPM_IRAM_LOADED != 0),
+        u8::from(boot & gc11::BOOTLOAD_RLC_GPM_IRAM_DONE != 0),
+        u8::from(boot & gc11::BOOTLOAD_GFX_INIT_DONE != 0),
+    ));
+    match read_file("/proc/power") {
+        Some(p) => {
+            for line in String::from_utf8_lossy(&p).lines() {
+                if line.starts_with("smu_metrics=") || line.starts_with("smu_thermal=") || line.starts_with("gfxoff=") {
+                    print(line);
+                    print("\n");
+                }
+            }
+        }
+        None => print("smu: /proc/power unreadable\n"),
+    }
+}
+
+fn discovery_list(g: &Gpu) {
+    let top = map(g.fd, usize::from(g.info.wc_bar), g.vram_bytes - discovery::OFFSET_FROM_TOP, discovery::OFFSET_FROM_TOP, PROT_READ);
+    let mut table = alloc::vec![0u8; discovery::TABLE_BYTES];
+    for (i, b) in table.iter_mut().enumerate() {
+        // SAFETY: `top` maps 64 KiB.
+        *b = unsafe { top.add(i).read_volatile() };
+    }
+    let r = discovery::for_each_ip(&table, |ip| {
+        print(&format!(
+            "hw_id {:3} inst {} v{}.{}.{} bases {:x?}\n",
+            ip.hw_id,
+            ip.instance,
+            ip.major,
+            ip.minor,
+            ip.revision,
+            &ip.bases[..usize::from(ip.count)]
+        ));
+    });
+    if let Err(e) = r {
+        fail(&format!("IP discovery: {e:?}"));
+    }
+}
+
+fn gfxoff(allow: bool) {
+    let fd = open("/dev/power", open_flags::O_WRONLY | open_flags::O_CLOEXEC);
+    if fd < 0 {
+        fail("cannot open /dev/power");
+    }
+    let cmd: &[u8] = if allow { b"gfxoff=1\n" } else { b"gfxoff=0\n" };
+    let n = write_fd(fd, cmd);
+    close(fd);
+    if n < 0 {
+        fail("the SMU refused the gfxoff request");
+    }
+}
+
+fn psp_err(what: &str, e: psp::Error) -> ! {
+    fail(&format!("{what}: {e:?}"))
+}
+
+fn psp_ring(g: &mut Gpu) {
+    let addr = g.addressing();
+    let mut vram = g.work_window();
+    print_psp(&psp::state(&mut g.regs, g.mp0));
+    let mut p = psp::Psp { regs: &mut g.regs, vram: &mut vram, mp0_base: g.mp0, layout: LAYOUT, addr, fence_value: 0, timeout_us: 2_000_000 };
+    match p.adopt() {
+        Ok(true) => print(&format!("ring: ours already, fence {}\n", p.fence_value)),
+        Ok(false) => {
+            print(&format!("ring: creating at {:#x} (VRAM {WORK:#x})\n", addr.mc_base + WORK));
+            if let Err(e) = p.create_ring() {
+                psp_err("ring create", e);
+            }
+            print("ring: created\n");
+        }
+        Err(e) => psp_err("ring", e),
+    }
+    print_psp(&psp::state(&mut g.regs, g.mp0));
+}
+
+fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
+    let g = gpu;
+    let addr = g.addressing();
+    print(&format!("vram: gpu {:#x}, system {:#x}\n", addr.mc_base, addr.sys_base));
+    let files = [
+        firmware("sdma_6_1_3.bin"),
+        firmware("gc_11_5_3_pfp.bin"),
+        firmware("gc_11_5_3_me.bin"),
+        firmware("gc_11_5_3_mec.bin"),
+        firmware("gc_11_5_3_imu.bin"),
+        firmware("gc_11_5_3_rlc.bin"),
+    ];
+    let toc = firmware("psp_14_0_5_toc.bin");
+    let set = ucode::Gc11Files { sdma: &files[0], pfp: &files[1], me: &files[2], mec: &files[3], imu: &files[4], rlc: &files[5] };
+    let (list, n) = ucode::gc11_load_list(&set).unwrap_or_else(|e| fail(&format!("firmware: {e:?}")));
+    let toc_hdr = ucode::common(&toc, "toc").unwrap_or_else(|e| fail(&format!("toc: {e:?}")));
+    let toc_body = toc
+        .get(toc_hdr.ucode_array_offset_bytes as usize..(toc_hdr.ucode_array_offset_bytes + toc_hdr.ucode_size_bytes) as usize)
+        .unwrap_or_else(|| fail("toc: short"));
+
+    gfxoff(false);
+    print("gfxoff: forbidden (GFX stays powered for the load)\n");
+
+    let mut vram = g.work_window();
+    let mut p = psp::Psp { regs: &mut g.regs, vram: &mut vram, mp0_base: g.mp0, layout: LAYOUT, addr, fence_value: 0, timeout_us: 2_000_000 };
+    match p.adopt() {
+        Ok(true) => {}
+        Ok(false) => fail("no ring: run `gpu psp ring` first"),
+        Err(e) => psp_err("ring", e),
+    }
+    let tmr = p.load_toc(toc_body).unwrap_or_else(|e| psp_err("LOAD_TOC", e));
+    print(&format!("LOAD_TOC: ok, TMR size {tmr:#x}\n"));
+    if stop == Some("toc") {
+        return;
+    }
+    if u64::from(tmr) == 0 || TMR + u64::from(tmr) > g.vram_bytes - discovery::OFFSET_FROM_TOP {
+        fail(&format!("TMR {tmr:#x} at {TMR:#x} does not fit below the discovery table"));
+    }
+    let r = p.setup_tmr(TMR, tmr).unwrap_or_else(|e| psp_err("SETUP_TMR", e));
+    print(&format!("SETUP_TMR: ok at {:#x} (+{tmr:#x}), resp {r:?}\n", addr.mc_base + TMR));
+    if stop == Some("tmr") {
+        return;
+    }
+    for piece in list[..n].iter().flatten() {
+        let r = p.load_ip_fw(piece.fw_type, piece.bytes).unwrap_or_else(|e| psp_err(piece.name, e));
+        print(&format!("LOAD_IP_FW {:22} type {:3} {:7} bytes: ok, tmr +{:#x}\n", piece.name, piece.fw_type, piece.bytes.len(), r.fw_addr));
+    }
+    if stop == Some("fw") {
+        return;
+    }
+    p.autoload_rlc().unwrap_or_else(|e| psp_err("AUTOLOAD_RLC", e));
+    print("AUTOLOAD_RLC: ok\n");
+    let start = uptime();
+    loop {
+        let boot = g.gc_read(gc11::RLC_RLCS_BOOTLOAD_STATUS);
+        let cp = g.gc_read(gc11::CP_STAT);
+        if gc11::autoload_complete(boot, cp) {
+            print(&format!("rlc autoload: complete after {} us (bootload {boot:#010x})\n", uptime() - start));
+            break;
+        }
+        if uptime() - start > 2_000_000 {
+            print(&format!("rlc autoload: NOT complete after 2 s (bootload {boot:#010x}, cp_stat {cp:#010x})\n"));
+            break;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() {
+    let a = |i| libakuma::arg(i).unwrap_or("");
+    match (a(1), a(2), a(3)) {
+        ("health", "", "") => health(&mut open_gpu()),
+        ("discovery", "", "") => discovery_list(&open_gpu()),
+        ("psp", "ring", "") => psp_ring(&mut open_gpu()),
+        ("psp", "load", step) if matches!(step, "" | "toc" | "tmr" | "fw") => {
+            psp_load(&mut open_gpu(), (!step.is_empty()).then_some(step));
+        }
+        ("gfxoff", "allow", "") => gfxoff(true),
+        ("gfxoff", "forbid", "") => gfxoff(false),
+        _ => {
+            print(USAGE);
+            exit(2);
+        }
+    }
+    exit(0);
+}
