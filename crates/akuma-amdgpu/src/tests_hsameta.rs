@@ -4,6 +4,11 @@
 //! (TheRock 10.2.0, AMD clang 24):
 //! `clang++ -x hip --offload-arch=gfx1153 -O3 --cuda-device-only -c vadd.hip -o vadd.bundle`.
 //! It is the offload bundle a HIP object's `.hip_fatbin` section holds.
+//!
+//! `testdata/vadd-clang23.bundle` is the same source built natively on Akuma by Alpine's
+//! clang 23.1.6 (`clang++ -x hip --offload-arch=gfx1153 -O2 -nogpulib -c vadd.hip`, then
+//! `llvm-objcopy --only-section=.hip_fatbin`): upstream clang names its entry `hip-...`
+//! rather than `hipv4-...`.
 
 extern crate std;
 
@@ -24,6 +29,37 @@ fn bundle_lists_host_and_gfx1153() {
     assert_eq!(ids, ["host-x86_64-unknown-linux-gnu-", "hipv4-amdgcn-amd-amdhsa--gfx1153"]);
     assert!(vadd_elf().starts_with(b"\x7fELF"));
     assert_eq!(hsameta::bundle_code_object(BUNDLE, "gfx1151").unwrap(), None);
+}
+
+const BUNDLE_CLANG23: &[u8] = include_bytes!("testdata/vadd-clang23.bundle");
+
+/// Upstream clang's bundle reads like AMD's: same kernel, same argument layout, a launchable
+/// descriptor.
+#[test]
+fn upstream_clang_bundle_reads_the_same() {
+    let ids: std::vec::Vec<_> = hsameta::bundle_entries(BUNDLE_CLANG23).unwrap().map(|e| e.unwrap().0).collect();
+    assert_eq!(ids, ["host-x86_64-alpine-linux-musl-", "hip-amdgcn-amd-amdhsa--gfx1153"]);
+    let elf = hsameta::bundle_code_object(BUNDLE_CLANG23, "gfx1153").unwrap().unwrap();
+    let k = hsameta::kernel(elf, VADD).unwrap().unwrap();
+    let own: std::vec::Vec<_> =
+        k.args().map(Result::unwrap).filter(|a| !matches!(a.kind, Kind::Hidden(_))).map(|a| (a.offset, a.size)).collect();
+    assert_eq!(own, [(0, 8), (8, 8), (16, 8), (24, 4)]);
+    let shape = Shape { grid: [4, 1, 1], block: [64, 1, 1], dynamic_lds: 0 };
+    let mut ka = std::vec![0u8; k.kernarg_segment_size as usize];
+    hsameta::fill_hidden(&k, &shape, &mut ka).unwrap();
+    let d = codeobj::kernel(elf, VADD).unwrap();
+    d.desc.check().unwrap();
+    assert!(d.desc.wave32());
+}
+
+#[test]
+fn target_ids_match_exactly() {
+    assert!(hsameta::is_hip_target("hipv4-amdgcn-amd-amdhsa--gfx1153", "gfx1153"));
+    assert!(hsameta::is_hip_target("hip-amdgcn-amd-amdhsa--gfx1153", "gfx1153"));
+    assert!(!hsameta::is_hip_target("hip-amdgcn-amd-amdhsa--gfx1153:xnack+", "gfx1153"));
+    assert!(!hsameta::is_hip_target("hip-amdgcn-amd-amdhsa--gfx11530", "gfx1153"));
+    assert!(!hsameta::is_hip_target("openmp-amdgcn-amd-amdhsa--gfx1153", "gfx1153"));
+    assert!(!hsameta::is_hip_target("host-x86_64-alpine-linux-musl-", "gfx1153"));
 }
 
 #[test]

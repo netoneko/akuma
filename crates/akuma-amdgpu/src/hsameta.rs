@@ -51,11 +51,18 @@ impl From<msgpack::Error> for Error {
 const BUNDLE_MAGIC: &[u8; 24] = b"__CLANG_OFFLOAD_BUNDLE__";
 const COMPRESSED_MAGIC: &[u8; 4] = b"CCOB";
 
-/// The HIP bundle target id for a GPU (`hipv4-amdgcn-amd-amdhsa--gfx1153`), compared without
-/// building a string.
+/// Is `id` the HIP bundle entry for `gpu`? Compared without building a string.
+///
+/// Two offload kinds name a HIP code object: `hipv4` (what AMD's ROCm clang writes:
+/// `hipv4-amdgcn-amd-amdhsa--gfx1153`) and `hip` (upstream clang 23, Alpine's:
+/// `hip-amdgcn-amd-amdhsa--gfx1153`). Which code object version it is, is the code object's
+/// own business (its ELF header and metadata note), so both are accepted. A target id with
+/// feature settings (`gfx1153:xnack+`) is not this GPU's plain target and does not match.
 #[must_use]
 pub fn is_hip_target(id: &str, gpu: &str) -> bool {
-    id.strip_prefix("hipv4-amdgcn-amd-amdhsa--").is_some_and(|rest| rest == gpu)
+    ["hipv4-amdgcn-amd-amdhsa--", "hip-amdgcn-amd-amdhsa--"]
+        .iter()
+        .any(|kind| id.strip_prefix(kind).is_some_and(|rest| rest == gpu))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
