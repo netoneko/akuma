@@ -1,0 +1,108 @@
+# AMD GPU compute driver: development process and log
+
+The working record of the yoga7 Radeon 840M compute driver: how a change goes from the workstation to the GPU,
+the safety rules for each step, and a dated log of what was tried and what the hardware said. The plan and the
+reasoning behind it are `proposals/AMDGPU_COMPUTE.md`. This page records what happened.
+
+Branch: `amdgpu-user` (pushed to `litter`). Hardware: yoga7, `192.168.1.183`. Port 2222 answers when Akuma is
+running; port 22 answers when Pop is running.
+
+## The process
+
+### Shape of the driver (option K2)
+
+- **Kernel.** It does as little as possible. `/dev/gpu0` hands the GPU's BARs to one host-root process and refuses
+  the ranges the kernel itself uses (the fbcon framebuffer, the SMU pages).
+  - The decisions are in `crates/akuma-gpudev`, which is host-tested and forbids `unsafe`.
+  - The wiring is in `crates/akuma-kernel-amd64/src/gpudev.rs`.
+  - The amdgpu boot driver offers the device in `crates/akuma-drivers-amd64/src/amdgpu.rs`.
+- **Userspace.** Everything else lives here: the PSP, firmware loading, GFX bring-up, queues and dispatch. A
+  mistake there costs a process restart, not a kernel build plus a reboot. It moves into the kernel once it works.
+
+### Sources
+
+The licence rules are in `proposals/AMDGPU_COMPUTE.md` § Where the knowledge may come from:
+- allowed: tinygrad (MIT), Mesa (MIT), LLVM, and the MIT-headed files in OpenBSD `sys/dev/pci/drm/amd`, checking the
+  header of each file;
+- allowed: running Linux on Pop and observing it (sysfs, debugfs, register reads);
+- **never** Linux's `drivers/gpu/drm` source.
+
+Credit what you take in `THIRD_PARTY_NOTICES.md`.
+
+### Loops
+
+**A kernel change** (anything under `crates/`):
+1. Build the yoga image (`--features no-tests,yoga7`).
+2. Check it: `nm | grep -ci mt7925` should be about 150, and the size about 30 MB.
+3. Stage it from Pop: `python3 overlays/yoga7/cycle.py <entry> --stage --kernel <img>`.
+4. Arm and reboot: `sh /root/akuma-yoga7/overlay/arm.sh <entry>`, then `systemctl reboot`.
+5. Wait for port 2222.
+
+**A userspace driver or probe change** (no new kernel): build with `musl-gcc` (C) or the userspace toolchain
+(Rust), copy the binary to `/bin` over ssh on 2222 (it is small, so wifi is fine), and run it. No reboot.
+
+**After any reboot**, restart the production llama server:
+`nohup sh /src/github.com/netoneko/gym-lfm3/experiments/llama-serve/serve-q.sh Q4_K_M > /root/llama-server.log 2>&1 &`,
+then check `curl http://192.168.1.183:8080/health`.
+
+**Observing Linux** (phase 0 style): run a read-only script as root on Pop. The results stay in `/root/gpu-*`
+on the yoga.
+
+### Safety rules
+
+- **Nothing is ever written to flash**: not the VBIOS, the SPI ROM or the PSP's storage. Firmware is
+  linux-firmware's files, loaded into RAM each boot, and the PSP checks AMD's signature on them.
+- **A read-only step** (mapping, register reads, VRAM reads) may run on any entry.
+- **A step that writes GPU state** (the PSP ring, firmware load, GC/GMC programming, a queue) is announced to the
+  user first, and runs on an autoreboot entry unless the user says they are at the laptop. The worst expected
+  outcome is a hung GPU or machine; recover with a long press of the power button, and Pop is unaffected.
+- **Before any reboot**, check Pop for the user's session (`loginctl list-sessions`) and name the reboot in the reply.
+
+## Log
+
+### 2026-12-26
+
+- **12:15**: proposal `proposals/AMDGPU_COMPUTE.md` merged to main with the `lfm3-yoga` branch (8f38a3e2,
+  e3597750). The gate was green after a budget update, a denver JVM kernel rebuild and a re-run of an ext2 flake.
+- The user chose **K2**: a userspace driver first, a kernel driver later.
+- **Phase 1 written.** `crates/akuma-gpudev` (11 host tests), `/dev/gpu0` (host root only, one owner, the
+  INFO ioctl, BAR mmap), and `userspace/probes/amd64/gpuprobe`.
+- **Commit blocked**: the workstation's disk was full and the pre-commit hook's `ld` died with SIGBUS. With the
+  user's OK, the merged `wt-lfm3` worktree and the gate's build output were deleted (22 GB freed).
+- **13:45**: committed as 57dc98ee; the hook passed.
+- **The yoga was off the LAN** for over an hour ("no route to host"). Pop had been up 4 h 44 m, so the network had
+  dropped, not the machine. It came back on Pop.
+- **14:31: phase 0 on Pop** (Linux 7.3.9, read-only, results in `/root/gpu-phase0`):
+  - The BARs:
+    - BAR0, VRAM: `0x4800000000`, 512 MiB;
+    - BAR2, doorbells: `0xb0000000`, 2 MiB;
+    - BAR5, registers: `0xb0400000`, 512 KiB.
+  - **The IP discovery table** is at the top of VRAM: signature `0x28211407`, with `IPDS` at offset 0x3c.
+  - **Firmware:** MEC 0x24, RLC 0x1154050a, IMU 0x0b342600, SDMA 0x0b, MES 0x96, SMU 101.61.0, TOC 0x0b.
+    **SOS 0**: no PSP boot stage to load.
+  - **Linux runs MES**; this driver will not.
+- **14:33: reboot Pop → Akuma**, entry 0, with the user watching. Kernel 443c11d5; Akuma answered ssh after 25 s.
+- **Phase 1 on hardware**: `gpuprobe` passed every check:
+  - **The BARs** match Linux's `resource`.
+  - **SMU `C2PMSG_90`** reads 1 through BAR5.
+  - **The top of VRAM** is byte-identical to Linux's `amdgpu_discovery`.
+  - **Refusals:** the framebuffer gets EPERM, `MAP_PRIVATE` EINVAL, `PROT_EXEC` EACCES, a second owner EBUSY.
+  - Results commit: 67e7c41f.
+- **Found: devices that open but do not list.**
+  - **The cause:** `ls /dev` and `stat` read the table in `crates/akuma-vfs/src/dev.rs`, while `open()` goes
+    through `crates/akuma-kernel-amd64/src/chardev.rs`. Nothing ties the two together.
+  - **Missing from the table:**
+    - `gpu0`;
+    - `power`;
+    - `input/kbd0` and `input/mouse0` (the table also has no subdirectories);
+    - `net/tun`;
+    - `net/tap0`, left out on purpose for rump boxes.
+  - **Handled by name in `openat`:** `stdin`, `stdout`, `stderr`.
+  - `kvm0` and `kvm` are in the table, gated on the hypervisor being armed.
+- **Next: phase 2**, the PSP ring and firmware load, from a userspace driver. It is the first step that writes
+  GPU state.
+
+## Background
+
+- `proposals/AMDGPU_COMPUTE.md`: the plan, options and phases.
+- `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md`: the CPU decode work that set the 50.5 tok/s baseline.

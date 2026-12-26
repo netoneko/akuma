@@ -1,6 +1,6 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
-**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0 and 1 done on the yoga7 (results below); next is phase 2, the PSP ring and firmware load, in a userspace Rust driver.
+**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0 and 1 done on the yoga7 (results below); next is phase 2, the PSP ring and firmware load, in a userspace Rust driver. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
 
 ## Why
 
