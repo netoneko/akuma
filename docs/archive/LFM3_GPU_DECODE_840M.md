@@ -502,6 +502,20 @@ at either K. At K = 7680 they overlap badly: 82 us of loads and 57 of arithmetic
 but 256 waves are too few to profit. Loading a block ahead made every shape slower except `ffn_down` in thirds, where it made no difference. Even loads-only speed
 in `ffn_down` would save 0.3 ms a token.
 
+### Remembering earlier requests across restarts
+
+`LLAMA_NGRAM_LOG=FILE` appends every generated token to a log (about 5 bytes each, mode 0600) and replays it at the next start: 39 000 tokens are 170 KB, and
+210 000, the most it replays, take 0.2 s on the workstation. Damaged records are skipped. LFM3, recorded requests of one half of the tasks, tok/s:
+
+| the log holds | first half | second half |
+|---|---:|---:|
+| nothing | 92.9, 92.6 | 90.8, 90.4, 90.5 |
+| only the other half's tasks | 93.6, 93.5 | 91.5, 91.4, 91.4 (and 87.6 once, same guesses) |
+| earlier runs of the same tasks too | 111.4, 111.3 | 113.9, 113.9 |
+
+So it is worth 1 % on new work and 20-26 % on repeated work. It is off by default (`LOG=1` in `serve-gpu.sh`): with it, every run changes the speed of all
+later ones. Delete the file to forget; it holds what the model wrote.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
