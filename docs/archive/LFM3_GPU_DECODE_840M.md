@@ -157,6 +157,11 @@ other twelve both times. Four of the sixteen ask for nothing to be done, and a s
 tokens were accepted (178 of 356), against 39 % of LFM3's on replayed turns. Its kernels: the row lengths 3072, 4096 and 9216 were added, tg128
 19.5 -> 29.5 tok/s, pp512 363 -> 530 against ggml's paths; `gpumem=6144` holds the model, the packed copies and 16k tokens of context.
 
+*A second run, 27 December.* Ministral again, after the direct top-k below but before its residual products moved to the RDNA3.5 kernels:
+25/32 passed, 124 s, 724 verified tasks an hour, 29.9 a Wh. Decode was faster (36.1 tok/s); one attempt at ic-12, which it never solves, ran into
+the limit of 20 requests and took 44 s instead of 4. **So 990 an hour and 44.2 a Wh are the better of two runs, not a typical value**, and
+its failures are not all fixed: nl-905 passed once.
+
 ## A GPU clock ceiling: a third less power for 6 % of the speed
 
 `SetSoftMaxGfxClk` (`smu=p:1b:<MHz, hex>` to `/dev/power`), no floor, package power averaged from 6 s into each run:
@@ -244,6 +249,24 @@ the same: 3,000 random top-k cases and 4,000 with penalties agree with the full 
 | server, tok/s | 64.0 | **68.7** |
 
 With the 2400 MHz ceiling, 20 of these requests run at 67.2 tok/s (no ceiling-on measurement of the same requests from before).
+
+### Ministral 3 3B: products with a residual add, and its own lookup rule
+
+A kernel profile put 41 % of Ministral's decode time in ggml's generic kernels: `MUL_MAT` + `ADD` was fused into them before the RDNA3.5
+kernels were asked, and those have no bias. That was every `ffn_down` and `attn_output`. The pair is now left unfused when the kernels fit:
+tg128 29.5 -> **34.4 tok/s**, pp512 530, LFM3 unchanged (67.0).
+
+Lookup on 33 of its own recorded requests (872 tokens, temperature 0, 2400 MHz ceiling, the same text every time), tok/s:
+
+| match \ guess | 5 | 7 | 10 | 15 |
+|---:|---:|---:|---:|---:|
+| 2 | 34.9 | | 35.3 | |
+| 3 | | 36.0 | | 36.7 |
+| 4 | | 36.5 | | **37.1** |
+| 5 | | 36.0, 36.2 | | 36.6 |
+
+33.0 without lookup. Differences of a few tenths are within repeats. For LFM3 the simulator, with a round at its new cost, puts match 5 and
+guess 7 within 0.3 % of the best rule (66.7 against 66.9), so there is nothing left in that choice.
 
 ## The runtime: draining, parking, and a comparison that was not one
 
