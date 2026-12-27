@@ -555,6 +555,21 @@ whose top guess is right, tables warmed on other tasks:
 
 Nine tokens in ten are thinking, and thinking is the hardest to guess next to answers. Fewer of them would save more time than better guesses.
 
+### Branching on a tool result while the command runs
+
+Kirill's idea: write the reply to a guessed result while the command is still running, keep it if the guess was right. Simulated and estimated only; nothing is built.
+
+- **The harness's recorded tasks have nothing to hide.** The time between LFM3's turns is 106 ms, 2.1 % of the run (Ministral 5.7 %), and 100 ms of that is `meow.py` sleeping
+  after each successful turn (`stop.wait_ms(ms)`). The commands take about 6 ms; one pass of the model takes 12.7 ms.
+- **Guessing the result** (1446 responses, guesses from other tasks only): five short branches get 22.5 % exactly right; twenty get no more. Exit status first raises the matched
+  tokens from 3.1 to 7.6 on average; a long shared prefix or sorted lines add 0.1-0.2. Empty output with status 0 is 12 % of the results.
+- **It pays when the command is slow**, up to the length of the reply. `experiments/tasks-slow/wait-0` is that case: write a file, wait 5 seconds, check that it exists.
+  Five runs of LFM3, all passed, all with one command (`... && sleep 5 && test -f hello.txt && echo "File exists" || echo "File does not exist"`). The model waited 5.11 s each
+  time, then took 1.6 s on average to read the result and write the reply (1.2-2.0 s). A right guess would hide all of that: 17 % of the time in these runs.
+- **The result was in the command.** "Empty, status 0" would have been wrong five times out of five; the string of the command's own success `echo` is right five times out of five.
+  One task, so a lead rather than a rate.
+- A command from a branch must not run before the real result has confirmed it.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
