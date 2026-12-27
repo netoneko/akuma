@@ -536,6 +536,25 @@ token, so it cannot beat the free row. It knows things the tables do not (6-9 % 
 **The simulations above flatter mode 2.** The 205 recorded turns hold every task four times. Holding a task out of the starting table did not stop the tables from learning it on the
 first attempt and repeating it on the next three. The server measurements stand on their own; compare those.
 
+### Tool responses: the stock opening is short, the thinking is long
+
+Kirill's question: are most guesses not a fairly standard reply to a bash result? In 51 recorded LFM3 turns (the first attempt at each task, 14 855 tokens, 35 of
+them after a tool response), the openings are partly stock ("The command returned ...", "We need to print ..."), then it is about the names and numbers in the result. Share of tokens
+whose top guess is right, tables warmed on other tasks:
+
+| | tokens | right |
+|---|---:|---:|
+| after a tool response: tokens 1-4, 5-16, 17-64, later | 140, 420, 1596, 9726 | 57 %, 55 %, 47 %, 48 % |
+| in thinking | 13 194 (89 %) | 44 % |
+| in tool calls | 1144 (8 %) | 85 % |
+| in answers | 517 (3 %) | 46 % |
+
+- **A table for openings**, keyed by the distance from the tool response and by what came back (empty, short, long, its end): no change, 100.7 tok/s simulated. The
+  12-token contexts already see that a turn starts, and the first 16 tokens of the turns after a tool are 4 % of the output.
+- **More weight for the latest message**, tool response included: 100.7 -> 101.3 at four times the weight of the rest. Below what the server can show; not built.
+
+Nine tokens in ten are thinking, and thinking is the hardest to guess next to answers. Fewer of them would save more time than better guesses.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
