@@ -198,6 +198,25 @@ taken apart further. `mm_few` with two row tiles a wave: 29.4 and 33.0 ms. Stori
 led to the last two rows (18 and 20 ms) counted instructions and were wrong by a factor of 1.5 to 3. `mm_few-not-used.patch` beside
 `extract.py` is the last one.
 
+### Int8 WMMA does not help, and most of what is left of a round is not in the kernels
+
+Two register-fed int8 designs, no LDS and no barriers, against the FP16 ones (840M, 2026-12-27):
+
+- A drafted transposed int8 kernel (raw nibbles, Q8 activations; correct against a scalar reference): 6144x2048 at 8 columns 334 us, against
+  238 for `mm_few` with two tiles; 2048x2048 142 against 90. Slower at 2, 3 and 4 columns too.
+- ggml's own `mmq-few` (`GGML_HIP_RDNA35_MMQ=0`), whole passes in `llama-bench`, ms:
+
+| tokens in the pass | 2 | 3 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|
+| LFM3, ours | 25.3-25.5 | 25.7-25.8 | 25.7-26.1 | 27.0 | 28.9-29.0 |
+| LFM3, ggml int8 | 36.6 | 37.3 | 39.4 | 38.7 | 47.5 |
+| Ministral 3 3B, ours | 48.5 | 50.4 | 50.5 | 51.7 | 54.6 |
+| Ministral 3 3B, ggml int8 | 67.7 | 74.9 | 81.8 | 75.1 | 95.7 |
+
+A pass of 8 tokens is 27.0 ms here and a round of 7 guesses (also 8 tokens) 42.2 ms in the server. The output head for eight positions
+instead of one accounts for about 2.3 ms of that by the kernel benches. **About 13 ms a round are unexplained**; candidates, none measured
+yet, are copying and sampling eight rows of 128,000 logits, rollback of the recurrent state and rebuilding the graph.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
