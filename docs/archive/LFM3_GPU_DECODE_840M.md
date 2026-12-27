@@ -457,6 +457,18 @@ better still, because repeats of a task had seen its answers. The same leak is i
 LFM3: 25/32 passed, 305 tasks an hour, 10.6 a Wh, no change: it wrote 7 % more tokens. Ministral: 51/64, 1346 an hour, 67.6 a Wh (these include the
 repeats). Mode 2 is the default of `serve-gpu.sh`; **use `ADAPT=1` when runs must not influence each other's speed.**
 
+### A review by Astra: one draft measured, three bugs fixed
+
+`gpt-6.3-astra` at low effort read the kernels, the launch path and the guessing code (`userspace/hip/tests/driver-hunt/REPORT-astra.md` in the Akuma repository).
+
+- **Q6_K is not slow.** It counts 374 MB a token for that class, 110 GB/s over 3.4 ms.
+- **Q4 `ffn_down` staged ten blocks at a time**, a third of the LDS, so that more groups fit: 109.1 -> 107.6 us a launch, tg128 82.31-82.62 against
+  82.48-82.84, 102/102 matrix tests. Within the noise and not kept; LDS is not what holds this kernel at ~76 GB/s.
+- **Fixed:** a refused launch used up the pending cache invalidation; `drain` reported success after a timeout in the synchronous modes; the guess table
+  did not notice tokens replaced at the same length. None was seen to happen. Speed is unchanged (91.7-91.9 tok/s before and after).
+- **Open, by its reading:** the packed-weight cache is keyed by address and size, not by shape, and its lock ends before the consumer is queued.
+- **Untested:** Q, K, V and the attention gate as one grid (its estimate 0.03-0.10 ms a token), odds by draft depth, fewer live registers at 3 and 4 columns.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no

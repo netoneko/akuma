@@ -1,0 +1,71 @@
+--- a/src/mmvq-rdna35.cu
++++ b/src/mmvq-rdna35.cu
+@@ -381,33 +381,48 @@
+                                                             float *__restrict__ y) {
+ #ifdef MV_HAVE_FDOT2
+     constexpr int blocks = K / block_k;
+-    __align__(16) __shared__ H2 pairs[K / 2];
+-    __shared__ float sums[K / 32];
+-    stage_x<K, true, bank_order>(x, pairs, sums);
++    // Keep five F4 loads per thread in flight, but consume each batch before
++    // staging the next. Only the 7680-wide plain path needs multiple batches.
++    constexpr int stage_k = K == 7680 && !Gated ? 2560 : K;
++    static_assert(K % stage_k == 0 && stage_k % block_k == 0);
++    constexpr int stage_blocks = stage_k / block_k;
++    __align__(16) __shared__ H2 pairs[stage_k / 2];
++    __shared__ float sums[stage_k / 32];
+ 
+     const int wave = int(blockIdx.x) * (threads / wave_size) + int(threadIdx.x) / wave_size;
+     const int in   = int(threadIdx.x) % wave_size / q4_lanes;
+     const int lane = int(threadIdx.x) % q4_lanes;
+     const int row  = wave * stream_rows(Gated) + in;
++    float acc[stream_tiles] = {};
++    #pragma unroll 1
++    for (int b0 = 0; b0 < blocks; b0 += stage_blocks) {
++        // Even waves past the last row must help stage x and reach every barrier.
++        if (b0 != 0) {
++            lds_barrier();
++        }
++        stage_x<stage_k, true, bank_order>(x + b0 * block_k, pairs, sums);
++        if (row >= rows) {
++            continue;
++        }
++        const uint8_t *stream = weights + size_t(wave) * blocks * stream_tiles * stream_tile;
++        #pragma unroll 1
++        for (int b = 0; b < stage_blocks; ++b) {
++            U4 nibbles[stream_tiles];
++            U4 headers[stream_tiles];
++            #pragma unroll
++            for (int t = 0; t < stream_tiles; ++t) {
++                const uint8_t *tile = stream + ((b0 + b) * stream_tiles + t) * stream_tile;
++                nibbles[t] = read<U4, 16>(tile + 128 * in + 16 * lane);
++                headers[t] = read<U4, 16>(tile + 128 * tile_rows + 16 * in);
++            }
++            #pragma unroll
++            for (int t = 0; t < stream_tiles; ++t) {
++                acc[t] = sum_q4_stream(nibbles[t], headers[t], pairs + 128 * b, sums + 8 * b, lane, acc[t]);
++            }
++        }
++    }
+     if (row >= rows) {
+         return;
+-    }
+-    const uint8_t *stream = weights + size_t(wave) * blocks * stream_tiles * stream_tile;
+-    float acc[stream_tiles] = {};
+-    #pragma unroll 1
+-    for (int b = 0; b < blocks; ++b) {
+-        U4 nibbles[stream_tiles];
+-        U4 headers[stream_tiles];
+-        #pragma unroll
+-        for (int t = 0; t < stream_tiles; ++t) {
+-            const uint8_t *tile = stream + (b * stream_tiles + t) * stream_tile;
+-            nibbles[t] = read<U4, 16>(tile + 128 * in + 16 * lane);
+-            headers[t] = read<U4, 16>(tile + 128 * tile_rows + 16 * in);
+-        }
+-        #pragma unroll
+-        for (int t = 0; t < stream_tiles; ++t) {
+-            acc[t] = sum_q4_stream(nibbles[t], headers[t], pairs + 128 * b, sums + 8 * b, lane, acc[t]);
+-        }
+     }
+     const float sum0 = reduce_row<q4_lanes>(acc[0]);
+     const float sum1 = reduce_row<q4_lanes>(acc[1]);

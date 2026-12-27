@@ -14,3 +14,5 @@ What came of them (`docs/archive/AMDGPU_GART_INVALIDATE_RANGE.md`):
 Tried since: a lighter `RELEASE_MEM` per launch (1 % slower), unsnooped pages (same bandwidth, then a hang). Copies that do
 not drain the queue have nothing to win: the GPU has no idle time in a token (`docs/archive/LFM3_GPU_DECODE_840M.md`).
 Not tried: fewer L0/L1 invalidations.
+
+`*-astra*` is a later review of the decode kernels by `gpt-6.3-astra`; what came of it is in `docs/archive/LFM3_GPU_DECODE_840M.md`.

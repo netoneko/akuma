@@ -484,12 +484,12 @@ impl Runtime {
         // so with the GART's pages cached in L2 (all but `GART_CONTROL`) a line read before that
         // write would be stale. The previous fence wrote GL2 back, so this only drops clean lines.
         let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV | gcr::GL2_INV };
-        self.code_dirty = false;
         let launch = Launch { code, kernargs, grid, block, dynamic_lds, scratch };
         let Some(l) = self.launcher.as_mut() else { return Err(HipError::Unknown) };
         let seq = l
             .launch(&self.gpu, &mut self.compute, &kern.desc, &launch, mask, fence, true)
             .map_err(|e| refuse(HipError::LaunchFailure, &format!("{}: {e}", kern.name)))?;
+        self.code_dirty = false;
         let start = akuma_gpu_map::sys::monotonic_us();
         loop {
             let got = if self.mode >= 2 {
@@ -553,8 +553,6 @@ impl Runtime {
         } else {
             gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV
         };
-        self.code_dirty = false;
-        self.host_wrote = false;
         let fence = self.scratch;
         // An idle GPU starts now: a held-back doorbell only pays while earlier work covers it.
         let idle = self.last_seq == 0 || self.fence_now() + u64::from(self.unrung) >= self.last_seq;
@@ -563,6 +561,9 @@ impl Runtime {
         let seq = l
             .launch(&self.gpu, &mut self.compute, desc, &launch, mask, fence, ring_now)
             .map_err(|e| refuse(HipError::LaunchFailure, &format!("{name}: {e}")))?;
+        // Only now is the invalidation queued: a launch refused above leaves it to the next one.
+        self.code_dirty = false;
+        self.host_wrote = false;
         self.unrung = if ring_now { 0 } else { self.unrung + 1 };
         if self.done_seq == 0 {
             self.done_seq = seq - 1;
@@ -631,7 +632,7 @@ impl Runtime {
             }
             // The fence is polled each time round, the clock (for the timeout) every 32nd.
             polls += 1;
-            if (self.park > 0 || polls % 32 == 0) && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
+            if (self.park > 0 || polls.is_multiple_of(32)) && akuma_gpu_map::sys::monotonic_us() - start > LAUNCH_TIMEOUT_US {
                 let (active, rptr, wptr) = self.gpu.hqd_state();
                 let ours = self.launcher.as_ref().map_or(0, Launcher::wptr);
                 self.wedged = true;
@@ -660,6 +661,8 @@ impl Runtime {
     /// # Errors
     /// [`HipError::LaunchFailure`] for a timeout or a fault (logged).
     pub fn drain(&mut self) -> Result<(), HipError> {
+        // After a timeout in the synchronous modes the counters agree while a kernel may still run.
+        self.check_wedged()?;
         if self.last_seq > self.done_seq {
             self.wait_for(self.last_seq, "drain")?;
             return self.check_fault("drain");
