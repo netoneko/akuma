@@ -469,6 +469,39 @@ repeats). Mode 2 is the default of `serve-gpu.sh`; **use `ADAPT=1` when runs mus
 - **Open, by its reading:** the packed-weight cache is keyed by address and size, not by shape, and its lock ends before the consumer is queued.
 - **Untested:** Q, K, V and the attention gate as one grid (its estimate 0.03-0.10 ms a token), odds by draft depth, fewer live registers at 3 and 4 columns.
 
+### Theories, two of them tested
+
+Astra (`gpt-6.3-astra`, low effort) was asked for theories with predictions that could fail (`userspace/hip/tests/driver-hunt/REPORT-astra-theories.md` in the Akuma
+repository).
+
+**Blending every match beats trusting the longest one.** Its predictor keeps up to four followers with counts for the last 1-6, 9 and 12 tokens, lets all of them
+vote, and measures its odds as before. Developed on 7 tasks and scored once on the other 8: 102.4 -> 106.4 tok/s simulated with earlier requests, better on
+all 8; 95.4 -> 95.6 from the conversation only. In the server:
+
+| 20 recorded requests, tok/s | before | blended | accepted |
+|---|---:|---:|---:|
+| LFM3, mode 2 | 92.1, 91.8 | 93.5, 93.6 | 44 -> 51 % |
+| LFM3, mode 1 | 90.2 | 91.6 | 43 -> 50 % |
+| Ministral, mode 2 | 53.0, 52.8 | 53.7, 53.9 | 54 -> 61 % |
+| Ministral, mode 1 | 49.1 | 49.5 | 48 -> 54 % |
+
+It is the default now, for about 6 us a pass. By its count, with hindsight and these pass costs: 183 tok/s if every guess were right, 163 if only tokens already
+seen could be guessed, 118 for the best single copy after the last token. Skipping over a changed token, path structure, a second candidate for the same
+position and odds by depth did not help.
+
+**Why `ffn_down` reads slower.** `userspace/hip/tests/rows/` times the Q4 kernel by number of waves, on weights it has not read before. GB/s of weights:
+
+| | 256 waves | 1024 | 4096 | loads only | arithmetic only |
+|---|---:|---:|---:|---:|---:|
+| K = 2048 | 87 | 96 | 104 | 114 | 172 |
+| K = 7680 (`ffn_down` is 256 waves) | 84 | 86 | | 114 | 168 |
+| K = 7680, activation in thirds | 85 | 93 | | | |
+
+An empty launch in a queue takes 1.1 us, so launching is not the cost; a small product loses to its short run. Memory and arithmetic each cost the same per byte
+at either K. At K = 7680 they overlap badly: 82 us of loads and 57 of arithmetic take 105. Fitting more groups fixes that for a matrix four times as large,
+but 256 waves are too few to profit. Loading a block ahead made every shape slower except `ffn_down` in thirds, where it made no difference. Even loads-only speed
+in `ffn_down` would save 0.3 ms a token.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
