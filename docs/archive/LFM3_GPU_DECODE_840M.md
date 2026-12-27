@@ -296,6 +296,10 @@ With the last one, tg128, alternating runs:
 | LFM3-1.7B | 67.1, 67.6 -> 67.9, 67.7 | 63.6, 63.3 -> **65.2, 65.2** |
 | Ministral 3 3B | 34.1 -> 34.5 | 32.8 -> **33.6** |
 
+In the server, 20 recorded requests under the 2400 MHz ceiling: 67.2 -> 68.7 tok/s. 18 of 20 replies are identical, the other two part at a near-tie
+and stay sensible. It is rounding: decode perplexity over 6 x 512 tokens is 59.2913 against 59.2864, chunks move both ways, and a second run
+repeats the first exactly.
+
 ### Agent tasks after the evening's changes
 
 Before the three-row kernel, 2400 MHz, lookup 5/7 for LFM3 and 4/15 for Ministral:
