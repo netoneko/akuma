@@ -268,6 +268,48 @@ Lookup on 33 of its own recorded requests (872 tokens, temperature 0, 2400 MHz c
 33.0 without lookup. Differences of a few tenths are within repeats. For LFM3 the simulator, with a round at its new cost, puts match 5 and
 guess 7 within 0.3 % of the best rule (66.7 against 66.9), so there is nothing left in that choice.
 
+### What an ordinary token waits for: gate/up taken apart
+
+Per launch, 7680x2048 twice, packed, in microseconds (reads alone: every word loaded, no dots; compute alone: 16 rows read over and over):
+
+| GPU clock ceiling | whole | reads alone | compute alone |
+|---:|---:|---:|---:|
+| 2900 | 224 | 191 | 175 |
+| 2400 | 239 | 193 | 211 |
+| 2000 | 265 | 196 | 252 |
+
+So memory leads at 2900 MHz and compute at the 2400 the server runs with. For the plain two-row kernel, taking the activation from a constant
+instead of LDS cuts compute alone from 88 to 48 us; not staging it saves 4.
+
+| tried | result |
+|---|---|
+| FP16 bias taken out of the inner loop (32 of its additions gone) | 67.4 -> 67.3 tok/s, not used |
+| 2, 4 or 8 row tiles a work group, staging once | gate/up 3-11 % slower at 2900, plain unchanged |
+| next block's loads before this block's dots | slower or equal |
+| 2 or 5 rows per lane group, gate/up | 7 and 83 % slower |
+| **3 rows per lane group, gate/up** | **5 % faster at 2400, 1 % at 2900** |
+
+With the last one, tg128, alternating runs:
+
+| | 2900 MHz | 2400 MHz |
+|---|---:|---:|
+| LFM3-1.7B | 67.1, 67.6 -> 67.9, 67.7 | 63.6, 63.3 -> **65.2, 65.2** |
+| Ministral 3 3B | 34.1 -> 34.5 | 32.8 -> **33.6** |
+
+### Agent tasks after the evening's changes
+
+Before the three-row kernel, 2400 MHz, lookup 5/7 for LFM3 and 4/15 for Ministral:
+
+| | LFM3, 2 rounds | Ministral, 4 rounds |
+|---|---:|---:|
+| passed | 26/32 | 48/64 |
+| verified tasks an hour, a Wh | 229, 7.7 | 937, 41.2 |
+| decode in the server, tok/s | 66.7 | 41.1 |
+| wall time of each round, s | 138, 270 | 39, 36, 76, 33 |
+
+LFM3 decodes 5 % faster than in the run before (246 an hour) and did fewer tasks: it wrote more tokens, and two rounds differ by a factor of two.
+Runs this short cannot show a change of a few per cent; use the replays for that. Ministral's 76 s round is ic-12 at its request limit again.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
