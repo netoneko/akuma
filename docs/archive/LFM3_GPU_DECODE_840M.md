@@ -138,6 +138,25 @@ The five launches in the middle of each short convolution are one kernel now (12
 check): 48 launches a token fewer for ~0.1 ms, 66.4 -> 66.9 tok/s, about the noise. So a small launch costs a batched
 decode ~2-3 us. Grouping Q, K, V and the attention gate would remove at most 33 more, ~0.1 ms, and was not built.
 
+### The same tasks with a clock ceiling and lookup, and with Ministral 3 3B
+
+The 16 tasks twice each again; the GPU at 2400 MHz with prompt lookup (match 5, guess 7), the first two columns from above:
+
+| | CPU, LFM3 | GPU, LFM3, 2900 MHz, no lookup | GPU, LFM3 | GPU, Ministral 3 3B Instruct |
+|---|---:|---:|---:|---:|
+| tasks passed | 28/32 | 25/32 | 27/32 | 24/32 |
+| wall time, s | 575 | 470 | 395 | **87** |
+| s a turn, output tokens a turn | 5.47, 224 | 4.70, 251 | 4.16, 232 | **1.36, 25** |
+| decode in the server, tok/s | 45.6 | 59.7 | 63.5 | 31.1 |
+| average power, W | 29.7 | 41.2 | 29.0 | 22.3 |
+| verified tasks an hour | 175 | 192 | 246 | **990** |
+| verified tasks a Wh | 5.9 | 4.6 | 8.5 | **44.2** |
+
+LFM3's passes vary from run to run; Ministral's do not: it failed the same four tasks (ic-12, ic-14, nl-292, nl-905) both times and passed the
+other twelve both times. Four of the sixteen ask for nothing to be done, and a server that is down passes those. Half of Ministral's guessed
+tokens were accepted (178 of 356), against 39 % of LFM3's on replayed turns. Its kernels: the row lengths 3072, 4096 and 9216 were added, tg128
+19.5 -> 29.5 tok/s, pp512 363 -> 530 against ggml's paths; `gpumem=6144` holds the model, the packed copies and 16k tokens of context.
+
 ## A GPU clock ceiling: a third less power for 6 % of the speed
 
 `SetSoftMaxGfxClk` (`smu=p:1b:<MHz, hex>` to `/dev/power`), no floor, package power averaged from 6 s into each run:
