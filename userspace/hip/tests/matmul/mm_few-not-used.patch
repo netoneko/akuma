@@ -1,0 +1,198 @@
+diff --git a/ggml/src/ggml-cuda/mmvq-rdna35.cu b/ggml/src/ggml-cuda/mmvq-rdna35.cu
+index c1a26ce6f..be38cd52b 100644
+--- a/ggml/src/ggml-cuda/mmvq-rdna35.cu
++++ b/ggml/src/ggml-cuda/mmvq-rdna35.cu
+@@ -702,8 +702,8 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
+         if constexpr (Gated) {
+             #pragma unroll
+             for (int i = 0; i < 2; ++i) {
+-                const int c = 8 * i + t / 32;
+-                const int r = 4 * (t % 32);
++                const int c = 8 * i + t / (mm_rows / 8);
++                const int r = 4 * (t % (mm_rows / 8));
+                 if (col0 + 16 * j + c >= cols) {
+                     continue;
+                 }
+@@ -721,9 +721,9 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
+         }
+         #pragma unroll
+         for (int i = 0; i < 4; ++i) {
+-            // 1024 consecutive bytes a column an instruction
+-            const int c = 4 * i + t / 64;
+-            const int r = 4 * (t % 64);
++            // a column of the tile, consecutive bytes, an instruction
++            const int c = 4 * i + t / (mm_rows / 4);
++            const int r = 4 * (t % (mm_rows / 4));
+             if (col0 + 16 * j + c >= cols) {
+                 continue;
+             }
+@@ -735,6 +735,169 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
+ #endif // MV_HAVE_FDOT2
+ }
+ 
++// Up to 8 columns: the tokens of a speculative round. mm_wmma above takes every weight through LDS and stops all its waves
++// twice a step, which costs more than the product when so few columns share it. Here only the activations are staged, once.
++// A WMMA operand A is one row a lane, the same in lanes 0-15 and 16-31, so each lane unpacks its row from its own
++// registers and the waves never wait for each other. K = 7680 is staged in strips.
++constexpr int few_cols = 8;
++
++constexpr int few_strip(int k) {
++    return k == 7680 ? 1536 : k;
++}
++
++template<bool Q6>
++__device__ __forceinline__ H16 few_operand(const MmRaw<Q6> &raw, int g, int c, H2 scale, H2 offset) {
++    U4 w = raw.q[Q6 ? 4 * (g / 4) + 2 * (g % 2) + c : 2 * (g / 2) + c];
++    H16 a;
++    if constexpr (Q6) {
++        const U4 h = raw.hi[2 * (g / 4) + c];
++        const int sh = 4 * ((g / 2) % 2), hs = 2 * (g % 4);
++        #pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            w[i] = ((w[i] >> sh) & 0x0f0f0f0fu) | (((h[i] >> hs) & 0x03030303u) << 4);
++        }
++    } else {
++        #pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            w[i] = (w[i] >> (4 * (g % 2))) & 0x0f0f0f0fu;
++        }
++    }
++    a.lo = mm_scaled(w[0], w[1], scale, offset, Q6);
++    a.hi = mm_scaled(w[2], w[3], scale, offset, Q6);
++    return a;
++}
++
++template<int K, bool Q6, bool Packed, bool Gated>
++__global__ __launch_bounds__(threads) void mm_few(const uint8_t *__restrict__ weights, const uint8_t *__restrict__ gate,
++                                                  const float *__restrict__ x, float *__restrict__ y, int rows, int cols) {
++#ifdef MV_HAVE_FDOT2
++    constexpr int S      = few_strip(K);
++    constexpr int blocks = K / block_k;
++    constexpr int bytes  = Q6 ? q6_bytes : q4_bytes;
++    __shared__ H8 b_lds[S / 16 * 2 * few_cols];
++
++    const int t    = threadIdx.x;
++    const int lane = t % 32;
++    const int row  = int(blockIdx.x) * 64 + 16 * (t / 32) + lane % 16;
++    const int col  = lane % 16;
++    const size_t count = padded_blocks(rows, blocks);
++
++    const auto load = [&](const uint8_t *w, int block, MmRaw<Q6> &raw) {
++        if constexpr (Packed && !Q6) {
++            const size_t index = tiled_block(row, block, blocks);
++            #pragma unroll
++            for (int c = 0; c < 8; ++c) {
++                raw.q[c] = read<U4, 16>(w + 128 * index + 16 * c);
++            }
++            raw.hi[0] = read<U4, 16>(w + 128 * count + 16 * index);
++        } else {
++            mm_load(w + (size_t(row) * blocks + block) * bytes, raw);
++        }
++    };
++
++    F8 acc[Gated ? 2 : 1] = {};
++    #pragma unroll 1
++    for (int k0 = 0; k0 < K; k0 += S) {
++        if (k0 > 0) {
++            lds_barrier();
++        }
++        #pragma unroll 1
++        for (int c = 0; c < cols; ++c) {
++            const float *src = x + size_t(c) * K + k0;
++            constexpr int U = 4;
++            #pragma unroll 1
++            for (int base = 0; base < S / 8; base += U * threads) {
++                F4 f[2 * U];
++                #pragma unroll
++                for (int u = 0; u < U; ++u) {
++                    const int e = base + u * threads + t;
++                    if (e < S / 8) {
++                        f[2 * u]     = read<F4, 16>(src + 8 * e);
++                        f[2 * u + 1] = read<F4, 16>(src + 8 * e + 4);
++                    }
++                }
++                #pragma unroll
++                for (int u = 0; u < U; ++u) {
++                    const int e = base + u * threads + t;
++                    if (e < S / 8) {
++                        const F4 p = f[2 * u], q = f[2 * u + 1];
++                        b_lds[(e / 2) * 2 * few_cols + (e % 2) * few_cols + c] = {
++                            _Float16(p[0]), _Float16(p[1]), _Float16(p[2]), _Float16(p[3]),
++                            _Float16(q[0]), _Float16(q[1]), _Float16(q[2]), _Float16(q[3])};
++                    }
++                }
++            }
++        }
++        lds_barrier();
++        if (row / 16 * 16 >= rows) {
++            continue;
++        }
++        #pragma unroll 1
++        for (int b = 0; b < S / block_k; ++b) {
++            MmRaw<Q6> raw[Gated ? 2 : 1];
++            if (row < rows) {
++                load(weights, k0 / block_k + b, raw[0]);
++                if constexpr (Gated) {
++                    load(gate, k0 / block_k + b, raw[1]);
++                }
++            }
++            #pragma unroll
++            for (int g = 0; g < 8; ++g) {
++                H2 s[Gated ? 2 : 1][2], m[Gated ? 2 : 1];
++                #pragma unroll
++                for (int n = 0; n < (Gated ? 2 : 1); ++n) {
++                    if constexpr (Q6) {
++                        const float d = fp16_bits(raw[n].d);
++                        const uint32_t sc = raw[n].scales[g / 2] >> (16 * (g % 2));
++                        const _Float16 s0 = _Float16(d * float(static_cast<int8_t>(uint8_t(sc))));
++                        const _Float16 s1 = _Float16(d * float(static_cast<int8_t>(uint8_t(sc >> 8))));
++                        s[n][0] = {s0, s0};
++                        s[n][1] = {s1, s1};
++                        m[n]    = {_Float16(0), _Float16(0)};
++                    } else {
++                        const U4 h = raw[n].hi[0];
++                        const int sh = 8 * (g % 4);
++                        const uint32_t sc = g < 4 ? (h[1] >> sh) & 63u : ((h[1] >> (sh + 2)) & 0x30u) | ((h[3] >> sh) & 15u);
++                        const uint32_t mn = g < 4 ? (h[2] >> sh) & 63u : ((h[2] >> (sh + 2)) & 0x30u) | ((h[3] >> (sh + 4)) & 15u);
++                        const _Float16 s0 = _Float16(fp16_bits(uint16_t(h[0])) * float(sc));
++                        const _Float16 m0 = _Float16(-fp16_bits(uint16_t(h[0] >> 16)) * float(mn));
++                        s[n][0] = s[n][1] = {s0, s0};
++                        m[n]    = {m0, m0};
++                    }
++                }
++                #pragma unroll
++                for (int c = 0; c < 2; ++c) {
++                    const int e = (16 * b + 2 * g + c) * 2 * few_cols;
++                    H16 bo = {};
++                    if (col < few_cols) {
++                        bo.lo = b_lds[e + col];
++                        bo.hi = b_lds[e + few_cols + col];
++                    }
++                    #pragma unroll
++                    for (int n = 0; n < (Gated ? 2 : 1); ++n) {
++                        acc[n] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(few_operand<Q6>(raw[n], g, c, s[n][c], m[n]), bo, acc[n]);
++                    }
++                }
++            }
++        }
++    }
++    if (col < cols) {
++        const int row16 = row / 16 * 16;
++        #pragma unroll
++        for (int l = 0; l < 8; ++l) {
++            const int r = row16 + 2 * l + lane / 16;
++            if (r < rows) {
++                float v = acc[0][l];
++                if constexpr (Gated) {
++                    v *= acc[1][l] / (1.0f + __builtin_expf(-acc[1][l]));
++                }
++                y[size_t(col) * rows + r] = v;
++            }
++        }
++    }
++#endif // MV_HAVE_FDOT2
++}
++
+ } // namespace
+ 
+ // Packed copies of weights by address. The native tensor stays: MMQ, GET_ROWS and the CPU read it.

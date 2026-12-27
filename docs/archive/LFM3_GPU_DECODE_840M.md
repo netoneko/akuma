@@ -138,6 +138,26 @@ The five launches in the middle of each short convolution are one kernel now (12
 check): 48 launches a token fewer for ~0.1 ms, 66.4 -> 66.9 tok/s, about the noise. So a small launch costs a batched
 decode ~2-3 us. Grouping Q, K, V and the attention gate would remove at most 33 more, ~0.1 ms, and was not built.
 
+## Speculative rounds: what a pass of a few tokens costs
+
+Prompt lookup runs in the server since 2026-12-27 (+5 % on recorded agent turns, same text; policy and survival curve in the
+gym's `docs/hto-notebook.md` 3.5). A round costs 35.6 + 0.95n ms for n guesses against 16.45 for a token. The sums below are
+the GPU kernels alone, each timed by itself, weighted by their count in a pass, output head for every column included:
+
+| kernel | 2 columns | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|
+| `mm_wmma` (in use) | | 30.8 | 31.6 | 32.0 |
+| the same without global loads | | 21.6 | 22.2 | 22.9 |
+| the same without loads or WMMA | | 17.0 | 17.5 | 18.4 |
+| tiles of 128 or 64 rows, 16 columns | | 28.6-29.9 | 29.1-29.6 | |
+| decode loop with C activations (dot2) | 27.5 | 54.1 | 124.7 | |
+| weights unpacked to registers, no LDS or barriers (`mm_few`) | 29.1 | 30.4 | 35.4 | |
+
+Unpacking Q4_K/Q6_K to FP16 is what a narrow pass pays for: 17 ms before anything is read or multiplied, and no arrangement tried
+made it cheaper. Storing the weights unpacked is worse: FP16 is 3.9 GB a pass instead of 1.09, ~39 ms of reading. The estimates that
+led to the last two rows (18 and 20 ms) counted instructions and were wrong by a factor of 1.5 to 3. `mm_few-not-used.patch` beside
+`extract.py` is the last one.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
