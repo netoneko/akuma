@@ -138,6 +138,25 @@ The five launches in the middle of each short convolution are one kernel now (12
 check): 48 launches a token fewer for ~0.1 ms, 66.4 -> 66.9 tok/s, about the noise. So a small launch costs a batched
 decode ~2-3 us. Grouping Q, K, V and the attention gate would remove at most 33 more, ~0.1 ms, and was not built.
 
+## A GPU clock ceiling: a third less power for 6 % of the speed
+
+`SetSoftMaxGfxClk` (`smu=p:1b:<MHz, hex>` to `/dev/power`), no floor, package power averaged from 6 s into each run:
+
+| ceiling, MHz | tg128 tok/s | W | J/token | pp512 tok/s | W | J/token |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2900 (top) | 67.3, 67.1 | 43.9, 45.7 | 0.65-0.68 | 1088 | 43.3 | 0.040 |
+| 2600 | 65.1 | 32.2 | 0.49 | | | |
+| **2400** | 63.3 | 30.4 | **0.48** | 951 | 31.9 | 0.034 |
+| 2200 | 61.2 | 27.8 | 0.45 | | | |
+| 2000 | 56.1 | 24.7 | 0.44 | 807 | 25.3 | 0.031 |
+| 1700 | 52.7 | 21.2 | 0.40 | 694 | 21.1 | 0.030 |
+| 1400 | 45.3 | 18.0 | 0.40 | | | |
+| 1100 | 36.5 | 15.0 | 0.41 | | | |
+| CPU, 6 threads / 12 for prefill | 50.4 | 31.0 | 0.61 | 310 | 42.4 | 0.137 |
+
+Memory and fabric stay at 1000 and 1200 MHz throughout, which is what decode waits for. At 1700 MHz the GPU is faster than the CPU on two
+thirds of its power. The server script sets 2400.
+
 ## Speculative rounds: what a pass of a few tokens costs
 
 Prompt lookup runs in the server since 2026-12-27 (+5 % on recorded agent turns, same text; policy and survival curve in the
@@ -153,8 +172,10 @@ the GPU kernels alone, each timed by itself, weighted by their count in a pass, 
 | decode loop with C activations (dot2) | 27.5 | 54.1 | 124.7 | |
 | weights unpacked to registers, no LDS or barriers (`mm_few`) | 29.1 | 30.4 | 35.4 | |
 
-Unpacking Q4_K/Q6_K to FP16 is what a narrow pass pays for: 17 ms before anything is read or multiplied, and no arrangement tried
-made it cheaper. Storing the weights unpacked is worse: FP16 is 3.9 GB a pass instead of 1.09, ~39 ms of reading. The estimates that
+*Corrected the same day.* The 17 ms were first put down to unpacking Q4_K/Q6_K to FP16. Taken apart at 8 columns they are not: 17.8 ms as
+they are, 17.4 without the unpack arithmetic, 16.6 without the write-back, 16.6 without the barriers, 15.6 without all three. What is left is
+the traffic through LDS (each weight stored once as FP16 and read by both halves of a wave, ~19 GB a pass by count) and occupancy; not yet
+taken apart further. `mm_few` with two row tiles a wave: 29.4 and 33.0 ms. Storing the weights unpacked is worse: FP16 is 3.9 GB a pass instead of 1.09, ~39 ms of reading. The estimates that
 led to the last two rows (18 and 20 ms) counted instructions and were wrong by a factor of 1.5 to 3. `mm_few-not-used.patch` beside
 `extract.py` is the last one.
 

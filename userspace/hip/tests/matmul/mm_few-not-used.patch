@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cuda/mmvq-rdna35.cu b/ggml/src/ggml-cuda/mmvq-rdna35.cu
-index c1a26ce6f..be38cd52b 100644
+index c1a26ce6f..05a6f9f57 100644
 --- a/ggml/src/ggml-cuda/mmvq-rdna35.cu
 +++ b/ggml/src/ggml-cuda/mmvq-rdna35.cu
 @@ -702,8 +702,8 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
@@ -26,7 +26,7 @@ index c1a26ce6f..be38cd52b 100644
              if (col0 + 16 * j + c >= cols) {
                  continue;
              }
-@@ -735,6 +735,169 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
+@@ -735,6 +735,177 @@ __global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict_
  #endif // MV_HAVE_FDOT2
  }
  
@@ -62,7 +62,7 @@ index c1a26ce6f..be38cd52b 100644
 +    return a;
 +}
 +
-+template<int K, bool Q6, bool Packed, bool Gated>
++template<int K, bool Q6, bool Packed, bool Gated, int T>
 +__global__ __launch_bounds__(threads) void mm_few(const uint8_t *__restrict__ weights, const uint8_t *__restrict__ gate,
 +                                                  const float *__restrict__ x, float *__restrict__ y, int rows, int cols) {
 +#ifdef MV_HAVE_FDOT2
@@ -73,11 +73,13 @@ index c1a26ce6f..be38cd52b 100644
 +
 +    const int t    = threadIdx.x;
 +    const int lane = t % 32;
-+    const int row  = int(blockIdx.x) * 64 + 16 * (t / 32) + lane % 16;
++    // T operands A, 16 rows each, a wave: they share the loads of B and give the WMMA chain independent accumulators
++    constexpr int M = Gated ? 2 : 1;
++    const int row0 = int(blockIdx.x) * 64 * T + 16 * T * (t / 32) + lane % 16;
 +    const int col  = lane % 16;
 +    const size_t count = padded_blocks(rows, blocks);
 +
-+    const auto load = [&](const uint8_t *w, int block, MmRaw<Q6> &raw) {
++    const auto load = [&](const uint8_t *w, int row, int block, MmRaw<Q6> &raw) {
 +        if constexpr (Packed && !Q6) {
 +            const size_t index = tiled_block(row, block, blocks);
 +            #pragma unroll
@@ -90,7 +92,7 @@ index c1a26ce6f..be38cd52b 100644
 +        }
 +    };
 +
-+    F8 acc[Gated ? 2 : 1] = {};
++    F8 acc[T * M] = {};
 +    #pragma unroll 1
 +    for (int k0 = 0; k0 < K; k0 += S) {
 +        if (k0 > 0) {
@@ -124,23 +126,27 @@ index c1a26ce6f..be38cd52b 100644
 +            }
 +        }
 +        lds_barrier();
-+        if (row / 16 * 16 >= rows) {
++        if (row0 / 16 * 16 >= rows) {
 +            continue;
 +        }
 +        #pragma unroll 1
 +        for (int b = 0; b < S / block_k; ++b) {
-+            MmRaw<Q6> raw[Gated ? 2 : 1];
-+            if (row < rows) {
-+                load(weights, k0 / block_k + b, raw[0]);
-+                if constexpr (Gated) {
-+                    load(gate, k0 / block_k + b, raw[1]);
++            MmRaw<Q6> raw[T * M];
++            #pragma unroll
++            for (int i = 0; i < T; ++i) {
++                const int row = row0 + 16 * i;
++                if (row < rows) {
++                    load(weights, row, k0 / block_k + b, raw[M * i]);
++                    if constexpr (Gated) {
++                        load(gate, row, k0 / block_k + b, raw[M * i + 1]);
++                    }
 +                }
 +            }
 +            #pragma unroll
 +            for (int g = 0; g < 8; ++g) {
-+                H2 s[Gated ? 2 : 1][2], m[Gated ? 2 : 1];
++                H2 s[T * M][2], m[T * M];
 +                #pragma unroll
-+                for (int n = 0; n < (Gated ? 2 : 1); ++n) {
++                for (int n = 0; n < T * M; ++n) {
 +                    if constexpr (Q6) {
 +                        const float d = fp16_bits(raw[n].d);
 +                        const uint32_t sc = raw[n].scales[g / 2] >> (16 * (g % 2));
@@ -169,7 +175,7 @@ index c1a26ce6f..be38cd52b 100644
 +                        bo.hi = b_lds[e + few_cols + col];
 +                    }
 +                    #pragma unroll
-+                    for (int n = 0; n < (Gated ? 2 : 1); ++n) {
++                    for (int n = 0; n < T * M; ++n) {
 +                        acc[n] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(few_operand<Q6>(raw[n], g, c, s[n][c], m[n]), bo, acc[n]);
 +                    }
 +                }
@@ -177,16 +183,18 @@ index c1a26ce6f..be38cd52b 100644
 +        }
 +    }
 +    if (col < cols) {
-+        const int row16 = row / 16 * 16;
 +        #pragma unroll
-+        for (int l = 0; l < 8; ++l) {
-+            const int r = row16 + 2 * l + lane / 16;
-+            if (r < rows) {
-+                float v = acc[0][l];
-+                if constexpr (Gated) {
-+                    v *= acc[1][l] / (1.0f + __builtin_expf(-acc[1][l]));
++        for (int i = 0; i < T; ++i) {
++            #pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int r = row0 / 16 * 16 + 16 * i + 2 * l + lane / 16;
++                if (r < rows) {
++                    float v = acc[M * i][l];
++                    if constexpr (Gated) {
++                        v *= acc[M * i + 1][l] / (1.0f + __builtin_expf(-acc[M * i + 1][l]));
++                    }
++                    y[size_t(col) * rows + r] = v;
 +                }
-+                y[size_t(col) * rows + r] = v;
 +            }
 +        }
 +    }
