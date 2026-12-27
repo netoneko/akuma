@@ -516,6 +516,26 @@ in `ffn_down` would save 0.3 ms a token.
 So it is worth 1 % on new work and 20-26 % on repeated work. It is off by default (`LOG=1` in `serve-gpu.sh`): with it, every run changes the speed of all
 later ones. Delete the file to forget; it holds what the model wrote.
 
+### A small network beside the tables: not worth it
+
+The idea was Astra's: let the idle CPU guess with a tiny model. Tested offline before building anything. A GRU (256 wide, 4.2 M parameters, about half of them LFM3's own token vectors
+reduced to 384 dimensions) was trained on 157 000 and 386 000 tokens LFM3 had written for other tasks; the tables were given the same history. Scored on the first attempt
+at each held-out task, with the server's pass costs:
+
+| | tasks 1 | tasks 2 |
+|---|---:|---:|
+| next token right: tables, network, either | 48 %, 31 %, 55 % | 40 %, 32 %, 49 % |
+| tables alone, tok/s | 102.0 | 95.1 |
+| network alone, free | 90.8 | 90.7 |
+| both, network free | 102.9 | 97.2 |
+| both, 0.3 ms of CPU for each guess | 99.3 | 93.7 |
+
+The bar was +10 %. A free network gives 1-2 %, and one that costs 0.3 ms loses 1.5-3 %. Running it while the GPU works would hide the cost but leave it to guess across an unknown
+token, so it cannot beat the free row. It knows things the tables do not (6-9 % of tokens), but not when to trust itself. 2.5 times the training text moved it from 30 to 31 %.
+
+**The simulations above flatter mode 2.** The 205 recorded turns hold every task four times. Holding a task out of the starting table did not stop the tables from learning it on the
+first attempt and repeating it on the next three. The server measurements stand on their own; compare those.
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
