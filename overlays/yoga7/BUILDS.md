@@ -23,7 +23,8 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| `/bin/gpu` | `fcd4e5a8275336c4cb40b2e687a9250c` | akuma `amdgpu-user`, the `gpu gart mtype=` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26 |
+| `/bin/gpu` | `ef0ebf46f8f10bab126b69c83ebcafb8` | akuma `amdgpu-user`, the commit that adds `AMDGPU_GART_INVALIDATE_RANGE.md` (invalidation range, `mtype=mix` default, `gpu reg`) | same toolchain as the rows below | ryzen, 2026-12-27 |
+| ~~`/bin/gpu`~~ | `fcd4e5a8275336c4cb40b2e687a9250c` | akuma `amdgpu-user`, the `gpu gart mtype=` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26 |
 | ~~`/bin/gpu`~~ | `9d24fdf66ae08cc418321495a514deb5` | akuma `amdgpu-user`, the scratch + `SH_MEM_BASES` commit after 3c94e874 | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
 | ~~`/bin/gpu`~~ | `7385f84f4db6b5a7cd0449b192178afb` | superseded: d45acacf (`frag=`/`bigk=`) | | ryzen |
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
@@ -69,7 +70,8 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 |---|---|---|---|---|
 | `/root/build-noomp/bin/llama-server` | `fda86ca1b8fd10636ff4e9089713aba7` | `/src/github.com/netoneko/llama.cpp` 05b3348 | Alpine gcc 15.2.0 (musl), Release, `BUILD_SHARED_LIBS=ON`, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF` | akuma |
 | `/root/build-noomp/bin/libggml-cpu.so` | `8a804d27d6eea4fbbb540f0bee1fd9cd` | same | same | akuma |
-| `/opt/llama-hip/variants/stream/libggml-hip.so.1`, **also in `/opt/llama-hip`** | `0d7b2219cff53fc582422e4e56edad4e` | llama.cpp fork `akuma-hip` 340d53000 (one run of memory a wave) | same toolchain as the rows below | ryzen, 2026-12-27 |
+| `/opt/llama-hip/variants/lane/libggml-hip.so.1`, **also in `/opt/llama-hip`** | `3a447a889620ef0d2e7e0af95c8607a1` | llama.cpp fork `akuma-hip` 80449b456 (Q6_K eight rows a lane, 2-4 columns from packed weights) | same toolchain as the rows below | ryzen, 2026-12-27 |
+| `/opt/llama-hip/variants/stream/libggml-hip.so.1`, now `variants/prev-default/` | `0d7b2219cff53fc582422e4e56edad4e` | llama.cpp fork `akuma-hip` 340d53000 (one run of memory a wave) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | `/opt/llama-hip/variants/gate3/libggml-hip.so.1`, superseded | `54bb7b7be27d064b8aeae2d438dbaecf` | llama.cpp fork `akuma-hip` 5815b65c3 (three rows in gate/up) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | `/opt/llama-hip/variants/bias/libggml-hip.so.1`, superseded | `27854335d491f9aa587342b3a407a3b5` | llama.cpp fork `akuma-hip` 62759245a (products with a residual add) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | `/opt/llama-hip/variants/topk/{libllama.so.1, libllama-common.so.1, libllama-server-impl.so}`, **also in `/opt/llama-hip`** | `07e652e24e5d782623d5feb0ca8bf72b`, `bcfa8bbf6ba757ef57596a4a7ea3bfbe`, `c711ee903c12479b277499e412097837` | llama.cpp fork `akuma-hip` ac84360f1 (direct top-k) | same toolchain as the rows below | ryzen, 2026-12-27 |

@@ -80,6 +80,10 @@ pub const GART_TABLE_MAX: u64 = 0x0800_0000;
 /// Where the gpumem= block appears in the GPU's address space: 1 TiB, far from VRAM's 512 GiB.
 /// The HIP shim maps it at the same CPU address, so one pointer names a byte for both.
 pub const GART_VA: u64 = 0x100_0000_0000;
+/// The head of the GART block that `gpu gart` maps uncached: what the CPU writes while launches
+/// run (the HIP runtime's fence and argument ring) lives here, the rest is cached in GL2. One
+/// 2 MiB fragment.
+pub const GART_CONTROL: u64 = 2 << 20;
 
 /// Where every guard refusal is kept, so a surprising input is found after the fact even when
 /// nobody watched the terminal (p5 is the root; Pop can read it after any reset).

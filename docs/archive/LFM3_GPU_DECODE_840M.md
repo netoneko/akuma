@@ -1,4 +1,4 @@
-# LFM3 decode on the Radeon 840M: 24 to 66 tok/s (2026-12-26)
+# LFM3 decode on the Radeon 840M: 24 to 85 tok/s (2026-12-26, 27)
 
 LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma's HIP runtime, yoga7 on the charger.
 
@@ -13,8 +13,20 @@ LFM3-1.7B Q4_K_M, `llama-bench`, ggml-hip (llama.cpp fork `akuma-hip`) on Akuma'
 | + two rows per lane group for plain Q4_K | **66.35 +- 0.94** (15 repetitions) | **749 +- 9** |
 | + FP16 WMMA prefill (2026-12-27) | 66 | **1009 +- 2** |
 | + prefill gate/up and convolution fused, no spill | 66 | **1118 +- 5** |
+| + one run of memory a wave, Q6_K too | 75.7 | |
+| + GPU memory cached in L2 (2026-12-27) | **85.4 +- 0.3** | **1147 +- 4** |
 
-Linux Vulkan on the same machine: 66 and ~900 (stock llama.cpp).
+All on one machine, 27 December 2026, Q4_K_M, `llama-bench` tg128 / pp512, 5 repetitions (CPU prefill 3):
+
+| tok/s | LFM3-1.7B | Ministral 3 3B |
+|---|---:|---:|
+| Akuma, CPU (6 pinned threads, prefill 11) | 48.7 / 297 | 25.3 / 143 |
+| Linux, Vulkan (llama.cpp b13710, RADV, flash attention) | 66.5 / 698 | 35.2 / 346 |
+| Akuma, GPU, 2400 MHz ceiling | 82.4 / 968 | 42.0 / 452 |
+| **Akuma, GPU, 2900 MHz ceiling** | **85.4 / 1147** | **42.9 / 529** |
+
+This compares whole stacks: stock kernels on Vulkan against ours. (Corrected: this page used to give Vulkan ~900 for prefill. That was
+Q4_0; Q4_K_M is 695-698.)
 
 The same model on the same boot, one after the other, with the package power the firmware reports (`gpumem=4096`):
 
@@ -331,8 +343,51 @@ Result, tok/s, alternating runs:
 | LFM3 in the server, 20 recorded requests, 2400 MHz | 68.7 | **73.4** |
 
 19 of 20 replies are identical; decode perplexity over 6 x 512 tokens is 59.277 against 59.291. The copies take the same memory.
-The earlier "about 100 GB/s is all memory gives" was a property of the layouts measured, not of the memory. Q6_K has not been moved to such a
-layout yet.
+The earlier "about 100 GB/s is all memory gives" was a property of the layouts measured, not of the memory. Q6_K followed, below.
+
+### Q6_K in one run of memory, and passes of 2 to 4 tokens from packed weights
+
+llama.cpp fork 510b7fe18 and 80449b456. Q6_K now has the same arrangement, eight rows a lane, the output head included (+215 MB). A new
+kernel multiplies 2 to 4 columns from the packed Q4 weights; larger batches still use the FP16 WMMA kernel. Alternating at 2400 MHz:
+
+| tok/s | before | after |
+|---|---:|---:|
+| LFM3 tg128 | 70.4 | **74.9** |
+| LFM3 pp2 / pp3 / pp4 / pp8 | 70 / 102 / 136 / 262 | **131 / 166 / 178** / 268 |
+| Ministral tg128 | 36.0 | **38.85** |
+| Ministral pp2 / pp3 / pp4 / pp8 | 37.5 / 54 / 71 / 140 | **69.3 / 86 / 92.5** / 140 |
+
+The head went from 734 to 503 us, the speed of reading it. `ffn_down` went from 142 to about 120.
+
+Clocks per instruction and SIMD, measured (2.4 GHz, 8 SIMDs): any VALU 1; a VOPD pair of `dot2acc` 2, so pairing gains nothing; `ds_load`
+of 32, 64 and 128 bits 2, 4 and 12; WMMA 16x16x16 FP16 36; `permlanex16` 1.
+
+What did not work:
+
+- **Eight columns in the new kernel** looked fast alone and made the server slower (70.9 against 75.0). The bench had blanked
+  `__launch_bounds__`, which held back the WMMA kernel it was compared with (854 us in the bench, 490 in the model).
+- **128-bit LDS loads split in two** break the bank arrangement and are slower.
+- **Loading weights a step ahead** helps Q4 slightly and hurts Q6. **Capping VGPRs** spills. **More than 32 KB of LDS** in a group of 256
+  threads takes a WGP from four groups to three.
+- clang 23: `__builtin_bit_cast(H2, v[i])` of an `ext_vector` element always reads element 0. Pass the element by value first.
+
+### GPU memory cached: 75 to 83 tok/s
+
+All of `gpumem=` was mapped uncached, and a driver bug made every comparison say it did not matter. Fixed, LFM3 decodes 10 % faster and
+Ministral 8 %, with the same kernels: `AMDGPU_GART_INVALIDATE_RANGE.md`. The same kernels on Linux are slower than here.
+
+### Short guesses win now
+
+A pass of two tokens costs little more than one, so guessing one token after a single matching one is best for both models.
+Server, 20 recorded requests, 2400 MHz, match/guess. LFM3 uncached | cached, Ministral cached (its own requests):
+
+| | 1/1 | 2/2 | 3/3 | 1/2 | 2/3 | 3/5 | 4/5 | 5/7 | 4/15 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LFM3, uncached | **80.1** | 79.1 | 77.9 | 71.8 | 74.6 | | | 77.7 | |
+| LFM3, cached | **87.5** | 85.1 | | 77.0 | | 77.5 | | | |
+| Ministral, cached | **47.3** | 46.9 | 45.3 | | | | 45.5 | | 47.3 |
+
+Guesses are kept at 5 tokens or fewer for now.
 
 ### Agent tasks after the evening's changes
 

@@ -109,6 +109,9 @@ After fix 1, on one queue, with no reboot between steps:
 
 ## Afterwards: GART page size does not change streaming bandwidth
 
+**Void (corrected 2026-12-27).** Every row below ran with the first row's page table: the TLB invalidation did not work. Measured
+properly, 2 MiB fragments are worth 5 % of decode: `AMDGPU_GART_INVALIDATE_RANGE.md`.
+
 Measured the same session with `gpu gart frag=N bigk=N` (added for it), `gpubench 10 512`, two runs of three
 grids per arm. The firmware leaves `GCVM_L2_CNTL3` at 0x8010000c (big-K fragment size 0); AMD's MIT
 `gfxhub_v11_5_0_init_cache_regs` sets 9 or 6, so that was a second variable.

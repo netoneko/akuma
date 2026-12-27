@@ -127,6 +127,9 @@ fn enable_programs_context0_and_invalidates() {
     let req = ip.reg(0, regs::GCVM_INVALIDATE_ENG17_REQ.1).unwrap();
     assert_eq!(f.writes.last(), Some(&(req, gart::invalidate_request(0))));
     assert_eq!(gart::invalidate_request(0) & 0xffff, 1);
+    // the engine ignores pages outside its range, which resets to 0..0
+    assert_eq!(read(&f, regs::GCVM_INVALIDATE_ENG17_ADDR_RANGE_LO32), 0xffff_ffff);
+    assert_eq!(read(&f, regs::GCVM_INVALIDATE_ENG17_ADDR_RANGE_HI32), 0x1f);
 }
 
 #[test]

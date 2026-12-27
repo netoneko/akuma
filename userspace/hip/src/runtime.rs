@@ -22,7 +22,7 @@ use akuma_amdgpu::hsameta::{self, Shape};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
 use akuma_hip::{Arena, Configs, HipError, Registry, check_shape};
 use akuma_amdgpu::compute::pm4::gcr;
-use gpu_run::{CODE, CODE_BYTES, COMPUTE, GART_VA, Gpu, Launcher, Q_FENCE, Q_KERNARGS, Q_KERNARGS_BYTES, Window};
+use gpu_run::{CODE, CODE_BYTES, COMPUTE, GART_CONTROL, GART_VA, Gpu, Launcher, Q_FENCE, Q_KERNARGS, Q_KERNARGS_BYTES, Window};
 
 /// Name used in refusal lines.
 const WHO: &str = "hip";
@@ -96,9 +96,9 @@ pub struct Runtime {
     /// `AKUMA_HIP_LAUNCH` (default 4), for A/B measurement: 0 the one-shot
     /// `dispatch_and_wait` (21.7 us a launch); 1 a persistent [`Launcher`], fence in VRAM, full
     /// acquire (11.5); 2 as 1 with the fence in RAM (6.5); 3 as 2 with the kernel arguments in
-    /// RAM and the full acquire only after new code (6.0). gpumem is mapped uncached for the
-    /// GPU (`MTYPE_UC`, snooped), so a CPU write is never stale in GL2 and the narrow acquire
-    /// (L0/L1/scalar) is enough; new code in VRAM gets the full one. 4 as 3 without waiting:
+    /// RAM and the full acquire only after new code (6.0). The fence and arguments
+    /// are in [`GART_CONTROL`], which the GPU maps uncached, so a CPU write there is never stale
+    /// in GL2 and the narrow acquire (L0/L1/scalar) is enough (`host_wrote` covers the rest); new code in VRAM gets the full one. 4 as 3 without waiting:
     /// launches queue back to back (each behind a `CS_PARTIAL_FLUSH`), arguments in a ring, and
     /// the host waits ([`Runtime::drain`]) only before it touches device memory or syncs.
     mode: u8,
@@ -222,6 +222,9 @@ impl Runtime {
         let mut arena = Arena::new(gart.va, gart.bytes);
         let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?;
         let ka_ring = arena.alloc(KA_RING_BYTES).ok_or(HipError::OutOfMemory)?;
+        if ka_ring + KA_RING_BYTES > GART_VA + GART_CONTROL {
+            return Err(refuse(HipError::NoDevice, "init: the argument ring is outside the uncached head of gpumem"));
+        }
         let mode = std::env::var("AKUMA_HIP_LAUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(4u8).min(4);
         let mut rt = Self {
             gpu,
@@ -478,7 +481,7 @@ impl Runtime {
         store_fence();
         let fence = if self.mode >= 2 { self.scratch } else { base + COMPUTE + Q_FENCE };
         // GL2_INV: the host writes device memory directly (a device pointer is its own address),
-        // so with the GART's pages cached in L2 (`gpu gart mtype=nc`) a line read before that
+        // so with the GART's pages cached in L2 (all but `GART_CONTROL`) a line read before that
         // write would be stale. The previous fence wrote GL2 back, so this only drops clean lines.
         let mask = if self.mode < 3 || self.code_dirty { gcr::ALL } else { gcr::GLK_INV | gcr::GLV_INV | gcr::GL1_INV | gcr::GL2_INV };
         self.code_dirty = false;

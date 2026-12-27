@@ -1,0 +1,27 @@
+mtype Uncached, fragment 9
+alu: 11531.5 us, GFXCLK about 2927 MHz
+noop, train of 1000                     0.96 us  median      1.00
+noop, launch and sync                   6.00 us  median      6.00
+read 128 KiB, repeated                  6.60 us  median      6.60   317.8 GB/s
+read 512 KiB, repeated                 70.80 us  median     71.45   118.5 GB/s
+read 1024 KiB, repeated               146.70 us  median    149.15   114.4 GB/s
+read 1536 KiB, repeated               214.05 us  median    214.35   117.6 GB/s
+read 2048 KiB, repeated               295.15 us  median    296.75   113.7 GB/s
+read 4096 KiB, repeated                37.90 us  median     38.10   110.7 GB/s
+read 16384 KiB, repeated              145.25 us  median    145.60   115.5 GB/s
+read 262144 KiB, repeated            2289.50 us  median   2296.00   117.2 GB/s
+write then read 64 KiB                  4.70 us  median      5.25
+write then read 1024 KiB               22.90 us  median     23.40
+chase 4 KiB pages of 1 MiB, /step      0.070 us
+chase 4 KiB pages of 8 MiB, /step      0.248 us
+chase 4 KiB pages of 64 MiB, /step     0.234 us
+chase 4 KiB pages of 256 MiB, /step     0.238 us
+random pages of 8 MiB, 2M loads      9562.00 us  median   9772.00    14.0 GB/s
+random pages of 256 MiB, 2M loads   11585.00 us  median  11645.00    11.6 GB/s
+read a gate/up pair, 17.7 MB          149.67 us  median    151.96   118.2 GB/s
+q4 gate/up 2048x7680                  190.71 us  median    191.42    92.8 GB/s
+q4 down 7680x2048                     103.54 us  median    103.79    85.4 GB/s
+q6 down 7680x2048                     118.83 us  median    118.92   108.6 GB/s
+wmma gate/up, 8 columns               422.04 us  median    422.75    41.9 GB/s
+wmma gate/up, 512 columns            8632.00 us  median   8650.25
+q4 gate/up, train of 3000             193.65 us

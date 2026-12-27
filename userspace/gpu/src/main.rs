@@ -37,12 +37,12 @@ use akuma_amdgpu::compute::{self, Block, Hub, pm4, regs as cr};
 use akuma_amdgpu::{Regs, discovery, gart, gc11, hsameta, psp, smu14, ucode};
 use akuma_gpu_map::store_fence;
 use gpu_run::{
-    COMPUTE, COMPUTE_BYTES, GART_TABLE, GART_TABLE_MAX, Gpu, HUB_DEFAULT_PAGE, HUB_FAULT_PAGE, HUB_PAGE_TABLE, LAYOUT, Q_CODE,
+    COMPUTE, COMPUTE_BYTES, GART_CONTROL, GART_TABLE, GART_TABLE_MAX, Gpu, HUB_DEFAULT_PAGE, HUB_FAULT_PAGE, HUB_PAGE_TABLE, LAYOUT, Q_CODE,
     Q_CODE_BYTES, Q_DOORBELL_DW, Q_FENCE, Q_KERNARGS, Q_OUT, Q_OUT_BYTES, Q_RING, Q_RING_BYTES, Q_RPTR, Q_TEST, Q_WPTR, Submitter, TMR, WORK, Window,
 };
 use libakuma::{close, eprint, exit, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart | gpu forkcheck | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart [frag=N] [bigk=N] [mtype=uc|nc|mix] [l1=N] | gpu reg SEG OFF [N] | gpu forkcheck | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
 
 
 const FW_DIR: &str = "/lib/firmware/amdgpu/";
@@ -477,20 +477,27 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
     }
 }
 
-/// `gpu gart [frag=N] [bigk=N] [mtype=uc|nc]`: the PTEs' fragment (default: 9 when the block
+/// `gpu gart [frag=N] [bigk=N] [mtype=uc|nc|mix]`: the PTEs' fragment (default: 9 when the block
 /// allows it), the L2 TLB's big-page fragment size (default: leave it) and the pages' memory
-/// type (default `uc`: every access to DRAM; `nc` caches in the GPU's L2), for A/B measurement.
+/// type. The default, `mix`, caches in the GPU's L2 except the first 2 MiB, which the CPU writes
+/// while launches run (the HIP runtime's fence and argument ring); `uc` caches nothing, and `nc`
+/// caches everything, which hands kernels stale arguments: both are for A/B measurement only.
 fn gart_on(g: &mut Gpu, opts: &[&str]) {
     let mut desc = g.gart_desc().or_die();
     let mut bigk = None;
+    desc.mtype = gart::Mtype::Cached;
+    let mut control_uncached = true;
+    let mut l1 = None;
     for o in opts.iter().filter(|o| !o.is_empty()) {
         let num = |v: &str| v.parse::<u32>().ok().filter(|&n| n <= 0x1f).unwrap_or_else(|| fail("gart: frag=/bigk= take 0..31"));
         match o.split_once('=') {
             Some(("frag", v)) => desc.frag = num(v),
             Some(("bigk", v)) => bigk = Some(num(v)),
-            Some(("mtype", "uc")) => desc.mtype = gart::Mtype::Uncached,
-            Some(("mtype", "nc")) => desc.mtype = gart::Mtype::Cached,
-            _ => fail("usage: gpu gart [frag=N] [bigk=N] [mtype=uc|nc]"),
+            Some(("mtype", "uc")) => (desc.mtype, control_uncached) = (gart::Mtype::Uncached, true),
+            Some(("mtype", "nc")) => (desc.mtype, control_uncached) = (gart::Mtype::Cached, false),
+            Some(("mtype", "mix")) => (desc.mtype, control_uncached) = (gart::Mtype::Cached, true),
+            Some(("l1", v)) => l1 = Some(num(v)),
+            _ => fail("usage: gpu gart [frag=N] [bigk=N] [mtype=uc|nc|mix] [l1=N]"),
         }
     }
     let tbytes = gart::table_bytes(desc.bytes);
@@ -521,7 +528,8 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
     let mut first = 0;
     while first < pages {
         let n = (pages - first).min(chunk.len() as u64) as usize;
-        gart::fill(&desc, first, &mut chunk[..n]).unwrap_or_else(|e| fail(&format!("gart fill: {e:?}")));
+        let part = gart::Gart { mtype: if first * gart::PAGE < GART_CONTROL && control_uncached { gart::Mtype::Uncached } else { desc.mtype }, ..desc };
+        gart::fill(&part, first, &mut chunk[..n]).unwrap_or_else(|e| fail(&format!("gart fill: {e:?}")));
         let mut bytes = [0u8; 512 * 8];
         for (d, e) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(&chunk[..n]) {
             d.copy_from_slice(&e.to_le_bytes());
@@ -539,6 +547,10 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
         desc.frag
     ));
     let mut b = Block { regs: &mut g.regs, ip: &gc };
+    if let Some(m) = l1 {
+        b.modify(cr::GCMC_VM_MX_L1_TLB_CNTL, |v| compute::set(v, cr::GCMC_VM_MX_L1_TLB_CNTL__MTYPE, m));
+        print(&format!("gart: l1_tlb_cntl {:#010x}\n", b.read(cr::GCMC_VM_MX_L1_TLB_CNTL)));
+    }
     if let Some(size) = bigk {
         let (before, after) = gart::set_bigk_fragment(&mut b, size);
         print(&format!("gart: l2_cntl3 {before:#010x} -> {after:#010x} (big-K fragment {size})\n"));
@@ -768,7 +780,16 @@ pub extern "C" fn main() {
             let wgs = if n.is_empty() { 4 } else { n.parse().unwrap_or_else(|_| fail("workgroups: a number")) };
             run_iota(&mut open_gpu(), wgs);
         }
-        ("gart", o1, o2) => gart_on(&mut open_gpu(), &[o1, o2]),
+        ("reg", seg, off) => {
+            // GC registers off.. (dwords) of a segment, read only
+            let num = |v: &str, r| u32::from_str_radix(v.trim_start_matches("0x"), r).unwrap_or_else(|_| fail("gpu reg SEG OFF [N]: OFF in hex"));
+            let (seg, off) = (num(seg, 10) as usize, num(off, 16));
+            let mut g = open_gpu();
+            for i in 0..a(4).parse().unwrap_or(1u32) {
+                print(&format!("{seg} {:#06x} {:08x}\n", off + i, g.gc_read((seg, off + i))));
+            }
+        }
+        ("gart", o1, o2) => gart_on(&mut open_gpu(), &[o1, o2, a(4), a(5)]),
         ("forkcheck", "", "") => fork_check(),
         ("run", "vadd", n) => {
             let n = if n.is_empty() { 4096 } else { n.parse().unwrap_or_else(|_| fail("n: a number")) };

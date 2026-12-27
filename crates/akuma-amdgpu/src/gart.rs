@@ -186,6 +186,8 @@ pub mod regs {
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_LO32: (usize, u32) = (0, 0x15cd);
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_HI32: (usize, u32) = (0, 0x15ce);
     pub const GCVM_INVALIDATE_ENG17_REQ: (usize, u32) = (0, 0x16c0);
+    pub const GCVM_INVALIDATE_ENG17_ADDR_RANGE_LO32: (usize, u32) = (0, 0x16f5);
+    pub const GCVM_INVALIDATE_ENG17_ADDR_RANGE_HI32: (usize, u32) = (0, 0x16f6);
     pub const GCVM_INVALIDATE_ENG17_ACK: (usize, u32) = (0, 0x16d2);
     pub const GCVM_CONTEXT0_CNTL__PAGE_TABLE_BLOCK_SIZE: u32 = 0x0000_0078;
     pub const INV_REQ__PER_VMID_INVALIDATE_REQ: u32 = 0x0000_ffff;
@@ -261,9 +263,15 @@ pub fn enable<R: Regs>(gc: &mut Block<'_, R>, g: &Gart) -> Result<(), EnableErro
 /// Drop `vmid`'s cached translations through invalidation engine 17 and wait for its
 /// acknowledgement (up to 100 ms).
 ///
+/// The engine drops only pages inside its `ADDR_RANGE`, which resets to 0..0, and acknowledges
+/// either way: without the full range here a rewritten table is silently ignored. The values
+/// are the ones AMD's driver leaves in all 18 engines (read back on Linux).
+///
 /// # Errors
 /// [`EnableError::InvalidateTimeout`].
 pub fn invalidate<R: Regs>(gc: &mut Block<'_, R>, vmid: u32) -> Result<(), EnableError> {
+    gc.write(regs::GCVM_INVALIDATE_ENG17_ADDR_RANGE_LO32, 0xffff_ffff);
+    gc.write(regs::GCVM_INVALIDATE_ENG17_ADDR_RANGE_HI32, 0x1f);
     gc.write(regs::GCVM_INVALIDATE_ENG17_REQ, invalidate_request(vmid));
     for _ in 0..10_000 {
         if gc.read(regs::GCVM_INVALIDATE_ENG17_ACK) & (1 << vmid) != 0 {
