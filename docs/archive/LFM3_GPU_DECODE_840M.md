@@ -300,6 +300,40 @@ In the server, 20 recorded requests under the 2400 MHz ceiling: 67.2 -> 68.7 tok
 and stay sensible. It is rounding: decode perplexity over 6 x 512 tokens is 59.2913 against 59.2864, chunks move both ways, and a second run
 repeats the first exactly.
 
+### What a wave reads belongs in one run of memory
+
+The table above has the reads of gate/up at 191 us, taken with one row per lane group. With the three rows of the kernel in use the same
+reads, no arithmetic, take **249 us**, longer than that whole kernel (222). So the limit was neither arithmetic nor bandwidth but the order of the requests: a wave
+read 12 places at once, three tiles of rows in each of two matrices, each with its headers in a separate plane.
+
+The packed copy now holds what each wave reads as one run: for every block of K two tiles of four rows with their headers, two of one matrix, or
+one of `up` and one of `gate` in the same copy. Microseconds, 7680x2048 pair, 2400 MHz:
+
+| | reads alone | whole kernel |
+|---|---:|---:|
+| separate tiles and headers, 3 rows per lane group (before) | 249-253 | 222-225 |
+| one run, 1 row per lane group | 172 | 225 |
+| one run, 3 rows per lane group | **157** (113 GB/s) | 244 |
+| one run, 1 row, activation spread over LDS banks | | 209 |
+| one run, 1 row, spread, nibbles as shift and mask (**in use**) | | **204** |
+
+The last two steps are Sol's (GPT) drafts: eight lanes read four pairs of the activation each, which natural order puts on a quarter of the
+LDS banks; and nibbles stored so that a shift, an AND and an OR make the FP16 operand 16 + q, the 16 taken off once a group. On the old layout
+both made the compute-alone time shorter and the kernel no faster. **Neither the layout nor the arithmetic was worth much without the other.**
+
+Result, tok/s, alternating runs:
+
+| | before | after |
+|---|---:|---:|
+| LFM3-1.7B tg128, 2900 MHz | 67.2, 67.1 | **73.3, 73.5** |
+| LFM3-1.7B tg128, 2400 MHz | 64.7, 64.7 | **70.6, 70.4** |
+| Ministral 3 3B tg128, 2900 / 2400 MHz | 34.5 / 33.7 | **37.5 / 36.1** |
+| LFM3 in the server, 20 recorded requests, 2400 MHz | 68.7 | **73.4** |
+
+19 of 20 replies are identical; decode perplexity over 6 x 512 tokens is 59.277 against 59.291. The copies take the same memory.
+The earlier "about 100 GB/s is all memory gives" was a property of the layouts measured, not of the memory. Q6_K has not been moved to such a
+layout yet.
+
 ### Agent tasks after the evening's changes
 
 Before the three-row kernel, 2400 MHz, lookup 5/7 for LFM3 and 4/15 for Ministral:
