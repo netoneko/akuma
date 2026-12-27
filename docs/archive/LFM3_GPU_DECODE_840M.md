@@ -403,6 +403,60 @@ Before the three-row kernel, 2400 MHz, lookup 5/7 for LFM3 and 4/15 for Ministra
 LFM3 decodes 5 % faster than in the run before (246 an hour) and did fewer tasks: it wrote more tokens, and two rounds differ by a factor of two.
 Runs this short cannot show a change of a few per cent; use the replays for that. Ministral's 76 s round is ic-12 at its request limit again.
 
+### Agent tasks with cached GPU memory
+
+2400 MHz, lookup 1/1, the same 16 tasks:
+
+| | LFM3, 2 rounds | Ministral, 4 rounds |
+|---|---:|---:|
+| passed | 25/32 | 49/64 |
+| verified tasks an hour, a Wh | 308, 10.6 | 1196, 55.0 |
+| decode in the server, tok/s | 86.8 | 46.0 |
+| package power, W | 28.9 | 21.6 |
+
+### There is no idle time in a token
+
+An earlier count put a token at 223 launches and 8.4 ms of kernels, and left 3.5 ms unexplained. The count was wrong: it divided by the wrong
+number of tokens. The logits kernel ran 60 times in 20 000 launches, so an LFM3 token is **333 launches**. Timed one at a time the kernels add up to
+12.5 ms a token (752 ms over 60 tokens); queued, a whole token takes 12.2 ms. The GPU is busy all the time, so a deeper queue or a cheaper host path has
+nothing to win. Per token: gate/up 4.3 ms (24 launches), Q6_K 3.4 (18), small Q4 products 2.3 (76), Q4 down 1.4 (12), the rest about 1.1.
+
+Measured and not kept:
+
+- **Writing GL2 back only before the host looks** instead of after every launch: 82.65 and 82.58 tok/s as it is, 81.78 and 81.70 lazily; Ministral 42.56
+  and 42.27. A first comparison had shown "no difference" because `libggml-hip.so` names the HIP library by absolute path and both arms had run the
+  installed one. Swap the file with `userspace/hip/tests/hipswap.sh`, which puts the default back.
+- **A second scheduler for passes of 2 to 8 tokens**, so that they and single tokens stop evicting each other's graph: builds fell from ~200 to ~20 us a
+  pass, 87.3 -> 88.0 tok/s. Too little for the code it takes.
+- Reusing the graph with Ministral's attention temperature is kept (one line, 0.3 ms a token).
+- The ~130 ms a request spends outside the server's own timers in the agent runs is the workstation's WiFi round trip. On the yoga it is ~3 ms.
+
+### Guessing by measured odds: 87.6 to 92 tok/s, Ministral 47.7 to 52.8
+
+Lookup 1/1 guesses after every token it has seen before and is right 32 % of the time. `LLAMA_NGRAM_ADAPT` (`common/ngram-adapt.h` in the fork) keeps contexts of
+1 to 6 tokens and scores every generated token against the guess it would have made, by context length and by how consistent the context has been. It
+then drafts 0 to 3 tokens, as many as pay for the wider pass (1 : 1.12 : 1.40 : 1.72 for 1 to 4 tokens). The odds are learned while it runs; no table ships.
+Mode 1 looks at the conversation only, mode 2 also at what the model wrote for earlier requests. It costs about 1 us a pass.
+
+| 20 recorded requests, tok/s | LFM3 | accepted | Ministral | accepted |
+|---|---:|---:|---:|---:|
+| 1/1 | 87.6, 87.5 | 32 % | 47.7, 47.7 | 35 % |
+| mode 1, up to 3 | 90.3, 90.3 | 43 % | 49.2 | 48 % |
+| mode 2, up to 3 | 92.0, 91.9 | 44 % | 52.8, 52.8 | 54 % |
+
+Simulated on 205 recorded LFM3 turns with every task held out of its own table, the same code gives 88.8, 94.7 and 101.7. Without that hold-out mode 2 looked
+better still, because repeats of a task had seen its answers. The same leak is in the agent runs below: only the first round is a fair comparison.
+
+| agent tasks, tok/s by round | 1 | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|
+| LFM3 1/1 | 87.3 | 86.3 | | |
+| LFM3 mode 2 | 90.5 | 95.7 | | |
+| Ministral 1/1 | 45.5 | 45.2 | 45.0 | 47.3 |
+| Ministral mode 2 | 50.4 | 56.2 | 57.8 | 58.7 |
+
+LFM3: 25/32 passed, 305 tasks an hour, 10.6 a Wh, no change: it wrote 7 % more tokens. Ministral: 51/64, 1346 an hour, 67.6 a Wh (these include the
+repeats). Mode 2 is the default of `serve-gpu.sh`; **use `ADAPT=1` when runs must not influence each other's speed.**
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no

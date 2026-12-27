@@ -70,7 +70,7 @@ scattered 4 KiB pages would therefore cost about 5 % of decode, not nothing.
 - `hipHostMalloc` and `hipMallocManaged` return cached arena memory. A kernel reading it directly after the CPU wrote it can see old
   data: only the copy functions set `host_wrote`. ggml only copies through such memory.
 - Why Linux is slower on the model kernels has not been looked into; its fragments, placement and launch path all differ.
-- Unsnooped weights: a test on 27 December ran before the fix and shows nothing.
+- Unsnooped pages, tested again after the fix: streaming reads stay at 120 GB/s, and a later test hung the GPU, probably on stale data. Not used.
 
 ## Background
 

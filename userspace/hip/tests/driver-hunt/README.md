@@ -11,5 +11,6 @@ What came of them (`docs/archive/AMDGPU_GART_INVALIDATE_RANGE.md`):
 - Neither found why comparisons failed: the TLB invalidation covered page 0 only. GLM listed that code as fine.
 - GLM put caching at 5 % at most and fragments at 3 % for random access only; they are worth 10 % and 5 % of decode.
 
-Not tried yet: a lighter `RELEASE_MEM` per launch, fewer L0/L1 invalidations, copies that do not drain the queue,
-unsnooped weights.
+Tried since: a lighter `RELEASE_MEM` per launch (1 % slower), unsnooped pages (same bandwidth, then a hang). Copies that do
+not drain the queue have nothing to win: the GPU has no idle time in a token (`docs/archive/LFM3_GPU_DECODE_840M.md`).
+Not tried: fewer L0/L1 invalidations.
