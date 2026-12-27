@@ -217,6 +217,34 @@ A pass of 8 tokens is 27.0 ms here and a round of 7 guesses (also 8 tokens) 42.2
 instead of one accounts for about 2.3 ms of that by the kernel benches. **About 13 ms a round are unexplained**; candidates, none measured
 yet, are copying and sampling eight rows of 128,000 logits, rollback of the recurrent state and rebuilding the graph.
 
+### A round and a token, timed in the server
+
+24 recorded requests (4,322 tokens, temperature 0), no clock ceiling, means in ms:
+
+| | ordinary token | 8-token round |
+|---|---:|---:|
+| graph build and allocation | 0 | 0.7 |
+| submission, waiting, copying the logits | 15.6 | 32.5 |
+| **sampling and accepting** | **1.02** | **4.43** |
+| other | 0.4 | 2.2 |
+| whole iteration | 17.0 | 39.8 |
+
+The token after a round costs 1.0 ms more for its own graph build, and its submission takes 1.2 ms longer.
+Of the 13 ms called unexplained above, 4.4 were sampling, about 4 are graph rebuilding and its neighbours, and the pass itself is
+about 3 ms slower than `llama-bench` plus the head estimate; that rest is not explained.
+
+Sampling ran LFM3's repeat penalty (1.1 over 64 tokens, from the GGUF) as a hash lookup for each of 128,000 tokens and then a top-k over
+all. It now takes the `top_k + penalty_last_n` largest logits straight from the output. Penalties only lower logits, so the result is
+the same: 3,000 random top-k cases and 4,000 with penalties agree with the full computation, and all 24 replies are identical.
+
+| | before | after |
+|---|---:|---:|
+| sampling and accepting, ordinary token / round, ms | 1.02 / 4.43 | 0.16 / 0.65 |
+| whole iteration, ordinary token / round, ms | 17.0 / 39.8 | 15.9 / 36.3 |
+| server, tok/s | 64.0 | **68.7** |
+
+With the 2400 MHz ceiling, 20 of these requests run at 67.2 tok/s (no ceiling-on measurement of the same requests from before).
+
 ## The runtime: draining, parking, and a comparison that was not one
 
 Every runtime comparison before 2026-12-27 tested `/opt/hip/lib`'s library against itself. `libamdhip64.so` had no
