@@ -557,7 +557,7 @@ Nine tokens in ten are thinking, and thinking is the hardest to guess next to an
 
 ### Branching on a tool result while the command runs
 
-Kirill's idea: write the reply to a guessed result while the command is still running, keep it if the guess was right. Simulated and estimated only; nothing is built.
+Kirill's idea: write the reply to a guessed result while the command is still running, keep it if the guess was right. This part is simulation and estimate; the prototype is in the next section.
 
 - **The harness's recorded tasks have nothing to hide.** The time between LFM3's turns is 106 ms, 2.1 % of the run (Ministral 5.7 %), and 100 ms of that is `meow.py` sleeping
   after each successful turn (`stop.wait_ms(ms)`). The commands take about 6 ms; one pass of the model takes 12.7 ms.
@@ -569,6 +569,37 @@ Kirill's idea: write the reply to a guessed result while the command is still ru
 - **The result was in the command.** "Empty, status 0" would have been wrong five times out of five; the string of the command's own success `echo` is right five times out of five.
   One task, so a lead rather than a rate.
 - A command from a branch must not run before the real result has confirmed it.
+
+### The branch prototype, measured
+
+`MEOW_BRANCH=1` in gym's `experiments/tbench/meow.py` (off by default; `TBENCH_BRANCH=1` for `run.py`). 50 ms into a command it writes the reply to "it worked" on the
+conversation's slot, and to "it failed" on the other slot 0.45 s later. The guessed text is what the command has printed so far plus its own `&& echo`/`|| echo` or
+`then echo`/`else echo` text, else nothing, with status 0 and 1. For `sleep N && cat FILE` it reads the file at once and again when it changes. A reply is used only if the real
+result is exactly the guessed text, and no command from it runs before that. `test_branch.py` checks right, wrong and broken branches against a fake server.
+
+LFM3, `experiments/tasks-slow` (a 5 second wait; a 20 second background build that works, and one that fails):
+
+| | guessed | wait for the reply, off | on |
+|---|---:|---:|---:|
+| `wait-0`, first round (4 runs each) | 4 of 4 | 1.44 s | 0.00 s |
+| `wait-0`, last round (3 each; LFM3 wrote `if ... then echo`, not known yet) | 0 of 3 | 1.81 s | 1.93 s |
+| `watch-*`, first version | 1 of 12 | | |
+| `watch-*`, reading the file, last round | 10 of 14 | 4.4 s (6 results) | 0.9 s |
+
+- `wait-0` took 8.5 s without and 6.8 s with branches when the guess was right. The present rules guess all 19 recorded results of that task, the ones they were written from included.
+- **A late right guess can lose.** The other slot had not seen the conversation and read 2372 tokens first. Now it reads them at the start of the wait, and the first branch stops when
+  the file changes. With the change 1 second before the end: 0.65 s saved at equal reply length (12 pairs); without the early reading about 1.6 s lost (6 pairs).
+- **Total time of the watching tasks says nothing** (32 to 180 s): it depends on the waiting loop LFM3 writes. Five of 38 watching runs ran into the 180 s limit, 3 of 14 without branches
+  and 2 of 24 with, all in such loops. meow ignores the timeout the model asks for.
+- **meow slept 100 ms after each turn and looked for the end of a session once a second.** Both are gone, so tasks per hour from before 27 December, 22:00 do not compare with later ones.
+- **The server ran out of memory during these tests.** llama-server keeps up to 8 GiB of earlier conversations; beside the 6 GiB GPU pool that does not fit in 16 GB.
+  `serve-gpu.sh` now passes `-cram 1024`; 4.2 GB stayed free through the runs that followed. The kernel refused the page while 2.3 GB of file pages were cached: not looked into.
+
+### More tasks
+
+`experiments/tasks-more`: 12 more InterCode and 22 more NL2Bash tasks, scored apart from the first 16. LFM3, two passes, no branches: **53 of 68** (InterCode 18 of 24, NL2Bash 35 of 44),
+59 of 68 if any output counts rather than the last. 94.5 tok/s with 48 % of the guesses right, on tasks this server had not seen: the first 16, repeated often, gave 92.8-93.6 and 51 %.
+Six of the 15 misses had the right output and then ran another command.
 
 ## The runtime: draining, parking, and a comparison that was not one
 
