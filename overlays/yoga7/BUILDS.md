@@ -99,3 +99,5 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 | `/opt/llama-hip/test-backend-ops` | `352fb264ea568ba34279ef855d800f37` | same | same | ryzen |
 | `/opt/llama-hip/llama-bench` | `5927d11bc3604c7b4244d4fdc28100c6` | same (with `libllama-bench-impl.so` and the other `lib*.so` in `/opt/llama-hip`) | same | ryzen |
 | `/opt/llama-hip/libggml-cpu.so` | `aaa11c803819b4d6eef2f1870da99ae5` | same (`GGML_NATIVE=OFF`: not the build to compare CPU speed with) | same | ryzen |
+| `/bin/herd` in image `kotowice:albert` (the laptop's own `/bin/herd` is unchanged) | `120a600687cad07d54b2dd09c3cb7262` | akuma `herd-control-port` 217d0569 (`/etc/herd/port`) | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
+| `/opt/python/rustpython` in image `kotowice:albert` | `49c2626f4333fda80410560f513d996e` | RustPython 0.6.1 a201d773 + `box/patches/rustpython-strict-self-signed.patch` of the kotowice repo; features `threading,stdlib,stdio,importlib,ssl-rustls-aws-lc,host_env,freeze-stdlib,ucd_3_2_0` | rustc 1.100.1 in the Alpine root under bwrap | ryzen, 2026-12-28 |
