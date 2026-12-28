@@ -103,6 +103,18 @@ def main():
     check("box run propagates the exit code", out.rstrip().endswith("rc=7"), out)
     out = ssh("/bin/box run --rm -e FOO=zzz -w /etc --entrypoint /bin/busybox testimg sh -c 'echo $FOO; pwd'")
     check("box run -e / -w", "zzz" in out and "/etc" in out, out)
+    # A foreground container writes to the caller's own descriptors, whatever they are
+    # (docs/archive/BOX_OUTPUT_LOST_OVER_SSH.md).
+    run = "/bin/box run --rm --entrypoint /bin/busybox testimg "
+    out = ssh(run + "sh -c 'echo O; echo E >&2' >/tmp/o 2>/tmp/e; echo out=$(grep -c '^O$' /tmp/o) err=$(cat /tmp/e)")
+    check("box run keeps stdout and stderr apart", "out=1 err=E" in out, out)
+    out = ssh("echo first > /tmp/a; " + run + "sh -c 'echo a; echo b' >> /tmp/a; echo last >> /tmp/a; grep -v ^box: /tmp/a")
+    check("box run >> file appends to the host's file", out.split() == ["first", "a", "b", "last"], out)
+    out = ssh("echo piped | " + run + "cat | tail -n 1")
+    check("box run in a pipeline reads and writes the pipes", out.strip() == "piped", out)
+    out = ssh(run + "seq 1 500000 | tail -n +2 | md5sum; seq 1 500000 | md5sum")
+    sums = out.split()[::2]
+    check("box run: 3.4 MB of output, whole and in order", len(sums) == 2 and sums[0] == sums[1], out)
     # 7: what `uname -r` answers inside. Written to a file, so a lost output line is not read as a wrong answer.
     names = {"akuma": "--uname akuma", "linux": "--uname linux", "default": ""}
     out = ssh("".join(f"/bin/box run --name un{n} {flag} --entrypoint /bin/busybox testimg sh -c '/bin/busybox uname -r > /u' "

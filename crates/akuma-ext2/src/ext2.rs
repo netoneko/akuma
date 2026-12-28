@@ -3990,18 +3990,22 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
     }
 
     pub fn write_at_by_inode(&self, inode_num: u32, offset: usize, data: &[u8]) -> Result<usize, FsError> {
+        self.write_by_inode(inode_num, Some(offset), data).map(|(_, n)| n)
+    }
+
+    /// `offset` `None` is `O_APPEND`: the end as of the lock hold the write runs under.
+    fn write_by_inode(&self, inode_num: u32, offset: Option<usize>, data: &[u8]) -> Result<(usize, usize), FsError> {
         self.ensure_device_healthy()?;
         self.require_writable()?;
         if data.is_empty() {
-            return Ok(0);
+            return Ok((offset.unwrap_or(0), 0));
         }
         let mut state = self.write_state();
         let inode = self.read_inode(&state, inode_num)?;
         if inode.type_perms == 0 {
             return Err(FsError::NotFound);
         }
-        self.write_inode_locked(&mut state, inode_num, Some(offset), data)
-            .map(|(_, n)| n)
+        self.write_inode_locked(&mut state, inode_num, offset, data)
     }
 
     /// `ftruncate(2)` by inode, for a file that may have no name: Chromium
@@ -4930,6 +4934,10 @@ impl<B: BlockDevice> Filesystem for Ext2Filesystem<B> {
     fn write_at_by_inode(&self, inode_num: u32, offset: usize, data: &[u8]) -> Result<usize, FsError> {
         self.ensure_device_healthy()?;
         Ext2Filesystem::write_at_by_inode(self, inode_num, offset, data)
+    }
+
+    fn append_by_inode(&self, inode_num: u32, data: &[u8]) -> Result<(usize, usize), FsError> {
+        self.write_by_inode(inode_num, None, data)
     }
 
     fn truncate_by_inode(&self, inode_num: u32, length: u64) -> Result<(), FsError> {

@@ -80,8 +80,8 @@ Always on regardless of the switch: credentials themselves, the box half of
 `box run` starts the image's `config.User` (or `-u user[:group]`), resolved
 against the **image's** `/etc/passwd` and `/etc/group` (`boxlib::spec::resolve_user`,
 runc's rules). An unknown name is an error, never root. The credentials ride in
-`SpawnOptions` (112 bytes; `uid`/`gid`/`groups_ptr`/`ngroups`/`cred_flags` at
-88..112) and are installed before the child is published. A spawn may only
+`SpawnOptions` (112 bytes; `uid`/`gid`/`groups_ptr`/`ngroups`/`flags` at
+88..112, applied when `flags` has bit 1) and are installed before the child is published. A spawn may only
 lower credentials — the `setuid` rules apply.
 
 Layer extraction keeps numeric owners (`akuma-tar`, as root) and directory

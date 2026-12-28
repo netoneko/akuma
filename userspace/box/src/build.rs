@@ -520,6 +520,7 @@ impl<'a> Builder<'a> {
             cwd_ptr: workdir.as_ptr() as u64,
             cwd_len: workdir.len(),
             box_id,
+            flags: sys::SPAWN_STDIO_INHERIT,
             ..Default::default()
         };
         let groups: Vec<u32> = run_as.as_ref().map(|r| r.groups.clone()).unwrap_or_default();
@@ -530,15 +531,7 @@ impl<'a> Builder<'a> {
         let Some(res) = sys::spawn_ext_env(&path, rest_opt, Some(&env), None, &mut options) else {
             return fail(format!("cannot start {path} in the build container"));
         };
-        if libakuma::reattach(res.pid, false) != 0 {
-            return fail("reattach failed");
-        }
-        loop {
-            if let Some(ws) = libakuma::waitpid_status(res.pid) {
-                return Ok(ws.shell_code());
-            }
-            libakuma::sleep_ms(50);
-        }
+        crate::attach::foreground(res.pid).ok_or_else(|| String::from("reattach failed"))
     }
 
     // ── COPY / ADD ──

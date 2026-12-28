@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+mod attach;
 mod build;
 mod commit;
 mod fsx;
@@ -31,7 +32,7 @@ mod tests;
 
 use boxlib::{boxes, spec};
 use boxlib::sys::{self, SpawnOptions, spawn_ext};
-use libakuma::{exit, print, args, waitpid_status, println, mkdir, mkdir_p, get_cpu_stats, ThreadCpuStat};
+use libakuma::{exit, print, args, println, mkdir, mkdir_p, get_cpu_stats, ThreadCpuStat};
 use alloc::vec::Vec;
 use alloc::string::String;
 use alloc::format;
@@ -64,6 +65,7 @@ pub extern "C" fn main() {
         "ps" => cmd_ps(),
         "use" | "exec" => cmd_use(args_iter),
         "grab" | "attach" => cmd_grab(args_iter),
+        attach::HELPER => attach::helper(args_iter),
         "close" | "stop" | "rm" => cmd_close(args_iter),
         "show" | "inspect" => cmd_show(args_iter),
         "test" => cmd_test(args_iter),
@@ -137,7 +139,6 @@ fn cmd_open(args: libakuma::Args) -> ! {
     };
 
     let mut directory = String::from("/");
-    let mut interactive = false;
     let mut detached = false;
     let mut image_name: Option<String> = None;
     let mut cmd_path = None;
@@ -152,7 +153,7 @@ fn cmd_open(args: libakuma::Args) -> ! {
                 print("box open: --image requires a value\n"); exit(1);
             })));
         } else if arg == "-I" || arg == "--interactive" {
-            interactive = true;
+            // Accepted for the docs' sake: a foreground box is always interactive.
         } else if arg == "-d" || arg == "--detached" {
             detached = true;
         } else {
@@ -192,16 +193,13 @@ fn cmd_open(args: libakuma::Args) -> ! {
 
     sys::register_box(box_id, name, &directory, 0);
 
-    if cmd_path.is_some() && !detached {
-        interactive = true;
-    }
-
     if let Some(path) = cmd_path {
         let mut options = SpawnOptions {
             cwd_ptr: working_dir.as_ptr() as u64, cwd_len: working_dir.len(),
             root_dir_ptr: 0, root_dir_len: 0,
             args_ptr: 0, args_len: 0, stdin_ptr: 0, stdin_len: 0, box_id,
             env_ptr: 0, env_len: 0,
+            flags: if detached { 0 } else { sys::SPAWN_STDIO_INHERIT },
             ..Default::default()
         };
 
@@ -219,19 +217,10 @@ fn cmd_open(args: libakuma::Args) -> ! {
                     exit(0);
                 }
 
-                if interactive {
-                    // Freshly spawned by this call — nobody else can already
-                    // hold it, so there's nothing to force past.
-                    if libakuma::reattach(res.pid, false) != 0 {
-                        print("box: reattach failed\n");
-                        exit(1);
-                    }
-                }
-
-                loop {
-                    if let Some(st) = waitpid_status(res.pid) { exit(st.shell_code()); }
-                    libakuma::sleep_ms(100);
-                }
+                exit(attach::foreground(res.pid).unwrap_or_else(|| {
+                    print("box: reattach failed\n");
+                    1
+                }));
             }
             None => { print("box open: failed to spawn\n"); exit(1); }
         }
@@ -278,6 +267,7 @@ fn cmd_use(args: libakuma::Args) -> ! {
         root_dir_ptr: 0, root_dir_len: 0,
         args_ptr: 0, args_len: 0, stdin_ptr: 0, stdin_len: 0, box_id: target_id,
         env_ptr: 0, env_len: 0,
+        flags: if interactive && !detached { sys::SPAWN_STDIO_INHERIT } else { 0 },
         ..Default::default()
     };
 
@@ -291,16 +281,10 @@ fn cmd_use(args: libakuma::Args) -> ! {
             }
 
             if interactive {
-                // Freshly spawned by this call — nobody else can already
-                // hold it, so there's nothing to force past.
-                if libakuma::reattach(res.pid, false) != 0 {
+                exit(attach::foreground(res.pid).unwrap_or_else(|| {
                     print("box use: reattach failed\n");
-                    exit(1);
-                }
-                loop {
-                    if let Some(st) = waitpid_status(res.pid) { exit(st.shell_code()); }
-                    libakuma::sleep_ms(100);
-                }
+                    1
+                }));
             } else {
                 println(&format!("Injected PID {}", res.pid));
                 exit(0);
@@ -309,12 +293,6 @@ fn cmd_use(args: libakuma::Args) -> ! {
         None => { print("box use: failed\n"); exit(1); }
     }
 }
-
-/// The kernel's negated-errno encoding (`x0 = -errno`) for `EBUSY` — the one
-/// `sys_reattach` returns for "already attached", distinguishing it from every
-/// other failure (which collapses to `ESRCH`, matching `docs/reference/subsystems/
-/// syscalls/container.md`). See `crates/akuma-primitives/src/errno.rs`.
-const EBUSY: i32 = -16;
 
 fn cmd_grab(mut args: libakuma::Args) -> ! {
     // `-d`/`--detach` (screen -d-style): if the target is already grabbed by
@@ -403,33 +381,7 @@ fn cmd_grab(mut args: libakuma::Args) -> ! {
         })
     };
 
-    print("box: grabbing PID "); libakuma::print_dec(pid_to_grab as usize); print("\n");
-    let rc = libakuma::reattach(pid_to_grab, detach);
-    if rc == 0 {
-        loop {
-            if let Some(st) = waitpid_status(pid_to_grab) { exit(st.shell_code()); }
-            // `waitpid_status` only ever reports a real child's exit — the grabbed
-            // process usually isn't one, so it always returns `None` here
-            // regardless of whether the target is still alive. Fall back to
-            // a plain existence probe (`kill(pid, 0)`) so this loop actually
-            // notices the target exiting instead of spinning forever after
-            // it's gone. See docs/archive/REATTACH_STALE_CHANNEL_HANG.md.
-            if libakuma::kill_signal(pid_to_grab, 0) != 0 {
-                println("box grab: process exited");
-                exit(0);
-            }
-            libakuma::sleep_ms(100);
-        }
-    } else if rc == EBUSY {
-        println(&format!(
-            "box grab: PID {} is already attached. Use -d to detach it and take over.",
-            pid_to_grab
-        ));
-        exit(1);
-    } else {
-        print("box grab: failed to reattach\n");
-        exit(1);
-    }
+    attach::grab(pid_to_grab, detach)
 }
 
 /// Copy the tree under `src` into `dst`, returning how many entries failed.

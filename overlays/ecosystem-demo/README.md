@@ -53,7 +53,7 @@ output once, for the akuma userspace binaries (herd, sshd, ssh, box); it runs it
   `eco-box exec NAME ...` as environment variables of the box NAME only. They are never in an image or a log; `verify` greps for them.
 * **apk** inside a box talks to a pinned mirror served by the launcher (`http://169.254.0.2:8000/v3.22/{main,community}`), the
   same files the images were built from. A package that was not cached 404s.
-* **Output from a box** goes through a file (E1): `eco-box exec` reads it from the container's upper directory.
+* **Output from a box** goes through a file (B4 in `proposals/FUTURE_WORK.md`): `eco-box exec` reads it from the container's upper directory.
 
 ## Denver QEMU experiment
 
