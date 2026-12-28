@@ -22,6 +22,23 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 
 ## Curated
 
+### Boxes as Docker users expect them (field test 2026-12-28)
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| BX1 | `HOME` unset, no `/dev/{random,urandom,tty,shm,fd,stdin}` in a box, `box use` without a `PATH` search ([ledger](../docs/archive/BOX_FIELD_TEST_OOFBOX.md)) | ordinary programs expect them | the same Dockerfile behaves alike under Docker and `box` |
+| BX2 | Closed and killed containers leave their directory; `box rmi` drops shared build-cache layers | disk fills, builds repeat downloads | a `box` list of dead containers with a prune; a cache with its own references |
+| BX3 | `--network none`, memory and CPU limits, `--init` | running code nobody has read, such as an agent's | the three options, each with a suite check |
+| BX4 | A bootable system image from a Dockerfile: `box build`, then kernel + root as a disk image or an update | one recipe to build, test and distribute a machine | a VM and one real machine boot an image made this way |
+
+### Network throughput (2026-12-28)
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| NT1 | 16 KiB send buffer; 16 KiB receive buffer on AArch64 and the tokio kernels; `SO_RCVBUF`/`SO_SNDBUF` ignored ([record](../docs/archive/TCP_RECEIVE_WINDOW_16K.md)) | at most 0.28 MB/s a connection at 58 ms | measured uploads and a budget on every kernel |
+| NT2 | The MT7925 joins as HT20 | at most 144 Mbit/s where the access point offers 80 MHz | VHT/HE association |
+| NT3 | Reading a 31 MB file from the FAT boot partition takes about a minute of CPU | staging a kernel cannot be checked from Akuma | `md5sum` of the kernel on the ESP in seconds |
+
 ### Framebuffer Wayland kiosk
 
 | # | Item | Why it matters | What closes it |

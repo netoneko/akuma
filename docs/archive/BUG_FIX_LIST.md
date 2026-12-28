@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1887
-- **Docs contributing at least one fix:** 585
+- **Total distinct fixes counted:** 1889
+- **Docs contributing at least one fix:** 587
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -23,7 +23,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 215 | 11.4% | 78 |
 | Scheduler & Process Management | 170 | 9.0% | 61 |
 | SMP & Locking | 147 | 7.8% | 65 |
-| Networking | 137 | 7.3% | 50 |
+| Networking | 138 | 7.3% | 51 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
@@ -32,9 +32,9 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Boot & Drivers | 198 | 10.5% | 47 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.5% | 31 |
-| Console & Terminal | 67 | 3.6% | 25 |
-| Containers | 87 | 4.6% | 17 |
-| **Total** | **1887** | **100.0%** | **585** |
+| Console & Terminal | 67 | 3.5% | 25 |
+| Containers | 88 | 4.7% | 18 |
+| **Total** | **1889** | **100.0%** | **587** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1394,7 +1394,10 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (137 fixes, 50 docs)
+## Networking (138 fixes, 51 docs)
+
+### docs/archive/TCP_RECEIVE_WINDOW_16K.md
+- Every TCP socket had a 16 KiB receive buffer, so a download got at most one of those a round trip (0.22 MB/s at 58 ms); sockets from `socket(2)` get 128 KiB from a budget on amd64.
 
 ### docs/archive/LISTENER_SHUTDOWN_ACCEPT_HANG.md
 - A listener shutdown left blocked `accept` waiting and let later accepts proceed; shutdown wakes its waiters and accept refuses a terminal listener.
@@ -3036,7 +3039,10 @@ aren't recorded anywhere else.)
 ### docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md
 - amd64 `setpgid` outside a pty session was a no-op, so `^C` on the serial console reached an empty foreground group; the shared spawn gives each child a group and amd64 uses glue's `setpgid`/`getpgid`
 
-## Containers (87 fixes, 17 docs)
+## Containers (88 fixes, 18 docs)
+
+### docs/archive/CLOSED_CONTAINER_ZOMBIES.md
+- Closing the descriptor of a child's output also dropped the record of whose child it is, so a container that outlived its `box` could never be reaped; the record stays until a `wait*`.
 
 ### docs/archive/BOX_OUTPUT_LOST_OVER_SSH.md
 - foreground `box run`/`open`/`use -i` handed the program the caller's kernel channel through `reattach`, which over ssh is sshd's (its sessions are `fork` + pipes or a pty), so all output went to herd's `sshd.log`; the program now inherits descriptors 0-2 (`SPAWN_STDIO_INHERIT`)

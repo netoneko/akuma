@@ -472,6 +472,10 @@ Note `box run` and `box open -i` differ: `run` builds an overlay root and is the
 docker-shaped command; `open -i` still points the box root directly at an
 image's legacy flat `rootfs/` directory, which `box pull` no longer creates.
 
+**Who reaps a container.** Its first process is a child of the `box` that started it, and of init once that `box` has exited; closing the output descriptor does not change that (`close_child_stdout`,
+[`archive/CLOSED_CONTAINER_ZOMBIES.md`](../../archive/CLOSED_CONTAINER_ZOMBIES.md)). Orphans inside a box go to the host's init. Differences from Docker seen in use:
+[`archive/BOX_FIELD_TEST_OOFBOX.md`](../../archive/BOX_FIELD_TEST_OOFBOX.md).
+
 ## PTY-in-box (interactive SSH into a box)
 
 `archive/BOX_PTY_INTERACTIVE_SHELL.md` — the interactive shell bridge into a

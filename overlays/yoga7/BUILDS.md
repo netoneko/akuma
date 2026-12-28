@@ -53,7 +53,10 @@ from a clang no newer than the one that links it.
 | `/root/hip/kqmv` | `8a8f70e3f0c68f6b3d931477274df465` | akuma `userspace/hip/tests/kqmv.hip` (Vulkan-style Q4_K/Q6_K mat-vec prototype) | as `gpubench` | akuma |
 | `/root/hip/sol/matvec-bench` | `2f128ccb69472829546a8a33a3b527fb` | akuma `userspace/hip/tests/matvec/` (Q4_K/Q6_K/fused gate-up mat-vec, checked against a CPU reference) | as `gpubench`, `-std=c++17` | akuma |
 | `/bin/powersaved` | `715aca7eee655331ca7e83a9dcc17034` | akuma `amdgpu-user`, `userspace/powersaved`: the fabric ceiling follows GPU power | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-26 |
-| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `a0fec8e3281018c28433d1908188ea7c` | akuma ebcde68d, merged to main as dc2f6392: the gate's own yoga7 build; the one before is `akuma-amd64.prev` | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `03b8c7327e2cf01fa427598a702998b1` | akuma `tcp-rx-window` 3f0ec27d (128 KiB receive buffers, containers reaped); `akuma-amd64.prev` is a0fec8e3 below | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| `/bin/box` (the one before: `/bin/box.old`, `6ef31e951b1182aab2df757b03356b98`) | `c8370699d97b05369a13a71d00a35d3a` | akuma `tcp-rx-window` 97c0878a's tree (`box` as in main 6990b1a6) | `userspace/build.sh` through `amd64/mkdisk.sh` | ryzen, 2026-12-28 |
+| `/root/.../gemma-4-E2B-it-Q4_K_M-hip.gguf` (3,012,980,832 B) | not taken | Gemma 4 E2B Q4_K_M with 71 float matrices converted to Q8_0 (the HIP build has no kernel for float) | own Python script | yoga, 2026-12-28 |
+| ~~kernel `/boot/efi/EFI/akuma/akuma-amd64`~~, now `akuma-amd64.prev` | `a0fec8e3281018c28433d1908188ea7c` | akuma ebcde68d, merged to main as dc2f6392: the gate's own yoga7 build; the one before is `akuma-amd64.prev` | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | ~~kernel `/boot/efi/EFI/akuma/akuma-amd64`~~ | `2537fafff883b98f14529813e89daba4` | akuma `amdgpu-user` bc2bd300's tree (`accept` on a shut listener), `--features no-tests,yoga7`; the one before is `akuma-amd64.prev` | rustc nightly | ryzen, 2026-12-27 |
 | `/root/hip/vaddtest` | `9aa774097be94b3ccd046d25ec3bf058` | akuma `userspace/hip/tests/vaddtest.hip` | Alpine clang 23.1.6, `-nogpulib`, linked `-L/opt/hip/lib -lamdhip64 -Wl,-rpath,/opt/hip/lib` | akuma |
 
