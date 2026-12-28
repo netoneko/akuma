@@ -222,7 +222,7 @@ def shared_target_dir(args):
 
 
 def keep_akuma_probes(log):
-    package = Path(REPO, "crates", "akuma-kernel-amd64").as_uri() + "#"
+    package = "path+" + Path(REPO, "crates", "akuma-kernel-amd64").as_uri() + "#"
     with open(log) as messages:
         for line in messages:
             if not line.startswith("{"):
