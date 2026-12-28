@@ -557,6 +557,7 @@ fn create_and_read_symlink() {
 /// `mode=0o100644 S_ISSOCK=false`.
 #[test]
 fn socket_node_stats_as_ifsock() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.create_socket_node("/probe.sock").unwrap();
     let md = fs.metadata("/probe.sock").unwrap();
@@ -576,6 +577,7 @@ fn socket_node_stats_as_ifsock() {
 /// reusing the node would let two daemons believe they own the same path.
 #[test]
 fn socket_node_on_existing_path_is_already_exists() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.write_file("/taken", b"x").unwrap();
     assert!(matches!(
@@ -591,6 +593,7 @@ fn socket_node_on_existing_path_is_already_exists() {
 
 #[test]
 fn bound_socket_inode_stays_distinct_after_unlink_and_rebind() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     let bound = fs.create_socket_node("/s.sock").unwrap();
     fs.rename("/s.sock", "/renamed.sock").unwrap();
@@ -611,6 +614,7 @@ fn bound_socket_inode_stays_distinct_after_unlink_and_rebind() {
 /// there forever making every `bind` fail.
 #[test]
 fn socket_node_can_be_unlinked_and_recreated() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.create_socket_node("/s.sock").unwrap();
     fs.remove_file("/s.sock").unwrap();
@@ -635,6 +639,7 @@ fn fifo_node_stats_as_ififo() {
 
 #[test]
 fn fifo_node_lookup_keys_one_inode_and_refuses_other_types() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.create_fifo_node("/pcm").unwrap();
     let a = fs.lookup_fifo_node("/pcm").unwrap();
@@ -676,6 +681,7 @@ fn fifo_node_in_a_subdirectory_leaves_the_directory_readable() {
 /// is new, and an unrecognised type byte is how a directory parse goes wrong.
 #[test]
 fn socket_node_in_a_subdirectory_leaves_the_directory_readable() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.create_dir("/run").unwrap();
     fs.write_file("/run/before.txt", b"a").unwrap();
@@ -696,6 +702,7 @@ fn socket_node_in_a_subdirectory_leaves_the_directory_readable() {
 /// pointers happen to contain.
 #[test]
 fn socket_node_is_not_a_regular_file() {
+    let _serial = pin_test_serial();
     let fs = mount_empty();
     fs.create_socket_node("/s.sock").unwrap();
     let md = fs.metadata("/s.sock").unwrap();
@@ -977,7 +984,8 @@ fn concurrent_creates_of_one_name_leave_one_entry() {
 //
 // The pin these tests take is what a mapping holds for its whole lifetime.
 //
-// They are serialized against each other because the pin table is keyed on the
+// Tests that acquire pins, including socket creation and FIFO lookup, use one
+// lock because the pin table is keyed on the
 // inode number **alone**, with no filesystem identity (see
 // `akuma_primitives::inode_pin` — aliasing can only defer a free, never permit
 // one, so it is safe in the kernel). Every test here mounts the *same* fixture,
@@ -1842,18 +1850,12 @@ impl BlockDevice for RecordingDevice {
     }
 }
 
-/// Read-after-write must not re-read the file's **data** blocks: write-back
-/// keeps them dirty-resident, so the read-back's device reads are limited to
-/// *metadata* re-fills (inode table, BGD, dirent block) that the small 64-slot
-/// ring may have evicted mid-op. The old write-through cache paid a cold
-/// device read per data block on top of that — 4 for this file. What this
-/// asserts: data blocks contribute zero, i.e. reads ≤ the metadata working
-/// set, and — the sharp version, with a cache big enough that nothing evicts —
-/// exactly zero.
+/// A cache large enough to retain the working set must serve the read after
+/// this write without going back to the device for data or metadata.
 #[test]
 fn writeback_read_after_write_is_warm() {
     let dev = RecordingDevice::from_fixture("test.ext2");
-    let fs = Ext2Filesystem::new(&dev, || 0).unwrap();
+    let fs = Ext2Filesystem::new_with_cache_cap(&dev, || 0, Some(1024 * 1024)).unwrap();
     fs.write_file("/warm.bin", &[0xA5u8; 4096]).unwrap();
 
     let reads_before = dev.read_count();
@@ -2136,7 +2138,7 @@ fn writeback_coherence_oracle_zero_mismatches() {
 // ClockBlockCache (the block cache) unit tests.
 // ============================================================================
 
-use crate::ext2::{ClockBlockCache, cache_stats, set_cache_cap_bytes};
+use crate::ext2::{ClockBlockCache, cache_stats, make_block_cache};
 
 /// No-op device flush for cache unit tests (nothing is ever dirty-clean evicted
 /// with wrong bytes here; tests that care assert on the flush sequence).
@@ -2215,9 +2217,8 @@ fn clock_cache_second_chance_spares_referenced_block() {
 fn clock_cache_capacity_floor() {
     // A tiny cap must still give at least the old ring's worth of slots (64).
     let bs = 1024;
-    // new() applies the max(64, cap/bs) floor; a 1024-byte cap -> 64 slots.
-    set_cache_cap_bytes(1024);
-    let mut c = ClockBlockCache::new(bs);
+    // Use the per-mount cap so parallel tests can still use the default.
+    let mut c = make_block_cache(bs, Some(1024));
     for n in 0..64 {
         c.insert(n, &blk(n, bs), &mut noop_flush()).unwrap();
     }
