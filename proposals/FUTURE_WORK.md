@@ -41,6 +41,7 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | NT4 | No NIC interrupt on amd64: the network thread sleeps 10 ms when idle, and the wifi driver polls its card every 2 ms ([record](../docs/archive/CLOSED_SOCKET_NO_RESET.md)) | in a VM 9 ms a small request and 2 MB/s a download; on the yoga7 all cores are idle for only 77 % of an idle second ([power](../docs/archive/NETWORK_POWER_YOGA7.md)) | the virtio-net interrupt and the MT7925's MSI wake their threads |
 | NT2 | The MT7925 joins as HT20 | at most 144 Mbit/s where the access point offers 80 MHz | VHT/HE association |
 | NT3 | Reading a 31 MB file from the FAT boot partition takes about a minute of CPU | staging a kernel cannot be checked from Akuma | `md5sum` of the kernel on the ESP in seconds |
+| NT6 | A blocking `accept` or `recv` parks for 1 ms at a time and polls the whole stack on every lap (`blocking_relax`; [found with](../docs/archive/SMU_SILENCE_BKL_FREEZE.md) an idle `httpd`: 560 wakes a second). `ppoll` first does not: sshd idles at 0 % | about 23 % of a core for every idle server thread that waits in `accept` | an idle `accept` wakes a few times a second, with the network A/B of `active_wait_policy`'s comment no worse |
 
 ### Framebuffer Wayland kiosk
 

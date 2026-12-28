@@ -51,6 +51,11 @@ fn render_pid_maps(pid: Pid) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The size of one mapping, in pages.
+fn row_pages(&(start, end, ..): &crate::MapRow) -> usize {
+    end.saturating_sub(start) / 4096
+}
+
 /// `/proc/<pid>/statm` — the seven page counts, from the **same** rows `maps`
 /// renders.
 ///
@@ -65,9 +70,8 @@ fn render_pid_maps(pid: Pid) -> Option<Vec<u8>> {
 /// process, and a fabricated breakdown would be read as a real one.
 fn render_pid_statm(proc: &process::Process) -> Option<Vec<u8>> {
     let rows = crate::pid_map_rows(proc.pid)?;
-    let pages = |(s, e, _, _, _, _): &crate::MapRow| e.saturating_sub(*s) / 4096;
-    let size_pages: usize = rows.iter().map(pages).sum();
-    let text_pages: usize = rows.iter().filter(|r| r.4).map(pages).sum();
+    let size_pages: usize = rows.iter().map(row_pages).sum();
+    let text_pages: usize = rows.iter().filter(|r| r.4).map(row_pages).sum();
     let mut buf = [0u8; akuma_procfs::STATM_MAX];
     let n = akuma_procfs::render_statm(
         size_pages as u64,
@@ -500,6 +504,13 @@ fn proc_stat_of<'a>(
     } else {
         tid.map_or(0, threading::get_thread_cpu_time)
     };
+    // A zombie's address space is gone, or going.
+    let (size_pages, resident_pages) = if matches!(state, PS::Zombie(_)) {
+        (0, 0)
+    } else {
+        let rows = crate::pid_map_rows(p.pid).unwrap_or_default();
+        (rows.iter().map(row_pages).sum::<usize>() as u64, p.address_space.resident_pages() as u64)
+    };
     let num_threads = u32::try_from(1 + process::live_group_threads(p.tgid)).unwrap_or(u32::MAX);
     ProcStat {
         pid: p.pid,
@@ -516,6 +527,8 @@ fn proc_stat_of<'a>(
         groups: creds.groups(),
         processor: p.thread_id.get_live().map_or(0, |t| match threading::get_thread_last_core(t) { 0xFF => 0, c => u32::from(c) }),
         switch_ins: crate::thread_switch_ins().and_then(|f| p.thread_id.get_live().and_then(f)),
+        size_pages,
+        resident_pages,
     }
 }
 

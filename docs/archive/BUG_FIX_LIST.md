@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1907
-- **Docs contributing at least one fix:** 590
+- **Total distinct fixes counted:** 1911
+- **Docs contributing at least one fix:** 591
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.3% | 61 |
-| Memory & Virtual Memory | 215 | 11.4% | 78 |
-| Scheduler & Process Management | 170 | 9.0% | 61 |
-| SMP & Locking | 147 | 7.8% | 65 |
+| Syscall / ABI Compatibility Audits | 290 | 15.2% | 61 |
+| Memory & Virtual Memory | 215 | 11.3% | 78 |
+| Scheduler & Process Management | 170 | 8.9% | 61 |
+| SMP & Locking | 147 | 7.7% | 65 |
 | Networking | 147 | 7.7% | 52 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
-| Toolchain & Self-Hosting | 100 | 5.3% | 16 |
+| Toolchain & Self-Hosting | 100 | 5.2% | 16 |
 | SSH | 63 | 3.3% | 24 |
-| VFS & Filesystem | 160 | 8.5% | 54 |
-| Boot & Drivers | 198 | 10.5% | 47 |
-| Signals & Exceptions | 58 | 3.1% | 24 |
-| Misc / Cross-cutting | 104 | 5.5% | 31 |
+| VFS & Filesystem | 160 | 8.4% | 54 |
+| Boot & Drivers | 202 | 10.6% | 48 |
+| Signals & Exceptions | 58 | 3.0% | 24 |
+| Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
-| Containers | 88 | 4.7% | 18 |
-| **Total** | **1907** | **100.0%** | **590** |
+| Containers | 88 | 4.6% | 18 |
+| **Total** | **1911** | **100.0%** | **591** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2346,7 +2346,13 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (198 fixes, 47 docs)
+## Boot & Drivers (202 fixes, 48 docs)
+
+### docs/archive/SMU_SILENCE_BKL_FREEZE.md
+- Waiting for a GPU power firmware that no longer answers froze every core for seconds: the wait held the big kernel lock. It runs without it now, and nobody asks again for 60 s.
+- `gpu psp load` a second time in one boot silenced the power firmware until a reboot; it is refused, and `gpu up` starts only what is missing.
+- `top` and `ps` showed 0 memory for every process: `/proc/<pid>/stat` and `status` printed constants instead of `statm`'s numbers.
+- Five `box` manifest tests failed on an amd64 host, because they asked for the host's image and expected the arm64 one.
 
 ### docs/archive/AMDGPU_DRIVER_REVIEW_FIXES.md
 - HIP kept one launch-configuration stack for the whole process, so two launching threads could run with each other's grid and compute wrong results; the stack and last error are per thread.

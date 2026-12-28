@@ -116,54 +116,75 @@ pub fn gpu_power_init(cmdline: &str) -> Option<u32> {
     GPU_POWER.get().and_then(|d| (d.init)(cmdline))
 }
 
+/// Call the driver without the big kernel lock; `None` without a driver.
+///
+/// A message to the power firmware waits up to 4 s for a chip that no longer answers. The driver's mailbox has a lock of
+/// its own, and every caller takes it here, so nobody holds the big lock while waiting for it.
+fn with_gpu_power<R>(f: impl FnOnce(&GpuPower) -> R) -> Option<R> {
+    let d = GPU_POWER.get()?;
+    akuma_bkl::bkl::dropped_window_open();
+    let r = f(&d);
+    akuma_bkl::bkl::dropped_window_close();
+    Some(r)
+}
+
 /// Set GFXOFF; false without a driver.
+#[must_use]
 pub fn gpu_power_set_gfxoff(allow: bool) -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.set_gfxoff)(allow))
+    with_gpu_power(|d| (d.set_gfxoff)(allow)).unwrap_or(false)
 }
 
 /// Allow or forbid display stutter; false without a driver.
+#[must_use]
 pub fn gpu_power_set_stutter(allow: bool) -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.set_stutter)(allow))
+    with_gpu_power(|d| (d.set_stutter)(allow)).unwrap_or(false)
 }
 
 /// Switch the display watermarks; false without a driver.
+#[must_use]
 pub fn gpu_power_set_watermarks(linux: bool) -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.set_watermarks)(linux))
+    with_gpu_power(|d| (d.set_watermarks)(linux)).unwrap_or(false)
 }
 
 /// Gate or power the spare display pipes; false without a driver.
+#[must_use]
 pub fn gpu_power_set_spare_pipes(gate: bool) -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.set_spare_pipes)(gate))
+    with_gpu_power(|d| (d.set_spare_pipes)(gate)).unwrap_or(false)
 }
 
 /// One raw SMU message; `Err(u32::MAX)` without a driver.
 pub fn gpu_power_smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
-    GPU_POWER.get().map_or(Err(u32::MAX), |d| (d.smu_raw)(display, msg, arg))
+    with_gpu_power(|d| (d.smu_raw)(display, msg, arg)).unwrap_or(Err(u32::MAX))
 }
 
 /// The power firmware's metrics; `None` without a driver.
+#[must_use]
 pub fn gpu_power_smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
-    GPU_POWER.get().and_then(|d| (d.smu_metrics)())
+    with_gpu_power(|d| (d.smu_metrics)()).flatten()
 }
 
 /// Read a display register; `None` without a driver.
+#[must_use]
 pub fn gpu_power_dcn_read(off: u32) -> Option<u32> {
-    GPU_POWER.get().and_then(|d| (d.dcn_read)(off))
+    with_gpu_power(|d| (d.dcn_read)(off)).flatten()
 }
 
 /// Write a display register; false without a driver.
+#[must_use]
 pub fn gpu_power_dcn_write(off: u32, val: u32) -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.dcn_write)(off, val))
+    with_gpu_power(|d| (d.dcn_write)(off, val)).unwrap_or(false)
 }
 
 /// Upload the display watermark ranges; false without a driver.
+#[must_use]
 pub fn gpu_power_upload_wm_ranges() -> bool {
-    GPU_POWER.get().is_some_and(|d| (d.upload_wm_ranges)())
+    with_gpu_power(|d| (d.upload_wm_ranges)()).unwrap_or(false)
 }
 
 /// The display registers; `None` without a driver.
+#[must_use]
 pub fn gpu_power_dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
-    GPU_POWER.get().and_then(|d| (d.dcn)())
+    with_gpu_power(|d| (d.dcn)()).flatten()
 }
 
 /// Platform events: the embedded controller's query events (brightness keys, lid), handed

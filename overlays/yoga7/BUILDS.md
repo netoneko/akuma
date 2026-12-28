@@ -23,7 +23,7 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| `/bin/gpu` | `2ef3a10a920be58eb4ac9dead9481568` | akuma `amdgpu-user`, the commit that adds `AMDGPU_DRIVER_REVIEW_FIXES.md` (forced queue reset, recovery sequence); the one before is `/opt/hip/variants/pre-review/gpu` | as the row below | ryzen, 2026-12-28 |
+| ~~`/bin/gpu`~~, now `/opt/hip/variants/gpu-2ef3a10a` | `2ef3a10a920be58eb4ac9dead9481568` | akuma `amdgpu-user`, the commit that adds `AMDGPU_DRIVER_REVIEW_FIXES.md` (forced queue reset, recovery sequence); the one before is `/opt/hip/variants/pre-review/gpu` | as the row below | ryzen, 2026-12-28 |
 | ~~`/bin/gpu`~~ | `c048000a04a57d168d8ab8513c519250` | akuma ebcde68d (typed GPU addresses); the one before is `/opt/hip/variants/pre-merge/gpu` | `cargo build --release -p gpu --target x86_64-unknown-none` | ryzen, 2026-12-28 |
 | ~~`/bin/gpu`~~ | `ef0ebf46f8f10bab126b69c83ebcafb8` | akuma `amdgpu-user`, the commit that adds `AMDGPU_GART_INVALIDATE_RANGE.md` (invalidation range, `mtype=mix` default, `gpu reg`) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | ~~`/bin/gpu`~~ | `fcd4e5a8275336c4cb40b2e687a9250c` | akuma `amdgpu-user`, the `gpu gart mtype=` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26 |
@@ -55,7 +55,7 @@ from a clang no newer than the one that links it.
 | `/bin/ssh` (and `ssh-keygen`) | `4af9b6dc8dad7ffa15973a3b499ab74a` | akuma `ssh-client-stall`: answers and starts key re-exchange (`docs/archive/SSH_CLIENT_REKEY_FREEZE.md`); the one before is `/bin/ssh.old` | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/bin/sshd` | `6039c7e8978b99e3285c628d5a566b00` | akuma `ssh-client-stall` 1fd799c5 (the exchange hash shared with the client; no change in behaviour); the one before is `/bin/sshd.old` (`4a8829dc5b730f85bc4586a75d05f140`). Exit codes, a 5 MB round trip, a terminal and six logins at once checked with OpenSSH | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/bin/powersaved` | `715aca7eee655331ca7e83a9dcc17034` | akuma `amdgpu-user`, `userspace/powersaved`: the fabric ceiling follows GPU power | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-26 |
-| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `ebff50844e5850df19cdee2626a6d39b` | akuma `tcp-rx-window` 4c62b4ef (buffer sizes as settings, full queues wait, resets on close) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| ~~kernel~~, replaced the same day | `ebff50844e5850df19cdee2626a6d39b` | akuma `tcp-rx-window` 4c62b4ef (buffer sizes as settings, full queues wait, resets on close) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | ~~kernel~~, now `akuma-amd64.prev2` | `49fa701311b2252741bef6b679ccb32a` | the same branch, tree of e90d0723 | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | `/root/httpd` (not started at boot; `/bin/httpd` is the old one) | `74cd1d920d4ec5dd69bc6e7306f237a3` | akuma `tcp-rx-window` 4c62b4ef | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/root/tcpbench`, also in the image `benchnet` | `3ec753bacffe914b59d6bd9b0aa17b7e` | `userspace/probes/forktest/c_stress/tcpbench.c`, e90d0723 | `x86_64-linux-musl-gcc -static -O2` | ryzen, 2026-12-28 |
@@ -107,3 +107,7 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 | `/opt/llama-hip/test-backend-ops` | `352fb264ea568ba34279ef855d800f37` | same | same | ryzen |
 | `/opt/llama-hip/llama-bench` | `5927d11bc3604c7b4244d4fdc28100c6` | same (with `libllama-bench-impl.so` and the other `lib*.so` in `/opt/llama-hip`) | same | ryzen |
 | `/opt/llama-hip/libggml-cpu.so` | `aaa11c803819b4d6eef2f1870da99ae5` | same (`GGML_NATIVE=OFF`: not the build to compare CPU speed with) | same | ryzen |
+| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu`, the commit that adds `SMU_SILENCE_BKL_FREEZE.md` (built from its tree, so `uname` says 8650e626) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| ~~kernel~~, now `akuma-amd64.prev2` | `531e96c3fc3fb6e40b79568b34f1a6c1` | akuma `box-gpu` 8650e626 (devices mounted into boxes) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| `/bin/box` (`box ls`, `--device`); the one before is `/root/box.prev` | `6550774eeb13f93834e0d9e99159161a` | the same tree as the kernel | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
+| `/bin/gpu` (`gpu up`) | `5d08ec4ebcb364a2902f8656c5c8a31d` | the same tree as the kernel | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |

@@ -113,6 +113,13 @@ pub fn list_images() -> Vec<String> {
     names
 }
 
+/// The containers with files on disk, running or not.
+pub fn list_containers() -> Vec<String> {
+    read_dir(CONTAINERS_BASE)
+        .map(|entries| entries.filter(|e| e.is_dir && !e.name.starts_with('.')).map(|e| e.name.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// An image counts as present once its config is readable — that is the last
 /// thing `box pull` writes, so a half-finished pull never looks complete.
 pub fn image_exists(name: &str) -> bool {

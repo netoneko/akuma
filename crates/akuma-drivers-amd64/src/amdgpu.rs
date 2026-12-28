@@ -8,7 +8,7 @@
 //! only the firmware-version query; GFXOFF is `/dev/power`'s `gfxoff=`. `amdgpu=off` on the
 //! command line skips it.
 use akuma_amdgpu::{smu14, Mailbox, Regs, SmuError};
-use akuma_kernel_amd64::drivers::services::{pci, polltime::spin_us, serial};
+use akuma_kernel_amd64::drivers::services::{net, pci, polltime::spin_us, serial};
 use akuma_primitives::mmio::MmioWindow;
 use spinning_top::Spinlock;
 
@@ -346,6 +346,22 @@ pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
     })
 }
 
+/// Until when (uptime, microseconds) the firmware is taken for silent: set by a message that got no answer.
+static SILENT_UNTIL_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How long nobody asks again. Each try is seconds of polling, and the power daemon tries every few seconds.
+const SILENT_US: u64 = 60_000_000;
+
+fn silent() -> bool {
+    net::uptime_us() < SILENT_UNTIL_US.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+fn note_silence(e: SmuError) {
+    if e == SmuError::Timeout {
+        SILENT_UNTIL_US.store(net::uptime_us() + SILENT_US, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `drivers::GpuPower::smu_raw`: one message, logged with its answer.
 ///
 /// A message outside the firmware's documented set (`smu14::message_defined`) is refused and
@@ -358,6 +374,9 @@ pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
         serial::put_hex(u64::from(arg));
         serial::puts(": not a documented message, not sent\n");
         return Err(smu14::REFUSED);
+    }
+    if silent() {
+        return Err(0);
     }
     let mut g = MAILBOX.lock();
     let Some(mb) = g.as_mut() else { return Err(u32::MAX) };
@@ -376,6 +395,7 @@ pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
         Err(e) => {
             serial::puts("\n");
             say_err("smu raw", e);
+            note_silence(e);
             Err(match e {
                 SmuError::Timeout => 0,
                 SmuError::Failed => 0xff,
@@ -442,6 +462,9 @@ pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
         TABLE_SMU_METRICS,
     };
     use core::sync::atomic::Ordering;
+    if silent() {
+        return None;
+    }
     let mut g = MAILBOX.lock();
     let mb = g.as_mut()?;
     let mut page = METRICS_PAGE.lock();
@@ -459,6 +482,7 @@ pub fn smu_metrics() -> Option<akuma_amdgpu::metrics::Metrics> {
     }
     if let Err(e) = mb.send(MSG_TRANSFER_TABLE_SMU2DRAM, TABLE_SMU_METRICS) {
         say_err("metrics transfer", e);
+        note_silence(e);
         return None;
     }
     let (win, _) = page.as_ref()?;

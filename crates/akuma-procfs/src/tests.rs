@@ -14,13 +14,26 @@ use std::format;
 use super::*;
 
 fn stat_of(pid: u32, ppid: u32, name: &str, state: ProcState, us: u64) -> ProcStat<'_> {
-    ProcStat { pid, ppid, state, name, cpu_time_us: us, num_threads: 1, uid: 0, gid: 0, groups: &[], processor: 0, switch_ins: None }
+    ProcStat { pid, ppid, state, name, cpu_time_us: us, num_threads: 1, uid: 0, gid: 0, groups: &[], processor: 0, switch_ins: None, size_pages: 0, resident_pages: 0 }
 }
 
 fn render_stat_str(p: &ProcStat) -> String {
     let mut buf = [0u8; STAT_LINE_MAX];
     let n = render_pid_stat(p, &mut buf);
     String::from_utf8(buf[..n].to_vec()).unwrap()
+}
+
+/// `vsize` is field 23 in bytes and `rss` field 24 in pages: what `top` shows as VSZ. `status` says both in kB.
+#[test]
+fn memory_is_in_the_units_linux_uses() {
+    let p = ProcStat { size_pages: 100, resident_pages: 7, ..stat_of(5, 1, "/bin/x", ProcState::Running, 0) };
+    let line = render_stat_str(&p);
+    let f: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!((f[22], f[23], f[24]), ("409600", "7", "0"));
+    let mut buf = [0u8; STATUS_MAX];
+    let n = render_status(&p, &mut buf);
+    let text = String::from_utf8(buf[..n].to_vec()).unwrap();
+    assert!(text.contains("VmSize:\t400 kB\nVmRSS:\t28 kB\n"), "{text}");
 }
 
 /// `processor` is field 39 (`taskset`-style tools and `top`'s `P` column read it).
