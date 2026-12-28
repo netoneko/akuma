@@ -254,11 +254,8 @@ fn close(fd: u32, d: &FileDescriptor) {
                 crate::fbdev::release(p.tgid);
             }
         }
-        FileDescriptor::DevGpu => {
-            if let Some(p) = akuma_exec::process::current_process_shared() {
-                crate::gpudev::release(p.tgid);
-            }
-        }
+        // The owner keeps the device until it exits (`usermode::exit_teardown`): its mappings outlive the descriptor.
+        FileDescriptor::DevGpu => {}
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_release(),
         FileDescriptor::DevWifi => {
             if let Some(p) = akuma_exec::process::current_process_shared() {

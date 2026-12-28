@@ -47,6 +47,10 @@ pub mod regs {
     pub const CP_HQD_PQ_DOORBELL_CONTROL: (usize, u32) = (0, 0x1fb8);
     pub const CP_HQD_ACTIVE: (usize, u32) = (0, 0x1fab);
     pub const CP_HQD_DEQUEUE_REQUEST: (usize, u32) = (0, 0x1fc1);
+    pub const SPI_COMPUTE_QUEUE_RESET: (usize, u32) = (0, 0x1f73);
+    pub const RLC_SAFE_MODE: (usize, u32) = (1, 0x0980);
+    pub const RLC_SAFE_MODE__CMD: u32 = 0x0000_0001;
+    pub const RLC_SAFE_MODE__MESSAGE: u32 = 0x0000_001e;
     pub const CP_HQD_PQ_RPTR: (usize, u32) = (0, 0x1fb3);
     pub const CP_HQD_PQ_WPTR_LO: (usize, u32) = (0, 0x1fdf);
     pub const CP_HQD_PQ_WPTR_HI: (usize, u32) = (0, 0x1fe0);
@@ -320,7 +324,7 @@ pub struct Queue {
 pub enum QueueError {
     RingSize(u32),
     Unaligned(&'static str),
-    /// The HQD was active and did not drain.
+    /// The HQD stayed active through a dequeue request and a queue reset.
     Busy,
 }
 
@@ -381,6 +385,68 @@ pub fn hqd_load<R: Regs>(gc: &mut Block<'_, R>, q: &Queue) -> Result<(), QueueEr
     r
 }
 
+/// How [`queue_stop`] ended the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// It was not active.
+    Idle,
+    /// It finished what it was running.
+    Drained,
+    /// It was running something that did not end; the queue reset killed it.
+    Reset,
+}
+
+/// Stop queue (`me`, `pipe`, `queue`), killing what it runs if it does not finish in [`STOP_US`].
+///
+/// To be called **before** the memory the queue uses is touched: a running queue still fetches from its ring and writes
+/// its pointers.
+///
+/// # Errors
+/// [`QueueError::Busy`] if even the reset leaves it active.
+pub fn queue_stop<R: Regs>(gc: &mut Block<'_, R>, me: u32, pipe: u32, queue: u32) -> Result<Stopped, QueueError> {
+    grbm_select(gc, me, pipe, queue);
+    let r = stop_selected(gc);
+    grbm_select(gc, 0, 0, 0);
+    r
+}
+
+/// How long a queue may take to go idle after each request, microseconds.
+pub const STOP_US: u32 = 100_000;
+
+fn wait_inactive<R: Regs>(gc: &mut Block<'_, R>) -> bool {
+    for _ in 0..STOP_US {
+        if gc.read(CP_HQD_ACTIVE) & 1 == 0 {
+            return true;
+        }
+        gc.regs.delay_us(1);
+    }
+    false
+}
+
+/// A dequeue request (1) waits for the waves in flight. If they do not end: request 2 and `SPI_COMPUTE_QUEUE_RESET`,
+/// with the RLC in safe mode, as `mes_v11_0_reset_queue_mmio` does for a compute queue.
+fn stop_selected<R: Regs>(gc: &mut Block<'_, R>) -> Result<Stopped, QueueError> {
+    if gc.read(CP_HQD_ACTIVE) & 1 == 0 {
+        return Ok(Stopped::Idle);
+    }
+    gc.write(CP_HQD_DEQUEUE_REQUEST, 1);
+    if wait_inactive(gc) {
+        return Ok(Stopped::Drained);
+    }
+    gc.write(RLC_SAFE_MODE, field(RLC_SAFE_MODE__CMD, 1) | field(RLC_SAFE_MODE__MESSAGE, 1));
+    for _ in 0..STOP_US {
+        if gc.read(RLC_SAFE_MODE) & RLC_SAFE_MODE__CMD == 0 {
+            break;
+        }
+        gc.regs.delay_us(1);
+    }
+    gc.write(CP_HQD_DEQUEUE_REQUEST, 2);
+    gc.write(SPI_COMPUTE_QUEUE_RESET, 1);
+    let stopped = wait_inactive(gc);
+    gc.write(RLC_SAFE_MODE, RLC_SAFE_MODE__CMD);
+    if stopped { Ok(Stopped::Reset) } else { Err(QueueError::Busy) }
+}
+
 fn hqd_load_selected<R: Regs>(gc: &mut Block<'_, R>, q: &Queue) -> Result<(), QueueError> {
     gc.modify(CP_PQ_WPTR_POLL_CNTL, |v| set(v, CP_PQ_WPTR_POLL_CNTL__EN, 0));
     let eop = q.eop >> 8;
@@ -388,24 +454,12 @@ fn hqd_load_selected<R: Regs>(gc: &mut Block<'_, R>, q: &Queue) -> Result<(), Qu
     gc.write(CP_HQD_EOP_BASE_ADDR_HI, (eop >> 32) as u32);
     gc.write(CP_HQD_EOP_CONTROL, Queue::eop_control());
     gc.write(CP_HQD_PQ_DOORBELL_CONTROL, q.doorbell_control());
-    if gc.read(CP_HQD_ACTIVE) & 1 != 0 {
-        gc.write(CP_HQD_DEQUEUE_REQUEST, 1);
-        let mut drained = false;
-        for _ in 0..100_000 {
-            if gc.read(CP_HQD_ACTIVE) & 1 == 0 {
-                drained = true;
-                break;
-            }
-            gc.regs.delay_us(1);
-        }
-        if !drained {
-            return Err(QueueError::Busy);
-        }
-        gc.write(CP_HQD_DEQUEUE_REQUEST, 0);
-        gc.write(CP_HQD_PQ_RPTR, 0);
-        gc.write(CP_HQD_PQ_WPTR_LO, 0);
-        gc.write(CP_HQD_PQ_WPTR_HI, 0);
-    }
+    stop_selected(gc)?;
+    // Whether or not this call stopped it: a request left pending would take the new queue down as soon as it is active.
+    gc.write(CP_HQD_DEQUEUE_REQUEST, 0);
+    gc.write(CP_HQD_PQ_RPTR, 0);
+    gc.write(CP_HQD_PQ_WPTR_LO, 0);
+    gc.write(CP_HQD_PQ_WPTR_HI, 0);
     gc.write(CP_MQD_BASE_ADDR, (q.mqd as u32) & 0xffff_fffc);
     gc.write(CP_MQD_BASE_ADDR_HI, (q.mqd >> 32) as u32);
     gc.write(CP_MQD_CONTROL, set(CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL__VMID, 0));

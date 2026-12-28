@@ -126,6 +126,80 @@ fn hqd_load_refuses_bad_queues_and_a_queue_that_never_drains() {
     assert_eq!(f.regs[&idx(&ip, GRBM_GFX_CNTL)], 0, "GRBM deselected on the error path too");
 }
 
+/// A queue whose waves end only when `kill` has been written with `with`.
+struct Hung {
+    f: File,
+    active: u32,
+    kill: u32,
+    with: u32,
+}
+
+impl Regs for Hung {
+    fn read(&mut self, i: u32) -> u32 {
+        self.f.read(i)
+    }
+    fn write(&mut self, i: u32, v: u32) {
+        self.f.write(i, v);
+        if i == self.kill && v == self.with {
+            self.f.regs.insert(self.active, 0);
+        }
+    }
+    fn delay_us(&mut self, _: u32) {}
+}
+
+#[test]
+fn a_queue_is_drained_if_it_can_be_and_reset_if_not() {
+    use compute::Stopped;
+    let ip = gc();
+    let (active, deq, spi) = (idx(&ip, CP_HQD_ACTIVE), idx(&ip, CP_HQD_DEQUEUE_REQUEST), idx(&ip, SPI_COMPUTE_QUEUE_RESET));
+    let stop = |kill, with, on: u32| {
+        let mut h = Hung { f: File::default(), active, kill, with };
+        h.f.regs.insert(active, on);
+        let r = compute::queue_stop(&mut Block { regs: &mut h, ip: &ip }, 1, 0, 0);
+        (r, h.f)
+    };
+    let (r, f) = stop(deq, 1, 0);
+    assert_eq!(r, Ok(Stopped::Idle));
+    assert!(f.writes.iter().all(|w| w.0 == idx(&ip, GRBM_GFX_CNTL)), "an idle queue is left alone");
+    let (r, f) = stop(deq, 1, 1);
+    assert_eq!(r, Ok(Stopped::Drained));
+    assert!(f.writes.iter().all(|w| w.0 != spi), "no reset for a queue that drains");
+    let (r, f) = stop(spi, 1, 1);
+    assert_eq!(r, Ok(Stopped::Reset));
+    let pos = |w| f.writes.iter().position(|x| *x == w).unwrap();
+    assert!(pos((deq, 1)) < pos((deq, 2)) && pos((deq, 2)) < pos((spi, 1)));
+    assert!(pos((spi, 1)) < pos((idx(&ip, RLC_SAFE_MODE), RLC_SAFE_MODE__CMD)), "out of safe mode afterwards");
+    assert_eq!(stop(u32::MAX, 0, 1).0, Err(QueueError::Busy));
+}
+
+#[test]
+fn a_dequeue_left_pending_does_not_take_the_new_queue_down() {
+    let ip = gc();
+    let mut f = File::default();
+    // An earlier load gave up; the queue went idle afterwards with the request still set.
+    f.regs.insert(idx(&ip, CP_HQD_DEQUEUE_REQUEST), 2);
+    f.regs.insert(idx(&ip, CP_HQD_PQ_RPTR), 77);
+    compute::hqd_load(&mut Block { regs: &mut f, ip: &ip }, &queue()).unwrap();
+    assert_eq!((f.regs[&idx(&ip, CP_HQD_DEQUEUE_REQUEST)], f.regs[&idx(&ip, CP_HQD_PQ_RPTR)]), (0, 0));
+    let pos = |r| f.writes.iter().position(|w| w.0 == idx(&ip, r)).unwrap();
+    assert!(pos(CP_HQD_DEQUEUE_REQUEST) < pos(CP_HQD_ACTIVE));
+}
+
+#[test]
+fn a_fault_is_taken_once() {
+    use crate::gart::{regs as gr, take_fault};
+    let ip = gc();
+    let mut f = File::default();
+    assert_eq!(take_fault(&mut Block { regs: &mut f, ip: &ip }), None);
+    assert!(f.writes.is_empty());
+    f.regs.insert(idx(&ip, gr::GCVM_L2_PROTECTION_FAULT_CNTL), 0x3ffc_0000);
+    f.regs.insert(idx(&ip, gr::GCVM_L2_PROTECTION_FAULT_STATUS), 0x0010_1031);
+    f.regs.insert(idx(&ip, gr::GCVM_L2_PROTECTION_FAULT_ADDR_LO32), 0x1234_5678);
+    f.regs.insert(idx(&ip, gr::GCVM_L2_PROTECTION_FAULT_ADDR_HI32), 0x1);
+    assert_eq!(take_fault(&mut Block { regs: &mut f, ip: &ip }), Some((0x0010_1031, 0x1123_4567_8000)));
+    assert_eq!(f.writes, [(idx(&ip, gr::GCVM_L2_PROTECTION_FAULT_CNTL), 0x3ffc_0001)], "only the clear bit is added");
+}
+
 #[test]
 fn hub_enable_turns_on_vmid0_over_the_system_aperture() {
     let ip = gc();

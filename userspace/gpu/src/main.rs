@@ -288,12 +288,18 @@ fn queue(g: &mut Gpu) {
     let addr = g.addressing().or_die();
     let q = g.queue_desc().or_die();
     let mut w = g.compute_window().or_die();
+    // Before its memory is cleared: a running queue still fetches from its ring and writes its pointers.
+    let gc = g.gc;
+    match compute::queue_stop(&mut Block { regs: &mut g.regs, ip: &gc }, q.me, q.pipe, q.queue) {
+        Ok(compute::Stopped::Idle) => {}
+        Ok(how) => print(&format!("queue: the old one stopped ({how:?})\n")),
+        Err(e) => fail(&format!("queue stop: {e:?}")),
+    }
     // Zero the whole area: ring, EOP, MQD, pointers, the hub's pages.
     psp::Vram::write(&mut w, COMPUTE, &alloc::vec![0u8; COMPUTE_BYTES as usize]);
     psp::Vram::fence(&mut w);
     let sys = |off: u64| addr.sys_base + COMPUTE + off;
     let hub = Hub { default_page: sys(HUB_DEFAULT_PAGE), fault_page: sys(HUB_FAULT_PAGE), page_table: sys(HUB_PAGE_TABLE) };
-    let gc = g.gc;
     let nbif = g.nbif;
     {
         let mut b = Block { regs: &mut g.regs, ip: &gc };
@@ -538,6 +544,8 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
         first += n as u64;
     }
     store_fence();
+    // Read back through the same BAR: the table is in VRAM before the registers point the GPU at it.
+    let _ = w.map.read32((pages * 8 - 4) as usize);
     print(&format!(
         "gart: {pages} PTEs ({tbytes:#x} bytes) at VRAM {GART_TABLE:#x}: GPU {:#x}..{:#x} -> RAM {:#x}, mtype {:?}, fragment {}\n",
         desc.va,
@@ -561,7 +569,7 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
     }
 }
 
-/// The fault status, cleared-or-not; nonzero means a GPU access missed.
+/// The fault status, reported once; nonzero means a GPU access missed.
 fn vm_fault(g: &mut Gpu) -> u32 {
     let (st, page) = g.vm_fault();
     if st != 0 {

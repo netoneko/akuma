@@ -203,6 +203,11 @@ impl Window {
         u64::from(self.u32_at(off)) | (u64::from(self.u32_at(off + 4)) << 32)
     }
 
+    /// `v` at VRAM `off` (8-byte aligned), as one store.
+    pub fn write_u64(&mut self, off: u64, v: u64) {
+        self.map.write64(self.off(off), v);
+    }
+
     /// The little-endian dwords in `words`, at VRAM `off`.
     pub fn write_u32s(&mut self, off: u64, words: &[u32]) {
         self.map.write32s(self.off(off), words);
@@ -364,15 +369,11 @@ impl Gpu {
         Ok(gart::Gart { va: GART_VA, ram: PhysAddr::new(sm.phys), bytes: sm.size, table, mtype: gart::Mtype::Uncached, frag })
     }
 
-    /// The VM fault status and the faulting page; status 0 means no GPU access missed.
+    /// The VM fault status and the faulting page, taken from the GPU ([`gart::take_fault`]); status 0 means no GPU
+    /// access has missed since the last call.
     pub fn vm_fault(&mut self) -> (u32, u64) {
-        let st = self.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_STATUS);
-        if st == 0 {
-            return (0, 0);
-        }
-        let lo = self.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_ADDR_LO32);
-        let hi = self.gc_read(gart::regs::GCVM_L2_PROTECTION_FAULT_ADDR_HI32);
-        (st, (u64::from(hi) << 32 | u64::from(lo)) << 12)
+        let gc = self.gc;
+        gart::take_fault(&mut Block { regs: &mut self.regs, ip: &gc }).unwrap_or((0, 0))
     }
 
     /// Is the GPU ready for work: queue active, gpumem mapped by context 0?
@@ -481,7 +482,8 @@ impl Submitter {
     /// the GPU's host data path (HDP): a read back through the same BAR makes the writes
     /// before it land before the doorbell does.
     pub fn ring(&mut self, w: &mut Window) {
-        psp::Vram::write(w, COMPUTE + Q_WPTR, &self.wptr.to_le_bytes());
+        // One store: the next process adopts this value, and a kill between byte stores would leave it torn.
+        w.write_u64(COMPUTE + Q_WPTR, self.wptr);
         psp::Vram::fence(w);
         let _ = w.u32_at(COMPUTE + Q_WPTR);
         self.doorbell.write64(Q_DOORBELL_DW as usize * 4, self.wptr);
