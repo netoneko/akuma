@@ -111,6 +111,8 @@ Under KVM on equal cores Akuma decodes as fast as Linux, and on the yoga7 at one
 | A7 | **Verify packed-weight cache shape and lifetime** ([LFM3 record](../docs/archive/LFM3_GPU_DECODE_840M.md)) | an address and size can describe different layouts or be reused while a consumer is queued | Test same-address/same-size shape changes and buffer reuse with work queued |
 | A8 | **Avoid the duplicate packed-weight copy** ([LFM3 record](../docs/archive/LFM3_GPU_DECODE_840M.md)) | the extra copy occupies about 870 MB for the measured model | Run MMQ on the packed layout and verify output and resident memory |
 | A9 | **Explain the page allocation refusal with 2.3 GB of file pages cached** ([LFM3 record](../docs/archive/LFM3_GPU_DECODE_840M.md)) | the server hit memory pressure with potentially reclaimable pages | Reproduce with allocator and file-cache counters and identify which pages could be reclaimed |
+| A10 | **Recover the GPU queue without a person** ([review record](../docs/archive/AMDGPU_DRIVER_REVIEW_FIXES.md)) | after a page fault or an endless shader someone must run five `gpu` commands | Find why the first queue after a forced reset fetches nothing; then let the next process do the recovery |
+| A11 | **Keep the PSP and SMU mailbox page out of `/dev/gpu0` mappings, and run HIP in its own VMID** ([review record](../docs/archive/AMDGPU_DRIVER_REVIEW_FIXES.md), D4 and D5) | any program with the device can talk to the GPU's security processor | Withhold the page in the kernel; move the queue to VMID 1 |
 
 ### Kernel address randomization (added 2026-12-26)
 
