@@ -1574,6 +1574,27 @@ pub fn resolve_symlinks(path: &str) -> String {
     resolved
 }
 
+/// `path` (canonical) with the symlinks in every component **but the last** followed: the name of a directory
+/// entry, for the calls that act on the entry itself (`lstat`, `unlink`, `mkdir`, `rename`, `O_EXCL`, ...).
+///
+/// The filesystems' own lookups follow nothing, so a path that goes through a linked directory must come here (or
+/// through [`resolve_symlinks`]) first. A parent that looks up as a directory has no link in it: one lookup, and
+/// `path` comes back as it was.
+#[must_use]
+pub fn resolve_parent(path: String) -> String {
+    let Some(slash) = path.rfind('/').filter(|&i| i > 0) else { return path };
+    let parent = &path[..slash];
+    if metadata(parent).is_ok_and(|m| m.is_dir) {
+        return path;
+    }
+    let mut resolved = resolve_symlinks(parent);
+    if resolved == "/" {
+        resolved.clear();
+    }
+    resolved.push_str(&path[slash..]);
+    resolved
+}
+
 fn get_child_mount_points(parent_path: &str) -> Vec<DirEntry> {
     let mut entries = Vec::new();
 

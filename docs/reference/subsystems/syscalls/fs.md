@@ -91,6 +91,11 @@ resolved path in `openat`/`fchmodat`/`statx`/`faccessat2` before the
 filesystem is touched — see `../vfs.md` for how symlinks are stored; this
 file only calls into it.
 
+A call that acts on the entry itself (`lstat`, `readlink`, `mkdir`, `unlink`, `rename`, `link`, `O_EXCL`, `O_NOFOLLOW`) uses
+`akuma_vfs_glue::resolve_parent` (in `fs.rs`: `resolve_entry_at`), which follows every component but the last. No filesystem
+follows links in its own lookup, so **every path from userspace goes through one of the two**. Oracle:
+`userspace/probes/forktest/c_stress/midlink.c`; background: [`archive/SYMLINKED_DIRECTORY_PATHS.md`](../../../archive/SYMLINKED_DIRECTORY_PATHS.md).
+
 ## `openat` flag semantics
 
 `sys_openat` (`fs.rs:1090`) handles device nodes (`/dev/null`, `/dev/zero`,

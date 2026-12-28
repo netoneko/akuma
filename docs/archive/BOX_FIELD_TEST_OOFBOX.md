@@ -26,6 +26,7 @@
 |---|---|
 | Output of a container lost over ssh | [BOX_OUTPUT_LOST_OVER_SSH.md](BOX_OUTPUT_LOST_OVER_SSH.md) (the day before; needs the kernel **and** `/bin/box`) |
 | Every closed container a zombie | [CLOSED_CONTAINER_ZOMBIES.md](CLOSED_CONTAINER_ZOMBIES.md) |
+| A linked directory could not be listed, and `lstat`, `mkdir`, `unlink` and others failed through one | [SYMLINKED_DIRECTORY_PATHS.md](SYMLINKED_DIRECTORY_PATHS.md), not a box fault |
 | Downloads at 0.22 MB/s | [TCP_RECEIVE_WINDOW_16K.md](TCP_RECEIVE_WINDOW_16K.md), not a box fault |
 
 ## Differs from Docker, still open

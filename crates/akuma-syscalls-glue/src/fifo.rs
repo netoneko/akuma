@@ -173,6 +173,7 @@ pub(super) fn sys_mknodat(dirfd: i32, path_ptr: UserAddr, mode: u32, _dev: u64) 
         Some(b) => akuma_vfs_glue::resolve_path(&b, &raw),
         None => akuma_vfs_glue::canonicalize_path(&raw),
     };
+    let path = akuma_vfs_glue::resolve_parent(path);
     super::perm::check_create(&path)?;
     let made = match mode & S_IFMT {
         S_IFIFO => akuma_vfs_glue::create_fifo_node(&path),

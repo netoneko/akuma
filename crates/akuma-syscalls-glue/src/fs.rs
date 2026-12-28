@@ -301,6 +301,12 @@ pub fn resolve_path_at(dirfd: i32, raw_path: &str) -> Result<String, Errno> {
     })
 }
 
+/// [`resolve_path_at`] for a call that acts on the directory entry itself: links are followed up to the last
+/// component, which is left alone. Looks at the disk, so call it inside the VFS window.
+fn resolve_entry_at(dirfd: i32, raw_path: &str) -> Result<String, Errno> {
+    resolve_path_at(dirfd, raw_path).map(akuma_vfs_glue::resolve_parent)
+}
+
 // `struct iovec`, `struct stat`, `struct statx_timestamp`, `struct statx` and
 // `makedev` moved to `akuma-syscalls-linux` on 2026-08-27, along with the
 // offset assertions that used to sit right here — they are the same
@@ -2510,6 +2516,7 @@ pub fn sys_openat(dirfd: i32, path_ptr: UserAddr, flags: u32, mode: u32) -> SysR
 /// - `O_CREAT` on a directory is `EISDIR`;
 /// - `O_DIRECTORY` on anything but a directory is `ENOTDIR`.
 ///
+/// The last two look through a final symlink unless `O_NOFOLLOW` is set.
 /// No lookup at all unless one of those flags is set.
 fn open_refusal(path: &str, flags: u32) -> Result<(), Errno> {
     use akuma_exec::process::open_flags::{O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_PATH};
@@ -2520,15 +2527,24 @@ fn open_refusal(path: &str, flags: u32) -> Result<(), Errno> {
         return Ok(());
     }
     let _vfs_bkl = VfsBklGuard::new();
+    let path = &akuma_vfs_glue::resolve_parent(String::from(path));
     if nofollow && akuma_vfs_glue::is_symlink(path) {
         return Err(Errno::ELOOP);
     }
     if !(creating || wants_dir) {
         return Ok(());
     }
-    let Ok(md) = akuma_vfs_glue::metadata(path) else { return Ok(()) };
+    let Ok(mut md) = akuma_vfs_glue::metadata(path) else { return Ok(()) };
     if creating && flags & O_EXCL != 0 {
         return Err(Errno::EEXIST);
+    }
+    // Past `O_EXCL` a final symlink is followed, so what counts is its target
+    // (absent: the open itself answers). Only a link pays for the walk.
+    if flags & O_NOFOLLOW == 0 && !md.is_dir && akuma_vfs_glue::is_symlink(path) {
+        match akuma_vfs_glue::metadata(&akuma_vfs_glue::resolve_symlinks(path)) {
+            Ok(target) => md = target,
+            Err(_) => return Ok(()),
+        }
     }
     if creating && md.is_dir {
         return Err(Errno::EISDIR);
@@ -3447,6 +3463,7 @@ pub fn newfstatat_fill(dirfd: i32, path: &str, flags: u32) -> Result<Stat, Errno
 
         let follow = _flags & akuma_syscalls_linux::flags::at::AT_SYMLINK_NOFOLLOW == 0;
 
+        let resolved_path = if follow { resolved_path } else { akuma_vfs_glue::resolve_parent(resolved_path) };
         if !follow && akuma_vfs_glue::is_symlink(&resolved_path) {
             let target = akuma_vfs_glue::read_symlink(&resolved_path).unwrap_or_default();
             stat = Stat {
@@ -3593,7 +3610,7 @@ pub(super) fn sys_fchownat(dirfd: i32, path_ptr: UserAddr, uid: u64, gid: u64, f
     let path = if flags & AT_SYMLINK_NOFOLLOW == 0 {
         akuma_vfs_glue::resolve_symlinks(&path)
     } else {
-        path
+        akuma_vfs_glue::resolve_parent(path)
     };
     if akuma_vfs_glue::is_pty_slave(&path) {
         return Ok(0);
@@ -3833,6 +3850,7 @@ pub fn sys_statx(dirfd: i32, path_ptr: UserAddr, flags: u32, _mask: u32, buf_ptr
     let _vfs_bkl = VfsBklGuard::new();
 
     let follow = flags & akuma_syscalls_linux::flags::at::AT_SYMLINK_NOFOLLOW == 0;
+    let resolved_path = if follow { resolved_path } else { akuma_vfs_glue::resolve_parent(resolved_path) };
 
     // The mount the answer came from, for `stx_dev`/`stx_mnt_id` (the `0:<id>` `mountinfo` prints). `0` for a
     // synthetic node, which reports device 1 as before.
@@ -4011,7 +4029,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: UserAddr, times_ptr: UserAddr, flags:
     let target = if flags & AT_SYMLINK_NOFOLLOW == 0 {
         akuma_vfs_glue::resolve_symlinks(&resolved)
     } else {
-        resolved
+        akuma_vfs_glue::resolve_parent(resolved)
     };
     // `vfs::exists` already covers the device table, `/dev` itself and mtab, so
     // `touch /dev/null` succeeds the way it does on Linux.
@@ -4248,6 +4266,7 @@ pub(super) fn sys_mkdirat(dirfd: i32, path_ptr: UserAddr, mode: u32) -> SysResul
         Some(b) => akuma_vfs_glue::resolve_path(&b, &raw_path),
         None => akuma_vfs_glue::canonicalize_path(&raw_path),
     };
+    let path = akuma_vfs_glue::resolve_parent(path);
 
     if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
         akuma_primitives::safe_print!(256, "[syscall] mkdirat({}) dirfd={}\n", &path, dirfd);
@@ -4295,6 +4314,7 @@ pub(super) fn sys_unlinkat(dirfd: i32, path_ptr: UserAddr, flags: u32) -> SysRes
         Some(b) => akuma_vfs_glue::resolve_path(&b, &path),
         None => akuma_vfs_glue::canonicalize_path(&path),
     };
+    let resolved = akuma_vfs_glue::resolve_parent(resolved);
 
     if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
         akuma_primitives::safe_print!(256, "[syscall] unlinkat({}) flags=0x{:x}\n", &resolved, flags);
@@ -4331,15 +4351,15 @@ pub(super) fn sys_renameat(olddirfd: i32, oldpath_ptr: UserAddr, newdirfd: i32, 
     let raw_old = copy_from_user_str(oldpath_ptr, 512)?;
     let raw_new = copy_from_user_str(newpath_ptr, 512)?;
 
-    // From here on is pure VFS work (dirfd/cwd-relative path resolution — fd-table +
-    // string ops only, no disk I/O — plus the on-disk directory-entry rewrite in
+    // From here on is pure VFS work (dirfd/cwd-relative path resolution
+    // plus the on-disk directory-entry rewrite in
     // `akuma_vfs_glue::fs::rename`, which takes the ext2 write guard). Mirrors `sys_unlinkat`
     // (§12) — attribution named `renameat` (syscall 38) the largest untouched-syscall
     // BKL holder after `unlinkat`/`openat`: docs/archive/BKL_VFS_CARVE_OUT.md §14.
     let _vfs_bkl = VfsBklGuard::new();
 
-    let oldpath = resolve_path_at(olddirfd, &raw_old)?;
-    let newpath = resolve_path_at(newdirfd, &raw_new)?;
+    let oldpath = resolve_entry_at(olddirfd, &raw_old)?;
+    let newpath = resolve_entry_at(newdirfd, &raw_new)?;
     if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
         akuma_primitives::safe_print!(256, "[syscall] renameat: {} -> {}\n", oldpath, newpath);
     }
@@ -4377,13 +4397,12 @@ pub(super) fn sys_renameat2(olddirfd: i32, oldpath_ptr: UserAddr, newdirfd: i32,
     let raw_old = copy_from_user_str(oldpath_ptr, 512)?;
     let raw_new = copy_from_user_str(newpath_ptr, 512)?;
 
-    // See sys_renameat above: path resolution is fd-table/string work only, and the
-    // window also covers the `exists` probe (a real lookup) and `akuma_vfs_glue::fs::rename`
+    // See sys_renameat above: the window covers path resolution, the `exists` probe (a real lookup) and `akuma_vfs_glue::fs::rename`
     // (the ext2-write-guarded directory-entry rewrite).
     let _vfs_bkl = VfsBklGuard::new();
 
-    let oldpath = resolve_path_at(olddirfd, &raw_old)?;
-    let newpath = resolve_path_at(newdirfd, &raw_new)?;
+    let oldpath = resolve_entry_at(olddirfd, &raw_old)?;
+    let newpath = resolve_entry_at(newdirfd, &raw_new)?;
 
     if flags & RENAME_NOREPLACE != 0 && akuma_vfs_glue::exists(&newpath) {
         return Err(Errno::EEXIST);
@@ -4404,7 +4423,7 @@ pub(super) fn sys_symlinkat(target_ptr: UserAddr, newdirfd: i32, linkpath_ptr: U
     let linkpath_ptr = linkpath_ptr.get();
     let target = copy_from_user_str(target_ptr, 1024)?;
     let raw_link = copy_from_user_str(linkpath_ptr, 1024)?;
-    let link_path = resolve_path_at(newdirfd, &raw_link)?;
+    let link_path = resolve_entry_at(newdirfd, &raw_link)?;
     if akuma_config::SYSCALL_DEBUG_INFO_ENABLED {
         akuma_primitives::safe_print!(256, "[syscall] symlinkat: {} -> {}\n", link_path, target);
     }
@@ -4453,9 +4472,9 @@ pub(super) fn sys_linkat(olddirfd: i32, oldpath_ptr: UserAddr, newdirfd: i32, ne
         }
     } else {
         let p = resolve_path_at(olddirfd, &oldpath)?;
-        if flags & AT_SYMLINK_FOLLOW != 0 { akuma_vfs_glue::resolve_symlinks(&p) } else { p }
+        if flags & AT_SYMLINK_FOLLOW != 0 { akuma_vfs_glue::resolve_symlinks(&p) } else { akuma_vfs_glue::resolve_parent(p) }
     };
-    let dst = resolve_path_at(newdirfd, &newpath)?;
+    let dst = resolve_entry_at(newdirfd, &newpath)?;
 
     if !akuma_vfs_glue::exists(&src) && !akuma_vfs_glue::is_symlink(&src) {
         return Err(Errno::ENOENT);
@@ -4478,7 +4497,7 @@ pub(super) fn sys_readlinkat(dirfd: i32, path_ptr: UserAddr, buf_ptr: UserAddr, 
     let path_ptr = path_ptr.get();
     let buf_ptr = buf_ptr.get();
     let raw_path = copy_from_user_str(path_ptr, 1024)?;
-    let path = resolve_path_at(dirfd, &raw_path)?;
+    let path = resolve_entry_at(dirfd, &raw_path)?;
 
     // `/proc/self/exe` is served by the generic path below — procfs answers
     // `<pid>/exe` as a symlink now. The interception that stood here had one
@@ -4739,24 +4758,22 @@ pub(super) fn sys_chroot(ptr: UserAddr) -> SysResult {
 }
 
 pub(super) fn sys_chdir(ptr: UserAddr) -> SysResult {
-    let ptr = ptr.get();
-    let path = copy_from_user_str(ptr, 512)?;
-    
-    if let Some(proc) = akuma_exec::process::current_process_shared() {
-        let new_cwd = akuma_vfs_glue::resolve_path(&proc.cwd.get(), &path);
-        
-        if akuma_vfs_glue::fs::exists(&new_cwd)
-            && let Ok(meta) = akuma_vfs_glue::metadata(&new_cwd)
-                && meta.is_dir {
-                    // Search permission on the directory itself.
-                    super::perm::check(&new_cwd, akuma_isolation::dac::MAY_EXEC)?;
-                    // Pre-built String moved into the IRQ-masked closure (no alloc inside).
-                    akuma_exec::process::with_current_process(|p| p.cwd.set(new_cwd));
-                    return Ok(0);
-                }
+    let path = copy_from_user_str(ptr.get(), 512)?;
+    let Some(proc) = akuma_exec::process::current_process_shared() else { return Err(Errno::ESRCH) };
+    if path.is_empty() {
         return Err(Errno::ENOENT);
     }
-    Err(Errno::ESRCH)
+    // The cwd is the directory, not the link that led to it: `getcwd` answers the resolved path on Linux, and every
+    // relative path is joined to this string.
+    let new_cwd = akuma_vfs_glue::resolve_symlinks(&akuma_vfs_glue::resolve_path(&proc.cwd.get(), &path));
+    if !akuma_vfs_glue::metadata(&new_cwd).map_err(fs_error_to_errno)?.is_dir {
+        return Err(Errno::ENOTDIR);
+    }
+    // Search permission on the directory itself.
+    super::perm::check(&new_cwd, akuma_isolation::dac::MAY_EXEC)?;
+    // Pre-built String moved into the IRQ-masked closure (no alloc inside).
+    akuma_exec::process::with_current_process(|p| p.cwd.set(new_cwd));
+    Ok(0)
 }
 
 #[cfg(test)]

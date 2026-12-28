@@ -13,13 +13,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1889
-- **Docs contributing at least one fix:** 587
+- **Total distinct fixes counted:** 1891
+- **Docs contributing at least one fix:** 588
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.4% | 61 |
+| Syscall / ABI Compatibility Audits | 290 | 15.3% | 61 |
 | Memory & Virtual Memory | 215 | 11.4% | 78 |
 | Scheduler & Process Management | 170 | 9.0% | 61 |
 | SMP & Locking | 147 | 7.8% | 65 |
@@ -28,13 +28,13 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
 | SSH | 56 | 3.0% | 23 |
-| VFS & Filesystem | 158 | 8.4% | 53 |
+| VFS & Filesystem | 160 | 8.5% | 54 |
 | Boot & Drivers | 198 | 10.5% | 47 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.5% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.7% | 18 |
-| **Total** | **1889** | **100.0%** | **587** |
+| **Total** | **1891** | **100.0%** | **588** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2054,7 +2054,11 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (158 fixes, 53 docs)
+## VFS & Filesystem (160 fixes, 54 docs)
+
+### docs/archive/SYMLINKED_DIRECTORY_PATHS.md
+- `open(link, O_DIRECTORY)` was `ENOTDIR` for a link to a directory, so listing through a link failed; the target decides now, for `O_CREAT` too.
+- `lstat`, `readlink`, `mkdir`, `unlink`, `rename`, `link`, `chdir` and the other calls that leave a final link alone also failed on a link in the middle of the path, and `O_EXCL` succeeded on an existing file; `resolve_parent` follows all but the last component.
 
 ### docs/archive/EXT2_SYNC_WRITE_COST.md
 - Every ext2 file write flushed its data and inode-table blocks to the device before returning (132 µs for an 80-byte append on the yoga7's NVMe against 1.3 µs on Linux), so a program logging to a file on the root crawled; `/dev/power` `ext2_flush_ms` defers data writes to a periodic flusher (off by default; `fsync`/`sync`/`reboot` still flush at once)

@@ -7,7 +7,8 @@
 // Linux 7.0 answers:
 //
 //   open:   O_EXCL on a present file EEXIST, O_DIRECTORY on a file ENOTDIR,
-//           O_CREAT on a directory EISDIR, O_NOFOLLOW on a symlink ELOOP
+//           O_CREAT on a directory EISDIR, O_NOFOLLOW on a symlink ELOOP;
+//           through a symlink the target decides (O_DIRECTORY, O_CREAT)
 //   rw:     write/pwrite on O_RDONLY EBADF, read/pread on O_WRONLY EBADF
 //   seek:   pread/pwrite/lseek on a pipe or socket ESPIPE
 //   /dev:   lseek on /dev/null, /dev/zero, /dev/urandom is 0 whatever the
@@ -52,6 +53,27 @@ int main(void) {
     show("creat_on_dir", open(d, O_CREAT | O_RDONLY, 0644));
     show("nofollow_symlink", open(l, O_RDONLY | O_NOFOLLOW));
     show("nofollow_file", open(f, O_RDONLY | O_NOFOLLOW) >= 0);
+
+    // The same refusals through a final symlink: its target decides, unless O_NOFOLLOW or O_EXCL is set.
+    char ld[96], ll[96], dl[96];
+    snprintf(ld, sizeof ld, "%s/ld", d);
+    snprintf(ll, sizeof ll, "%s/ll", d);
+    snprintf(dl, sizeof dl, "%s/dl", d);
+    if (symlink(d, ld) != 0 || symlink("ld", ll) != 0 || symlink("absent", dl) != 0) {
+        perror("setup links");
+        return 1;
+    }
+    show("directory_link_dir", open(ld, O_RDONLY | O_DIRECTORY) >= 0);
+    show("directory_link_link", open(ll, O_RDONLY | O_DIRECTORY) >= 0);
+    show("directory_link_file", open(l, O_RDONLY | O_DIRECTORY));
+    show("directory_link_absent", open(dl, O_RDONLY | O_DIRECTORY));
+    show("creat_link_dir", open(ld, O_CREAT | O_RDONLY, 0644));
+    show("creat_link_file", open(l, O_CREAT | O_RDONLY, 0644) >= 0);
+    show("excl_link_absent", open(dl, O_CREAT | O_EXCL | O_WRONLY, 0644));
+    show("path_directory_link", open(ld, O_PATH | O_DIRECTORY) >= 0);
+    unlink(ld);
+    unlink(ll);
+    unlink(dl);
 
     int ro = open(f, O_RDONLY);
     show("write_rdonly", write(ro, "x", 1));
