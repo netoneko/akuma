@@ -96,6 +96,19 @@ mod crypto_tests {
     }
 
     #[test]
+    fn positive_mpint_encoding_is_canonical() {
+        for (value, expected) in [
+            (&[0, 0][..], &[0, 0, 0, 0][..]),
+            (&[0, 0, 0x7f][..], &[0, 0, 0, 1, 0x7f][..]),
+            (&[0, 0, 0x80][..], &[0, 0, 0, 2, 0, 0x80][..]),
+        ] {
+            let mut encoded = Vec::new();
+            write_positive_mpint(&mut encoded, value);
+            assert_eq!(encoded, expected);
+        }
+    }
+
+    #[test]
     fn derive_key_known_length() {
         let k = [0u8; 32];
         let h = [1u8; 32];

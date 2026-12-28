@@ -1022,6 +1022,8 @@ pub struct Timespec {
 
 pub const CLOCK_REALTIME: u32 = 0;
 pub const CLOCK_MONOTONIC: u32 = 1;
+/// Monotonic time including time spent suspended.
+pub const CLOCK_BOOTTIME: u32 = 7;
 
 /// Get the time of the specified clock
 pub fn clock_gettime(clock_id: u32, tp: &mut Timespec) -> i32 {
@@ -1161,6 +1163,8 @@ pub struct PollFd {
 
 /// Readable (or, on a listening socket, a connection is waiting to be accepted).
 pub const POLLIN: i16 = 0x001;
+/// Writable without blocking.
+pub const POLLOUT: i16 = 0x004;
 
 /// Wait until one of `fds` is ready or `timeout_ms` passes (`< 0`: no timeout), as
 /// `poll(2)`. Issued as `ppoll` with no signal mask, which both architectures have.
@@ -1515,16 +1519,26 @@ pub fn pipe(fds: &mut [i32; 2]) -> i32 {
     ) as i32
 }
 
+/// File status flags, or a negative errno.
+pub fn fd_status_flags(fd: i32) -> i32 {
+    const F_GETFL: u64 = 3;
+    syscall(syscall::FCNTL, fd as u64, F_GETFL, 0, 0, 0, 0) as i32
+}
+
+/// Set file status flags. Returns zero or a negative errno.
+pub fn set_fd_status_flags(fd: i32, flags: u32) -> i32 {
+    const F_SETFL: u64 = 4;
+    syscall(syscall::FCNTL, fd as u64, F_SETFL, u64::from(flags), 0, 0, 0) as i32
+}
+
 /// Set or clear the `O_NONBLOCK` flag on a file descriptor via `fcntl(F_SETFL)`.
 ///
 /// The kernel's `F_SETFL` only inspects the `O_NONBLOCK` bit (see
 /// `src/syscall/fs.rs::sys_fcntl`), so we pass it directly. Returns 0 on
 /// success, negative errno on failure.
 pub fn set_nonblocking(fd: i32, nonblocking: bool) -> i32 {
-    const F_SETFL: u64 = 4;
-    const O_NONBLOCK: u64 = 0x800;
-    let arg = if nonblocking { O_NONBLOCK } else { 0 };
-    syscall(syscall::FCNTL, fd as u64, F_SETFL, arg, 0, 0, 0) as i32
+    let flags = if nonblocking { open_flags::O_NONBLOCK } else { 0 };
+    set_fd_status_flags(fd, flags)
 }
 
 /// Set a PTY's terminal window size via `ioctl(TIOCSWINSZ)`.
@@ -2528,6 +2542,15 @@ fn pipe_cloexec() -> Option<(i32, i32)> {
     child when they were not (docs/archive/LIBAKUMA_AUDIT.md item 11)")]
 pub fn kill(pid: u32) -> i32 {
     syscall(syscall::AKUMA_KILL, pid as u64, 0, 0, 0, 0, 0) as i32
+}
+
+/// Deliver EPIPE to writes on closed pipes instead of terminating the process.
+#[cfg(feature = "linux-abi")]
+pub fn ignore_sigpipe() -> i32 {
+    const SIGPIPE: u64 = 13;
+    // Kernel sigaction, as used by spawn_pty_linux, with SIG_IGN as handler.
+    let ignore = [1u64, 0, 0, 0];
+    syscall(syscall::RT_SIGACTION, SIGPIPE, ignore.as_ptr() as u64, 0, 8, 0, 0) as i32
 }
 
 /// Send signal `sig` to `pid`. Returns 0 on success, negative errno on error.

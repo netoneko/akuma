@@ -22,6 +22,16 @@ here are original. Fonts and the `akuma-fbcon` dependencies have their own file:
 The NetBSD rump kernel sources themselves are the `userspace/rumpkernel/src-netbsd`
 submodule and keep their own per-file notices.
 
+### SSH protocol specifications
+
+The SSH client follows the SSH transport and rekey specifications
+[RFC 4253](https://www.rfc-editor.org/rfc/rfc4253),
+[RFC 4344](https://www.rfc-editor.org/rfc/rfc4344) and
+[RFC 8731](https://www.rfc-editor.org/rfc/rfc8731). The strict-KEX extension
+names and sequence-number rules are specified in
+[OpenSSH PROTOCOL](https://github.com/openssh/openssh-portable/blob/V_9_6_P1/PROTOCOL).
+The loopback suite runs OpenSSH as an interoperability peer.
+
 ### MediaTek mt76 (MT7925)
 
 The MT7925 port uses the BSD-3-Clause-Clear files in FreeBSD's copy of

@@ -151,13 +151,13 @@ pub fn load_identity(explicit: Option<&str>) -> Option<SigningKey> {
     }
 
     if let Some(k) = try_load_key(SSHD_HOST_KEY_PATH) {
-        println(&format!(
+        eprintln(&format!(
             "[ssh] no {user_key_path}; using sshd's host key ({SSHD_HOST_KEY_PATH}) as identity"
         ));
         return Some(k);
     }
 
-    println(&format!("[ssh] generating new identity key at {user_key_path}"));
+    eprintln(&format!("[ssh] generating new identity key at {user_key_path}"));
     generate_and_save(&user_key_path)
 }
 

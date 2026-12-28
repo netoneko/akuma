@@ -10,7 +10,6 @@ use core::task::{Context, Poll};
 
 use ed25519_dalek::{SigningKey, Signer};
 use hmac::Mac;
-use sha2::{Digest, Sha256};
 use x25519_dalek::PublicKey as X25519PublicKey;
 
 use super::auth::{self, AuthResult};
@@ -1701,24 +1700,16 @@ fn handle_kex_ecdh_init(session: &mut SshSession, client_pubkey: &[u8]) -> Optio
     let mut host_key_blob = Vec::new();
     write_string(&mut host_key_blob, b"ssh-ed25519");
     write_string(&mut host_key_blob, host_key.verifying_key().as_bytes());
-    let mut hash_data = Vec::new();
-    write_string(&mut hash_data, &session.client_version);
-    write_string(&mut hash_data, &session.server_version);
-    write_string(&mut hash_data, &session.client_kexinit);
-    write_string(&mut hash_data, &session.server_kexinit);
-    write_string(&mut hash_data, &host_key_blob);
-    write_string(&mut hash_data, client_pubkey);
-    write_string(&mut hash_data, server_pubkey);
-    if !shared_secret.is_empty() && shared_secret[0] & 0x80 != 0 {
-        write_u32(&mut hash_data, (shared_secret.len() + 1) as u32);
-        hash_data.push(0);
-    } else {
-        write_u32(&mut hash_data, shared_secret.len() as u32);
-    }
-    hash_data.extend_from_slice(&shared_secret);
-    let mut hasher = Sha256::new();
-    hasher.update(&hash_data);
-    let exchange_hash: [u8; 32] = hasher.finalize().into();
+    let exchange_hash = sshd::client_wire::kex_exchange_hash(
+        &session.client_version,
+        &session.server_version,
+        &session.client_kexinit,
+        &session.server_kexinit,
+        &host_key_blob,
+        client_pubkey,
+        server_pubkey,
+        &shared_secret,
+    );
     if session.session_id == [0u8; 32] { session.session_id = exchange_hash; }
     let signature = host_key.sign(&exchange_hash);
     let mut sig_blob = Vec::new();

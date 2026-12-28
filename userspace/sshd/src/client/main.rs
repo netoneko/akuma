@@ -128,6 +128,7 @@ pub extern "C" fn main() {
 
     let cfg = protocol::ClientConfig { host, port, username, identity, command, term, accept_new_hostkey: accept_new };
 
+    ignore_sigpipe();
     match protocol::run(cfg) {
         Ok(code) => exit(code),
         Err(e) => {

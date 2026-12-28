@@ -35,13 +35,14 @@ Deliberately narrow — "terminal features only":
 | MAC | `hmac-sha2-256` (both directions) |
 | Auth | `publickey` (`ssh-ed25519`); queries `none` first for a clear error if the server doesn't offer publickey |
 | Session | Interactive shell over a `pty` (default), or one-shot `exec` (when a command is given — no pty) |
-| Rekeying | None — one KEX per connection |
+| Rekeying | Either peer can initiate. The client initiates at 1 GiB per direction or one hour. |
 | Forwarding | None — no `-L`/`-R`/`-D`, no agent forwarding, no X11 |
 | Subsystems | None — no SFTP, no SCP |
 
-If the peer's KEXINIT doesn't advertise all four required algorithms, the
-client fails fast with a clear message naming which one and why, rather than
-attempting any fallback.
+The peer must offer the required algorithms and `none` compression in both
+directions. Each rekey verifies the exchange signature against the pinned host
+key. An Akuma sshd currently closes a connection when its client initiates
+rekey. See [client resilience](SSH_CLIENT_RESILIENCE.md).
 
 ## Usage
 
@@ -98,33 +99,20 @@ Trust-on-first-use, at `$HOME/.ssh/known_hosts`, lines of
 Once the channel is open, the client enters a single-threaded, non-blocking
 poll loop (`protocol::pump`) mirroring `sshd`'s own `bridge_process`:
 
-- Local stdin ↔ `CHANNEL_DATA`, honoring the peer's advertised channel
-  window and max-packet-size on the way out (chunks large writes, stalls
-  when the window is exhausted rather than overrunning it), and returning
-  window credit on the way in once it builds up past 64 KiB.
-- `exit-status` / `exit-signal` channel requests set the process's own exit
-  code.
-- `CHANNEL_EOF` from the peer doesn't end the session — output keeps
-  draining until `CHANNEL_CLOSE`, so a command's last bytes of output are
-  never lost.
-- Local EOF (piped stdin ending) sends `CHANNEL_EOF` once the queued bytes
-  have actually drained to the peer, then keeps pumping remote output.
-- Unsolicited `SSH_MSG_GLOBAL_REQUEST`s (e.g. a keepalive) get an
-  `SSH_MSG_REQUEST_FAILURE` if they asked for a reply, so a long idle
-  session doesn't look unresponsive to a peer that probes for one.
-- The connection is kept alive and dead peers are detected: a
-  `keepalive@openssh.com` probe goes out after 15 s of inbound silence
-  (env `SSH_ALIVE_INTERVAL`, seconds, `0` = off) and the session exits with
-  `Timeout, server <host> not responding.` after 3 unanswered probes
-  (env `SSH_ALIVE_COUNT_MAX`). Connect retries 3× with backoff, and the
-  handshake has a 30 s idle / 120 s total deadline instead of blocking
-  forever. Any failure after that — including the keepalive timeout —
-  triggers an automatic reconnect (fresh TCP/KEX/auth/channel, linear
-  backoff capped at 30 s, 10 attempts total): on by default, off via
-  `SSH_AUTO_RECONNECT=0`, count via `SSH_RECONNECT_ATTEMPTS`. The
-  keepalive/reconnect policy math is host-tested in
-  `sshd::client_resilience`. See
-  [`SSH_CLIENT_RESILIENCE.md`](SSH_CLIENT_RESILIENCE.md).
+- Stdin becomes `CHANNEL_DATA` within the peer's window and max-packet size.
+  The client retains up to 64 KiB of input during rekey or backpressure.
+- Remote data and extended data drain to stdout in order. Partial writes are
+  resumed and channel window credit follows bytes actually written. Client
+  diagnostics go to stderr.
+- `exit-status` and `exit-signal` set the process's exit code. Remote EOF
+  leaves the channel open for remaining output and the close handshake.
+  Local EOF is sent after queued input.
+- Unsolicited global requests get `SSH_MSG_REQUEST_FAILURE` if they ask for a
+  reply. Client keepalives use a 5 s interval and allow two unanswered probes
+  by default. An active key exchange has its own 30 s deadline.
+
+See [client resilience](SSH_CLIENT_RESILIENCE.md) for deadlines, reconnect
+policy and the loopback test suite.
 
 Raw terminal mode (`akuma_terminal::mode_flags::RAW_MODE_ENABLE`) is only
 entered for a `pty` session (i.e. no command given), and is always restored
@@ -134,14 +122,10 @@ than `Drop`-based cleanup on this target.
 
 ## Host-tested pieces
 
-`src/client/main.rs` (the binary) links `libakuma` unconditionally, so it
-can't be host-tested — same reason `sshd`'s own `main.rs` can't. The pure
-byte-handling pieces (KEXINIT build/parse, the KEX exchange-hash
-computation, and encrypted/unencrypted packet framing) live instead in
-`sshd::client_wire` (the package's **lib** target), and are exercised by 29
-tests covering round-trips, partial-buffer handling, and — see
-`SECURITY_IMPROVEMENTS.md` — several buffer-safety regressions caught while
-writing them:
+The client binary links `libakuma`. Host unit tests exercise the pure
+transport code in the package's library target. It includes KEXINIT and
+packet framing in `sshd::client_wire`, rekey states and deadlines in
+`sshd::client_kex`, and liveness and reconnect in `sshd::client_resilience`.
 
 ```bash
 cd userspace && cargo test -p sshd --lib --no-default-features \

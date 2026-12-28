@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1874
-- **Docs contributing at least one fix:** 583
+- **Total distinct fixes counted:** 1881
+- **Docs contributing at least one fix:** 584
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.5% | 61 |
-| Memory & Virtual Memory | 215 | 11.5% | 78 |
-| Scheduler & Process Management | 170 | 9.1% | 61 |
+| Syscall / ABI Compatibility Audits | 290 | 15.4% | 61 |
+| Memory & Virtual Memory | 215 | 11.4% | 78 |
+| Scheduler & Process Management | 170 | 9.0% | 61 |
 | SMP & Locking | 147 | 7.8% | 65 |
 | Networking | 137 | 7.3% | 50 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
-| SSH | 56 | 3.0% | 23 |
+| SSH | 63 | 3.3% | 24 |
 | VFS & Filesystem | 158 | 8.4% | 53 |
 | Boot & Drivers | 191 | 10.2% | 46 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.5% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
 | Containers | 81 | 4.3% | 16 |
-| **Total** | **1874** | **100.0%** | **583** |
+| **Total** | **1881** | **100.0%** | **584** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1945,7 +1945,16 @@ aren't recorded anywhere else.)
 - A cargo-cached ELF is uplifted without relinking, so the wrapper never runs and the gate's aarch64 control kernel booted the middleware `.bin`; `mw_gate.sh` runs `mkbin.sh` on the ELF after every build
 - `shanghai/build.rs` was amd64-only (no `BOOT_STACK_SIZE` branch), so Shanghai did not build for aarch64
 
-## SSH (56 fixes, 23 docs)
+## SSH (63 fixes, 24 docs)
+
+### docs/archive/SSH_CLIENT_REKEY_FREEZE.md
+- the SSH client ignored a server's KEXINIT in the pump or rejected it during channel setup. Both now share the initial exchange path, with automatic rekey and an absolute exchange deadline
+- a full nonblocking TCP write spun in write_all. The client now queues ciphertext suffixes, polls for write readiness and bounds stalled writes
+- stdout writes could block or lose a suffix while still granting channel credit. The client now drains a bounded output queue and credits delivered bytes
+- the client drained stdin into an unbounded queue while the peer window was zero. It now stops reading at 64 KiB
+- partial SSH packets reset client keepalive. The established transport now counts complete authenticated packets
+- channel setup compared window adjustments with the server's channel ID. Both setup and the pump now apply adjustments addressed to the local channel
+- redundant X25519 shared-secret zero octets produced noncanonical exchange hashes and derived keys. Both binaries use the shared canonical mpint encoding
 
 ### userspace/sshd/docs/PROCESS_PER_SESSION.md
 - Every SSH session ran as one future inside a single `sshd` process, so `panic = "abort"` — which is process-wide, not future- or thread-scoped — meant *any* panic on *any* connection dropped every other live session with it. `PROTOCOL_UNDER_LOAD.md` fixed the one known trigger (a malformed pre-KEX packet) while explicitly noting the blast radius itself remained; this closes that. Each accepted connection is now served by its own `fork()`ed child, which inherits the socket through the fd-table copy (`FdTable::clone_deep_for_fork` → `socket_clone_ref`, refcounted on close by `remove_socket` — machinery that already existed and was already correct for this case). Zero kernel changes were needed: `docs/MISSING_SOCKET_MACHINERY.md` had concluded the handoff was unbuildable, having surveyed `sys_spawn`, `SCM_RIGHTS` and procfs but not `fork()`, where the fd is never handed over at all. Verified by SIGKILLing one live session under load — exactly one peer ended, three ran to completion, the server kept serving. Bounded by a new `max_sessions` (default 24) against the global `MAX_PROCESSES = 64`, since a fully-occupied session now costs two process slots. On by default (`fork-sessions`); `SSHD_FORK_SESSIONS=0` reverts to the cooperative executor for memory-constrained images
