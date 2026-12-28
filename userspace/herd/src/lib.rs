@@ -21,3 +21,30 @@ extern crate alloc;
 
 pub mod exit;
 pub mod vm;
+
+/// Called after dispatch has selected daemon mode. The first enabled directory
+/// wins, and explicit service files override the directory scan.
+pub fn uses_default_services<'a>(mut args: impl Iterator<Item = &'a str>, default: &str) -> bool {
+    let mut dir = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--service" => return false,
+            "--enabled-dir" if dir.is_none() => dir = args.next(),
+            _ => {}
+        }
+    }
+    dir.unwrap_or(default) == default
+}
+
+#[test]
+fn default_service_selection() {
+    let check = |args: &[&str]| uses_default_services(args.iter().copied(), "/default");
+    assert!(check(&[]));
+    for alias in ["daemon", "run", "foreground", "fg"] {
+        assert!(check(&[alias]));
+        assert!(!check(&[alias, "--service", "one.conf"]));
+    }
+    assert!(check(&["--enabled-dir", "/default"]));
+    assert!(!check(&["--enabled-dir", "/other"]));
+    assert!(!check(&["--service", "one.conf"]));
+}

@@ -77,6 +77,7 @@ mod fd;
 /// `/dev/fb0`: the boot framebuffer as a Linux fbdev device.
 #[cfg(target_arch = "x86_64")]
 mod fbdev;
+mod gpudev;
 #[cfg(target_arch = "x86_64")]
 mod fs;
 #[cfg(target_arch = "x86_64")]

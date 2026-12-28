@@ -1264,6 +1264,14 @@ fn listener_refresh(idx: usize) -> bool {
     pending
 }
 
+/// Whether `accept` on `idx` can never return a connection: the listener was shut down, or closed under
+/// a thread already waiting in `accept` (its slot is empty or holds something else now). Linux answers
+/// `EINVAL` for the first; a server that stops with `shutdown` + `close` from another thread relies on it.
+#[cfg(feature = "smoltcp")]
+fn listener_is_shut(idx: usize) -> bool {
+    with_socket(idx, |sock| sock.recv_shutdown || !matches!(sock.inner, SocketType::Listener { .. })).unwrap_or(true)
+}
+
 #[cfg(feature = "smoltcp")]
 fn has_pending_connection(idx: usize) -> bool {
     listener_refresh(idx)
@@ -1309,11 +1317,14 @@ pub fn listener_backlog_census(idx: usize) -> Option<(u16, u16, u16)> {
 #[cfg(feature = "smoltcp")]
 pub fn socket_accept(idx: usize, nonblock: bool) -> Result<(usize, SocketAddrV4), i32> {
     if nonblock {
-        if !has_pending_connection(idx) {
+        if !listener_is_shut(idx) && !has_pending_connection(idx) {
             return Err(libc_errno::EAGAIN);
         }
     } else {
-        wait_until(|| has_pending_connection(idx), None)?;
+        wait_until(|| listener_is_shut(idx) || has_pending_connection(idx), None)?;
+    }
+    if listener_is_shut(idx) {
+        return Err(libc_errno::EINVAL);
     }
 
     let (handle, addr, private_loopback, box_id) = with_table(|table| {
@@ -1546,15 +1557,17 @@ pub fn socket_shutdown(idx: usize, how: i32) -> Result<(), i32> {
         if matches!(how, SHUT_RD | SHUT_RDWR) {
             sock.recv_shutdown = true;
         }
-        match sock.inner {
-            SocketType::Stream(h) => Some(h),
-            _ => None,
+        if let SocketType::Stream(h) = sock.inner {
+            Some(h)
+        } else {
+            // A listener or a UDP socket has nothing to half-close, but a thread waiting in
+            // `accept` has to look again: see [`listener_is_shut`].
+            sock.wake_all();
+            None
         }
     });
 
     let Some(handle) = handle else {
-        // A listener or a UDP socket: nothing to half-close, but the fd is
-        // real, so this is not an error the caller should act on.
         return Ok(());
     };
 

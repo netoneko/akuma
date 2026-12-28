@@ -8,6 +8,8 @@ when p5 holds no ext2. herd runs `klog` from p5, so each boot's kernel log is in
 
 | file | |
 |---|---|
+| `BUILDS.md` | **the registry of hand-placed binaries**: every file shipped to the yoga outside `root.img`, with its md5, source commit, toolchain and the machine that built it. Update it in the change that ships the file |
+| `hip-devlibs.sh` | workstation: ROCm device libraries (ocml/ockl) built by the yoga's own Alpine clang 23 in a bwrap'd Alpine root, for `/opt/hip/amdgcn/bitcode` |
 | `build.sh` | anywhere with Rust (yoga7 has none, so the workstation): clones `BRANCH` (default `yoga7`, from `REPO`), builds the `no-tests` and self-test kernels with every driver, makes a 256 MiB `root.img` holding the MT7925 firmware from `FW_DIR` (default `/lib/firmware/mediatek/mt7925`). Output in `$W/out` (default `~/akuma-yoga7`) |
 | `install.sh` | root on yoga7: copies `out/` to `/boot/efi/EFI/akuma/` (refuses if the 539 MiB-free ESP would run short), embeds `grub.cfg` into a standalone `grubx64.efi`, adds the systemd-boot entry `akuma.conf`. Arms nothing; Pop stays the default |
 | `install-p5.sh` | root on yoga7: copies `root.img`'s files into p5. Refuses unless p5's start, length and PARTUUID are the ones measured 2026-11-28, it is unmounted ext2, and empty (`FORCE=1` copies over an existing tree). Keeps the user's filesystem: no mkfs, dd or resize |

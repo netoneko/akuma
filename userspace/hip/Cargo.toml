@@ -1,0 +1,31 @@
+[package]
+name = "amdhip64"
+version = "0.1.0"
+edition = "2024"
+description = "libamdhip64.so for Akuma: the HIP runtime surface over the userspace GPU driver (musl, x86_64). The C entry points (abi) hold its only unsafe."
+
+# Its own workspace: a std cdylib for x86_64-unknown-linux-musl, unlike the no_std programs
+# of userspace/ (built for Akuma's own targets).
+[workspace]
+
+[lib]
+name = "amdhip64"
+crate-type = ["cdylib"]
+
+[dependencies]
+akuma-hip = { path = "../../crates/akuma-hip" }
+akuma-amdgpu = { path = "../../crates/akuma-amdgpu" }
+akuma-gpudev = { path = "../../crates/akuma-gpudev" }
+akuma-gpu-map = { path = "../gpu-map" }
+gpu-run = { path = "../gpu-run" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = 1
+
+[profile.dev]
+panic = "abort"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

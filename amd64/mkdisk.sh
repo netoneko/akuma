@@ -61,11 +61,20 @@ DEBUGFS=$(find_tool debugfs) || {
     exit 1
 }
 
-# The guest ELF, wherever cargo put it. Built by crates/akuma-kernel-amd64/build.rs into OUT_DIR, so
-# the path carries a hash and has to be searched for rather than spelled.
-HELLO=$(find target/x86_64-unknown-none/release/build -name hello.elf 2>/dev/null | head -1)
-FDPROBE=$(find target/x86_64-unknown-none/release/build -name fdprobe.elf 2>/dev/null | head -1)
-ISOPROBE=$(find target/x86_64-unknown-none/release/build -name isoprobe.elf 2>/dev/null | head -1)
+# The gate supplies the probes from its own kernel build. Standalone runs
+# still find the guest ELFs in the default cargo target directory.
+if [ -n "${AKUMA_PROBE_DIR:-}" ]; then
+    HELLO=$AKUMA_PROBE_DIR/hello.elf
+    FDPROBE=$AKUMA_PROBE_DIR/fdprobe.elf
+    ISOPROBE=$AKUMA_PROBE_DIR/isoprobe.elf
+    for probe in "$HELLO" "$FDPROBE" "$ISOPROBE"; do
+        [ -f "$probe" ] || { echo "$probe not found — run the gate with builds enabled" >&2; exit 1; }
+    done
+else
+    HELLO=$(find target/x86_64-unknown-none/release/build -name hello.elf 2>/dev/null | head -1)
+    FDPROBE=$(find target/x86_64-unknown-none/release/build -name fdprobe.elf 2>/dev/null | head -1)
+    ISOPROBE=$(find target/x86_64-unknown-none/release/build -name isoprobe.elf 2>/dev/null | head -1)
+fi
 [ -n "$HELLO" ] || {
     echo "hello.elf not found — run 'cargo build -p akuma --target x86_64-unknown-none --release' first" >&2
     exit 1

@@ -1,0 +1,51 @@
+diff --git a/ggml/src/ggml-cuda/mmvq-rdna35.cu b/ggml/src/ggml-cuda/mmvq-rdna35.cu
+index 8bc039e41..3c65aef7f 100644
+--- a/ggml/src/ggml-cuda/mmvq-rdna35.cu
++++ b/ggml/src/ggml-cuda/mmvq-rdna35.cu
+@@ -185,6 +185,22 @@ __device__ __forceinline__ Q4Slice<Layout> load_q4(const uint8_t *weights, int r
+     }
+ }
+ 
++// Four weights that sit in the upper nibble of their bytes, as FP16 64 + q: the nibble lands in the mantissa right below an
++// exponent of 6. The 64 is not subtracted here but once a group, with the group's sum of x (sum_q4).
++constexpr float q4_bias = 64.0f;
++
++__device__ __forceinline__ float dot_word_biased(uint32_t upper_nibbles, const H2 *x, float sum) {
++#ifdef MV_HAVE_FDOT2
++    const uint32_t b0 = __builtin_amdgcn_perm(0x54u, upper_nibbles, 0x04010400u);
++    const uint32_t b1 = __builtin_amdgcn_perm(0x54u, upper_nibbles, 0x04030402u);
++#else
++    const uint32_t b0 = 0x54005400u | ((upper_nibbles & 0xff00u) << 8) | (upper_nibbles & 0xffu);
++    const uint32_t b1 = 0x54005400u | ((upper_nibbles >> 8) & 0xff0000u) | ((upper_nibbles >> 16) & 0xffu);
++#endif
++    sum = dot_pair(__builtin_bit_cast(H2, b0), x[0], sum);
++    return dot_pair(__builtin_bit_cast(H2, b1), x[1], sum);
++}
++
+ template<Variant Layout>
+ __device__ __forceinline__ float sum_q4(const Q4Slice<Layout> &tile, const H2 *x,
+                                        const float *sums, int lane, float acc) {
+@@ -197,8 +213,8 @@ __device__ __forceinline__ float sum_q4(const Q4Slice<Layout> &tile, const H2 *x
+     #pragma unroll
+     for (int i = 0; i < 4; ++i) {
+         const uint32_t q = tile.nibble_words[i];
+-        lo = dot_word<0>(q & 0x0f0f0f0fu, xlo + 2 * i, lo);
+-        hi = dot_word<0>((q >> 4) & 0x0f0f0f0fu, xhi + 2 * i, hi);
++        lo = dot_word_biased((q << 4) & 0xf0f0f0f0u, xlo + 2 * i, lo);
++        hi = dot_word_biased(q & 0xf0f0f0f0u, xhi + 2 * i, hi);
+     }
+     const uint32_t dm = tile.header[0];
+     uint32_t scale;
+@@ -220,9 +236,11 @@ __device__ __forceinline__ float sum_q4(const Q4Slice<Layout> &tile, const H2 *x
+         min = (first_min & low_mask) | ((first_min & high_mask) >> 2)
+             | ((last >> 4) & nibble_mask);
+     }
+-    // Each of the two lanes per group pair applies half the correction.
++    // Each of the two lanes per group pair applies half the corrections.
+     const float min_term = float(uint8_t(min)) * sums[group]
+                          + float(uint8_t(min >> 8)) * sums[group + 1];
++    lo = __builtin_fmaf(-0.5f * q4_bias, sums[group],     lo);
++    hi = __builtin_fmaf(-0.5f * q4_bias, sums[group + 1], hi);
+     const float quant_term = float(uint8_t(scale)) * lo + float(uint8_t(scale >> 8)) * hi;
+     const float correction = -0.5f * fp16_bits(uint16_t(dm >> 16));
+     return __builtin_fmaf(fp16_bits(uint16_t(dm)), quant_term,

@@ -594,6 +594,17 @@ pub extern "C" fn main() {
         }
     }
 
+    // A second supervisor over the same services fights the first for every
+    // one of them. Init (pid 1) is the first by definition, so boot pays nothing.
+    if libakuma::getpid() != 1
+        && herd::uses_default_services((1..argc).filter_map(libakuma::arg), HERD_ENABLED_DIR)
+        && supervisor_running()
+    {
+        print("herd: a supervisor is already running; not starting another\n");
+        print_usage();
+        exit(1);
+    }
+
     // Daemon mode - run supervisor loop
     print("[herd] Userspace supervisor starting (rev ");
     print(libakuma::GIT_REV);
@@ -1899,8 +1910,9 @@ fn serve_control(state: &mut HerdState) {
         let Some(listener) = state.control.as_ref() else { return };
         // `WouldBlock` is the idle case; any other error is retried next tick.
         let Ok((stream, _)) = listener.try_accept() else { return };
-        let reply = match read_request_line(&stream) {
-            Some(line) => handle_request(state, &line),
+        let mut buf = [0u8; 256];
+        let reply = match read_control_line(&stream, &mut buf, CONTROL_READ_TIMEOUT_MS) {
+            Some(line) => handle_request(state, line),
             None => Reply::err(String::from("no request received")),
         };
         let _ = stream.write_all(encode_reply(&reply).as_bytes());
@@ -1987,20 +1999,27 @@ fn handle_request(state: &mut HerdState, line: &str) -> Reply {
     reply
 }
 
-/// The first line a control client sends, waiting at most
-/// [`CONTROL_READ_TIMEOUT_MS`] — a client that connects and says nothing must
-/// not stall the supervisor.
-fn read_request_line(stream: &TcpStream) -> Option<String> {
+/// Whether a herd daemon owns [`HERD_CONTROL_ADDR`]: one that answers a
+/// `status` request (it needs no token) with any reply line, `ok` or `err`.
+/// Waits up to 5 s, enough for a busy supervisor tick to reach the accept.
+fn supervisor_running() -> bool {
+    let Ok(stream) = TcpStream::connect(HERD_CONTROL_ADDR) else { return false };
+    let mut buf = [0u8; 256];
+    stream.write_all(b"status\n").is_ok()
+        && read_control_line(&stream, &mut buf, 5000).is_some_and(|line| !line.is_empty())
+}
+
+/// Read the first line without letting a silent peer stall the supervisor.
+fn read_control_line<'a>(stream: &TcpStream, buf: &'a mut [u8], timeout_ms: u64) -> Option<&'a str> {
     let _ = libakuma::set_nonblocking(stream.as_raw_fd(), true);
     let begin = uptime();
-    let mut buf = [0u8; 256];
     let mut len = 0;
     while len < buf.len() && !buf[..len].contains(&b'\n') {
         match stream.read(&mut buf[len..]) {
             Ok(0) => break,
             Ok(n) => len += n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                if uptime().saturating_sub(begin) / 1000 >= CONTROL_READ_TIMEOUT_MS {
+                if uptime().saturating_sub(begin) / 1000 >= timeout_ms {
                     return None;
                 }
                 sleep_ms(5);
@@ -2009,7 +2028,7 @@ fn read_request_line(stream: &TcpStream) -> Option<String> {
         }
     }
     let text = core::str::from_utf8(&buf[..len]).ok()?;
-    text.lines().next().map(|l| String::from(l.trim()))
+    text.lines().next().map(str::trim)
 }
 
 // ============================================================================

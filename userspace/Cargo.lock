@@ -50,6 +50,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-amdgpu"
+version = "0.1.0"
+dependencies = [
+ "akuma-elf-exec",
+ "akuma-primitives",
+]
+
+[[package]]
 name = "akuma-boot"
 version = "0.1.0"
 dependencies = [
@@ -61,6 +69,10 @@ name = "akuma-cpu"
 version = "0.1.0"
 
 [[package]]
+name = "akuma-elf-exec"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-ext2"
 version = "0.1.0"
 dependencies = [
@@ -68,6 +80,21 @@ dependencies = [
  "akuma-primitives",
  "akuma-vfs",
  "spinning_top",
+]
+
+[[package]]
+name = "akuma-gpu-map"
+version = "0.1.0"
+dependencies = [
+ "akuma-gpudev",
+ "akuma-pod",
+]
+
+[[package]]
+name = "akuma-gpudev"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
 ]
 
 [[package]]
@@ -579,6 +606,28 @@ checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
 dependencies = [
  "opaque-debug",
  "polyval",
+]
+
+[[package]]
+name = "gpu"
+version = "0.1.0"
+dependencies = [
+ "akuma-amdgpu",
+ "akuma-gpu-map",
+ "akuma-gpudev",
+ "akuma-pod",
+ "gpu-run",
+ "libakuma",
+]
+
+[[package]]
+name = "gpu-run"
+version = "0.1.0"
+dependencies = [
+ "akuma-amdgpu",
+ "akuma-gpu-map",
+ "akuma-gpudev",
+ "akuma-primitives",
 ]
 
 [[package]]

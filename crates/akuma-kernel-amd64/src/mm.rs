@@ -253,20 +253,51 @@ fn pte_prot_for(prot: Prot, pa: usize) -> (PteProt, bool) {
 /// from handing device memory to the page allocator (`unmap_range` frees only
 /// what the ledger tracks; `fork` maps a non-write-back leaf verbatim).
 pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
-    use akuma_syscalls_linux::flags::map::{MAP_FIXED, MAP_SHARED};
+    use akuma_syscalls_linux::flags::map::MAP_SHARED;
     let Some(g) = crate::fbdev::geometry() else { return errno::ENODEV };
     let shared = flags & MAP_SHARED != 0;
     let pages = match akuma_fbdev::mmap_check(len, offset, shared, prot & PROT_EXEC != 0, &g) {
-        Ok(p) => p as usize,
+        Ok(p) => p,
         Err(akuma_fbdev::MapRefusal::Exec) => return errno::EACCES,
         Err(akuma_fbdev::MapRefusal::Invalid) => return errno::EINVAL,
     };
+    mmap_device_range(VirtAddr::new(addr as usize), flags, prot, PhysAddr::new(g.phys + offset), pages, akuma_mmu::MemAttr::WriteCombine)
+}
+
+/// Map `pages` pages of device memory from `phys` into the calling process with caching `attr`:
+/// `/dev/fb0`'s pixels (write-combining) and `/dev/gpu0`'s BARs (`crate::gpudev`).
+///
+/// At `addr` with `MAP_FIXED`, else at a fresh address; eagerly, as there is nothing to fault from.
+/// The region is recorded like any other so `munmap`, `mprotect` and `fork` find it; the frames
+/// are **not** in the ledger and carry no share count, which is what keeps every teardown path
+/// from handing device memory to the page allocator (`unmap_range` frees only what the ledger
+/// tracks; `fork` maps a non-write-back leaf verbatim). The caller has checked the range.
+#[must_use]
+pub fn mmap_device_range(addr: VirtAddr, flags: u32, prot: u32, phys: PhysAddr, pages: u64, attr: akuma_mmu::MemAttr) -> u64 {
+    use akuma_syscalls_linux::flags::map::{MAP_FIXED, MAP_FIXED_NOREPLACE};
+    let Ok(pages) = usize::try_from(pages) else { return errno::EINVAL };
     if !have_address_space() {
         return errno::ESRCH;
     }
     let byte_len = pages * PAGE_SIZE as usize;
-    let base = if flags & MAP_FIXED != 0 {
-        let want = addr as usize;
+    let base = if flags & MAP_FIXED_NOREPLACE != 0 && flags & MAP_FIXED == 0 {
+        // Exactly `addr`, or EEXIST if anything already maps a byte of the range
+        // (the device path's only honoured hint; a plain hint still picks freely).
+        let want = addr.get();
+        if !want.is_multiple_of(PAGE_SIZE as usize) || want.saturating_add(byte_len) > USER_VA_LIMIT {
+            return errno::EINVAL;
+        }
+        let end = want + byte_len;
+        let taken = usermode::with_current_regions(|regions| {
+            regions.iter().any(|r| r.start_va < end && want < r.start_va + r.pages * PAGE_SIZE as usize)
+        })
+        .unwrap_or(true);
+        if taken {
+            return errno::EEXIST;
+        }
+        want
+    } else if flags & MAP_FIXED != 0 {
+        let want = addr.get();
         if want.saturating_add(byte_len) > USER_VA_LIMIT {
             return errno::EINVAL;
         }
@@ -291,11 +322,11 @@ pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64)
         insert_region_sorted(regions, MmapRegion::inherited_with_prot(base, pages, region_prot));
     });
     let pte = PteProt::from_region(region_prot);
-    let phys = (g.phys + offset) as usize;
+    let phys = phys.as_usize();
     let mapped = usermode::with_current_address_space(|uas| {
         (0..pages).all(|i| {
             let off = i * PAGE_SIZE as usize;
-            uas.map_device_page(base + off, phys + off, pte, akuma_mmu::MemAttr::WriteCombine)
+            uas.map_device_page(base + off, phys + off, pte, attr)
         })
     })
     .unwrap_or(false);

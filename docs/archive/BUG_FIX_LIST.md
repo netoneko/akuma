@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1853
-- **Docs contributing at least one fix:** 576
+- **Total distinct fixes counted:** 1874
+- **Docs contributing at least one fix:** 583
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.7% | 61 |
-| Memory & Virtual Memory | 214 | 11.5% | 77 |
-| Scheduler & Process Management | 170 | 9.2% | 61 |
-| SMP & Locking | 147 | 7.9% | 65 |
-| Networking | 136 | 7.3% | 49 |
-| Userspace Apps & Libraries | 67 | 3.6% | 27 |
+| Syscall / ABI Compatibility Audits | 290 | 15.5% | 61 |
+| Memory & Virtual Memory | 215 | 11.5% | 78 |
+| Scheduler & Process Management | 170 | 9.1% | 61 |
+| SMP & Locking | 147 | 7.8% | 65 |
+| Networking | 137 | 7.3% | 50 |
+| Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
-| Toolchain & Self-Hosting | 97 | 5.2% | 15 |
+| Toolchain & Self-Hosting | 100 | 5.3% | 16 |
 | SSH | 56 | 3.0% | 23 |
-| VFS & Filesystem | 158 | 8.5% | 53 |
-| Boot & Drivers | 182 | 9.8% | 43 |
+| VFS & Filesystem | 158 | 8.4% | 53 |
+| Boot & Drivers | 191 | 10.2% | 46 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
-| Misc / Cross-cutting | 104 | 5.6% | 31 |
+| Misc / Cross-cutting | 104 | 5.5% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
-| Containers | 81 | 4.4% | 16 |
-| **Total** | **1853** | **100.0%** | **576** |
+| Containers | 81 | 4.3% | 16 |
+| **Total** | **1874** | **100.0%** | **583** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -432,7 +432,10 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/SELECT_NFDS0_NO_SLEEP.md
 - `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
 
-## Memory & Virtual Memory (214 fixes, 77 docs)
+## Memory & Virtual Memory (215 fixes, 78 docs)
+
+### docs/archive/CLAIMED_RAM_FORK_COW.md
+- amd64 `fork` decided page ownership from the leaf's cache type, so `gpumem=`/`kvmmem=` RAM (write-back, held by its owner for the boot) was made copy-on-write: the parent's writes went to a private copy the GPU never saw, and a child that took the frame in place handed a gpumem page to the allocator at exit; fixed by `akuma_pmm::claims`, one registry the free/`cow_ref_inc` paths refuse (and log) and fork treats as device memory. Verified with `gpu forkcheck` on the yoga7.
 
 ### docs/archive/AMD64_EXIT_GROUP_MEMBERS_LEAK.md
 - amd64 `run_process` is `-> !` and ended in `sched::finish()` with `group_members` (a `collect_pids` `Vec` reserved at `MAX_PROCESSES`) still live, so every process exit leaked 2 KiB of kernel heap until the 1 GiB heap ran out (~500 000 exits); the exit work moved into `exit_teardown`, whose locals drop before `finish`. Found by the `leak-instr` histogram and an amd64 `rbp` chain walk.
@@ -1391,7 +1394,10 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (136 fixes, 49 docs)
+## Networking (137 fixes, 50 docs)
+
+### docs/archive/LISTENER_SHUTDOWN_ACCEPT_HANG.md
+- A listener shutdown left blocked `accept` waiting and let later accepts proceed; shutdown wakes its waiters and accept refuses a terminal listener.
 
 ### docs/archive/MSG_ERRQUEUE_ATE_DATAGRAMS.md
 - `recvfrom`/`recvmsg` ignored `MSG_ERRQUEUE` and returned the next datagram as an error report; libslirp asks before every UDP read, so QEMU's user-network DNS answers were consumed and dropped. Now `EAGAIN`.
@@ -1629,7 +1635,16 @@ aren't recorded anywhere else.)
 - `akuma-comconsole` gated `puts` on its own `PRESENT` flag, which only its `init()` set, so glue trace output was silently dropped; both boot paths now init it beside the kernel's serial.
 - Base RX completions with BUFFER clear were rejected as `InvalidRxReqId(0)` and DHCP never settled; whole frames are accepted, unexpected request ids still rejected.
 
-## Userspace Apps & Libraries (67 fixes, 27 docs)
+## Userspace Apps & Libraries (74 fixes, 28 docs)
+
+### docs/archive/LFM3_GPU_DECODE_840M.md
+- The battery fabric ceiling watched CPU load alone and could throttle a busy GPU while the host slept; powersaved also watches GPU power.
+- A rejected HIP launch consumed the pending cache invalidation; the runtime retains it for the next accepted launch.
+- A synchronous launch timeout could look successful to `drain`; the runtime propagates the timeout.
+- A new HIP process could reuse an arena while earlier launches still ran; startup submits and waits for a queue fence before using it.
+- A stuck queue made each later call wait for another timeout; the runtime records the failure and rejects later calls immediately.
+- The compiler could reuse a fence value read by a plain copy in a polling loop; the fence load is volatile.
+- GPU runtime comparisons could load the same library via an absolute dependency path; `libamdhip64.so` gained a SONAME.
 
 ### docs/archive/POWER_EXPERIMENT_YOGA7.md
 - `powersaved`'s fabric ceiling opened for a single 100 ms burst lap, holding the yoga7's fabric clock high ~40 % of idle time (package 3.16 W instead of 2.70 W); it now opens only on sustained load (`policy::Fabric`).
@@ -1794,7 +1809,12 @@ aren't recorded anywhere else.)
 - On the rump devbox, every ssh session reset at kex (`kex_exchange_identification: Connection reset by peer`): `RumpSocket` was the one fd family `clone_deep_for_fork` did not refcount, so a forked sshd session's parent `drop(stream)` closed the socket out from under its own still-running child; fixed by refcounting `RumpSocket` the same way every other fd family already was (superseded the wrong DHCP-path diagnosis in `DEVBOX_ISSUES.md` Issue 10)
 
 
-## Toolchain & Self-Hosting (97 fixes, 15 docs)
+## Toolchain & Self-Hosting (100 fixes, 16 docs)
+
+### docs/archive/MERGE_GATE_PROBES_AND_EXT2_TESTS.md
+- Cold Akuma root prep looked for default-target probes before the gate's kernel build; it now uses probes from the required headless build.
+- Parallel ext2 cache tests shared the crate's cache-size setting; both fixtures use per-mount caps.
+- Socket and FIFO fixtures could leave an inode pinned while the deferred-free test expected its notification; they share the pin test lock.
 
 ### docs/archive/GATE_AND_HOOK_TAKE_EVERY_CORE.md
 - `scripts/gate.py` pinned itself to a fixed core set at low priority, capped cargo/test threads, and ran the cloc lexer once (it took every core and drove the load to 42)
@@ -2299,7 +2319,22 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (182 fixes, 43 docs)
+## Boot & Drivers (191 fixes, 46 docs)
+
+### docs/archive/AMDGPU_DRIVER_LOG.md
+- GFX remained power-gated after PSP autoload; the userspace driver asks the SMU to send `EnableGfxImu`.
+- GPU health reported an older SMU snapshot; it requests a fresh metrics table before reading it.
+- A new shader at the previous code address could execute stale instructions; each dispatch starts with `ACQUIRE_MEM`.
+
+### docs/archive/AMDGPU_LAUNCH_PATH_HANGS.md
+- The GPU doorbell could beat posted BAR0 queue or argument writes; the submitter reads back through BAR0 before ringing.
+- A process could mistake an earlier process's fence value for its own completion; the launcher seeds its fence sequence per process.
+- HIP copy validation allowed accesses into alignment padding; it bounds copies by the requested allocation size.
+
+### docs/archive/AMDGPU_GART_INVALIDATE_RANGE.md
+- GART invalidations acknowledged without evicting most translations; the driver programs the full invalidation range.
+- The cached GART mode could leave CPU-written control data stale; the mixed default keeps control pages uncached and caches the bulk arena.
+- `gpu gart` ignored a third option; it now parses every supplied option.
 
 ### docs/archive/YOGA7_THERMAL_RUN.md
 - `/proc/power` rendered into a 1 KiB stack buffer that the yoga7's lines already filled exactly: `smu_last=` was silently dropped and the new `smu_thermal=` cut mid-field; now a static 2 KiB buffer.
@@ -3210,3 +3245,5 @@ Also scanned 2026-12-08 (closing `minor-adjustments`, 66 commits: Firefox in the
 Also scanned 2026-12-15 (`merge-2026-12-15`: `wifi-fixes-2`, `linux-tid`, `servo-boa`, `wasm-port-timeline`, `python-compat`). Counted above: WIFI_RX_STALL (Networking, 7), EXT2_DIRENT_OVERRUN_PANIC (VFS & Filesystem, 3), KERNEL_STACK_FRAMES (Boot & Drivers, 1) and DEVBOX_ISSUES' `PR_SET_KEEPCAPS` section (Misc, 1). No counted fix: SERVO_ON_BOA (the write-up), SERVO_KIOSK_YOGA7 (`linux-tid` is a feature over a deliberate tid design; its two wrong turns never landed), SERVO_ON_BOA_AKUMA and SERVO_BOA_RUSTPYTHON (results; the `mozjs_boa` shim fixes are in the servo fork). Fix commits with no doc, uncounted: `f4ad394f` (`amd64/mkdisk.sh` 404s on stale Alpine pins), `348ae172` (the amd64 `server` image did not build) and `edc109c8` (a fuzz test's size constant).
 
 Also scanned 2026-12-26 (merging `lfm3-yoga`: the llama decode gap, the exit leak, SIGCHLD wait masks, the yoga7 thermal run, 2 MiB pages, anonfault/filefault default on). Counted above: LLAMA_DECODE_GAP_KVM_AND_AFFINITY (SMP & Locking, 2); already counted on the branch: AMD64_EXIT_GROUP_MEMBERS_LEAK, SIGCHLD_WAIT_MASK_WAKE, YOGA7_THERMAL_RUN, IDLE_TICK_BKL_CONVOY. No counted fix: AMD64_2MIB_PAGES_EVALUATION (measured, not built). The idle-mwait wake without an IPI (`72b32b53`), `/proc/bkl` and `/proc/cpuinfo` topology are capability and measurement, not fixes; the `orphans never reaped` item (FUTURE_WORK O3) turned out not to be a bug (`orphanprobe` passes).
+
+Also scanned 2026-12-28. The claimed-RAM fork fix is already counted under CLAIMED_RAM_FORK_COW. LFM3_DECODE_SKIPPING_THEORY and LFM3_DECODE_TOKEN_CATALOGUE are research records. The Q6_K fallback, guess-table replacement, and server conversation-memory cap are fixes in the external llama.cpp tooling, and the server benchmark's wait reductions are in external meow tooling. No archive incident to count for the duplicate herd default supervisor guard, the denied SMU write returning `EPERM`, acceptance of upstream Clang's `hip-` bundle prefix, or the batch, undeferred and idle doorbell timing changes.

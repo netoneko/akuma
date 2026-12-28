@@ -1112,6 +1112,10 @@ pub mod services {
     pub mod fbdev {
         pub use crate::fbdev::register;
     }
+    /// `/dev/gpu0`'s registration (the GPU driver offers its BARs to a userspace driver).
+    pub mod gpudev {
+        pub use crate::gpudev::register;
+    }
     /// The framebuffer console's pointer cell and `/dev/fb0`'s geometry (the touchpad
     /// maps motion onto the screen).
     pub mod display {

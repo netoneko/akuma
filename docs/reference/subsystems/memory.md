@@ -115,6 +115,26 @@ was hardcoded `0xC0000000`).
 **Untracked-frame policy:** never free a frame you didn't track (leak is
 recoverable; over-free crashes the kernel).
 
+### Claims: RAM an owner holds for the whole boot
+
+`akuma_pmm::claims` records each contiguous block the allocator hands out for good to an owner
+that maps it into processes itself: `gpumem=` (`Owner::Gpumem`, `/dev/gpu0`'s `SYSMEM`) and
+`kvmmem=` (`Owner::Kvmmem`, guest RAM). Take such a block **only** with
+`claims::claim_contiguous_zeroed(pages, owner)`, which allocates and records it in one step.
+
+| Who asks | What a claimed page gets |
+|---|---|
+| `free_page` / `free_page_at`, `free_pages_contiguous` | refused before the bitmap |
+| `cow_ref_inc` | refused: no share count |
+| amd64 `fork` (`usermode::fork_share_memory`) | `ForkLeaf::Device`: the child maps the same frame, no CoW |
+
+Every refusal is counted (`claims::refusals()`, should stay 0) and logged as
+`[PMM-CLAIM] REFUSED <op> of pa=... claimed by <owner>` (the first 64). The page-table cache type
+cannot answer "does the process own this?" (a claimed page is write-back RAM, like an owned one),
+so **never decide ownership from the leaf's memory type alone**: ask `claims::claimed_by(pa)`.
+Claims are never released; the lookup is lock-free over a fixed table of 8.
+Why: `docs/archive/CLAIMED_RAM_FORK_COW.md` (fork made gpumem copy-on-write and freed a page of it).
+
 ### Frame lifecycle: the free pipeline
 
 Everything below `free_page_at` lives in `crates/akuma-pmm/src/lib.rs`; the

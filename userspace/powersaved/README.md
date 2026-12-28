@@ -41,7 +41,7 @@ to `/dev/power` only the settings that changed.
 
 ```
   /proc/power
-     |  idle_ms  halted_ms  online_cpus  percent  dim  fclk_max  smu_metrics (dram_mbs)
+     |  idle_ms  halted_ms  online_cpus  percent  dim  fclk_max  smu_metrics (dram_mbs, gfx_mw)
      v
   busy = 1 - (halted time since last lap) / (elapsed x online CPUs)
      |
@@ -50,8 +50,8 @@ to `/dev/power` only the settings that changed.
      |       or busy > 50 %          -> deadline_bsp=0
      |       otherwise (waiting)     -> deadline_bsp=1
      |
-     +--> policy::Fabric::step(fclk_max, busy, dram_mbs) --> fclk_max=   (and smu_metrics=1
-     |       the fabric clock ladder, below                               while above 400)
+     +--> policy::Fabric::step(fclk_max, busy, dram_mbs, gfx_mw) --> fclk_max=
+     |       the fabric clock ladder, below
      |
      +--> step(idle_ms, stages) ----------------------------> dim=
              the idle dim staircase (policy=trial holds 100 unless stage= is given)
@@ -76,8 +76,13 @@ the 1000 MHz level runs 4-core work as fast at a third of the socket power.
                                                                    +-----------+
 ```
 
-DRAM traffic is the firmware's own counter (`smu_metrics=1`, reads + writes), sampled only while the
-ceiling is above 400, so an idle machine sends the firmware nothing. The ceiling only takes effect
+GPU work (`gfx_mw` >= 2 W, until it is under 1 W) puts the ceiling at 1200 in one lap from any state and holds it
+there, whatever the CPUs do: a decode is memory-bound, and its CPU side is one waiting thread. The GPU's own clock
+is left to the firmware, which ramps it within ~3 s of load; do not set a floor (`smu=p:1c:<MHz>`). At 2400 MHz it
+costs 8.6 W at idle, and at 2900 it takes memory clock from a sustained decode
+(`docs/archive/LFM3_GPU_DECODE_840M.md`).
+
+DRAM traffic and GPU power are the firmware's own counters (`smu_metrics=1`), refreshed every lap. The ceiling only takes effect
 with display stutter on and the display clock floor sent, which herd's `display-power` oneshot does
 at boot on the yoga7 (`dcn_wm=linux` with pipe 0 urgency, `stutter=1`, `dcfclk_min=960`); the
 numbers are in `docs/archive/POWER_EXPERIMENT_YOGA7.md` § The fabric ladder.

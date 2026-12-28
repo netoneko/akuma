@@ -8,6 +8,12 @@
 //! messages Akuma sends. Mapping the register BAR and finding the device is the
 //! kernel's (`crates/akuma-drivers-amd64/src/amdgpu.rs`).
 //!
+//! The compute driver's pure half lives here too (`proposals/AMDGPU_COMPUTE.md`): [`discovery`]
+//! (where each IP block's registers are), [`ucode`] (firmware files cut into PSP pieces), [`psp`]
+//! (the PSP 14 ring and its commands, over [`Regs`] and [`psp::Vram`]) and [`gc11`] (GC 11.5
+//! status registers). `userspace/gpu` drives them through `/dev/gpu0`; their sources are listed
+//! in each module and in `THIRD_PARTY_NOTICES.md`.
+//!
 //! # Sources
 //!
 //! The SMU 14.0.0 message numbers, the mailbox register offsets and the
@@ -45,10 +51,37 @@ pub trait Regs {
 
 /// SMU 14.0.0 (`smu_v14_0_0_ppsmc.h`): the messages Akuma sends.
 pub mod smu14 {
+    /// `PPSMC_Message_Count`: the graphics mailbox's messages are `1..MSG_COUNT`
+    /// (`smu_v14_0_0_ppsmc.h`; none of them touches flash).
+    pub const MSG_COUNT: u16 = 0x3A;
+    /// `VBIOSSMC_Message_Count`: the display mailbox's are `1..DISPLAY_MSG_COUNT` (`dcn35_smu.c`).
+    pub const DISPLAY_MSG_COUNT: u16 = 0x1E;
+
+    /// The code a refused message reports in place of a firmware response: no SMU answer is
+    /// this large (theirs are a byte), so a refusal is never mistaken for `0xfe`, the
+    /// firmware's own "unknown command".
+    pub const REFUSED: u32 = 0x8000_0000;
+
+    /// Is `msg` one the firmware's interface defines?
+    ///
+    /// Anything else (an id past the documented set, or 0) is never sent: an undocumented message is a firmware path nobody has
+    /// described, so the raw `smu=` knob refuses it and logs the attempt.
+    #[must_use]
+    pub const fn message_defined(display: bool, msg: u16) -> bool {
+        msg != 0 && msg < if display { DISPLAY_MSG_COUNT } else { MSG_COUNT }
+    }
+
     /// Answers 1 if the firmware is alive.
     pub const MSG_TEST: u16 = 0x01;
     /// The PMFW version in the argument register.
     pub const MSG_GET_PMFW_VERSION: u16 = 0x02;
+    /// `PPSMC_MSG_EnableGfxImu`: power GFX up through its IMU.
+    ///
+    /// With PSP firmware loading the argument is [`ENABLE_IMU_ARG_GFXOFF_ENABLE`]; it is sent
+    /// after `AUTOLOAD_RLC`, before waiting for the RLC (`smu_v14_0_set_gfx_power_up_by_imu`,
+    /// `smu_hw_init`). Until it is sent GFX stays unpowered and every GC register reads 0.
+    pub const MSG_ENABLE_GFX_IMU: u16 = 0x16;
+    pub const ENABLE_IMU_ARG_GFXOFF_ENABLE: u32 = 1;
     /// Allow the firmware to power the graphics engine off when it is idle.
     pub const MSG_ALLOW_GFXOFF: u16 = 0x19;
     /// Keep the graphics engine powered.
@@ -691,5 +724,67 @@ pub fn render(out: &mut [u8], smu_fw: Option<u32>, gfxoff: Option<bool>) -> usiz
     pos
 }
 
+pub mod discovery;
+pub mod codeobj;
+pub mod compute;
+
+/// An address in the GPU's address space.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GpuAddr(u64);
+
+impl GpuAddr {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn checked_add(self, bytes: u64) -> Option<Self> {
+        match self.0.checked_add(bytes) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+}
+
+impl core::ops::Add<u64> for GpuAddr {
+    type Output = Self;
+
+    fn add(self, bytes: u64) -> Self {
+        Self(self.0 + bytes)
+    }
+}
+
+impl core::ops::Sub for GpuAddr {
+    type Output = u64;
+
+    fn sub(self, other: Self) -> u64 {
+        self.0 - other.0
+    }
+}
+
+pub mod gart;
+pub mod gc11;
+pub mod hsameta;
+pub mod msgpack;
+pub mod psp;
+pub mod ucode;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_psp;
+#[cfg(test)]
+mod tests_compute;
+#[cfg(test)]
+mod tests_codeobj;
+#[cfg(test)]
+mod tests_hsameta;
+#[cfg(test)]
+mod tests_gart;

@@ -161,6 +161,9 @@
 extern crate alloc;
 
 mod cow_table;
+pub mod claims;
+
+use akuma_primitives::addr::PhysAddr;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use spinning_top::Spinlock;
@@ -1362,6 +1365,12 @@ static COW_REFCOUNTS: akuma_irq_lock::IrqSpinlock<cow_table::CowTable> = akuma_i
 /// new address inserts it with count=2 (parent + child). Subsequent calls
 /// increment by 1 (additional fork children).
 pub fn cow_ref_inc(pa: usize) {
+    // A claimed page belongs to its owner, never to a process: no share count.
+    let claim_pa = PhysAddr::from_usize(pa);
+    if let Some(owner) = claims::claimed_by(claim_pa) {
+        claims::refuse("cow_ref_inc", claim_pa, owner);
+        return;
+    }
     // First share stores 2 (parent + child), later ones add 1; `created` distinguishes a new entry
     // from an existing count of 1, which the resurrection detector below needs.
     let (created, before, after) = COW_REFCOUNTS.lock().inc(pa);
@@ -1912,6 +1921,13 @@ pub fn free_page(pa: usize, tid: u32) {
 /// premature-free report can name the culprit instead of only the thread.
 /// See [`FreeSite`].
 pub fn free_page_at(pa: usize, tid: u32, site: FreeSite) {
+    // Checked before anything else: a claimed page never reaches the bitmap, whatever its
+    // share count says (`claims`).
+    let claim_pa = PhysAddr::from_usize(pa);
+    if let Some(owner) = claims::claimed_by(claim_pa) {
+        claims::refuse("free_page", claim_pa, owner);
+        return;
+    }
     if !cow_ref_dec(pa) {
         // Still shared by other processes — don't free the physical page.
         return;
@@ -1982,9 +1998,20 @@ pub fn alloc_pages_contiguous_zeroed(count: usize) -> Option<usize> {
 }
 
 pub fn free_pages_contiguous(pa: usize, count: usize) {
+    let claim_pa = PhysAddr::from_usize(pa);
+    if let Some(owner) = claims::overlapping(claim_pa, count * PAGE_SIZE) {
+        claims::refuse("free_pages_contiguous", claim_pa, owner);
+        return;
+    }
+    free_pages_contiguous_unclaimed(claim_pa, count);
+}
+
+/// [`free_pages_contiguous`] without the claim check: for [`claims::claim_contiguous_zeroed`]
+/// giving back a block it failed to claim.
+fn free_pages_contiguous_unclaimed(pa: PhysAddr, count: usize) {
     akuma_primitives::irq::with_irqs_disabled(|| {
         let mut pmm = PMM.lock();
-        pmm.free_pages_contiguous(pa, count);
+        pmm.free_pages_contiguous(pa.as_usize(), count);
         ALLOCATED_PAGES.fetch_sub(count, Ordering::Relaxed);
     });
 }

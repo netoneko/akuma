@@ -1,19 +1,41 @@
 # A minimal amdgpu compute driver for inference on the yoga7
 
-**Status:** proposal, 2026-12-26. Nothing built yet.
+**Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0-4 done on the yoga7: the PSP loads the
+firmware, a compute queue runs PM4, and a Rust-built `gfx1153` kernel (`gpu run iota`) runs and checks out. Phase 5a
+and 5b done: a HIP-built `vadd` (AMD's compiler, offload bundle, hidden arguments) runs over arrays in `gpumem=` RAM
+through our GART. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
+
+**2026-12-28 update.** Phase 5c shipped the musl HIP shim. The [LFM3 GPU record](../docs/archive/LFM3_GPU_DECODE_840M.md)
+covers model runs on the shim and the later runtime measurements.
 
 ## Why
 
-LFM3-1.7B Q4_K_M on the yoga7, same model, same machine:
+LFM3-1.7B on the yoga7, same machine, measured 2026-12-26. All numbers are `llama-bench` pp512 / tg128 in tok/s.
 
-| | prefill tok/s | decode tok/s | source |
+| | Q4_K_M | Q4_0 | source |
 |---|---:|---:|---|
-| Akuma, llama.cpp on the CPU (6 threads, one per core) | ~300 | 50.5 | `docs/archive/LLAMA_DECODE_GAP_KVM_AND_AFFINITY.md` |
-| Linux, llama.cpp b13710 Vulkan (RADV) on the Radeon 840M | 697 (pp512) | 66.0 | gym `docs/lfm3.md` § "yoga7: the integrated GPU" |
+| Akuma, llama.cpp on the CPU (prefill 11 threads, decode 6 pinned, fabric clock at max) | 317 / 50.4 | 286 / 54.7 | gym `evidence/lfm3/yoga/cpu-akuma-2026-12-26` |
+| Linux, llama.cpp b13710 Vulkan (RADV) on the Radeon 840M | 695 / 65.9 | 902 / 69.5 | gym `evidence/lfm3/gpu/hrx-2026-12-26` (A/B/A) |
+| Linux, llama.cpp HRX on the 840M (fork `akuma` 877d0cb3c, gfx1153 patch) | 134 / 31.3 | 485 / 9.5 | the same |
 
-CPU decode now matches Linux's CPU decode, so the CPU path has little left to give. The GPU gives 2.3x the prefill
-and 1.3x the decode on the same memory: at 66 tok/s it streams the 1.02 GiB of weights at ~70 GB/s, against
-~50 GB/s for the CPU. Power was not measured on either path.
+- **The CPU has little left to give.** Its decode matches Linux's.
+- **What the GPU adds:** on the same memory, Vulkan gives 2.2x the prefill and 1.3x the decode on Q4_K_M, and 3.2x
+  the prefill on Q4_0. At 66 tok/s it streams the 1.02 GiB of weights at ~70 GB/s, against ~50 GB/s for the CPU.
+- **Decode depends on the memory fabric clock.** On the CPU it is 50-55 tok/s with the fabric at max, 32-34 under
+  powersaved's trial governor and 11 with nothing set.
+- **Power** was not measured on either path.
+
+**HRX is not a shortcut on this chip.** Three things limit it:
+
+- **Missing kernels.** Its ggml backend has matmuls only for Q4_0 weights and no `SSM_CONV` kernel. On Q4_K_M,
+  every one of the 176 matmuls in a token runs on the CPU, across 247 graph splits.
+- **Slow decode even with its kernels.** On Q4_0, with its matmuls on the GPU, decode falls to 9.5 tok/s. Its
+  tuning targets gfx1151, a 40-CU part, and the 840M has 4 CUs.
+- **Blocking waits.** It blocks in `AMDKFD_IOC_WAIT_EVENTS` (6633 calls in 80 tokens). RADV mostly polls its sync
+  objects instead.
+
+**Where llama.cpp's own HIP kernels stand.** On a sister chip, a Radeon 840M reporting gfx1152, they decode about
+7% slower than Vulkan and prefill 1.15-1.6x faster (unslothai/unsloth PR 21611). That is the case for R2 below.
 
 ## The hardware
 
@@ -154,6 +176,28 @@ OpenBSD's tree.
 
 **Recommendation: R2.** Then R1 if Akuma wants Vulkan for other reasons.
 
+**R2 as a HIP runtime shim (2026-12-26).** R2 is done as a thin `libamdhip64` over our driver rather than as a new
+ggml backend. llama.cpp's own `ggml-hip` then builds unchanged: every kernel, its launch choices, flash
+attention and `SSM_CONV`.
+
+- **The HIP surface it needs.** The prebuilt gfx1153 `libggml-hip.so` (AMD-Ecosystem, MIT) imports 51 HIP runtime
+  functions and 11 hipBLAS ones.
+  - About 30 of the runtime functions matter: device queries, malloc/free, memcpy/memset (a CPU copy and a fence
+    on unified memory), streams, events, fat-binary registration and `hipLaunchKernel`.
+  - Graph capture (6) is switched off with `GGML_HIP_GRAPHS=OFF`, and peer access (3) has nothing to do with one
+    GPU.
+  - hipBLAS serves only float matmuls; LFM3's quantized matmuls never call it.
+- **The toolchain.** Device code is built by the gfx1153 ROCm SDK tarball (TheRock `therock-dist-linux-gfx1153-10.2.0`,
+  AMD clang 24). It runs from a directory and needs no install.
+  - A HIP object carries a `.hip_fatbin` section: a `__CLANG_OFFLOAD_BUNDLE__` with the gfx1153 code object.
+  - That code object's `amdhsa.kernels` metadata note lists the kernel arguments, followed by hidden ones (block
+    counts, group sizes, remainders, ...) that the launcher fills in.
+- **What the driver adds:**
+  - Parsing the offload bundle and the metadata note (host-tested in `akuma-amdgpu`).
+  - Filling in the hidden arguments.
+  - Memory from GPU page tables over pinned process RAM, because the 1 GB model does not fit the 512 MiB carveout.
+  - Streams on the PM4 queue, with events as `RELEASE_MEM` fences.
+
 ## Phases
 
 Each phase ends on a number or a visible result.
@@ -171,13 +215,48 @@ Each phase ends on a number or a visible result.
 3. **GPUVM and one MEC queue.** Pass/fail: a `WRITE_DATA` PM4 packet writes a constant to a CPU buffer, then a
    `RELEASE_MEM` fence lands.
 4. **First dispatch.** Pass/fail: a clang-built `gfx1153` kernel adds two buffers and the CPU checks the result.
-5. **ggml-akuma mat-vec.**
-   - Q4_K mat-vec on the GPU, everything else on the CPU, in `llama-bench`.
-   - Compare against the CPU row (50.5) and against phase 0's estimate.
+5. **llama.cpp's ggml-hip over a HIP shim** (R2, shim form above).
+   - a. **Bundle and metadata.** Parse the offload bundle and the `amdhsa.kernels` note, and fill in the hidden
+     arguments. Pass/fail: a HIP-built `vadd` runs under `gpu` with the CPU checking the result.
+   - b. **GPU page tables for system RAM.** The 4-level GPUVM for VMID 1, and pinned pages from Akuma through
+     `/dev/gpu0`. Pass/fail: `vadd` reads and writes malloc'd process memory.
+   - c. **The shim.** About 30 HIP functions, built as `libamdhip64.so` for musl. Pass/fail: llama.cpp's
+     `test-backend-ops` passes for LFM3's 16 ops.
+   - d. **`llama-bench` on Akuma.** Compare against the CPU row (317 / 50.4) and Vulkan's (695 / 65.9).
 6. **More ops, fewer round trips.** Capture a token's graph into one IB so a token is one submission.
    - **Targets:** decode ≥ 60 tok/s, prefill ≥ 600 tok/s.
 7. **Into the kernel** (K1): the crate, the feature, `/dev/gpu0`, the `forbid`/`unsafe` budget. `powersaved` learns
    GPU load.
+
+## Results
+
+### Phase 0 (2026-12-26, Pop, Linux 7.3.9, observation only)
+
+Read from amdgpu's sysfs and debugfs; raw files kept on the yoga7 in `/root/gpu-phase0`.
+
+- **BARs** (`resource`): BAR0 VRAM `0x4800000000`, 512 MiB; BAR2 doorbells `0xb0000000`, 2 MiB; BAR5 registers
+  `0xb0400000`, 512 KiB.
+- **IP discovery** (`amdgpu_discovery`, 10 KiB) starts with `0x28211407` and is the same table as the top 64 KiB of
+  VRAM; it has an `IPDS` header at 0x3c. The driver can locate every block's registers from it without Linux's tables.
+- **Firmware loaded by Linux:** MEC 0x24, ME 0x21, PFP 0x35, RLC/RLCP 0x1154050a, IMU 0x0b342600, SDMA0 0x0b, MES 0x96,
+  MES_KIQ 0x75, TOC 0x0b, SMU 101.61.0, DMCUB 0x09005a00, VCN 0x09118037. **SOS is 0**: there is no PSP SOS stage to
+  load; the platform firmware starts the PSP, as expected.
+- **Linux runs MES.** This driver will not (phase 3 programs an MEC HQD directly).
+- **Clocks:** sclk 600 / 678 / 2900 MHz; mclk 400 / 800 / 1000 MHz; fclk 400..2000 MHz in 8 steps.
+- `mem_info_vram_total` 512 MiB, all of it CPU-visible; GTT 7.47 GiB.
+
+### Phase 1 (2026-12-26, Akuma, kernel 443c11d5, `gpuprobe`)
+
+`/dev/gpu0` offered at boot. Every `gpuprobe` check passed on the hardware:
+
+- INFO: `1002:1902` rev `c0`, `vram_mc_base 0x8000000000`; the BARs match Linux's `resource` exactly.
+- Reserved ranges: the fbcon framebuffer `[0x4800000000, 0x48008ca000)` and the SMU pages `[0x4800a00000, 0x4800a02000)`.
+- BAR5 mapped: SMU `C2PMSG_90` reads 1.
+- The top 64 KiB of VRAM, mapped write-combining: `28211407 00000001 057870c9 6637003c ...`, byte-for-byte the head of
+  Linux's `amdgpu_discovery`.
+- Refusals: framebuffer EPERM, `MAP_PRIVATE` EINVAL, `PROT_EXEC` EACCES, second owner EBUSY.
+
+Open: `/dev/gpu0` opens but `ls /dev/gpu0` does not list it (it is a control path, like the other host-root nodes).
 
 ## Open questions
 

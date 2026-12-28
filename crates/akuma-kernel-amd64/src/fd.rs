@@ -515,6 +515,12 @@ pub fn dev_kvm_api_id(fd: u64) -> Option<u32> {
     .flatten()
 }
 
+/// Is `fd` a `/dev/gpu0` descriptor?
+#[must_use]
+pub fn is_dev_gpu(fd: u64) -> bool {
+    table_with(fd, |d| matches!(d, FileDescriptor::DevGpu)).unwrap_or(false)
+}
+
 /// Is `fd` a `/dev/fb0` descriptor?
 #[must_use]
 pub fn is_dev_fb(fd: u64) -> bool {

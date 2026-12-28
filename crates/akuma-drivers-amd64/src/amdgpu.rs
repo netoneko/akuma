@@ -111,6 +111,7 @@ pub fn init(cmdline: &str) -> Option<u32> {
     if let Some(akuma_pci::Bar::Memory { address, .. }) = dev.bars[VRAM_BAR] {
         VRAM_BAR_BASE.store(address, core::sync::atomic::Ordering::Release);
     }
+    offer_to_userspace(&dev);
     let bar = dev.bars[REG_BAR]?;
     let (size, _) = pci::probe_bar_size(dev.addr, REG_BAR as u8);
     if size < REG_BYTES {
@@ -148,6 +149,40 @@ pub fn init(cmdline: &str) -> Option<u32> {
             None
         }
     }
+}
+
+/// Offer the BARs to a userspace driver through `/dev/gpu0` (`akuma-gpudev`), with the two
+/// ranges of VRAM the kernel uses refused to its mappings: the console's framebuffer and the
+/// SMU buffer pages after it ([`metrics_page`]). Sizes are the probed ones.
+fn offer_to_userspace(dev: &pci::Device) {
+    let mut bars = [None; akuma_gpudev::BARS];
+    for (i, slot) in bars.iter_mut().enumerate() {
+        if let Some(akuma_pci::Bar::Memory { address, size, .. }) = dev.bars[i] {
+            let size = if size != 0 { size } else { pci::probe_bar_size(dev.addr, i as u8).0 };
+            if size != 0 {
+                *slot = Some(akuma_gpudev::Bar { phys: address, size });
+            }
+        }
+    }
+    let mut reserved = [(0, 0); akuma_gpudev::RESERVED];
+    if let Some(g) = akuma_kernel_amd64::drivers::services::display::geometry() {
+        reserved[0] = (g.phys, g.phys + u64::from(g.pitch) * u64::from(g.height));
+    }
+    if let Some((page, _)) = metrics_page() {
+        reserved[1] = (page, page + 8192);
+    }
+    akuma_kernel_amd64::drivers::services::gpudev::register(akuma_gpudev::Device {
+        vendor: dev.header.vendor_id,
+        device: dev.header.device_id,
+        revision: dev.header.revision,
+        bars,
+        wc_bar: VRAM_BAR,
+        reserved,
+        vram_mc_base: VRAM_MC_BASE.unwrap_or(0),
+        // The kernel's `gpudev::register` fills this from `gpumem=`.
+        sysmem: None,
+    });
+    say("/dev/gpu0 offered");
 }
 
 /// The boot firmware's watermarks, saved by the first `dcn_wm=linux` so `dcn_wm=boot` can put
@@ -312,7 +347,18 @@ pub fn dcn() -> Option<akuma_amdgpu::dcn36::Dcn> {
 }
 
 /// `drivers::GpuPower::smu_raw`: one message, logged with its answer.
+///
+/// A message outside the firmware's documented set (`smu14::message_defined`) is refused and
+/// logged, never sent: the answer is the firmware's own "unknown command" code.
 pub fn smu_raw(display: bool, msg: u16, arg: u32) -> Result<u32, u32> {
+    if !smu14::message_defined(display, msg) {
+        serial::puts(if display { "  [amdgpu] REFUSED smu d:0x" } else { "  [amdgpu] REFUSED smu p:0x" });
+        serial::put_hex(u64::from(msg));
+        serial::puts(" arg 0x");
+        serial::put_hex(u64::from(arg));
+        serial::puts(": not a documented message, not sent\n");
+        return Err(smu14::REFUSED);
+    }
     let mut g = MAILBOX.lock();
     let Some(mb) = g.as_mut() else { return Err(u32::MAX) };
     let r = if display { mb.send_display(msg, arg) } else { mb.send(msg, arg) };

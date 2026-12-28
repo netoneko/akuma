@@ -1459,7 +1459,7 @@ type BlockCache = ClockBlockCache;
 /// Build the block cache for a new filesystem instance. `cap` is the
 /// per-instance override from [`Ext2Filesystem::new_with_cache_cap`]; `None`
 /// sizes from the crate-global cap as before.
-fn make_block_cache(block_size: usize, cap: Option<usize>) -> BlockCache {
+pub(super) fn make_block_cache(block_size: usize, cap: Option<usize>) -> BlockCache {
     match cap {
         Some(bytes) => {
             let slots = core::cmp::max(64, bytes / block_size.max(1));

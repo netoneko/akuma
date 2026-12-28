@@ -181,11 +181,9 @@ pub extern "C" fn main() {
                 if let Some(cur) = fact(&text,"fclk_max") {
                     let cur = cur.parse::<u64>().ok();
                     let dram = fact(&text,"smu_metrics").and_then(powersaved::policy::dram_mbs);
-                    let target = fabric.step(cur,busy,dram);
+                    let gfx = fact(&text,"smu_metrics").and_then(powersaved::policy::gfx_mw);
+                    let target = fabric.step(cur,busy,dram,gfx);
                     if cur!=Some(target) { write_control(&format!("fclk_max={target}\n"))?; }
-                    // Sample DRAM traffic for the next lap while the ceiling is open (one SMU
-                    // message; the copy lands in /proc/power's `smu_metrics=`).
-                    if target > powersaved::policy::FCLK_IDLE { write_control("smu_metrics=1\n")?; }
                 }
             }
             // Fans: full from 87 C until under 75 C and 20 s past the last hot lap, on every policy. The reading is last lap's
@@ -197,7 +195,7 @@ pub extern "C" fn main() {
                     write_control(&format!("fan_rpm={rpm}\n"))?;
                     print(&format!("[powersaved] core {}: fan_rpm={rpm}\n", fact(&text, "smu_thermal").and_then(powersaved::policy::core_max_c).unwrap_or(0.0)));
                 }
-                // Both refresh /proc/power for the next lap; a kernel without the fan mailbox
+                // Both refresh /proc/power for the next lap (the fabric's DRAM and GPU readings too); a kernel without the fan mailbox
                 // refuses `fans=1`, which is not an error here.
                 write_control("smu_metrics=1\n")?;
                 let _ = write_control("fans=1\n");

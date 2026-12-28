@@ -1,0 +1,12 @@
+[package]
+name = "akuma-gpu-map"
+version = "0.1.0"
+edition = "2024"
+description = "The userspace GPU driver's mappings of /dev/gpu0 (BARs and the gpumem= RAM block) as owned, bounds-checked windows, and the few system calls it makes: the driver's only unsafe, with no libc or libakuma."
+
+[lints]
+workspace = true
+
+[dependencies]
+akuma-gpudev = { path = "../../crates/akuma-gpudev" }
+akuma-pod = { path = "../../crates/akuma-pod" }

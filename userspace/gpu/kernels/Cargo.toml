@@ -1,0 +1,21 @@
+# GPU kernels for the Radeon 840M (gfx1153), built by the nightly rustc's own LLVM:
+# `./build.sh` writes `kernels.elf`, the code object `gpu run` loads from /lib/gpu/.
+# Its own workspace: it targets `amdgcn-amd-amdhsa`, not the userspace triples.
+[package]
+name = "gpu-kernels"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = true
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

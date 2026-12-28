@@ -112,8 +112,12 @@ pub mod reserve {
         let Some(pages) = bytes.checked_add(align).and_then(|b| usize::try_from(b / 4096).ok()) else {
             return Init::NoMemory;
         };
-        let Some(alloc_pa) = akuma_pmm::alloc_pages_contiguous_zeroed(pages) else { return Init::NoMemory };
-        let base = (alloc_pa as u64 + align - 1) & !(align - 1);
+        // Claimed (`akuma_pmm::claims`): no page of the reserve is ever freed or share-counted,
+        // and `fork` maps it into a child as the same frames.
+        let Some(alloc_pa) = akuma_pmm::claims::claim_contiguous_zeroed(pages, akuma_pmm::claims::Owner::Kvmmem) else {
+            return Init::NoMemory;
+        };
+        let base = (alloc_pa.get() + align - 1) & !(align - 1);
         let placed = locked(|r| {
             if r.is_some() {
                 return false;
@@ -124,7 +128,9 @@ pub mod reserve {
         if placed {
             Init::Reserved
         } else {
-            akuma_pmm::free_pages_contiguous(alloc_pa, pages);
+            // Lost a race with another `init`: a claim is never released, so the block stays
+            // claimed and unused rather than being freed back. Boot-time and single-caller in
+            // practice; this only keeps a second caller from orphaning the first's slices.
             Init::AlreadyReserved
         }
     }

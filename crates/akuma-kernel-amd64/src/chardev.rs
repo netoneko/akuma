@@ -38,7 +38,7 @@ fn open(path: &str, flags: u32) -> Option<u64> {
     //
     // There was no check here at all (`SECURITY_AUDIT_2026_11_16.md` H2).
     let control =
-        matches!(path, "/dev/wifi0" | "/dev/power" | "/dev/kvm0" | "/dev/kvm" | "/dev/net/tun" | "/dev/input/kbd0");
+        matches!(path, "/dev/wifi0" | "/dev/power" | "/dev/gpu0" | "/dev/kvm0" | "/dev/kvm" | "/dev/net/tun" | "/dev/input/kbd0");
     if control || matches!(path, "/dev/fb0" | "/dev/input/mouse0") {
         if akuma_exec::process::current_process_shared().is_some_and(|p| p.box_id != 0) {
             return None;
@@ -69,6 +69,8 @@ fn open_control(root: akuma_primitives::HostRoot, path: &str, flags: u32) -> Opt
         // The power daemon's control device (`crate::power`), on every machine:
         // a box with no EC and no screen still has idle facts.
         "/dev/power" => open_power(root, flags),
+        // The GPU's BARs for a userspace driver (`crate::gpudev`), when a GPU driver offered them.
+        "/dev/gpu0" => open_gpu(root, flags),
         // The hypervisor's control device (`drivers::Hypervisor`), when armed.
         "/dev/kvm0" => open_kvm(root, flags),
         // The census stub, only with the `kvmapi` boot flag.
@@ -125,6 +127,16 @@ fn open_wifi(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
 
 fn open_power(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
     install(FileDescriptor::DevPower, flags)
+}
+
+fn open_gpu(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
+    let Some(proc) = akuma_exec::process::current_process_shared() else {
+        return errno::ESRCH;
+    };
+    if let Err(e) = crate::gpudev::open(proc.tgid) {
+        return if e == errno::ENODEV { errno::ENOENT } else { e };
+    }
+    install(FileDescriptor::DevGpu, flags)
 }
 
 fn open_kvm(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
@@ -198,6 +210,7 @@ fn ioctl(fd: u32, d: &FileDescriptor, req: u32, arg: u64) -> Option<u64> {
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_ioctl(req, arg),
         FileDescriptor::DevFb => crate::fbdev::ioctl(req, arg),
         FileDescriptor::DevFbView => crate::fbdev::observe_ioctl(req, arg),
+        FileDescriptor::DevGpu => crate::gpudev::ioctl(req, arg),
         _ => return None,
     })
 }
@@ -226,6 +239,8 @@ fn fstat(d: &FileDescriptor) -> Option<Result<Stat, akuma_primitives::errno::Err
         FileDescriptor::DevKvm(0) => chr(22, 0o600, 10, 0xF4),
         // A misc character device (10, 243), beside wifi0's.
         FileDescriptor::DevPower => chr(20, 0o600, 10, 0xF3),
+        // A misc character device (10, 245), root-only: the next free minor after kvm0's.
+        FileDescriptor::DevGpu => chr(24, 0o600, 10, 0xF5),
         // An fbdev node (29, 0), size 0: the size is `FBIOGET_FSCREENINFO`'s business.
         FileDescriptor::DevFb | FileDescriptor::DevFbView => chr(17, 0o660, 29, 0),
         _ => return None,
@@ -237,6 +252,11 @@ fn close(fd: u32, d: &FileDescriptor) {
         FileDescriptor::DevFb => {
             if let Some(p) = akuma_exec::process::current_process_shared() {
                 crate::fbdev::release(p.tgid);
+            }
+        }
+        FileDescriptor::DevGpu => {
+            if let Some(p) = akuma_exec::process::current_process_shared() {
+                crate::gpudev::release(p.tgid);
             }
         }
         FileDescriptor::DevTun => crate::drivers::hypervisor_tun_release(),

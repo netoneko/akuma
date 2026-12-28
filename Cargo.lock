@@ -96,6 +96,7 @@ dependencies = [
 name = "akuma-amdgpu"
 version = "0.1.0"
 dependencies = [
+ "akuma-elf-exec",
  "akuma-primitives",
 ]
 
@@ -229,6 +230,7 @@ dependencies = [
  "akuma-dwi2c",
  "akuma-fbcon",
  "akuma-fbdev",
+ "akuma-gpudev",
  "akuma-hda",
  "akuma-hid",
  "akuma-i2c-hid",
@@ -480,12 +482,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-gpudev"
+version = "0.1.0"
+dependencies = [
+ "akuma-pod",
+]
+
+[[package]]
 name = "akuma-hda"
 version = "0.1.0"
 
 [[package]]
 name = "akuma-hid"
 version = "0.1.0"
+
+[[package]]
+name = "akuma-hip"
+version = "0.1.0"
+dependencies = [
+ "akuma-amdgpu",
+]
 
 [[package]]
 name = "akuma-i2c-hid"
@@ -564,6 +580,7 @@ dependencies = [
  "akuma-fpcache-rw",
  "akuma-fpu-amd64",
  "akuma-gdt",
+ "akuma-gpudev",
  "akuma-idt-amd64",
  "akuma-irq-lock",
  "akuma-isolation",
