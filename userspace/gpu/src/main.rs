@@ -290,10 +290,12 @@ fn queue(g: &mut Gpu) {
     let mut w = g.compute_window().or_die();
     // Before its memory is cleared: a running queue still fetches from its ring and writes its pointers.
     let gc = g.gc;
-    match compute::queue_stop(&mut Block { regs: &mut g.regs, ip: &gc }, q.me, q.pipe, q.queue) {
-        Ok(compute::Stopped::Idle) => {}
-        Ok(how) => print(&format!("queue: the old one stopped ({how:?})\n")),
+    let stopped = match compute::queue_stop(&mut Block { regs: &mut g.regs, ip: &gc }, q.me, q.pipe, q.queue) {
+        Ok(how) => how,
         Err(e) => fail(&format!("queue stop: {e:?}")),
+    };
+    if stopped != compute::Stopped::Idle {
+        print(&format!("queue: the old one stopped ({stopped:?})\n"));
     }
     // Zero the whole area: ring, EOP, MQD, pointers, the hub's pages.
     psp::Vram::write(&mut w, COMPUTE, &alloc::vec![0u8; COMPUTE_BYTES as usize]);
@@ -319,6 +321,11 @@ fn queue(g: &mut Gpu) {
     }
     let (active, rptr, wptr) = g.hqd_state();
     print(&format!("queue: ME1 pipe 0 queue 0, ring {:#x} ({Q_RING_BYTES} bytes), doorbell dword {Q_DOORBELL_DW}; HQD active={active} rptr={rptr} wptr={wptr}\n", q.ring));
+    if stopped == compute::Stopped::Reset {
+        // Measured on the 840M: the first queue after a forced reset fetches nothing. Once the GART is back and its doorbell
+        // has been rung, the next load works; a second load, a wait or a doorbell without the GART is not enough.
+        print("queue: after a forced reset this one does not run yet: gpu gart; gpu ping (fails); gpu queue; gpu gart\n");
+    }
 }
 
 fn ping(g: &mut Gpu) {
