@@ -6,7 +6,7 @@
   "crates/akuma-exec-core": 1,
   "crates/akuma-ext2": 14,
   "crates/akuma-fbcon": 1,
-  "crates/akuma-fdtable": 9,
+  "crates/akuma-fdtable": 10,
   "crates/akuma-i2c-hid": 1,
   "crates/akuma-isolation": 9,
   "crates/akuma-kernel-amd64": 14,
