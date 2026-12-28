@@ -184,8 +184,7 @@ pub fn poll() -> bool {
                     if timed_out && state != tcp::State::Closed {
                         net.sockets.get_mut::<tcp::Socket>(handle).abort();
                     }
-                    net.sockets.remove(handle);
-                    SOCKETS_LIVE.fetch_sub(1, Ordering::Relaxed);
+                    sockets::remove_tcp(&mut net.sockets, handle);
                     net.pending_removal.swap_remove(i);
                 } else {
                     i += 1;

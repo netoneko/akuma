@@ -56,8 +56,7 @@ fn reclaim_pending_slots(net: &mut NetworkState, want: usize) -> usize {
         let Some((idx, _)) = oldest else { break };
         let (handle, _) = net.pending_removal[idx];
         net.sockets.get_mut::<tcp::Socket>(handle).abort();
-        net.sockets.remove(handle);
-        SOCKETS_LIVE.fetch_sub(1, Ordering::Relaxed);
+        remove_tcp(&mut net.sockets, handle);
         net.pending_removal.swap_remove(idx);
         freed += 1;
         crate::SOCKET_SLOTS_RECLAIMED.fetch_add(1, Ordering::Relaxed);
@@ -124,8 +123,51 @@ pub fn socket_soft_cap() -> usize {
     SOCKET_SOFT_CAP.load(Ordering::Relaxed)
 }
 
+/// How many more sockets may have a [`TCP_RX_BUFFER_LARGE`] receive buffer. 0 until the kernel calls
+/// [`set_large_rx_budget`], so a kernel that never does keeps the small buffers.
+static LARGE_RX_LEFT: AtomicUsize = AtomicUsize::new(0);
+
+/// Let up to `bytes` of heap go to large receive buffers. Called once, at network init.
+pub fn set_large_rx_budget(bytes: usize) {
+    LARGE_RX_LEFT.store(bytes / TCP_RX_BUFFER_LARGE, Ordering::Relaxed);
+}
+
+/// A zeroed large receive buffer, or `None` when the budget is spent or the heap refuses.
+fn large_rx_buffer() -> Option<Vec<u8>> {
+    LARGE_RX_LEFT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).ok()?;
+    let mut v = Vec::new();
+    if v.try_reserve_exact(TCP_RX_BUFFER_LARGE).is_err() {
+        LARGE_RX_LEFT.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    v.resize(TCP_RX_BUFFER_LARGE, 0);
+    Some(v)
+}
+
+/// The one way a TCP socket leaves the set: it returns a large buffer to the budget.
+pub(crate) fn remove_tcp(sockets: &mut SocketSet<'static>, handle: SocketHandle) {
+    if let smoltcp::socket::Socket::Tcp(s) = sockets.remove(handle)
+        && s.recv_capacity() == TCP_RX_BUFFER_LARGE
+    {
+        LARGE_RX_LEFT.fetch_add(1, Ordering::Relaxed);
+    }
+    SOCKETS_LIVE.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// A TCP socket for a listener's pool: small buffers, held for the listener's whole life.
 #[must_use]
 pub fn socket_create() -> Option<SocketHandle> {
+    create_tcp(false)
+}
+
+/// A TCP socket for `socket(2)`, most likely to connect out. A sender may have one receive buffer in flight
+/// a round trip, so this one is large while the budget lasts.
+#[must_use]
+pub fn socket_create_stream() -> Option<SocketHandle> {
+    create_tcp(true)
+}
+
+fn create_tcp(large_rx: bool) -> Option<SocketHandle> {
     with_network(|net| {
         let mut cap = SOCKET_SOFT_CAP.load(Ordering::Relaxed);
         if sockets_live() >= cap {
@@ -149,7 +191,8 @@ pub fn socket_create() -> Option<SocketHandle> {
                 }
             }
         }
-        let rx_buffer = tcp::SocketBuffer::new(vec![0; TCP_RX_BUFFER_SIZE]);
+        let rx = if large_rx { large_rx_buffer() } else { None };
+        let rx_buffer = tcp::SocketBuffer::new(rx.unwrap_or_else(|| vec![0; TCP_RX_BUFFER_SIZE]));
         let tx_buffer = tcp::SocketBuffer::new(vec![0; TCP_TX_BUFFER_SIZE]);
         let mut socket = tcp::Socket::new(rx_buffer, tx_buffer);
         socket.set_nagle_enabled(false);
@@ -177,4 +220,30 @@ pub fn socket_create() -> Option<SocketHandle> {
         SOCKETS_LIVE.fetch_add(1, Ordering::Relaxed);
         Some(net.sockets.add(socket))
     }).flatten()
+}
+
+#[cfg(test)]
+mod large_rx_tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_is_spent_and_given_back() {
+        assert!(large_rx_buffer().is_none(), "no budget until the kernel sets one");
+        set_large_rx_budget(2 * TCP_RX_BUFFER_LARGE + 1);
+        let a = large_rx_buffer().unwrap();
+        assert_eq!(a.len(), TCP_RX_BUFFER_LARGE);
+        let _b = large_rx_buffer().unwrap();
+        assert!(large_rx_buffer().is_none());
+
+        let mut set = SocketSet::new(Vec::new());
+        SOCKETS_LIVE.fetch_add(2, Ordering::Relaxed);
+        let tx = || tcp::SocketBuffer::new(vec![0; 16]);
+        let small = set.add(tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX_BUFFER_SIZE]), tx()));
+        let large = set.add(tcp::Socket::new(tcp::SocketBuffer::new(a), tx()));
+        remove_tcp(&mut set, small);
+        assert!(large_rx_buffer().is_none(), "a small socket returns nothing");
+        remove_tcp(&mut set, large);
+        assert!(large_rx_buffer().is_some());
+        set_large_rx_budget(0);
+    }
 }

@@ -248,7 +248,7 @@ pub struct KernelSocket {
 impl KernelSocket {
     #[must_use] 
     pub fn new_stream() -> Option<Self> {
-        let handle = smoltcp_net::socket_create()?;
+        let handle = smoltcp_net::socket_create_stream()?;
         let box_id = (runtime().current_box_id)();
         Some(Self {
             inner: SocketType::Stream(handle),

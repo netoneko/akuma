@@ -27,10 +27,14 @@ pub(crate) const SOCKET_SOFT_CAP_START: usize = if MAX_SOCKETS < 128 { MAX_SOCKE
 
 // Reduced from 64KB to 16KB per direction to save heap memory.
 // 40 sockets × 32KB = 1.25MB vs 40 × 128KB = 5MB.
-// 16KB is still plenty for TLS handshakes and HTTP requests.
+// 16KB is still plenty for TLS handshakes and HTTP requests, and for a server's pool. It is not for a
+// download: at most one receive buffer is in flight a round trip, 0.28 MB/s at 58 ms.
 
 pub(crate) const TCP_RX_BUFFER_SIZE: usize = 16384;
 pub(crate) const TCP_TX_BUFFER_SIZE: usize = 16384;
+/// The receive buffer of a socket made by `socket(2)`, while the budget lasts (`sockets::set_large_rx_budget`).
+/// About 90 full frames: below the 128-frame receive queue of `akuma-net-nic::queued`.
+pub(crate) const TCP_RX_BUFFER_LARGE: usize = 128 * 1024;
 pub(crate) const SOCKET_GC_TIMEOUT_US: u64 = 30_000_000; // 30 seconds
 
 /// How long a TCP socket may sit in `SynSent` before the connect is abandoned.

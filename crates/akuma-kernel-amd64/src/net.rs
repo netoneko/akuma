@@ -446,6 +446,7 @@ fn report_init(r: Result<(), &'static str>) -> bool {
     // Every stack bring-up funnels through here, whichever NIC (or none) it
     // came up on; the policy does not depend on the stack being up.
     akuma_net::dns::set_fallback_resolvers(&FALLBACK_RESOLVERS);
+    akuma_net::smoltcp_net::set_large_rx_budget(akuma_alloc::stats().heap_size / 64);
     match r {
         Ok(()) => {
             serial::puts("  net:  stack up\n");
