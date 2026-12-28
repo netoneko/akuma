@@ -21,6 +21,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use akuma_amdgpu::GpuAddr;
 use akuma_amdgpu::hsameta::{self, Kind, Shape};
 
 #[cfg(test)]
@@ -74,13 +75,13 @@ impl HipError {
 /// First fit over a free list, every block aligned to [`Arena::ALIGN`]; frees coalesce.
 #[derive(Debug)]
 pub struct Arena {
-    base: u64,
+    base: GpuAddr,
     len: u64,
     /// start -> (bytes asked for, bytes taken), of live allocations: checks use the first,
     /// the free list the second.
-    live: BTreeMap<u64, (u64, u64)>,
+    live: BTreeMap<GpuAddr, (u64, u64)>,
     /// start -> size, of free runs, coalesced.
-    free: BTreeMap<u64, u64>,
+    free: BTreeMap<GpuAddr, u64>,
 }
 
 impl Arena {
@@ -89,10 +90,10 @@ impl Arena {
 
     /// An arena over `[base, base + len)`; `base` must be [`ALIGN`](Self::ALIGN)ed.
     #[must_use]
-    pub fn new(base: u64, len: u64) -> Self {
+    pub fn new(base: GpuAddr, len: u64) -> Self {
         let mut free = BTreeMap::new();
         let len = len & !(Self::ALIGN - 1);
-        if len > 0 && base.is_multiple_of(Self::ALIGN) {
+        if len > 0 && base.get().is_multiple_of(Self::ALIGN) {
             free.insert(base, len);
         }
         Self { base, len, live: BTreeMap::new(), free }
@@ -100,7 +101,7 @@ impl Arena {
 
     /// `size` bytes, or `None` when no free run is large enough. `size` 0 is refused (`hipMalloc`
     /// of 0 answers a null pointer without asking).
-    pub fn alloc(&mut self, size: u64) -> Option<u64> {
+    pub fn alloc(&mut self, size: u64) -> Option<GpuAddr> {
         let want = size.checked_next_multiple_of(Self::ALIGN)?;
         if want == 0 {
             return None;
@@ -116,7 +117,7 @@ impl Arena {
 
     /// Free the allocation that starts at `addr`; the bytes it took. `None` if `addr` starts no
     /// live allocation (a double free, an interior pointer, a foreign pointer).
-    pub fn free(&mut self, addr: u64) -> Option<u64> {
+    pub fn free(&mut self, addr: GpuAddr) -> Option<u64> {
         let (_, size) = self.live.remove(&addr)?;
         let (mut at, mut run) = (addr, size);
         if let Some((&next, &n)) = self.free.range(at + run..).next()
@@ -139,7 +140,7 @@ impl Arena {
     /// Is `[addr, addr + len)` inside one live allocation, as asked for (the rounding is not
     /// the caller's)? Its offset from the arena's base if so. `len` 0 still needs `addr` inside.
     #[must_use]
-    pub fn check(&self, addr: u64, len: u64) -> Option<u64> {
+    pub fn check(&self, addr: GpuAddr, len: u64) -> Option<u64> {
         let (&start, &(size, _)) = self.live.range(..=addr).next_back()?;
         let end = addr.checked_add(len.max(1))?;
         (end <= start + size).then(|| addr - self.base)
@@ -148,8 +149,8 @@ impl Arena {
     /// Is `addr` inside the arena's range at all (allocated or not)? For telling a device
     /// pointer from a host one when a copy does not say.
     #[must_use]
-    pub const fn in_range(&self, addr: u64) -> bool {
-        addr >= self.base && addr - self.base < self.len
+    pub const fn in_range(&self, addr: GpuAddr) -> bool {
+        addr.get() >= self.base.get() && addr.get() - self.base.get() < self.len
     }
 
     /// Bytes in live allocations.

@@ -75,9 +75,9 @@ fn pm4_packets() {
     let scratch = idx(&gc(), SCRATCH_REG0);
     assert_eq!(scratch, 0xc040);
     assert_eq!(pm4::set_uconfig_reg(scratch, 0xdead_beef), [0xc001_7900, 0x40, 0xdead_beef]);
-    assert_eq!(pm4::write_data(0x80_1100_3104, 7), [0xc003_3700, 0x0010_0500, 0x1100_3104, 0x80, 7]);
+    assert_eq!(pm4::write_data(crate::GpuAddr::new(0x80_1100_3104), 7), [0xc003_3700, 0x0010_0500, 0x1100_3104, 0x80, 7]);
     // `PACKET3(PACKET3_RELEASE_MEM, 6)` as `gfx_v11_0_ring_emit_fence` emits it, 64-bit data.
-    let f = pm4::release_mem(0x80_1100_3200, 0x1_0000_0002);
+    let f = pm4::release_mem(crate::GpuAddr::new(0x80_1100_3200), 0x1_0000_0002);
     assert_eq!(f[0], 0xc006_4900);
     assert_eq!(f[1], 0x0660_3514);
     assert_eq!(f[2], 0x4000_0000);

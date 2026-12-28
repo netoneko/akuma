@@ -17,6 +17,7 @@ use std::format;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::vec::Vec;
 
+use akuma_amdgpu::GpuAddr;
 use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::hsameta::{self, Shape};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
@@ -219,9 +220,9 @@ impl Runtime {
         if gart.va != GART_VA {
             return Err(refuse(HipError::NoDevice, &format!("init: the GART maps {:#x}, not {GART_VA:#x}", gart.va)));
         }
-        let mut arena = Arena::new(gart.va, gart.bytes);
-        let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?;
-        let ka_ring = arena.alloc(KA_RING_BYTES).ok_or(HipError::OutOfMemory)?;
+        let mut arena = Arena::new(GpuAddr::new(gart.va), gart.bytes);
+        let scratch = arena.alloc(4096).ok_or(HipError::OutOfMemory)?.get();
+        let ka_ring = arena.alloc(KA_RING_BYTES).ok_or(HipError::OutOfMemory)?.get();
         if ka_ring + KA_RING_BYTES > GART_VA + GART_CONTROL {
             return Err(refuse(HipError::NoDevice, "init: the argument ring is outside the uncached head of gpumem"));
         }
@@ -273,7 +274,7 @@ impl Runtime {
     /// # Errors
     /// [`HipError::OutOfMemory`].
     pub fn malloc(&mut self, size: u64) -> Result<u64, HipError> {
-        self.arena.alloc(size).ok_or(HipError::OutOfMemory)
+        self.arena.alloc(size).map(GpuAddr::get).ok_or(HipError::OutOfMemory)
     }
 
     /// `hipFree`.
@@ -282,18 +283,18 @@ impl Runtime {
     /// [`HipError::InvalidDevicePointer`] for a pointer that starts no live allocation (logged).
     pub fn free(&mut self, ptr: u64) -> Result<(), HipError> {
         self.drain()?;
-        self.arena.free(ptr).map(|_| ()).ok_or_else(|| refuse(HipError::InvalidDevicePointer, &format!("hipFree({ptr:#x})")))
+        self.arena.free(GpuAddr::new(ptr)).map(|_| ()).ok_or_else(|| refuse(HipError::InvalidDevicePointer, &format!("hipFree({ptr:#x})")))
     }
 
     /// Is `ptr` in the device range (allocated or not)?
     #[must_use]
     pub const fn is_device(&self, ptr: u64) -> bool {
-        self.arena.in_range(ptr)
+        self.arena.in_range(GpuAddr::new(ptr))
     }
 
     /// The offset into the block of a checked device range.
     fn device(&self, ptr: u64, len: u64, what: &str) -> Result<usize, HipError> {
-        let off = self.arena.check(ptr, len).ok_or_else(|| {
+        let off = self.arena.check(GpuAddr::new(ptr), len).ok_or_else(|| {
             refuse(HipError::InvalidDevicePointer, &format!("{what}: [{ptr:#x}, +{len:#x}) is not inside one live allocation"))
         })?;
         usize::try_from(off).map_err(|_| HipError::InvalidValue)
@@ -695,13 +696,13 @@ impl Runtime {
             old => {
                 if let Some((at, _)) = old {
                     self.drain()?;
-                    self.arena.free(at);
+                    self.arena.free(GpuAddr::new(at));
                     self.scratch_buf = None;
                 }
                 let bytes = u64::from(need) * u64::from(SCRATCH_WAVES) * SCRATCH_SES;
                 let at = self.arena.alloc(bytes).ok_or_else(|| {
                     refuse(HipError::OutOfMemory, &format!("{name}: {bytes} bytes of scratch ({need} a wave)"))
-                })?;
+                })?.get();
                 self.scratch_buf = Some((at, need));
                 (at, need)
             }
@@ -790,7 +791,7 @@ impl Runtime {
     /// [`HipError::InvalidValue`] (logged).
     pub fn device_pointer(&self, p: u64) -> Result<u64, HipError> {
         self.arena
-            .check(p, 0)
+            .check(GpuAddr::new(p), 0)
             .map(|_| p)
             .ok_or_else(|| refuse(HipError::InvalidValue, &format!("hipHostGetDevicePointer({p:#x}): not memory from hipHostMalloc")))
     }

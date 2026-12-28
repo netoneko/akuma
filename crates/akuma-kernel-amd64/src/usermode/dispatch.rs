@@ -814,7 +814,7 @@ fn mem(call: Syscall, a: [u64; 6]) -> Option<u64> {
         // `/dev/fb0`: the device's pixels, mapped write-combining — this
         // kernel's own device, ahead of glue's file rules.
         // `/dev/gpu0`: a piece of one of the GPU's BARs, for the userspace driver.
-        Syscall::Mmap if crate::fd::is_dev_gpu(a5) => crate::gpudev::mmap(a1, a2, a3 as u32, a4 as u32, a6),
+        Syscall::Mmap if crate::fd::is_dev_gpu(a5) => crate::gpudev::mmap(akuma_primitives::addr::VirtAddr::new(a1 as usize), a2, a3 as u32, a4 as u32, a6),
         Syscall::Mmap if crate::fd::is_dev_fb(a5) => crate::mm::mmap_framebuffer(a1, a2, a3 as u32, a4 as u32, a6),
         Syscall::Mmap => to_glue(call, [a1, a2, a3, a4, a5, a6]),
         Syscall::Munmap => to_glue(call, [a1, a2, 0, 0, 0, 0]),

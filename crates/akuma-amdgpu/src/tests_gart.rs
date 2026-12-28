@@ -3,6 +3,8 @@ extern crate std;
 use std::collections::HashMap;
 use std::vec::Vec;
 
+use akuma_primitives::addr::PhysAddr;
+
 use crate::Regs;
 use crate::compute::{Block, regs as cr};
 use crate::discovery::{Ip, MAX_BASES};
@@ -52,17 +54,17 @@ fn yoga_regs(f: &mut File) {
 const KEEP_OUT: Untranslated = Untranslated { fb: (0x80_0000_0000, 0x80_2000_0000), aperture: (0x80_0000_0000, 0x80_2000_0000) };
 
 fn gart() -> Gart {
-    Gart { va: 0x100_0000_0000, ram: 0x1_2350_0000, bytes: 64 << 20, table: 0x80_1180_0000, mtype: Mtype::Uncached, frag: 0 }
+    Gart { va: 0x100_0000_0000, ram: PhysAddr::new(0x1_2350_0000), bytes: 64 << 20, table: 0x80_1180_0000, mtype: Mtype::Uncached, frag: 0 }
 }
 
 #[test]
 fn system_pte_bits() {
-    let e = gart::system_pte(0x1_2345_6000, Mtype::Uncached, 0);
+    let e = gart::system_pte(PhysAddr::new(0x1_2345_6000), Mtype::Uncached, 0);
     assert_eq!(e & pte::ADDR_MASK, 0x1_2345_6000);
     assert_eq!(e & 0x7f, pte::VALID | pte::SYSTEM | pte::SNOOPED | pte::EXECUTABLE | pte::READABLE | pte::WRITEABLE);
     assert_eq!(e >> pte::MTYPE_SHIFT, 3, "MTYPE_UC at bit 48");
-    assert_eq!(gart::system_pte(0x1000, Mtype::Cached, 9) & pte::FRAG_MASK, 9 << 7);
-    assert_eq!(gart::system_pte(0x1fff, Mtype::Cached, 0) & pte::ADDR_MASK, 0x1000, "the offset bits are dropped");
+    assert_eq!(gart::system_pte(PhysAddr::new(0x1000), Mtype::Cached, 9) & pte::FRAG_MASK, 9 << 7);
+    assert_eq!(gart::system_pte(PhysAddr::new(0x1fff), Mtype::Cached, 0) & pte::ADDR_MASK, 0x1000, "the offset bits are dropped");
 }
 
 #[test]
@@ -77,14 +79,14 @@ fn placement_checks() {
     assert_eq!(Gart { va: 0x7f_ff00_0000, ..gart() }.check(&KEEP_OUT), Err(Error::Overlap), "straddling the FB start");
     assert_eq!(Gart { va: gart::VA_LIMIT - 4096, ..gart() }.check(&KEEP_OUT), Err(Error::OutOfRange));
     assert_eq!(Gart { va: 0xffff_ffff_ffff_f000, ..gart() }.check(&KEEP_OUT), Err(Error::OutOfRange));
-    assert_eq!(Gart { ram: 0x1_2350_0800, ..gart() }.check(&KEEP_OUT), Err(Error::Unaligned));
+    assert_eq!(Gart { ram: PhysAddr::new(0x1_2350_0800), ..gart() }.check(&KEEP_OUT), Err(Error::Unaligned));
     assert_eq!(Gart { bytes: 0, ..gart() }.check(&KEEP_OUT), Err(Error::Unaligned));
     assert_eq!(Gart { frag: 9, ..gart() }.check(&KEEP_OUT), Err(Error::Fragment), "ram is 1 MiB- but not 2 MiB-aligned");
 }
 
 #[test]
 fn fragments_need_aligned_runs() {
-    let g = Gart { ram: 0x1_2000_0000, frag: 9, ..gart() };
+    let g = Gart { ram: PhysAddr::new(0x1_2000_0000), frag: 9, ..gart() };
     assert_eq!(g.check(&KEEP_OUT), Ok(()));
     assert_eq!(Gart { bytes: (64 << 20) + 4096, ..g }.check(&KEEP_OUT), Err(Error::Fragment));
     assert_eq!(Gart { frag: 32, ..g }.check(&KEEP_OUT), Err(Error::Fragment));
@@ -96,7 +98,7 @@ fn fill_is_linear() {
     let mut t = [0u64; 4];
     gart::fill(&g, 10, &mut t).unwrap();
     for (i, e) in t.iter().enumerate() {
-        assert_eq!(e & pte::ADDR_MASK, g.ram + (10 + i as u64) * 4096);
+        assert_eq!(e & pte::ADDR_MASK, g.ram.get() + (10 + i as u64) * 4096);
     }
     let pages = g.bytes / 4096;
     assert_eq!(gart::fill(&g, pages - 4, &mut t), Ok(()));

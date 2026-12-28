@@ -117,7 +117,7 @@ pub mod reserve {
         let Some(alloc_pa) = akuma_pmm::claims::claim_contiguous_zeroed(pages, akuma_pmm::claims::Owner::Kvmmem) else {
             return Init::NoMemory;
         };
-        let base = (alloc_pa as u64 + align - 1) & !(align - 1);
+        let base = (alloc_pa.get() + align - 1) & !(align - 1);
         let placed = locked(|r| {
             if r.is_some() {
                 return false;

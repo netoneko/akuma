@@ -10,6 +10,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use akuma_gpudev::{Device, Open, GPU_IOC_INFO};
+use akuma_primitives::addr::{PhysAddr, VirtAddr};
 
 use crate::fd::errno;
 
@@ -31,7 +32,7 @@ pub fn register(mut d: Device) {
         let align = akuma_gpudev::SYSMEM_ALIGN;
         let pages = usize::try_from((bytes + align) / akuma_gpudev::PAGE_SIZE).unwrap_or(usize::MAX);
         if let Some(pa) = akuma_pmm::claims::claim_contiguous_zeroed(pages, akuma_pmm::claims::Owner::Gpumem) {
-            let phys = (pa as u64).next_multiple_of(align);
+            let phys = pa.get().next_multiple_of(align);
             d.sysmem = Some(akuma_gpudev::Bar { phys, size: bytes });
             serial::puts("  [gpu0] gpumem: 0x");
             serial::put_hex(bytes);
@@ -98,7 +99,7 @@ pub fn ioctl(req: u32, arg: u64) -> u64 {
 }
 
 /// `mmap` of a `/dev/gpu0` descriptor: a page-aligned piece of one BAR (`akuma_gpudev::mmap_plan`).
-pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
+pub fn mmap(addr: VirtAddr, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
     use akuma_gpudev::{Caching, MapRefusal};
     use akuma_syscalls_linux::flags::map::MAP_SHARED;
     use akuma_syscalls_linux::flags::prot::PROT_EXEC;
@@ -115,5 +116,5 @@ pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, offset: u64) -> u64 {
         Caching::WriteCombine => akuma_mmu::MemAttr::WriteCombine,
         Caching::Uncached => akuma_mmu::MemAttr::Device,
     };
-    crate::mm::mmap_device_range(addr, flags, prot, plan.phys, plan.pages, attr)
+    crate::mm::mmap_device_range(addr, flags, prot, PhysAddr::new(plan.phys), plan.pages, attr)
 }

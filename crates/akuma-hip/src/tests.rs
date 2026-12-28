@@ -3,7 +3,7 @@ extern crate std;
 use super::*;
 use std::vec;
 
-const BASE: u64 = 0x100_0000_0000;
+const BASE: GpuAddr = GpuAddr::new(0x100_0000_0000);
 const BUNDLE: &[u8] = include_bytes!("../../akuma-amdgpu/src/testdata/vadd.bundle");
 const VADD: &str = "_Z4vaddPKfS0_Pfi";
 
@@ -14,7 +14,7 @@ fn arena_allocates_aligned_and_reuses_freed_space() {
     let y = a.alloc(1000).unwrap();
     assert_eq!(x, BASE);
     assert_eq!(y, BASE + 256, "100 bytes take one 256-byte granule");
-    assert!(y.is_multiple_of(Arena::ALIGN));
+    assert!(y.get().is_multiple_of(Arena::ALIGN));
     assert_eq!(a.used(), 256 + 1024);
     assert_eq!(a.free(x), Some(256));
     assert_eq!(a.alloc(200), Some(x), "first fit reuses the hole");
@@ -25,7 +25,7 @@ fn arena_allocates_aligned_and_reuses_freed_space() {
 #[test]
 fn frees_coalesce_back_to_one_run() {
     let mut a = Arena::new(BASE, 1 << 20);
-    let p: std::vec::Vec<u64> = (0..8).map(|_| a.alloc(4096).unwrap()).collect();
+    let p: std::vec::Vec<GpuAddr> = (0..8).map(|_| a.alloc(4096).unwrap()).collect();
     for q in [p[1], p[3], p[2], p[0], p[7], p[5], p[6], p[4]] {
         a.free(q).unwrap();
     }
@@ -46,9 +46,9 @@ fn pointers_are_checked_against_live_allocations() {
     let z = a.alloc(4000).unwrap();
     assert_eq!(a.check(z + 3984, 16), Some(z - BASE + 3984), "the last bytes asked for");
     assert_eq!(a.check(z + 3984, 64), None, "into the rounding: not the caller's");
-    assert_eq!(a.check(BASE - 1, 1), None, "below the arena");
-    assert_eq!(a.check(0xdead_0000, 4), None, "a host pointer");
-    assert_eq!(a.check(u64::MAX - 2, 8), None, "wrapping");
+    assert_eq!(a.check(GpuAddr::new(BASE.get() - 1), 1), None, "below the arena");
+    assert_eq!(a.check(GpuAddr::new(0xdead_0000), 4), None, "a host pointer");
+    assert_eq!(a.check(GpuAddr::new(u64::MAX - 2), 8), None, "wrapping");
     a.free(x).unwrap();
     assert_eq!(a.check(x, 4), None, "freed: a stale pointer is refused");
     assert_eq!(a.free(x), None, "double free");

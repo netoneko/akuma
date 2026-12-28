@@ -1516,7 +1516,7 @@ fn share_parent_memory_into(
         let class = akuma_user_tree::fork_leaf(
             // A claimed page (`gpumem=`, `kvmmem=`) is write-back RAM its owner holds, not the
             // process: no share count, no copy-on-write, the same frame in the child.
-            if leaf.attr == akuma_mmu::MemAttr::WriteBack && akuma_pmm::claims::claimed_by(pa).is_none() {
+            if leaf.attr == akuma_mmu::MemAttr::WriteBack && akuma_pmm::claims::claimed_by(crate::PhysAddr::from_usize(pa)).is_none() {
                 akuma_user_tree::Backing::Ram
             } else {
                 akuma_user_tree::Backing::Device

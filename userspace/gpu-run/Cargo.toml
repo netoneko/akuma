@@ -11,3 +11,4 @@ workspace = true
 akuma-gpu-map = { path = "../gpu-map" }
 akuma-amdgpu = { path = "../../crates/akuma-amdgpu" }
 akuma-gpudev = { path = "../../crates/akuma-gpudev" }
+akuma-primitives = { path = "../../crates/akuma-primitives" }

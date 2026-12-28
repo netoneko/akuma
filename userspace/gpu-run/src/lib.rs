@@ -21,10 +21,11 @@ use core::fmt;
 
 use akuma_amdgpu::codeobj::{self, Descriptor, Launch};
 use akuma_amdgpu::compute::{self, Block, Queue, pm4, regs as cr};
-use akuma_amdgpu::{Regs, discovery, gart, psp};
+use akuma_amdgpu::{GpuAddr, Regs, discovery, gart, psp};
 use akuma_gpu_map::sys::{self, Fd};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
 use akuma_gpudev::{Info, bar_offset};
+use akuma_primitives::addr::PhysAddr;
 
 /// The driver's work area in VRAM: ring, command buffer, fence, firmware staging. Clear of the
 /// fbcon framebuffer and the SMU pages (`/dev/gpu0` refuses those anyway).
@@ -360,7 +361,7 @@ impl Gpu {
         }
         let table = self.addressing()?.sys_base + GART_TABLE;
         let frag = if sm.phys.is_multiple_of(2 << 20) && sm.size.is_multiple_of(2 << 20) { 9 } else { 0 };
-        Ok(gart::Gart { va: GART_VA, ram: sm.phys, bytes: sm.size, table, mtype: gart::Mtype::Uncached, frag })
+        Ok(gart::Gart { va: GART_VA, ram: PhysAddr::new(sm.phys), bytes: sm.size, table, mtype: gart::Mtype::Uncached, frag })
     }
 
     /// The VM fault status and the faulting page; status 0 means no GPU access missed.
@@ -416,7 +417,7 @@ impl Gpu {
         psp::Vram::fence(win);
         let mut sub = Submitter::new(self, win)?;
         sub.submit(win, &pkt[..used]);
-        sub.submit(win, &pm4::release_mem(mc + Q_FENCE, seq));
+        sub.submit(win, &pm4::release_mem(GpuAddr::new(mc + Q_FENCE), seq));
         let start = sys::monotonic_us();
         loop {
             if win.u64_at(COMPUTE + Q_FENCE) == seq {
@@ -537,7 +538,7 @@ impl Launcher {
         pkt[..2].copy_from_slice(&pm4::cs_partial_flush());
         let used = 2 + codeobj::dispatch_with(desc, launch, g.gc.bases[0], gcr, &mut pkt[2..2 + 72]).map_err(Error::Dispatch)?;
         self.seq += 1;
-        pkt[used..used + 8].copy_from_slice(&pm4::release_mem(fence, self.seq));
+        pkt[used..used + 8].copy_from_slice(&pm4::release_mem(GpuAddr::new(fence), self.seq));
         self.sub.put(win, &pkt[..used + 8]);
         self.unrung = true;
         if ring {
@@ -552,7 +553,7 @@ impl Launcher {
         self.seq += 1;
         let mut pkt = [0u32; 10];
         pkt[..2].copy_from_slice(&pm4::cs_partial_flush());
-        pkt[2..].copy_from_slice(&pm4::release_mem(fence, self.seq));
+        pkt[2..].copy_from_slice(&pm4::release_mem(GpuAddr::new(fence), self.seq));
         self.sub.put(win, &pkt);
         self.unrung = true;
         self.ring(win);

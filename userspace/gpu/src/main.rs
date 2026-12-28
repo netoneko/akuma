@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 
 use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::compute::{self, Block, Hub, pm4, regs as cr};
-use akuma_amdgpu::{Regs, discovery, gart, gc11, hsameta, psp, smu14, ucode};
+use akuma_amdgpu::{GpuAddr, Regs, discovery, gart, gc11, hsameta, psp, smu14, ucode};
 use akuma_gpu_map::store_fence;
 use gpu_run::{
     COMPUTE, COMPUTE_BYTES, GART_CONTROL, GART_TABLE, GART_TABLE_MAX, Gpu, HUB_DEFAULT_PAGE, HUB_FAULT_PAGE, HUB_PAGE_TABLE, LAYOUT, Q_CODE,
@@ -368,7 +368,7 @@ fn ping(g: &mut Gpu) {
     // 2. WRITE_DATA to VRAM.
     psp::Vram::write(&mut w, COMPUTE + Q_TEST, &0u32.to_le_bytes());
     psp::Vram::fence(&mut w);
-    submit(&mut w, &pm4::write_data(desc.ring - Q_RING + Q_TEST, 0xcafe_f00d), "WRITE_DATA");
+    submit(&mut w, &pm4::write_data(GpuAddr::new(desc.ring - Q_RING + Q_TEST), 0xcafe_f00d), "WRITE_DATA");
     let start = uptime();
     loop {
         let v = w.u32_at(COMPUTE + Q_TEST);
@@ -386,7 +386,7 @@ fn ping(g: &mut Gpu) {
     let seq = 0x1_0000_0000 | (uptime() & 0xffff_ffff); // fresh each run
     psp::Vram::write(&mut w, COMPUTE + Q_FENCE, &0u64.to_le_bytes());
     psp::Vram::fence(&mut w);
-    submit(&mut w, &pm4::release_mem(desc.ring - Q_RING + Q_FENCE, seq), "RELEASE_MEM");
+    submit(&mut w, &pm4::release_mem(GpuAddr::new(desc.ring - Q_RING + Q_FENCE), seq), "RELEASE_MEM");
     let start = uptime();
     loop {
         let v = u64::from(w.u32_at(COMPUTE + Q_FENCE)) | (u64::from(w.u32_at(COMPUTE + Q_FENCE + 4)) << 32);
@@ -440,7 +440,7 @@ fn run_iota(gpu: &mut Gpu, wgs: u32) {
     let seq = 0x2_0000_0000 | (uptime() & 0xffff_ffff);
     let mut sub = Submitter::new(g, &mut win).or_die();
     sub.submit(&mut win, &pkt[..used]);
-    sub.submit(&mut win, &pm4::release_mem(mc + Q_FENCE, seq));
+    sub.submit(&mut win, &pm4::release_mem(GpuAddr::new(mc + Q_FENCE), seq));
     let start = uptime();
     loop {
         let v = u64::from(win.u32_at(COMPUTE + Q_FENCE)) | (u64::from(win.u32_at(COMPUTE + Q_FENCE + 4)) << 32);
@@ -542,7 +542,7 @@ fn gart_on(g: &mut Gpu, opts: &[&str]) {
         "gart: {pages} PTEs ({tbytes:#x} bytes) at VRAM {GART_TABLE:#x}: GPU {:#x}..{:#x} -> RAM {:#x}, mtype {:?}, fragment {}\n",
         desc.va,
         desc.va + desc.bytes,
-        desc.ram,
+        desc.ram.get(),
         desc.mtype,
         desc.frag
     ));
@@ -662,7 +662,7 @@ fn run_vadd(gpu: &mut Gpu, n: u32, mode: &str) {
     let seq = 0x3_0000_0000 | (uptime() & 0xffff_ffff);
     let mut sub = Submitter::new(g, &mut win).or_die();
     sub.submit(&mut win, &pkt[..used]);
-    sub.submit(&mut win, &pm4::release_mem(mc + Q_FENCE, seq));
+    sub.submit(&mut win, &pm4::release_mem(GpuAddr::new(mc + Q_FENCE), seq));
     let start = uptime();
     loop {
         let v = u64::from(win.u32_at(COMPUTE + Q_FENCE)) | (u64::from(win.u32_at(COMPUTE + Q_FENCE + 4)) << 32);

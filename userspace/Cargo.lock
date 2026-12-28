@@ -627,6 +627,7 @@ dependencies = [
  "akuma-amdgpu",
  "akuma-gpu-map",
  "akuma-gpudev",
+ "akuma-primitives",
 ]
 
 [[package]]

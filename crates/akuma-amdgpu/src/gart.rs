@@ -16,6 +16,8 @@
 //!
 //! [`hub::hub_enable`]: crate::compute::hub_enable
 
+use akuma_primitives::addr::PhysAddr;
+
 use crate::Regs;
 use crate::compute::{Block, set};
 
@@ -56,8 +58,8 @@ pub const VA_LIMIT: u64 = 1 << 44;
 /// The PTE that maps one 4 KiB page of system RAM at `phys`, readable, writable and executable,
 /// snooped.
 #[must_use]
-pub const fn system_pte(phys: u64, mtype: Mtype, frag: u32) -> u64 {
-    (phys & pte::ADDR_MASK)
+pub const fn system_pte(phys: PhysAddr, mtype: Mtype, frag: u32) -> u64 {
+    (phys.get() & pte::ADDR_MASK)
         | pte::VALID
         | pte::SYSTEM
         | pte::SNOOPED
@@ -73,7 +75,7 @@ pub const fn system_pte(phys: u64, mtype: Mtype, frag: u32) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gart {
     pub va: u64,
-    pub ram: u64,
+    pub ram: PhysAddr,
     pub bytes: u64,
     /// The PTE array, `table_bytes(bytes)` long, at a system-physical (VRAM carveout) address.
     pub table: u64,
@@ -130,7 +132,7 @@ impl Gart {
     /// # Errors
     /// See [`Error`].
     pub fn check(&self, keep_out: &Untranslated) -> Result<(), Error> {
-        let aligned = self.va.is_multiple_of(PAGE) && self.ram.is_multiple_of(PAGE) && self.bytes.is_multiple_of(PAGE) && self.table.is_multiple_of(PAGE);
+        let aligned = self.va.is_multiple_of(PAGE) && self.ram.get().is_multiple_of(PAGE) && self.bytes.is_multiple_of(PAGE) && self.table.is_multiple_of(PAGE);
         if !aligned || self.bytes == 0 {
             return Err(Error::Unaligned);
         }
@@ -146,7 +148,7 @@ impl Gart {
             return Err(Error::Fragment);
         }
         let run = PAGE << self.frag;
-        if !self.va.is_multiple_of(run) || !self.ram.is_multiple_of(run) || !self.bytes.is_multiple_of(run) {
+        if !self.va.is_multiple_of(run) || !self.ram.get().is_multiple_of(run) || !self.bytes.is_multiple_of(run) {
             return Err(Error::Fragment);
         }
         Ok(())

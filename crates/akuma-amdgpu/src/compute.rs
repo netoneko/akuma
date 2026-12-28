@@ -430,6 +430,8 @@ fn hqd_load_selected<R: Regs>(gc: &mut Block<'_, R>, q: &Queue) -> Result<(), Qu
 
 /// PM4 packets (`nvd.h`).
 pub mod pm4 {
+    use crate::GpuAddr;
+
     pub const NOP: u32 = 0x10;
     pub const WRITE_DATA: u32 = 0x37;
     pub const SET_UCONFIG_REG: u32 = 0x79;
@@ -456,7 +458,8 @@ pub mod pm4 {
     /// A fence (`gfx_v11_0_ring_emit_fence`, 64-bit, no interrupt): once all earlier work is
     /// done, write back GL2 and write `seq` to `addr` (8-byte aligned).
     #[must_use]
-    pub const fn release_mem(addr: u64, seq: u64) -> [u32; 8] {
+    pub const fn release_mem(addr: GpuAddr, seq: u64) -> [u32; 8] {
+        let addr = addr.get();
         let gcr_seq = 1 << 22;
         let gcr_gl2_wb = 1 << 21;
         let gcr_glm_inv = 1 << 13;
@@ -517,7 +520,8 @@ pub mod pm4 {
 
     /// Write `value` to GPU address `addr` (dword aligned), waiting for the write to land.
     #[must_use]
-    pub const fn write_data(addr: u64, value: u32) -> [u32; 5] {
+    pub const fn write_data(addr: GpuAddr, value: u32) -> [u32; 5] {
+        let addr = addr.get();
         [header(WRITE_DATA, 4), (DST_SEL_MEMORY << 8) | WR_CONFIRM, (addr as u32) & !3, (addr >> 32) as u32, value]
     }
 }

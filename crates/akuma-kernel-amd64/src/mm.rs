@@ -261,7 +261,7 @@ pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64)
         Err(akuma_fbdev::MapRefusal::Exec) => return errno::EACCES,
         Err(akuma_fbdev::MapRefusal::Invalid) => return errno::EINVAL,
     };
-    mmap_device_range(addr, flags, prot, g.phys + offset, pages, akuma_mmu::MemAttr::WriteCombine)
+    mmap_device_range(VirtAddr::new(addr as usize), flags, prot, PhysAddr::new(g.phys + offset), pages, akuma_mmu::MemAttr::WriteCombine)
 }
 
 /// Map `pages` pages of device memory from `phys` into the calling process with caching `attr`:
@@ -273,7 +273,7 @@ pub fn mmap_framebuffer(addr: u64, len: u64, prot: u32, flags: u32, offset: u64)
 /// from handing device memory to the page allocator (`unmap_range` frees only what the ledger
 /// tracks; `fork` maps a non-write-back leaf verbatim). The caller has checked the range.
 #[must_use]
-pub fn mmap_device_range(addr: u64, flags: u32, prot: u32, phys: u64, pages: u64, attr: akuma_mmu::MemAttr) -> u64 {
+pub fn mmap_device_range(addr: VirtAddr, flags: u32, prot: u32, phys: PhysAddr, pages: u64, attr: akuma_mmu::MemAttr) -> u64 {
     use akuma_syscalls_linux::flags::map::{MAP_FIXED, MAP_FIXED_NOREPLACE};
     let Ok(pages) = usize::try_from(pages) else { return errno::EINVAL };
     if !have_address_space() {
@@ -283,7 +283,7 @@ pub fn mmap_device_range(addr: u64, flags: u32, prot: u32, phys: u64, pages: u64
     let base = if flags & MAP_FIXED_NOREPLACE != 0 && flags & MAP_FIXED == 0 {
         // Exactly `addr`, or EEXIST if anything already maps a byte of the range
         // (the device path's only honoured hint; a plain hint still picks freely).
-        let want = addr as usize;
+        let want = addr.get();
         if !want.is_multiple_of(PAGE_SIZE as usize) || want.saturating_add(byte_len) > USER_VA_LIMIT {
             return errno::EINVAL;
         }
@@ -297,7 +297,7 @@ pub fn mmap_device_range(addr: u64, flags: u32, prot: u32, phys: u64, pages: u64
         }
         want
     } else if flags & MAP_FIXED != 0 {
-        let want = addr as usize;
+        let want = addr.get();
         if want.saturating_add(byte_len) > USER_VA_LIMIT {
             return errno::EINVAL;
         }
@@ -322,7 +322,7 @@ pub fn mmap_device_range(addr: u64, flags: u32, prot: u32, phys: u64, pages: u64
         insert_region_sorted(regions, MmapRegion::inherited_with_prot(base, pages, region_prot));
     });
     let pte = PteProt::from_region(region_prot);
-    let phys = phys as usize;
+    let phys = phys.as_usize();
     let mapped = usermode::with_current_address_space(|uas| {
         (0..pages).all(|i| {
             let off = i * PAGE_SIZE as usize;
