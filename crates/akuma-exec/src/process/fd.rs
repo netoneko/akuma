@@ -5,7 +5,7 @@ use super::AssistedSpinlock as Spinlock;
 use akuma_fdtable::{FdTable, FlagSet, Names};
 
 use crate::process::types::FileDescriptor;
-use crate::process::children::remove_child_channel;
+use crate::process::children::close_child_stdout;
 use crate::runtime::{runtime, with_irqs_disabled};
 use super::Process;
 
@@ -264,7 +264,7 @@ pub fn release_fd_entry(fd_num: u32, fd: FileDescriptor, holder: usize) {
             (runtime().remove_socket)(idx);
         }
         FileDescriptor::ChildStdout(child_pid) => {
-            remove_child_channel(child_pid);
+            close_child_stdout(child_pid);
         }
         FileDescriptor::PipeWrite(pipe_id) => {
             (runtime().pipe_close_write)(pipe_id);

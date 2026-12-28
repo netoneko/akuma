@@ -129,6 +129,13 @@ def main():
     out = ssh("/bin/box close det1; /bin/box run -d --name det1 --entrypoint /bin/busybox testimg sleep 100")
     check("a closed name can be reused", "Started PID" in out, out)
 
+    # A container outlives the `box` that started it (`-d`, or a killed `box run`): init must collect it.
+    out = ssh("z() { grep -l '^State:.*Z' /proc/[0-9]*/status 2>/dev/null | wc -l; }; sleep 2; echo before=$(z);"
+              " box run -d --name z1 testimg /bin/sleep 300 >/dev/null; sleep 1; box close z1 >/dev/null;"
+              " (box run --name z2 testimg /bin/sleep 300 >/dev/null 2>&1 & echo $! >/tmp/z2.pid); sleep 1;"
+              " kill $(cat /tmp/z2.pid); sleep 1; box close z2 >/dev/null; sleep 4; echo after=$(z)")
+    check("closed containers leave no zombie", "before=0" in out and "after=0" in out, out)
+
     print("\n%s" % ("ALL PASSED" if failures == 0 else f"{failures} FAILED"))
     sys.exit(1 if failures else 0)
 

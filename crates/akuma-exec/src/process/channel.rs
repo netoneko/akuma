@@ -33,6 +33,8 @@ pub struct ProcessChannel {
     /// can be recycled before the parent reaps the zombie. What `wait4` reports
     /// in `rusage`.
     cpu_time_us: AtomicU64,
+    /// The spawner closed its `ChildStdout`: what is still buffered has no reader.
+    stdout_closed: AtomicBool,
     /// Interrupt signal (set by Ctrl+C, checked by process)
     interrupted: AtomicBool,
     // A `raw_mode: AtomicBool` lived here until 2026-10-17: written by every
@@ -200,6 +202,7 @@ impl ProcessChannel {
             exit_code: AtomicI32::new(0),
             exited: AtomicBool::new(false),
             cpu_time_us: AtomicU64::new(0),
+            stdout_closed: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
             stdin_closed: AtomicBool::new(false),
             is_terminal: AtomicBool::new(true),
@@ -409,6 +412,16 @@ impl ProcessChannel {
         with_irqs_disabled(|| {
             self.pollers.lock().contains_key(&tid)
         })
+    }
+
+    /// The spawner closed its `ChildStdout` descriptor.
+    pub fn close_stdout(&self) {
+        self.stdout_closed.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::close_stdout`] was called: buffered output is then nobody's.
+    pub fn stdout_closed(&self) -> bool {
+        self.stdout_closed.load(Ordering::Acquire)
     }
 
     pub fn has_stdout_data(&self) -> bool {

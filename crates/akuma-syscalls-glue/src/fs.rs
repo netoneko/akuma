@@ -3069,7 +3069,7 @@ pub fn sys_close(fd: u32) -> u64 {
                 akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
-                    akuma_exec::process::remove_child_channel(child_pid);
+                    akuma_exec::process::close_child_stdout(child_pid);
                 }
                 akuma_exec::process::FileDescriptor::PipeWrite(pipe_id) => {
                     super::pipe::pipe_close_write(pipe_id);
@@ -3142,7 +3142,7 @@ pub fn sys_close_range(first: u32, last: u32, flags: u32) -> u64 {
                 akuma_exec::process::FileDescriptor::BtHci { handle, release, .. } => release(u64::from(handle)),
                 akuma_exec::process::FileDescriptor::Socket(idx) => { akuma_net::socket::remove_socket(idx); }
                 akuma_exec::process::FileDescriptor::ChildStdout(child_pid) => {
-                    akuma_exec::process::remove_child_channel(child_pid);
+                    akuma_exec::process::close_child_stdout(child_pid);
                 }
                 akuma_exec::process::FileDescriptor::PipeWrite(pipe_id) => {
                     super::pipe::pipe_close_write(pipe_id);

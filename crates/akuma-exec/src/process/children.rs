@@ -180,8 +180,22 @@ pub fn publish_child_exit(child_pid: Pid, exit_code: i32) {
     }
 }
 
-/// Remove a child process channel (called when the parent CLOSES its
-/// `ChildStdout` read fd, or on `execve`/teardown of the reading process).
+/// The spawner closed its `ChildStdout` descriptor (`close`, exec's sweep, or its own exit).
+///
+/// Closing the output is not waiting for the child: the entry also says whose child this is, so it stays until a
+/// `wait*` reaps it, and [`reparent_children_to`] can still hand it to init. Only an entry already reaped and kept
+/// for this reader ([`REAPED_PARENT`]) goes now. Dropping it here made every container whose `box` had exited a
+/// zombie for the life of the boot: an exiting process closes its descriptors before its children are moved.
+pub fn close_child_stdout(child_pid: Pid) {
+    let mut map = CHILD_CHANNELS.lock();
+    match map.get(&child_pid) {
+        Some((_, REAPED_PARENT)) => { map.remove(&child_pid); }
+        Some((ch, _)) => ch.close_stdout(),
+        None => {}
+    }
+}
+
+/// Drop a child's registry entry whatever its state. Closing a `ChildStdout` is [`close_child_stdout`].
 pub fn remove_child_channel(child_pid: Pid) -> Option<Arc<ProcessChannel>> {
     {
         CHILD_CHANNELS.lock().remove(&child_pid).map(|(ch, _)| ch)
@@ -190,7 +204,7 @@ pub fn remove_child_channel(child_pid: Pid) -> Option<Arc<ProcessChannel>> {
 
 /// Reap a child's channel on the `wait*` (waitpid/wait4/waitid) path.
 ///
-/// This is distinct from [`remove_child_channel`], which fires when the parent
+/// This is distinct from [`close_child_stdout`], which fires when the parent
 /// closes its `ChildStdout` read fd. Reaping a zombie must NOT discard stdout the
 /// child wrote right before exiting: the parent's `ChildStdout` fd resolves the
 /// channel by pid via [`get_child_channel`] on every read, so if `wait*` removed
@@ -228,7 +242,7 @@ pub fn reap_child_channel(child_pid: Pid) -> bool {
     {
         let mut map = CHILD_CHANNELS.lock();
         match map.get_mut(&child_pid) {
-            Some((ch, ppid)) if ch.has_stdout_data() => {
+            Some((ch, ppid)) if ch.has_stdout_data() && !ch.stdout_closed() => {
                 *ppid = REAPED_PARENT;
                 false
             }
@@ -1929,6 +1943,39 @@ mod child_channel_drain_tests {
         remove_child_channel(live);
         remove_child_channel(dead);
         remove_child_channel(unrelated);
+    }
+
+    #[test]
+    fn closing_the_output_does_not_disown_the_child() {
+        // `box run -d`: the spawner closes the output (its own exit), then its children move to init, then the
+        // container dies with output nobody read. init must be able to reap it, and nothing may stay behind.
+        let spawner: Pid = 0x7000_0071;
+        let init: Pid = 0x7000_0072;
+        let child: Pid = 0x7000_0073;
+        let ch = Arc::new(ProcessChannel::new());
+        register_child_channel(child, ch.clone(), spawner);
+        ch.write(b"unread");
+
+        close_child_stdout(child);
+        assert!(is_child_of_group(child, spawner), "still the spawner's child");
+        assert_eq!(reparent_children_to(spawner, init), 1);
+        ch.set_exited(137);
+        assert_eq!(find_exited_child(init).map(|(p, _)| p), Some(child));
+        assert!(reap_child_channel(child), "unread output with no reader does not keep the entry");
+        assert!(get_child_channel(child).is_none());
+    }
+
+    #[test]
+    fn closing_the_output_after_the_reap_drops_the_kept_entry() {
+        let parent: Pid = 0x7000_0081;
+        let child: Pid = 0x7000_0082;
+        let ch = Arc::new(ProcessChannel::new());
+        ch.write(b"last words");
+        ch.set_exited(0);
+        register_child_channel(child, ch, parent);
+        assert!(!reap_child_channel(child), "kept for the reader");
+        close_child_stdout(child);
+        assert!(get_child_channel(child).is_none());
     }
 
     #[test]
