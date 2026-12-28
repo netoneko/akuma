@@ -210,21 +210,26 @@ pub fn build_encrypted_packet(
 // Key Derivation
 // ============================================================================
 
+/// Encode an unsigned big-endian integer as an SSH mpint (RFC 4251 §5).
+pub fn write_positive_mpint(out: &mut Vec<u8>, bytes: &[u8]) {
+    let start = bytes.iter().position(|&byte| byte != 0).unwrap_or(bytes.len());
+    let significant = &bytes[start..];
+    let needs_zero = significant.first().is_some_and(|byte| byte & 0x80 != 0);
+    write_u32(out, (significant.len() + usize::from(needs_zero)) as u32);
+    if needs_zero {
+        out.push(0);
+    }
+    out.extend_from_slice(significant);
+}
+
 /// Derive a key using SSH key derivation function
 /// K1 = HASH(K || H || letter || `session_id`)
 #[must_use] 
 pub fn derive_key(k: &[u8], h: &[u8], letter: u8, session_id: &[u8], size: usize) -> Vec<u8> {
     let mut hasher = Sha256::new();
 
-    // K is encoded as mpint (with leading zero if high bit set)
     let mut k_mpint = Vec::new();
-    if !k.is_empty() && k[0] & 0x80 != 0 {
-        write_u32(&mut k_mpint, (k.len() + 1) as u32);
-        k_mpint.push(0);
-    } else {
-        write_u32(&mut k_mpint, k.len() as u32);
-    }
-    k_mpint.extend_from_slice(k);
+    write_positive_mpint(&mut k_mpint, k);
 
     hasher.update(&k_mpint);
     hasher.update(h);

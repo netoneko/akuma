@@ -284,7 +284,13 @@ panics and a hang class fixed, entropy source for key material fixed, a few
 limitations accepted and documented rather than silently left).
 
 - Interactive shell over a `pty` (default) or one-shot `exec` (a command
-  given, no pty) — no SFTP/SCP, no port/agent/X11 forwarding, no rekeying.
+  given, no pty). It supports SSH transport rekey from either peer.
+- Rekey preserves the original session ID and verified host key, switches
+  directions at their individual `NEWKEYS` boundaries, and holds outgoing
+  channel traffic during the exchange. The exchange deadline is independent
+  of keepalive. The strict-KEX extension resets each sequence at its
+  corresponding `NEWKEYS`. Akuma sshd currently refuses mid-session KEXINIT.
+  [SSH client rekey freeze](../../archive/SSH_CLIENT_REKEY_FREEZE.md)
 - **Real flow control** (channel window + max-packet honored both ways) and
   a **TOFU `known_hosts`** (`$HOME/.ssh/known_hosts`, mismatch = hard
   refuse) — both matter for a client reaching a third-party server it
@@ -302,10 +308,11 @@ limitations accepted and documented rather than silently left).
   (`userspace/sshd/src/client/keys.rs::try_load_key`). Verified on the ryzen: the OpenSSH form of a
   key that logs in raw also logs in, and the old client rejects that same file
   ([`../../archive/BUILDING_KERNEL_WITH_LOCAL_AI_PAIN_AND_SUFFERING.md`](../../archive/BUILDING_KERNEL_WITH_LOCAL_AI_PAIN_AND_SUFFERING.md) Update 8).
-- Host-tested pure wire logic (KEXINIT, exchange-hash, packet framing) lives
-  in `sshd::client_wire` (the package lib target) — the `ssh` binary itself
-  links `libakuma` unconditionally, same reason `sshd`'s own `main.rs` can't
-  be host-tested.
+- `sshd::client_wire` owns the host-tested packet and exchange-hash logic.
+  `sshd::client_kex` owns rekey ordering and time and byte limits.
+  `sshd::client_resilience` owns liveness and reconnect policy. The binary
+  drives these with nonblocking I/O and returns receive-window credit as
+  stdout accepts data.
 
 ## Auth model
 

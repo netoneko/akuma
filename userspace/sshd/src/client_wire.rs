@@ -23,11 +23,14 @@ use sha2::{Digest, Sha256};
 
 use akuma_ssh_crypto::crypto::{
     CryptoState, HmacSha256, MAC_SIZE, SimpleRng, read_string, write_namelist, write_string,
-    write_u32,
+    write_positive_mpint, write_u32,
 };
 
-pub const SSH_MSG_KEXINIT: u8 = 20;
+use crate::client_kex::KEXINIT as SSH_MSG_KEXINIT;
+use crate::transport::MAX_PACKET_LEN;
 
+pub const STRICT_CLIENT: &str = "kex-strict-c-v00@openssh.com";
+pub const STRICT_SERVER: &str = "kex-strict-s-v00@openssh.com";
 pub const KEX_ALGO: &str = "curve25519-sha256";
 pub const HOST_KEY_ALGO: &str = "ssh-ed25519";
 pub const CIPHER_ALGO: &str = "aes128-ctr";
@@ -37,12 +40,13 @@ pub const COMPRESS_ALGO: &str = "none";
 /// Build the client's KEXINIT payload (tag byte included), advertising
 /// exactly the one algorithm this client speaks in each slot.
 #[must_use]
-pub fn build_kexinit(rng: &mut SimpleRng) -> Vec<u8> {
+pub fn build_kexinit(rng: &mut SimpleRng, initial: bool) -> Vec<u8> {
     let mut payload = vec![SSH_MSG_KEXINIT];
     let mut cookie = [0u8; 16];
     rng.fill_bytes(&mut cookie);
     payload.extend_from_slice(&cookie);
-    write_namelist(&mut payload, &[KEX_ALGO]);
+    let kex: &[_] = if initial { &[KEX_ALGO, STRICT_CLIENT] } else { &[KEX_ALGO] };
+    write_namelist(&mut payload, kex);
     write_namelist(&mut payload, &[HOST_KEY_ALGO]);
     write_namelist(&mut payload, &[CIPHER_ALGO]);
     write_namelist(&mut payload, &[CIPHER_ALGO]);
@@ -57,39 +61,53 @@ pub fn build_kexinit(rng: &mut SimpleRng) -> Vec<u8> {
     payload
 }
 
-/// The six algorithm name-lists we care about out of a peer's KEXINIT.
-pub struct PeerKexAlgos {
-    pub kex: Vec<u8>,
-    pub host_key: Vec<u8>,
-    pub enc_c2s: Vec<u8>,
-    pub enc_s2c: Vec<u8>,
-    pub mac_c2s: Vec<u8>,
-    pub mac_s2c: Vec<u8>,
+/// Algorithm offers and guessed-packet flag from the peer KEXINIT.
+pub struct PeerKexAlgos<'a> {
+    pub kex: &'a [u8],
+    pub host_key: &'a [u8],
+    pub enc_c2s: &'a [u8],
+    pub enc_s2c: &'a [u8],
+    pub mac_c2s: &'a [u8],
+    pub mac_s2c: &'a [u8],
+    pub comp_c2s: &'a [u8],
+    pub comp_s2c: &'a [u8],
+    pub first_kex_follows: bool,
 }
 
 /// Parse a peer's KEXINIT payload (tag byte **excluded** — same convention
 /// `read_string`'s callers use throughout this codebase). `None` on any
 /// truncation.
 #[must_use]
-pub fn parse_peer_kexinit(payload: &[u8]) -> Option<PeerKexAlgos> {
+pub fn parse_peer_kexinit(payload: &[u8]) -> Option<PeerKexAlgos<'_>> {
     if payload.len() < 16 {
         return None;
     }
     let mut off = 16usize; // skip the 16-byte cookie
-    let kex = read_string(payload, &mut off)?.to_vec();
-    let host_key = read_string(payload, &mut off)?.to_vec();
-    let enc_c2s = read_string(payload, &mut off)?.to_vec();
-    let enc_s2c = read_string(payload, &mut off)?.to_vec();
-    let mac_c2s = read_string(payload, &mut off)?.to_vec();
-    let mac_s2c = read_string(payload, &mut off)?.to_vec();
-    // compression (x2) + languages (x2) follow; this client only ever offers
-    // "none"/"" so it has no use for them, but still consumed so a caller
-    // that reads past this point (there isn't one today) sees the right offset.
+    let kex = read_string(payload, &mut off)?;
+    let host_key = read_string(payload, &mut off)?;
+    let enc_c2s = read_string(payload, &mut off)?;
+    let enc_s2c = read_string(payload, &mut off)?;
+    let mac_c2s = read_string(payload, &mut off)?;
+    let mac_s2c = read_string(payload, &mut off)?;
+    let comp_c2s = read_string(payload, &mut off)?;
+    let comp_s2c = read_string(payload, &mut off)?;
+    read_string(payload, &mut off)?; // languages, both directions
     read_string(payload, &mut off)?;
-    read_string(payload, &mut off)?;
-    read_string(payload, &mut off)?;
-    read_string(payload, &mut off)?;
-    Some(PeerKexAlgos { kex, host_key, enc_c2s, enc_s2c, mac_c2s, mac_s2c })
+    let first_kex_follows = *payload.get(off)? != 0;
+    if payload.len().checked_sub(off)? != 5 {
+        return None;
+    }
+    Some(PeerKexAlgos {
+        kex, host_key, enc_c2s, enc_s2c, mac_c2s, mac_s2c, comp_c2s, comp_s2c, first_kex_follows,
+    })
+}
+
+impl PeerKexAlgos<'_> {
+    pub fn discard_guess(&self) -> bool {
+        self.first_kex_follows
+            && (self.kex.split(|&byte| byte == b',').next() != Some(KEX_ALGO.as_bytes())
+                || self.host_key.split(|&byte| byte == b',').next() != Some(HOST_KEY_ALGO.as_bytes()))
+    }
 }
 
 /// Does the comma-separated name-list `list` contain the exact name `want`?
@@ -125,13 +143,7 @@ pub fn kex_exchange_hash(
     write_string(&mut hash_data, host_key_blob);
     write_string(&mut hash_data, client_ephemeral_pub);
     write_string(&mut hash_data, server_ephemeral_pub);
-    if !shared_secret.is_empty() && shared_secret[0] & 0x80 != 0 {
-        write_u32(&mut hash_data, (shared_secret.len() + 1) as u32);
-        hash_data.push(0);
-    } else {
-        write_u32(&mut hash_data, shared_secret.len() as u32);
-    }
-    hash_data.extend_from_slice(shared_secret);
+    write_positive_mpint(&mut hash_data, shared_secret);
     let mut hasher = Sha256::new();
     hasher.update(&hash_data);
     hasher.finalize().into()
@@ -192,7 +204,7 @@ pub fn take_encrypted_packet(input_buffer: &mut Vec<u8>, crypto: &mut CryptoStat
     // data — reachable by any authenticated peer (only needs a packet that
     // MACs correctly under keys it already holds), which for a client means
     // a malicious server.
-    if packet_len < 2 {
+    if !(2..=MAX_PACKET_LEN).contains(&packet_len) {
         return TakePacket::Malformed;
     }
     let total_needed = 4 + packet_len + MAC_SIZE;
@@ -258,7 +270,7 @@ pub fn take_unencrypted_packet(input_buffer: &mut Vec<u8>, crypto: &mut CryptoSt
     // and panics. This framing has no MAC, so — unlike the encrypted path —
     // any TCP peer can trigger it with 5 crafted bytes before KEX even
     // completes.
-    if packet_len < 2 {
+    if !(2..=MAX_PACKET_LEN).contains(&packet_len) {
         return TakePacket::Malformed;
     }
     let total_len = 4 + packet_len;
@@ -295,7 +307,7 @@ mod tests {
     #[test]
     fn build_kexinit_has_a_16_byte_cookie_and_advertises_one_algo_per_slot() {
         let mut rng = SimpleRng::from_seed([1, 2, 3, 4, 5, 6, 7, 8]);
-        let payload = build_kexinit(&mut rng);
+        let payload = build_kexinit(&mut rng, false);
         assert_eq!(payload[0], SSH_MSG_KEXINIT);
         let mut off = 1 + 16; // tag + cookie
         for want in [KEX_ALGO, HOST_KEY_ALGO, CIPHER_ALGO, CIPHER_ALGO, MAC_ALGO, MAC_ALGO, COMPRESS_ALGO, COMPRESS_ALGO] {
@@ -309,20 +321,34 @@ mod tests {
         assert_eq!(off, payload.len(), "trailing bytes after KEXINIT");
     }
 
+    #[test]
+    fn strict_marker_is_initial_only_and_wrong_guesses_are_discarded() {
+        let mut rng = SimpleRng::from_seed([1; 8]);
+        let initial = build_kexinit(&mut rng, true);
+        let later = build_kexinit(&mut rng, false);
+        let mut peer = parse_peer_kexinit(&initial[1..]).unwrap();
+        assert!(namelist_has(&peer.kex, STRICT_CLIENT));
+        assert!(!namelist_has(&parse_peer_kexinit(&later[1..]).unwrap().kex, STRICT_CLIENT));
+        peer.first_kex_follows = true;
+        assert!(!peer.discard_guess());
+        peer.kex = b"first-guess,curve25519-sha256";
+        assert!(peer.discard_guess());
+    }
+
     /// Two calls must not reuse the same cookie — that's the one field in
     /// this payload that has to vary per connection.
     #[test]
     fn build_kexinit_cookie_is_not_fixed() {
         let mut rng = SimpleRng::from_seed([9, 9, 9, 9, 9, 9, 9, 9]);
-        let a = build_kexinit(&mut rng);
-        let b = build_kexinit(&mut rng);
+        let a = build_kexinit(&mut rng, false);
+        let b = build_kexinit(&mut rng, false);
         assert_ne!(&a[1..17], &b[1..17]);
     }
 
     #[test]
     fn parse_peer_kexinit_round_trips_our_own_builder() {
         let mut rng = SimpleRng::from_seed([1, 1, 1, 1, 1, 1, 1, 1]);
-        let payload = build_kexinit(&mut rng);
+        let payload = build_kexinit(&mut rng, false);
         let algos = parse_peer_kexinit(&payload[1..]).expect("parse");
         assert_eq!(algos.kex, KEX_ALGO.as_bytes());
         assert_eq!(algos.host_key, HOST_KEY_ALGO.as_bytes());
@@ -336,7 +362,7 @@ mod tests {
     fn parse_peer_kexinit_rejects_truncated_payload() {
         assert!(parse_peer_kexinit(&[0u8; 10]).is_none()); // shorter than the cookie alone
         let mut rng = SimpleRng::from_seed([2, 2, 2, 2, 2, 2, 2, 2]);
-        let payload = build_kexinit(&mut rng);
+        let payload = build_kexinit(&mut rng, false);
         // Cookie (16 bytes) plus only 2 of the first namelist's 4 length
         // bytes: too short for even the first `read_string` to succeed.
         let cut = &payload[1..1 + 16 + 2];

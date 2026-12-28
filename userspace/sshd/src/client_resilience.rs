@@ -9,7 +9,7 @@
 /// (`keepalive@openssh.com`, OpenSSH `ServerAliveInterval` semantics).
 ///
 /// The caller drives it: `due()` when deciding whether to send a probe,
-/// `on_probe_sent()` afterwards, `on_bytes()` whenever any packet arrives
+/// `on_probe_sent()` afterwards, `on_packet()` whenever any packet arrives
 /// (a probe reply is just another packet — no reply-specific tracking is
 /// needed, per RFC 4254 §4 a server answers an unknown `want_reply` request
 /// with `SSH_MSG_REQUEST_FAILURE`).
@@ -24,7 +24,7 @@ pub struct Keepalive {
     pub interval_ms: u64,
     /// Give up after this many consecutive unanswered probes.
     pub count_max: u32,
-    /// Consecutive probes with no inbound bytes since the last one.
+    /// Consecutive probes with no complete inbound packets since the last one.
     missed: u32,
 }
 
@@ -59,16 +59,15 @@ impl Keepalive {
     /// Record that a probe went out. Returns `Dead` once more than
     /// `count_max` consecutive probes have gone unanswered.
     pub fn on_probe_sent(&mut self) -> ProbeOutcome {
-        self.missed += 1;
-        if self.missed > self.count_max {
-            ProbeOutcome::Dead
-        } else {
-            ProbeOutcome::Waiting(self.missed)
+        if self.missed == self.count_max {
+            return ProbeOutcome::Dead;
         }
+        self.missed += 1;
+        ProbeOutcome::Waiting(self.missed)
     }
 
-    /// Record inbound bytes from the peer: full liveness reset.
-    pub fn on_bytes(&mut self) {
+    /// Record a complete inbound packet from the peer: full liveness reset.
+    pub fn on_packet(&mut self) {
         self.missed = 0;
     }
 }
@@ -126,11 +125,11 @@ mod tests {
     }
 
     #[test]
-    fn bytes_reset_missed_count() {
+    fn packet_resets_missed_count() {
         let mut k = Keepalive::new(15_000, 3);
         assert_eq!(k.on_probe_sent(), ProbeOutcome::Waiting(1));
         assert_eq!(k.on_probe_sent(), ProbeOutcome::Waiting(2));
-        k.on_bytes();
+        k.on_packet();
         assert_eq!(k.on_probe_sent(), ProbeOutcome::Waiting(1));
     }
 

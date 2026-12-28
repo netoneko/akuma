@@ -24,4 +24,6 @@ child, at most 32. A small file is still answered without a fork. Sockets from `
 | after 40 cancelled downloads | connection reset, for good | 0.14 s |
 | one after another | 104-108 a second | 105-108 a second |
 
+On the yoga7 over wifi: a 40 MB file at 7.8-8.5 MB/s (2.1-2.3 before, by the larger send buffer), and a 6-byte file beside it in 0.03-0.04 s (42 s before).
+
 **Open.** The last row is the 10 ms network poll: amd64 has no NIC interrupt (`NETPOLL_IDLE_PARK_US`), so a request waits for the next lap. The same wait limits a download in QEMU to 2 MB/s. `FUTURE_WORK.md` NT4.

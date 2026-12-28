@@ -1,24 +1,12 @@
-//! Client-side SSH-2: version/KEX/auth handshake plus the interactive
-//! channel pump. Mirrors the algorithm suite `userspace/sshd` speaks
-//! (`curve25519-sha256` / `ssh-ed25519` / `aes128-ctr` / `hmac-sha2-256`) but
-//! is a fresh implementation — `src/client/main.rs` (package binary `ssh`)
-//! and `src/main.rs` (`sshd`) are separate crate roots that can't share
-//! modules directly with each other, and the two sides parse opposite
-//! halves of the same wire format anyway.
-//!
-//! Scope, deliberately: no rekeying (one KEX per connection), no port/agent/
-//! X11 forwarding, no SFTP/SCP subsystem, no cipher/KEX negotiation beyond
-//! this one suite — this is a terminal client, not a general SSH client. It
-//! still implements real flow control (channel window + max-packet) and a
-//! TOFU `known_hosts`, because those are needed to interoperate with a real
-//! third-party server (e.g. `ssh late.sh`), not just this repo's own `sshd`.
+//! SSH-2 transport, public-key authentication and a single session channel.
 
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use ed25519_dalek::{Signer, SigningKey, Verifier};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 use akuma_ssh_crypto::auth::{build_signed_data, parse_key_blob, parse_signature_blob};
@@ -26,7 +14,11 @@ use akuma_ssh_crypto::auth::{build_signed_data, parse_key_blob, parse_signature_
 use libakuma::net::{Error as NetError, ErrorKind as NetErrorKind, TcpStream};
 use libakuma::*;
 
-use sshd::client_resilience::ProbeOutcome;
+use sshd::client_kex::{
+    ECDH_INIT as SSH_MSG_KEX_ECDH_INIT, Incoming, KEXINIT as SSH_MSG_KEXINIT,
+    NEWKEYS as SSH_MSG_NEWKEYS, REKEY_BYTES, REKEY_INTERVAL_MS, Rekey,
+};
+use sshd::client_resilience::{Keepalive, ProbeOutcome};
 use sshd::client_wire;
 
 use super::crypto::*;
@@ -38,16 +30,8 @@ use super::keys;
 
 const CLIENT_VERSION: &[u8] = b"SSH-2.0-Akuma-ssh_0.1\r\n";
 
-const SSH_MSG_DISCONNECT: u8 = 1;
-const SSH_MSG_IGNORE: u8 = 2;
-const SSH_MSG_UNIMPLEMENTED: u8 = 3;
-const SSH_MSG_DEBUG: u8 = 4;
 const SSH_MSG_SERVICE_REQUEST: u8 = 5;
 const SSH_MSG_SERVICE_ACCEPT: u8 = 6;
-const SSH_MSG_KEXINIT: u8 = 20;
-const SSH_MSG_NEWKEYS: u8 = 21;
-const SSH_MSG_KEX_ECDH_INIT: u8 = 30;
-const SSH_MSG_KEX_ECDH_REPLY: u8 = 31;
 const SSH_MSG_USERAUTH_REQUEST: u8 = 50;
 const SSH_MSG_USERAUTH_BANNER: u8 = 53;
 const SSH_MSG_GLOBAL_REQUEST: u8 = 80;
@@ -70,14 +54,10 @@ const LOCAL_CHANNEL: u32 = 0;
 const INITIAL_WINDOW: u32 = 0x0010_0000; // 1 MiB — matches sshd's own confirmation
 const MAX_PACKET: u32 = 0x4000; // 16 KiB
 const WINDOW_ADJUST_THRESHOLD: u32 = 64 * 1024;
-/// Hard ceiling on how much unconsumed data `Connection::input_buffer` may
-/// hold. Without this, a peer that declares a packet_len far larger than it
-/// ever sends (or than we'd ever legitimately need) makes us buffer
-/// indefinitely while waiting for a "packet" that never completes — a
-/// memory-exhaustion DoS against this client, not the peer. 1 MiB is
-/// generous headroom over the 16 KiB `MAX_PACKET` this client ever asks a
-/// peer to keep to, while still bounding the worst case.
-const MAX_INPUT_BUFFER: usize = 1024 * 1024;
+const IO_CHUNK: usize = 4096;
+const MAX_STDIN_PENDING: usize = 64 * 1024;
+const MAX_WIRE_QUEUED: usize = 64 * 1024;
+const WRITE_IDLE_TIMEOUT_MS: u64 = 30_000;
 
 /// Wall-clock ceiling for the whole handshake (version exchange + KEX + auth).
 /// A peer that can't finish inside this window — stalled TCP on a lossy link,
@@ -218,173 +198,41 @@ pub fn run(cfg: ClientConfig) -> Result<i32, ClientError> {
 fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
     let ip = resolve_target(&cfg.host)?;
     let addr = format!("{}:{}", net::format_ip(ip), cfg.port);
-    println(&format!("[ssh] connecting to {addr}..."));
+    eprintln(&format!("[ssh] connecting to {addr}..."));
     let stream = connect_with_retry(&addr)?;
+    let sock = stream.as_raw_fd();
+    enable_nonblocking(sock, nonblocking_flags(sock)?)?;
 
     let mut conn = Connection {
         stream,
         rng: new_seeded_rng(),
         crypto: CryptoState::new(),
+        rekey: Rekey::new(
+            rekey_limit("SSH_REKEY_BYTES", REKEY_BYTES),
+            rekey_limit("SSH_REKEY_SECONDS", REKEY_INTERVAL_MS / 1000) * 1000,
+        ),
+        server_version: Vec::new(),
+        client_kexinit: Vec::new(),
+        peer_exchange: None,
+        next_incoming: None,
+        session_id: None,
+        host_key: None,
         input_buffer: Vec::new(),
-        own_newkeys_sent: false,
-        peer_newkeys_received: false,
+        wire_out: VecDeque::new(),
+        last_write_progress: 0,
+        deferred_global_replies: 0,
         handshake_deadline: now_ms().saturating_add(HANDSHAKE_TOTAL_TIMEOUT_MS),
     };
-    // The handshake (version line, `recv_packet`) enforces deadlines via
-    // non-blocking reads + `uptime()`, instead of blocking in the kernel
-    // forever on a stalled connection. The interactive pump expects the same
-    // non-blocking mode (that's the mode it used to switch on itself, later).
-    set_nonblocking(conn.stream.as_raw_fd(), true);
 
-    let client_version = CLIENT_VERSION[..CLIENT_VERSION.len() - 2].to_vec();
-    conn.stream.write_all(CLIENT_VERSION)?;
-    let server_version = read_version_line(&mut conn)?;
-
-    let client_kexinit = client_wire::build_kexinit(&mut conn.rng);
-    conn.send_payload(&client_kexinit)?;
-    let (msg_type, kex_payload) = conn.recv_packet()?;
-    if msg_type != SSH_MSG_KEXINIT {
-        return Err(ClientError::Msg(format!(
-            "expected KEXINIT, got message type {msg_type}"
-        )));
-    }
-    let mut server_kexinit = vec![SSH_MSG_KEXINIT];
-    server_kexinit.extend_from_slice(&kex_payload);
-    let peer_algos = client_wire::parse_peer_kexinit(&kex_payload)
-        .ok_or_else(|| ClientError::Msg(String::from("malformed KEXINIT")))?;
-    require_algo(&peer_algos.kex, client_wire::KEX_ALGO, "key exchange")?;
-    require_algo(&peer_algos.host_key, client_wire::HOST_KEY_ALGO, "host key")?;
-    require_algo(&peer_algos.enc_c2s, client_wire::CIPHER_ALGO, "client-to-server cipher")?;
-    require_algo(&peer_algos.enc_s2c, client_wire::CIPHER_ALGO, "server-to-client cipher")?;
-    require_algo(&peer_algos.mac_c2s, client_wire::MAC_ALGO, "client-to-server MAC")?;
-    require_algo(&peer_algos.mac_s2c, client_wire::MAC_ALGO, "server-to-client MAC")?;
-
-    // --- ECDH key exchange ---
-    // `conn.rng` (`SimpleRng`, an xorshift64 with 64 bits of state) is fine
-    // for the KEXINIT cookie and AES-CTR packet padding — neither is secret
-    // or security-load-bearing. The ephemeral X25519 secret is exactly the
-    // opposite: 64 bits of effective entropy for what's supposed to be a
-    // 256-bit key would collapse this exchange's real security margin to
-    // whatever it takes to brute-force a 64-bit RNG state. Pull directly
-    // from the kernel's hardware entropy instead, and refuse to proceed
-    // rather than silently fall back to a weak secret if that fails.
-    let mut secret_bytes = [0u8; 32];
-    if getrandom(&mut secret_bytes).is_err() {
-        return Err(ClientError::Msg(String::from(
-            "couldn't obtain secure random bytes for the key exchange \u{2014} refusing to proceed",
-        )));
-    }
-    let client_secret = StaticSecret::from(secret_bytes);
-    let client_public = X25519PublicKey::from(&client_secret);
-
-    let mut ecdh_init = vec![SSH_MSG_KEX_ECDH_INIT];
-    write_string(&mut ecdh_init, client_public.as_bytes());
-    conn.send_payload(&ecdh_init)?;
-
-    let (msg_type, reply_payload) = conn.recv_packet()?;
-    if msg_type != SSH_MSG_KEX_ECDH_REPLY {
-        return Err(ClientError::Msg(format!(
-            "expected KEX_ECDH_REPLY, got message type {msg_type}"
-        )));
-    }
-    let mut off = 0;
-    let host_key_blob = req_string(&reply_payload, &mut off, "KEX_ECDH_REPLY host key")?.to_vec();
-    let server_pub_slice = req_string(&reply_payload, &mut off, "KEX_ECDH_REPLY server pubkey")?;
-    let server_pub_bytes: [u8; 32] = server_pub_slice
-        .try_into()
-        .map_err(|_| ClientError::Msg(String::from("server ephemeral key has the wrong length")))?;
-    let sig_blob = req_string(&reply_payload, &mut off, "KEX_ECDH_REPLY signature")?.to_vec();
-
-    let host_key = parse_key_blob(&host_key_blob)
-        .ok_or_else(|| ClientError::Msg(String::from("host key is not a valid ssh-ed25519 key")))?;
-
-    let server_public = X25519PublicKey::from(server_pub_bytes);
-    let shared_secret = client_secret.diffie_hellman(&server_public).as_bytes().to_vec();
-
-    let exchange_hash = client_wire::kex_exchange_hash(
-        &client_version,
-        &server_version,
-        &client_kexinit,
-        &server_kexinit,
-        &host_key_blob,
-        client_public.as_bytes(),
-        &server_pub_bytes,
-        &shared_secret,
-    );
-    let session_id = exchange_hash;
-
-    let signature = parse_signature_blob(&sig_blob)
-        .ok_or_else(|| ClientError::Msg(String::from("malformed host key signature")))?;
-    if host_key.verify(&exchange_hash, &signature).is_err() {
-        return Err(ClientError::Fatal(String::from(
-            "host key signature verification FAILED \u{2014} refusing to continue (possible man-in-the-middle)",
-        )));
-    }
-
-    let host_spec = format!("{}:{}", cfg.host, cfg.port);
-    match keys::lookup_known_host(&host_spec, &host_key) {
-        keys::HostKeyStatus::Known => {}
-        keys::HostKeyStatus::Mismatch => {
-            return Err(ClientError::Fatal(format!(
-                "REMOTE HOST IDENTIFICATION HAS CHANGED for {host_spec}!\n\
-                 Someone could be eavesdropping (man-in-the-middle attack), or the host key was legitimately regenerated.\n\
-                 Fingerprint offered: {}\n\
-                 Refusing to connect. Remove the old entry from {} first if this change is expected.",
-                keys::fingerprint_sha256(&host_key),
-                keys::known_hosts_path()
-            )));
-        }
-        keys::HostKeyStatus::New => {
-            if cfg.accept_new_hostkey || env_u64("SSH_ACCEPT_NEW_HOSTKEY").is_some_and(|v| v != 0) {
-                println(&format!(
-                    "Warning: permanently added '{host_spec}' (ED25519 {}) to the list of known hosts.",
-                    keys::fingerprint_sha256(&host_key)
-                ));
-            } else {
-                println(&format!("The authenticity of host '{host_spec}' can't be established."));
-                println(&format!(
-                    "ED25519 key fingerprint is {}.",
-                    keys::fingerprint_sha256(&host_key)
-                ));
-                if !prompt_yes_no("Are you sure you want to continue connecting (yes/no)? ") {
-                    return Err(ClientError::Fatal(String::from("host key verification failed (not accepted)")));
-                }
-            }
-            keys::add_known_host(&host_spec, &host_key);
-        }
-    }
-
-    let iv_c2s = derive_key(&shared_secret, &exchange_hash, b'A', &session_id, AES_IV_SIZE);
-    let iv_s2c = derive_key(&shared_secret, &exchange_hash, b'B', &session_id, AES_IV_SIZE);
-    let key_c2s = derive_key(&shared_secret, &exchange_hash, b'C', &session_id, AES_KEY_SIZE);
-    let key_s2c = derive_key(&shared_secret, &exchange_hash, b'D', &session_id, AES_KEY_SIZE);
-    let mac_c2s = derive_key(&shared_secret, &exchange_hash, b'E', &session_id, MAC_KEY_SIZE);
-    let mac_s2c = derive_key(&shared_secret, &exchange_hash, b'F', &session_id, MAC_KEY_SIZE);
-    use ctr::cipher::KeyIvInit;
-    // Our outgoing direction is client-to-server (letters A/C/E); our
-    // incoming is server-to-client (B/D/F) — swapped relative to sshd's own
-    // encrypt/decrypt naming, but keyed on the same letters, which is what
-    // actually has to match on the wire.
-    conn.crypto.encrypt_cipher = Some(Aes128Ctr::new(
-        key_c2s[..AES_KEY_SIZE].into(),
-        iv_c2s[..AES_IV_SIZE].into(),
-    ));
-    conn.crypto.encrypt_mac_key.copy_from_slice(&mac_c2s[..MAC_KEY_SIZE]);
-    conn.crypto.decrypt_cipher = Some(Aes128Ctr::new(
-        key_s2c[..AES_KEY_SIZE].into(),
-        iv_s2c[..AES_IV_SIZE].into(),
-    ));
-    conn.crypto.decrypt_mac_key.copy_from_slice(&mac_s2c[..MAC_KEY_SIZE]);
-
-    conn.send_payload(&[SSH_MSG_NEWKEYS])?;
-    conn.own_newkeys_sent = true;
-    let (msg_type, _) = conn.recv_packet()?;
-    if msg_type != SSH_MSG_NEWKEYS {
-        return Err(ClientError::Msg(format!(
-            "expected NEWKEYS, got message type {msg_type}"
-        )));
-    }
-    conn.peer_newkeys_received = true;
+    conn.queue_wire(CLIENT_VERSION)?;
+    conn.server_version = read_version_line(&mut conn)?;
+    conn.start_kex(now_ms())?;
+    conn.recv_setup(true)?;
+    let host_key = conn
+        .host_key
+        .as_ref()
+        .expect("key exchange verified host signature");
+    verify_initial_host(cfg, host_key)?;
 
     let mut svc = vec![SSH_MSG_SERVICE_REQUEST];
     write_string(&mut svc, b"ssh-userauth");
@@ -398,6 +246,9 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
 
     let identity = keys::load_identity(cfg.identity.as_deref())
         .ok_or_else(|| ClientError::Msg(String::from("no usable SSH identity key available")))?;
+    let session_id = conn
+        .session_id
+        .expect("initial exchange established session ID");
     authenticate(&mut conn, &session_id, &cfg.username, &identity)?;
 
     let mut open_payload = vec![SSH_MSG_CHANNEL_OPEN];
@@ -415,12 +266,7 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
     let (msg_type, payload) = loop {
         let (msg_type, payload) = conn.recv_packet()?;
         if msg_type == SSH_MSG_GLOBAL_REQUEST {
-            let mut off = 0;
-            let _req_name = read_string(&payload, &mut off);
-            let want_reply = payload.get(off).copied().unwrap_or(0) != 0;
-            if want_reply {
-                conn.send_payload(&[SSH_MSG_REQUEST_FAILURE])?;
-            }
+            conn.reply_to_global(&payload)?;
             continue;
         }
         break (msg_type, payload);
@@ -462,7 +308,7 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
         write_u32(&mut req, 0);
         write_string(&mut req, b"");
         conn.send_payload(&req)?;
-        expect_channel_reply(&mut conn, "pty-req", remote_channel, &mut send_window)?;
+        expect_channel_reply(&mut conn, "pty-req", &mut send_window)?;
     }
 
     let mut req = vec![SSH_MSG_CHANNEL_REQUEST];
@@ -472,156 +318,511 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
         req.push(1);
         write_string(&mut req, cmd.as_bytes());
         conn.send_payload(&req)?;
-        expect_channel_reply(&mut conn, "exec", remote_channel, &mut send_window)?;
+        expect_channel_reply(&mut conn, "exec", &mut send_window)?;
     } else {
         write_string(&mut req, b"shell");
         req.push(1);
         conn.send_payload(&req)?;
-        expect_channel_reply(&mut conn, "shell", remote_channel, &mut send_window)?;
+        expect_channel_reply(&mut conn, "shell", &mut send_window)?;
     }
 
+    let stdin_flags = nonblocking_flags(fd::STDIN)?;
+    let stdout_flags = nonblocking_flags(fd::STDOUT)?;
+    enable_nonblocking(fd::STDIN, stdin_flags)?;
+    if let Err(error) = enable_nonblocking(fd::STDOUT, stdout_flags) {
+        set_fd_status_flags(fd::STDIN, stdin_flags);
+        return Err(error);
+    }
     if want_pty {
         set_terminal_attributes(fd::STDIN as u64, 0, mode_flags::RAW_MODE_ENABLE);
     }
-    set_nonblocking(fd::STDIN, true);
-    let result = pump(&mut conn, &cfg.host, remote_channel, send_window, send_max_packet);
+    let result = pump(
+        &mut conn,
+        &cfg.host,
+        remote_channel,
+        send_window,
+        send_max_packet,
+    );
     if want_pty {
         set_terminal_attributes(fd::STDIN as u64, 0, mode_flags::RAW_MODE_DISABLE);
     }
-    // The pump set stdin non-blocking; put it back so anything that reads
-    // stdin after we return (the TOFU prompt on a reconnect attempt, the
-    // next `run_once`'s handshake reads) sees blocking semantics again.
-    set_nonblocking(fd::STDIN, false);
-    println("");
+    set_fd_status_flags(fd::STDOUT, stdout_flags);
+    set_fd_status_flags(fd::STDIN, stdin_flags);
     result
 }
 
-// ============================================================================
-// Connection: packet framing over the raw socket
-// ============================================================================
+fn verify_initial_host(cfg: &ClientConfig, host_key: &VerifyingKey) -> Result<(), ClientError> {
+    let host_spec = format!("{}:{}", cfg.host, cfg.port);
+    match keys::lookup_known_host(&host_spec, host_key) {
+        keys::HostKeyStatus::Known => {}
+        keys::HostKeyStatus::Mismatch => {
+            return Err(ClientError::Fatal(format!(
+                "REMOTE HOST IDENTIFICATION HAS CHANGED for {host_spec}!\n\
+                 Someone could be eavesdropping (man-in-the-middle attack), or the host key was legitimately regenerated.\n\
+                 Fingerprint offered: {}\n\
+                 Refusing to connect. Remove the old entry from {} first if this change is expected.",
+                keys::fingerprint_sha256(host_key),
+                keys::known_hosts_path()
+            )));
+        }
+        keys::HostKeyStatus::New => {
+            if cfg.accept_new_hostkey || env_u64("SSH_ACCEPT_NEW_HOSTKEY").is_some_and(|v| v != 0) {
+                eprintln(&format!(
+                    "Warning: permanently added '{host_spec}' (ED25519 {}) to the list of known hosts.",
+                    keys::fingerprint_sha256(host_key)
+                ));
+            } else {
+                eprintln(&format!(
+                    "The authenticity of host '{host_spec}' can't be established."
+                ));
+                eprintln(&format!(
+                    "ED25519 key fingerprint is {}.",
+                    keys::fingerprint_sha256(host_key)
+                ));
+                if !prompt_yes_no("Are you sure you want to continue connecting (yes/no)? ") {
+                    return Err(ClientError::Fatal(String::from(
+                        "host key verification failed (not accepted)",
+                    )));
+                }
+            }
+            keys::add_known_host(&host_spec, host_key);
+        }
+    }
+
+    Ok(())
+}
+
+struct DirectionKeys {
+    cipher: Aes128Ctr,
+    mac: [u8; MAC_KEY_SIZE],
+}
+
+impl DirectionKeys {
+    fn derive(secret: &[u8], hash: &[u8; 32], session_id: &[u8; 32], iv_letter: u8) -> Self {
+        use ctr::cipher::KeyIvInit;
+        let iv = derive_key(secret, hash, iv_letter, session_id, AES_IV_SIZE);
+        let key = derive_key(secret, hash, iv_letter + 2, session_id, AES_KEY_SIZE);
+        let mac = derive_key(secret, hash, iv_letter + 4, session_id, MAC_KEY_SIZE);
+        Self {
+            cipher: Aes128Ctr::new(key.as_slice().into(), iv.as_slice().into()),
+            mac: mac.as_slice().try_into().expect("fixed MAC key length"),
+        }
+    }
+}
+
+struct PeerExchange {
+    init: Vec<u8>,
+    secret: StaticSecret,
+}
+
+enum PacketRead {
+    Packet(u8, Vec<u8>),
+    Partial,
+    Pending,
+    Closed,
+}
 
 struct Connection {
     stream: TcpStream,
     rng: SimpleRng,
     crypto: CryptoState,
+    rekey: Rekey,
+    server_version: Vec<u8>,
+    client_kexinit: Vec<u8>,
+    peer_exchange: Option<PeerExchange>,
+    next_incoming: Option<DirectionKeys>,
+    session_id: Option<[u8; 32]>,
+    host_key: Option<VerifyingKey>,
     input_buffer: Vec<u8>,
-    /// RFC 4253: each side's own send encryption activates right after IT
-    /// sends its own NEWKEYS, independent of when the peer sends theirs.
-    own_newkeys_sent: bool,
-    /// ...and each side's receive decryption activates right after IT
-    /// receives the peer's NEWKEYS. Tracked separately from
-    /// `own_newkeys_sent` rather than coupling both directions to one
-    /// "handshake done" flag, so this stays correct even if a real server
-    /// pipelines its NEWKEYS + first encrypted packet ahead of ours.
-    peer_newkeys_received: bool,
-    /// Absolute `now_ms()` ceiling for the handshake phase, set at connect
-    /// time. Only enforced while `recv_packet` / `read_version_line` are in
-    /// use; the interactive pump replaces this coarse guard with the
-    /// keepalive logic (`alive_*`).
+    wire_out: VecDeque<u8>,
+    last_write_progress: u64,
+    deferred_global_replies: usize,
     handshake_deadline: u64,
 }
 
 impl Connection {
-    fn send_payload(&mut self, payload: &[u8]) -> Result<(), ClientError> {
-        let packet = if self.own_newkeys_sent
-            && let Some(cipher) = self.crypto.encrypt_cipher.as_mut()
-        {
-            let seq = self.crypto.encrypt_seq;
-            self.crypto.encrypt_seq = seq.wrapping_add(1);
-            build_encrypted_packet(payload, cipher, &self.crypto.encrypt_mac_key, seq, &mut self.rng)
-        } else {
-            self.crypto.encrypt_seq = self.crypto.encrypt_seq.wrapping_add(1);
-            build_packet(payload)
-        };
-        self.stream.write_all(&packet).map_err(ClientError::from)
+    fn queue_wire(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
+        if bytes.len() > MAX_WIRE_QUEUED.saturating_sub(self.wire_out.len()) {
+            return Err(ClientError::Msg(String::from(
+                "SSH transport send queue full",
+            )));
+        }
+        if self.wire_out.is_empty() {
+            self.last_write_progress = now_ms();
+        }
+        self.wire_out.extend(bytes);
+        Ok(())
     }
 
-    /// Delegates to the host-tested framing in `sshd::client_wire` (this
-    /// binary itself can't be host-tested — it links `libakuma`
-    /// unconditionally — so the actual byte-parsing logic lives there).
-    ///
-    /// `Ok(None)` means "not enough bytes yet, try again once more arrive".
-    /// `Err` means the buffered bytes don't parse as a valid packet at all
-    /// (bad MAC, or a length field that can never become valid) — fatal,
-    /// since retrying can't change the outcome for bytes already in hand.
+    fn send_payload(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        let packet = if let Some(cipher) = self.crypto.encrypt_cipher.as_mut() {
+            build_encrypted_packet(
+                payload,
+                cipher,
+                &self.crypto.encrypt_mac_key,
+                self.crypto.encrypt_seq,
+                &mut self.rng,
+            )
+        } else {
+            build_packet(payload)
+        };
+        self.queue_wire(&packet)?;
+        self.crypto.encrypt_seq = self.crypto.encrypt_seq.wrapping_add(1);
+        self.rekey.sent(packet.len());
+        Ok(())
+    }
+
+    fn flush_wire(&mut self, now: u64) -> Result<bool, ClientError> {
+        if self.wire_out.is_empty() {
+            return Ok(false);
+        }
+        if now.saturating_sub(self.last_write_progress) >= WRITE_IDLE_TIMEOUT_MS {
+            return Err(ClientError::Msg(String::from(
+                "SSH transport write timed out",
+            )));
+        }
+        let (front, _) = self.wire_out.as_slices();
+        match self.stream.write(front) {
+            Ok(0) => Err(protocol_error("SSH transport write made no progress")),
+            Ok(n) => {
+                self.wire_out.drain(..n);
+                self.last_write_progress = now;
+                Ok(true)
+            }
+            Err(e) if transient_io(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn try_take_packet(&mut self) -> Result<Option<(u8, Vec<u8>)>, ClientError> {
-        let outcome = if self.peer_newkeys_received && self.crypto.decrypt_cipher.is_some() {
+        let before = self.input_buffer.len();
+        let outcome = if self.crypto.decrypt_cipher.is_some() {
             client_wire::take_encrypted_packet(&mut self.input_buffer, &mut self.crypto)
         } else {
             client_wire::take_unencrypted_packet(&mut self.input_buffer, &mut self.crypto)
         };
         match outcome {
-            client_wire::TakePacket::Ready(msg_type, payload) => Ok(Some((msg_type, payload))),
+            client_wire::TakePacket::Ready(msg_type, payload) => {
+                self.rekey.received(before - self.input_buffer.len());
+                Ok(Some((msg_type, payload)))
+            }
             client_wire::TakePacket::Incomplete => Ok(None),
             client_wire::TakePacket::Malformed => Err(ClientError::Msg(String::from(
-                "peer sent a malformed SSH packet \u{2014} disconnecting",
+                "peer sent a malformed SSH packet",
             ))),
         }
     }
 
-    /// Pull more bytes off the socket until at least one full packet is
-    /// available, transparently discarding `SSH_MSG_IGNORE` /
-    /// `SSH_MSG_DEBUG` / `SSH_MSG_UNIMPLEMENTED` (RFC 4253 permits these
-    /// anywhere in the protocol). Used only during the handshake — the
-    /// interactive phase switches to `try_take_packet` so it can also
-    /// service local stdin in the same loop.
-    ///
-    /// The socket is non-blocking (set right after connect), so a stalled
-    /// peer is detected via `HANDSHAKE_IDLE_TIMEOUT_MS` /
-    /// `handshake_deadline` rather than blocking in the kernel forever.
-    fn recv_packet(&mut self) -> Result<(u8, Vec<u8>), ClientError> {
-        let mut last_activity = now_ms();
-        loop {
-            while let Some((msg_type, payload)) = self.try_take_packet()? {
-                match msg_type {
-                    SSH_MSG_IGNORE | SSH_MSG_DEBUG | SSH_MSG_UNIMPLEMENTED => {
-                        last_activity = now_ms();
-                        continue;
-                    }
-                    _ => return Ok((msg_type, payload)),
-                }
+    fn poll_packet(&mut self) -> Result<PacketRead, ClientError> {
+        if let Some((msg, payload)) = self.try_take_packet()? {
+            return Ok(PacketRead::Packet(msg, payload));
+        }
+        let mut buf = [0; IO_CHUNK];
+        match self.stream.read(&mut buf) {
+            Ok(0) => Ok(PacketRead::Closed),
+            Ok(n) => {
+                self.input_buffer.extend_from_slice(&buf[..n]);
+                Ok(match self.try_take_packet()? {
+                    Some((msg, payload)) => PacketRead::Packet(msg, payload),
+                    None => PacketRead::Partial,
+                })
             }
-            if self.input_buffer.len() > MAX_INPUT_BUFFER {
-                return Err(ClientError::Msg(String::from(
-                    "peer sent an oversized or never-completing packet \u{2014} disconnecting",
+            Err(e) if transient_io(&e) => Ok(PacketRead::Pending),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn start_kex(&mut self, now: u64) -> Result<(), ClientError> {
+        self.rekey.start(now);
+        // KEXINIT is retained for the exchange hash.
+        let init = client_wire::build_kexinit(&mut self.rng, self.rekey.initial());
+        self.send_payload(&init)?;
+        self.client_kexinit = init;
+        Ok(())
+    }
+
+    fn receive_kexinit(&mut self, payload: &[u8], now: u64) -> Result<(), ClientError> {
+        let peer = client_wire::parse_peer_kexinit(payload)
+            .ok_or_else(|| protocol_error("malformed KEXINIT"))?;
+        for (list, want, label) in [
+            (peer.kex, client_wire::KEX_ALGO, "key exchange"),
+            (peer.host_key, client_wire::HOST_KEY_ALGO, "host key"),
+            (
+                peer.enc_c2s,
+                client_wire::CIPHER_ALGO,
+                "client-to-server cipher",
+            ),
+            (
+                peer.enc_s2c,
+                client_wire::CIPHER_ALGO,
+                "server-to-client cipher",
+            ),
+            (peer.mac_c2s, client_wire::MAC_ALGO, "client-to-server MAC"),
+            (peer.mac_s2c, client_wire::MAC_ALGO, "server-to-client MAC"),
+            (
+                peer.comp_c2s,
+                client_wire::COMPRESS_ALGO,
+                "client-to-server compression",
+            ),
+            (
+                peer.comp_s2c,
+                client_wire::COMPRESS_ALGO,
+                "server-to-client compression",
+            ),
+        ] {
+            require_algo(list, want, label)?;
+        }
+
+        if !self.rekey.active() {
+            self.start_kex(now)?;
+        }
+        let strict = client_wire::namelist_has(peer.kex, client_wire::STRICT_SERVER);
+        if !self.rekey.peer_init(
+            strict,
+            self.crypto.decrypt_seq.wrapping_sub(1),
+            peer.discard_guess(),
+        ) {
+            return Err(protocol_error(
+                "strict KEX: peer KEXINIT was not the first packet",
+            ));
+        }
+
+        // The padding RNG cannot provide an ephemeral secret.
+        let mut secret_bytes = [0; 32];
+        if getrandom(&mut secret_bytes) != Ok(secret_bytes.len()) {
+            return Err(protocol_error(
+                "couldn't obtain secure random bytes for key exchange",
+            ));
+        }
+        let secret = StaticSecret::from(secret_bytes);
+        let mut ecdh = vec![SSH_MSG_KEX_ECDH_INIT];
+        write_string(&mut ecdh, X25519PublicKey::from(&secret).as_bytes());
+        self.send_payload(&ecdh)?;
+
+        let mut init = vec![SSH_MSG_KEXINIT];
+        init.extend_from_slice(payload);
+        self.peer_exchange = Some(PeerExchange { init, secret });
+        Ok(())
+    }
+
+    fn receive_kex_reply(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        let peer = self
+            .peer_exchange
+            .take()
+            .expect("KEXINIT established exchange");
+        let mut off = 0;
+        let host_blob = req_string(payload, &mut off, "KEX_ECDH_REPLY host key")?;
+        let server_pub: [u8; 32] = req_string(payload, &mut off, "KEX_ECDH_REPLY server pubkey")?
+            .try_into()
+            .map_err(|_| protocol_error("server ephemeral key has the wrong length"))?;
+        let sig_blob = req_string(payload, &mut off, "KEX_ECDH_REPLY signature")?;
+        if off != payload.len() {
+            return Err(protocol_error("trailing bytes in KEX_ECDH_REPLY"));
+        }
+        let host_key = parse_key_blob(host_blob)
+            .ok_or_else(|| protocol_error("host key is not a valid ssh-ed25519 key"))?;
+        let shared = peer
+            .secret
+            .diffie_hellman(&X25519PublicKey::from(server_pub));
+        if !shared.was_contributory() {
+            return Err(protocol_error("invalid server ephemeral key"));
+        }
+        let hash = client_wire::kex_exchange_hash(
+            &CLIENT_VERSION[..CLIENT_VERSION.len() - 2],
+            &self.server_version,
+            &self.client_kexinit,
+            &peer.init,
+            host_blob,
+            X25519PublicKey::from(&peer.secret).as_bytes(),
+            &server_pub,
+            shared.as_bytes(),
+        );
+        let signature = parse_signature_blob(sig_blob)
+            .ok_or_else(|| protocol_error("malformed host key signature"))?;
+        if host_key.verify_strict(&hash, &signature).is_err() {
+            return Err(ClientError::Fatal(String::from(
+                "host key signature verification failed",
+            )));
+        }
+        if let Some(pinned) = &self.host_key {
+            if pinned != &host_key {
+                return Err(ClientError::Fatal(String::from(
+                    "REMOTE HOST IDENTIFICATION HAS CHANGED during SSH rekey",
                 )));
             }
-            let mut buf = [0u8; 4096];
-            match self.stream.read(&mut buf) {
-                Ok(0) => {
-                    return Err(ClientError::Msg(String::from("connection closed by peer")));
+        } else {
+            self.host_key = Some(host_key);
+        }
+        self.check_kex_deadline(now_ms())?;
+        let session_id = self.session_id.get_or_insert(hash);
+        let outgoing = DirectionKeys::derive(shared.as_bytes(), &hash, session_id, b'A');
+        self.next_incoming = Some(DirectionKeys::derive(
+            shared.as_bytes(),
+            &hash,
+            session_id,
+            b'B',
+        ));
+
+        // Frame NEWKEYS with the old keys. The ordered wire queue retains
+        // every unsent suffix ahead of packets framed with the new keys.
+        self.send_payload(&[SSH_MSG_NEWKEYS])?;
+        self.crypto.encrypt_cipher = Some(outgoing.cipher);
+        self.crypto.encrypt_mac_key = outgoing.mac;
+        self.rekey.sent_newkeys(&mut self.crypto.encrypt_seq);
+        Ok(())
+    }
+
+    /// Returns true for transport messages, which never reach the channel code.
+    fn handle_transport(&mut self, msg: u8, payload: &[u8], now: u64) -> Result<bool, ClientError> {
+        self.check_kex_deadline(now)?;
+        match self.rekey.incoming(msg) {
+            Incoming::Application => return Ok(false),
+            Incoming::Ignore => {}
+            Incoming::Init => self.receive_kexinit(payload, now)?,
+            Incoming::Reply => self.receive_kex_reply(payload)?,
+            Incoming::NewKeys => {
+                if !payload.is_empty() {
+                    return Err(protocol_error("malformed NEWKEYS"));
                 }
-                Ok(n) => {
-                    self.input_buffer.extend_from_slice(&buf[..n]);
+                let keys = self
+                    .next_incoming
+                    .take()
+                    .expect("KEX reply derived incoming keys");
+                self.crypto.decrypt_cipher = Some(keys.cipher);
+                self.crypto.decrypt_mac_key = keys.mac;
+                self.rekey
+                    .received_newkeys(now, &mut self.crypto.decrypt_seq);
+            }
+            Incoming::Disconnect => {
+                let mut off = 4; // reason code
+                let description = read_string(payload, &mut off).unwrap_or(b"no description");
+                return Err(ClientError::Msg(format!(
+                    "disconnected by peer: {}",
+                    String::from_utf8_lossy(description),
+                )));
+            }
+            Incoming::Unexpected => {
+                return Err(ClientError::Msg(format!(
+                    "unexpected SSH transport message {msg}"
+                )));
+            }
+        }
+        Ok(true)
+    }
+
+    fn check_kex_deadline(&self, now: u64) -> Result<(), ClientError> {
+        if self.rekey.expired(now) {
+            let exchange = if self.rekey.initial() {
+                "key exchange"
+            } else {
+                "rekey"
+            };
+            return Err(ClientError::Msg(format!("SSH {exchange} timed out")));
+        }
+        Ok(())
+    }
+
+    fn reply_to_global(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        let mut off = 0;
+        if read_string(payload, &mut off).is_some() && payload.get(off).is_some_and(|&b| b != 0) {
+            // Global requests sent before the peer saw our KEXINIT may
+            // arrive during the exchange. Their replies must wait.
+            if self.deferred_global_replies >= MAX_WIRE_QUEUED / 64 {
+                return Err(protocol_error(
+                    "too many pending SSH global request replies",
+                ));
+            }
+            self.deferred_global_replies += 1;
+        }
+        Ok(())
+    }
+
+    fn send_global_reply(&mut self) -> Result<bool, ClientError> {
+        if self.rekey.active() || self.deferred_global_replies == 0 || !self.wire_out.is_empty() {
+            return Ok(false);
+        }
+        self.send_payload(&[SSH_MSG_REQUEST_FAILURE])?;
+        self.deferred_global_replies -= 1;
+        Ok(true)
+    }
+
+    /// Setup waits for one non-transport message. Rekey packets still use
+    /// the same dispatcher as the interactive pump.
+    fn recv_packet(&mut self) -> Result<(u8, Vec<u8>), ClientError> {
+        Ok(self
+            .recv_setup(false)?
+            .expect("application packet requested"))
+    }
+
+    fn recv_setup(&mut self, initial_kex_only: bool) -> Result<Option<(u8, Vec<u8>)>, ClientError> {
+        let mut last_activity = now_ms();
+        loop {
+            if initial_kex_only && !self.rekey.active() {
+                return Ok(None);
+            }
+            let now = now_ms();
+            self.check_handshake_deadline(now, last_activity)?;
+            self.send_global_reply()?;
+            self.flush_wire(now)?;
+            match self.poll_packet()? {
+                PacketRead::Packet(msg, payload) => {
+                    if !self.handle_transport(msg, &payload, now)? {
+                        return Ok(Some((msg, payload)));
+                    }
                     last_activity = now_ms();
                 }
-                Err(e) if e.kind() == NetErrorKind::WouldBlock => {
-                    self.wait_for_handshake_io(last_activity)?;
+                PacketRead::Partial => last_activity = now_ms(),
+                PacketRead::Pending => wait_for_io(self, true, false, false),
+                PacketRead::Closed => {
+                    return Err(protocol_error("connection closed during SSH setup"));
                 }
-                Err(e) if e.kind() == NetErrorKind::Interrupted => continue,
-                Err(e) => return Err(ClientError::from(e)),
             }
         }
     }
 
-    /// Enforce the handshake deadlines while the socket has nothing to give
-    /// us: an overall wall-clock ceiling plus a per-silence idle limit. Sleeps
-    /// a short slice between polls so a stalled handshake doesn't spin.
-    fn wait_for_handshake_io(&self, last_activity: u64) -> Result<(), ClientError> {
-        let now = now_ms();
+    fn check_handshake_deadline(&self, now: u64, last_activity: u64) -> Result<(), ClientError> {
+        self.check_kex_deadline(now)?;
         if now >= self.handshake_deadline {
-            return Err(ClientError::Msg(String::from(
-                "handshake timed out — server too slow to complete key exchange and auth",
-            )));
+            return Err(protocol_error("SSH handshake timed out"));
         }
         if now.saturating_sub(last_activity) >= HANDSHAKE_IDLE_TIMEOUT_MS {
-            return Err(ClientError::Msg(String::from(
-                "connection stalled during handshake — no data from server",
-            )));
+            return Err(protocol_error("connection stalled during SSH handshake"));
         }
-        sleep_ms(10);
         Ok(())
     }
+}
+
+fn transient_io(err: &NetError) -> bool {
+    matches!(
+        err.kind(),
+        NetErrorKind::WouldBlock | NetErrorKind::Interrupted | NetErrorKind::TimedOut
+    )
+}
+
+fn protocol_error(message: &str) -> ClientError {
+    ClientError::Msg(String::from(message))
+}
+
+fn nonblocking_flags(fd: i32) -> Result<u32, ClientError> {
+    let flags = fd_status_flags(fd);
+    if flags < 0 {
+        return Err(ClientError::Fatal(format!(
+            "ssh: reading fd {fd} flags failed (errno {})",
+            -flags
+        )));
+    }
+    Ok(flags as u32)
+}
+
+fn enable_nonblocking(fd: i32, flags: u32) -> Result<(), ClientError> {
+    let result = set_fd_status_flags(fd, flags | open_flags::O_NONBLOCK);
+    if result < 0 {
+        return Err(ClientError::Fatal(format!(
+            "ssh: setting fd {fd} nonblocking failed (errno {})",
+            -result
+        )));
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -694,7 +895,13 @@ fn authenticate(
     write_string(&mut key_blob, b"ssh-ed25519");
     write_string(&mut key_blob, verifying_key.as_bytes());
 
-    let signed_data = build_signed_data(session_id, username.as_bytes(), b"ssh-connection", b"ssh-ed25519", &key_blob);
+    let signed_data = build_signed_data(
+        session_id,
+        username.as_bytes(),
+        b"ssh-connection",
+        b"ssh-ed25519",
+        &key_blob,
+    );
     let signature = identity.sign(&signed_data);
     let mut sig_blob = Vec::new();
     write_string(&mut sig_blob, b"ssh-ed25519");
@@ -740,7 +947,7 @@ fn authenticate(
 fn print_auth_banner(payload: &[u8]) {
     let mut off = 0;
     if let Some(text) = read_string(payload, &mut off) {
-        print(core::str::from_utf8(text).unwrap_or(""));
+        eprint(core::str::from_utf8(text).unwrap_or(""));
     }
 }
 
@@ -756,7 +963,6 @@ fn print_auth_banner(payload: &[u8]) {
 fn expect_channel_reply(
     conn: &mut Connection,
     what: &str,
-    channel: u32,
     send_window: &mut u32,
 ) -> Result<(), ClientError> {
     loop {
@@ -764,24 +970,12 @@ fn expect_channel_reply(
         match msg_type {
             SSH_MSG_CHANNEL_SUCCESS => return Ok(()),
             SSH_MSG_CHANNEL_FAILURE => {
-                return Err(ClientError::Msg(format!("server rejected '{what}' request")));
+                return Err(ClientError::Msg(format!(
+                    "server rejected '{what}' request"
+                )));
             }
-            SSH_MSG_CHANNEL_WINDOW_ADJUST => {
-                let mut off = 0;
-                if read_u32(&payload, &mut off) == Some(channel)
-                    && let Some(add) = read_u32(&payload, &mut off)
-                {
-                    *send_window = send_window.saturating_add(add);
-                }
-            }
-            SSH_MSG_GLOBAL_REQUEST => {
-                let mut off = 0;
-                let _req_name = read_string(&payload, &mut off);
-                let want_reply = payload.get(off).copied().unwrap_or(0) != 0;
-                if want_reply {
-                    conn.send_payload(&[SSH_MSG_REQUEST_FAILURE])?;
-                }
-            }
+            SSH_MSG_CHANNEL_WINDOW_ADJUST => update_send_window(&payload, send_window)?,
+            SSH_MSG_GLOBAL_REQUEST => conn.reply_to_global(&payload)?,
             other => {
                 return Err(ClientError::Msg(format!(
                     "expected a reply to '{what}', got message type {other}"
@@ -795,23 +989,7 @@ fn expect_channel_reply(
 // Interactive pump
 // ============================================================================
 
-/// Forwards local stdin <-> the session channel until it closes. Real flow
-/// control (channel window + max-packet) is honored on the outbound side,
-/// and inbound window credit is returned once it builds up — both needed for
-/// a well-behaved third-party server, not just this repo's own `sshd`.
-///
-/// Resilience on a lossy link (this whole function is otherwise the place a
-/// bad connection hurts most):
-///
-/// - A client keepalive (`keepalive@openssh.com`, the same request OpenSSH's
-///   client sends) goes out after every `alive_interval` of inbound silence.
-///   Any inbound packet counts as liveness — the reply itself is just one of
-///   the messages the loop already handles/dismisses — but a peer that
-///   answers nothing for `alive_interval * (count_max + 1)` is declared dead
-///   with a clear error instead of leaving a hung terminal.
-/// - `Interrupted` / `TimedOut` read errors don't end the session: they're
-///   transient, and if the peer really is gone the keepalive check finds it
-///   within a bounded time.
+/// Drive both directions without waiting inside a read, write or rekey.
 fn pump(
     conn: &mut Connection,
     host: &str,
@@ -820,238 +998,256 @@ fn pump(
     send_max_packet: u32,
 ) -> Result<i32, ClientError> {
     let (alive_interval_ms, alive_count_max) = alive_config();
-    let mut keepalive = sshd::client_resilience::Keepalive::new(alive_interval_ms, alive_count_max);
-    let mut stdin_pending: Vec<u8> = Vec::new();
+    let mut keepalive = Keepalive::new(alive_interval_ms, alive_count_max);
+    let mut last_alive = now_ms();
+
+    let mut stdin_pending = VecDeque::new();
+    let mut stdout_pending = VecDeque::new();
     let mut local_input_done = false;
     let mut channel_eof_sent = false;
-    let mut recv_credit: u32 = 0;
-    let mut exit_code: Option<i32> = None;
-    let mut last_recv = now_ms();
+    let mut receive_window = INITIAL_WINDOW;
+    let mut recv_credit = 0;
+    let mut exit_code = None;
+    let mut peer_close = false;
+    let mut socket_eof = false;
+    let mut close_sent = false;
+    let mut exit_signal = None;
 
     loop {
         let now = now_ms();
+        conn.check_kex_deadline(now)?;
         let mut did_io = false;
-
-        if !local_input_done {
-            let mut buf = [0u8; 4096];
-            let n = read(fd::STDIN, &mut buf);
-            if n > 0 {
-                stdin_pending.extend_from_slice(&buf[..n as usize]);
-                did_io = true;
-            } else if n == 0 {
-                local_input_done = true;
-            }
-            // n < 0: EAGAIN — stdin is non-blocking; nothing to do this tick.
+        if !socket_eof {
+            did_io |= conn.flush_wire(now)?;
         }
-
-        if !stdin_pending.is_empty() && send_window > 0 {
-            let chunk_len = stdin_pending
-                .len()
-                .min(send_max_packet as usize)
-                .min(send_window as usize);
-            if chunk_len > 0 {
-                let mut data_payload = vec![SSH_MSG_CHANNEL_DATA];
-                write_u32(&mut data_payload, remote_channel);
-                write_string(&mut data_payload, &stdin_pending[..chunk_len]);
-                conn.send_payload(&data_payload)?;
-                stdin_pending.drain(..chunk_len);
-                send_window -= chunk_len as u32;
-                did_io = true;
-            }
-        }
-
-        if local_input_done && stdin_pending.is_empty() && !channel_eof_sent {
-            let mut eof_payload = vec![SSH_MSG_CHANNEL_EOF];
-            write_u32(&mut eof_payload, remote_channel);
-            conn.send_payload(&eof_payload)?;
-            channel_eof_sent = true;
-            did_io = true;
-        }
-
-        let mut sock_buf = [0u8; 4096];
-        match conn.stream.read(&mut sock_buf) {
-            Ok(0) => return Ok(exit_code.unwrap_or(255)),
-            Ok(n) => {
-                conn.input_buffer.extend_from_slice(&sock_buf[..n]);
-                if conn.input_buffer.len() > MAX_INPUT_BUFFER {
-                    return Err(ClientError::Msg(String::from(
-                        "peer sent an oversized or never-completing packet \u{2014} disconnecting",
-                    )));
-                }
-                last_recv = now;
-                keepalive.on_bytes();
-                did_io = true;
-            }
-            Err(e) if e.kind() == NetErrorKind::WouldBlock => {}
-            Err(e)
-                if e.kind() == NetErrorKind::Interrupted || e.kind() == NetErrorKind::TimedOut =>
-            {
-                // Transient — don't kill an interactive session over one bad
-                // syscall. A genuinely dead peer is caught by the keepalive
-                // check below within a bounded time.
-            }
-            Err(e) => return Err(ClientError::from(e)),
-        }
-
-        let mut should_close = false;
-        while let Some((msg_type, payload)) = conn.try_take_packet()? {
-            did_io = true;
-            match msg_type {
-                SSH_MSG_CHANNEL_DATA => {
-                    let mut off = 0;
-                    if read_u32(&payload, &mut off) != Some(LOCAL_CHANNEL) {
-                        continue; // not our channel — we only ever open one
-                    }
-                    if let Some(data) = read_string(&payload, &mut off) {
-                        write(fd::STDOUT, data);
-                        recv_credit += data.len() as u32;
-                    }
-                }
-                SSH_MSG_CHANNEL_EXTENDED_DATA => {
-                    let mut off = 0;
-                    if read_u32(&payload, &mut off) != Some(LOCAL_CHANNEL) {
-                        continue;
-                    }
-                    let _data_type = read_u32(&payload, &mut off);
-                    if let Some(data) = read_string(&payload, &mut off) {
-                        write(fd::STDOUT, data);
-                        recv_credit += data.len() as u32;
-                    }
-                }
-                SSH_MSG_CHANNEL_WINDOW_ADJUST => {
-                    let mut off = 0;
-                    if read_u32(&payload, &mut off) != Some(LOCAL_CHANNEL) {
-                        continue;
-                    }
-                    if let Some(add) = read_u32(&payload, &mut off) {
-                        send_window = send_window.saturating_add(add);
-                    }
-                }
-                SSH_MSG_CHANNEL_REQUEST => {
-                    let mut off = 0;
-                    if read_u32(&payload, &mut off) != Some(LOCAL_CHANNEL) {
-                        continue;
-                    }
-                    if let Some(req_type) = read_string(&payload, &mut off) {
-                        if req_type == b"exit-status" {
-                            off += 1; // want_reply, always false per spec
-                            if let Some(code) = read_u32(&payload, &mut off) {
-                                exit_code = Some((code & 0xFF) as i32);
+        if !socket_eof && (!peer_close || conn.rekey.active()) {
+            match conn.poll_packet()? {
+                PacketRead::Packet(msg, payload) => {
+                    did_io = true;
+                    last_alive = now;
+                    keepalive.on_packet();
+                    if !conn.handle_transport(msg, &payload, now)? {
+                        let mut off = 0;
+                        let for_channel =
+                            payload.get(..4) == Some(LOCAL_CHANNEL.to_be_bytes().as_slice());
+                        match msg {
+                            SSH_MSG_CHANNEL_DATA | SSH_MSG_CHANNEL_EXTENDED_DATA if for_channel => {
+                                off += 4;
+                                if msg == SSH_MSG_CHANNEL_EXTENDED_DATA {
+                                    read_u32(&payload, &mut off).ok_or_else(|| {
+                                        protocol_error("malformed CHANNEL_EXTENDED_DATA")
+                                    })?;
+                                }
+                                let data = req_string(&payload, &mut off, "channel data")?;
+                                if data.len() > receive_window as usize
+                                    || data.len() > MAX_PACKET as usize
+                                {
+                                    return Err(protocol_error(
+                                        "peer exceeded SSH channel receive limits",
+                                    ));
+                                }
+                                receive_window -= data.len() as u32;
+                                stdout_pending.extend(data);
                             }
-                        } else if req_type == b"exit-signal" {
-                            off += 1; // want_reply
-                            if let Some(sig_name) = read_string(&payload, &mut off) {
-                                eprintln(&format!(
-                                    "ssh: remote process terminated by signal {}",
-                                    String::from_utf8_lossy(sig_name)
-                                ));
+                            SSH_MSG_CHANNEL_WINDOW_ADJUST => {
+                                update_send_window(&payload, &mut send_window)?
                             }
-                            exit_code = Some(255);
+                            SSH_MSG_CHANNEL_REQUEST if for_channel => {
+                                off += 4;
+                                let kind = req_string(&payload, &mut off, "channel request")?;
+                                off += 1; // want_reply
+                                match kind {
+                                    b"exit-status" => {
+                                        exit_code = read_u32(&payload, &mut off)
+                                            .map(|code| (code & 0xff) as i32);
+                                    }
+                                    b"exit-signal" => {
+                                        exit_signal = read_string(&payload, &mut off)
+                                            .map(|name| String::from_utf8_lossy(name).into_owned());
+                                        exit_code = Some(255);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            SSH_MSG_GLOBAL_REQUEST => conn.reply_to_global(&payload)?,
+                            SSH_MSG_CHANNEL_CLOSE if for_channel => peer_close = true,
+                            _ => {}
                         }
                     }
                 }
-                SSH_MSG_GLOBAL_REQUEST => {
-                    let mut off = 0;
-                    let _req_name = read_string(&payload, &mut off);
-                    let want_reply = payload.get(off).copied().unwrap_or(0) != 0;
-                    if want_reply {
-                        // Ignored on failure: a broken connection surfaces on
-                        // the next `conn.stream.read`/`send_payload` in this
-                        // same loop anyway, which does propagate.
-                        let _ = conn.send_payload(&[SSH_MSG_REQUEST_FAILURE]);
-                    }
+                PacketRead::Partial => did_io = true,
+                PacketRead::Pending => {}
+                PacketRead::Closed => {
+                    socket_eof = true;
+                    conn.wire_out.clear();
                 }
-                SSH_MSG_CHANNEL_EOF => {} // remote stopped sending; keep pumping until CLOSE
-                SSH_MSG_CHANNEL_CLOSE => {
-                    let mut off = 0;
-                    if read_u32(&payload, &mut off) == Some(LOCAL_CHANNEL) {
-                        should_close = true;
-                    }
+            }
+        }
+
+        if !stdout_pending.is_empty() {
+            let (front, _) = stdout_pending.as_slices();
+            let n = write(fd::STDOUT, &front[..front.len().min(64 * 1024)]);
+            match n {
+                n if n > 0 => {
+                    stdout_pending.drain(..n as usize);
+                    recv_credit += n as u32;
+                    did_io = true;
                 }
-                SSH_MSG_DISCONNECT => {
-                    let mut off = 0;
-                    let _reason_code = read_u32(&payload, &mut off);
-                    if let Some(msg) = read_string(&payload, &mut off) {
+                n if n < 0 && transient_io(&NetError::from_errno(-n as i32)) => {}
+                _ => {
+                    return Err(ClientError::Fatal(format!(
+                        "ssh: stdout write failed ({n})"
+                    )));
+                }
+            }
+        }
+
+        if socket_eof {
+            if stdout_pending.is_empty() {
+                return Err(protocol_error("SSH connection closed before channel close"));
+            }
+            if !did_io {
+                wait_for_io(conn, false, false, true);
+            }
+            continue;
+        }
+
+        if !peer_close && !local_input_done && stdin_pending.len() < MAX_STDIN_PENDING {
+            let mut buf = [0; IO_CHUNK];
+            let room = buf.len().min(MAX_STDIN_PENDING - stdin_pending.len());
+            match read(fd::STDIN, &mut buf[..room]) {
+                n if n > 0 => {
+                    stdin_pending.extend(&buf[..n as usize]);
+                    did_io = true;
+                }
+                0 => local_input_done = true,
+                n if transient_io(&NetError::from_errno(-n as i32)) => {}
+                n => return Err(ClientError::Fatal(format!("ssh: stdin read failed ({n})"))),
+            }
+        }
+
+        if !peer_close && conn.rekey.due(now) {
+            conn.start_kex(now)?;
+            did_io = true;
+        }
+        if !conn.rekey.active() {
+            if peer_close {
+                if !close_sent && conn.wire_out.is_empty() {
+                    let mut close = vec![SSH_MSG_CHANNEL_CLOSE];
+                    write_u32(&mut close, remote_channel);
+                    conn.send_payload(&close)?;
+                    close_sent = true;
+                    did_io = true;
+                } else if close_sent && conn.wire_out.is_empty() && stdout_pending.is_empty() {
+                    if let Some(signal) = exit_signal {
                         eprintln(&format!(
-                            "ssh: disconnected by peer: {}",
-                            String::from_utf8_lossy(msg)
+                            "ssh: remote process terminated by signal {signal}"
                         ));
                     }
                     return Ok(exit_code.unwrap_or(255));
                 }
-                SSH_MSG_IGNORE | SSH_MSG_DEBUG | SSH_MSG_UNIMPLEMENTED => {}
-                _ => {}
+            } else {
+                if keepalive.due(now, last_alive) {
+                    if keepalive.on_probe_sent() == ProbeOutcome::Dead {
+                        return Err(ClientError::Msg(format!(
+                            "Timeout, server {host} not responding.",
+                        )));
+                    }
+                    let mut probe = vec![SSH_MSG_GLOBAL_REQUEST];
+                    write_string(&mut probe, b"keepalive@openssh.com");
+                    probe.push(1);
+                    conn.send_payload(&probe)?;
+                    last_alive = now;
+                    did_io = true;
+                }
+                did_io |= conn.send_global_reply()?;
+                if conn.wire_out.is_empty() {
+                    if recv_credit >= WINDOW_ADJUST_THRESHOLD
+                        || (receive_window == 0 && recv_credit > 0)
+                    {
+                        let mut adjust = vec![SSH_MSG_CHANNEL_WINDOW_ADJUST];
+                        write_u32(&mut adjust, remote_channel);
+                        write_u32(&mut adjust, recv_credit);
+                        conn.send_payload(&adjust)?;
+                        receive_window += recv_credit;
+                        recv_credit = 0;
+                        did_io = true;
+                    } else if !stdin_pending.is_empty() && send_window > 0 {
+                        let (front, _) = stdin_pending.as_slices();
+                        let len = front
+                            .len()
+                            .min(send_max_packet.min(MAX_PACKET).min(send_window) as usize);
+                        let mut payload = vec![SSH_MSG_CHANNEL_DATA];
+                        write_u32(&mut payload, remote_channel);
+                        write_string(&mut payload, &front[..len]);
+                        conn.send_payload(&payload)?;
+                        stdin_pending.drain(..len);
+                        send_window -= len as u32;
+                        did_io = true;
+                    } else if local_input_done && stdin_pending.is_empty() && !channel_eof_sent {
+                        let mut eof = vec![SSH_MSG_CHANNEL_EOF];
+                        write_u32(&mut eof, remote_channel);
+                        conn.send_payload(&eof)?;
+                        channel_eof_sent = true;
+                        did_io = true;
+                    }
+                }
             }
-        }
-
-        if recv_credit >= WINDOW_ADJUST_THRESHOLD {
-            let mut adjust = vec![SSH_MSG_CHANNEL_WINDOW_ADJUST];
-            write_u32(&mut adjust, remote_channel);
-            write_u32(&mut adjust, recv_credit);
-            conn.send_payload(&adjust)?;
-            recv_credit = 0;
-        }
-
-        // Client keepalive on inbound silence: keeps NAT/firewall state warm
-        // and turns a silently-dead connection into a clear error that the
-        // auto-reconnect loop in `run` acts on. Any packet from the peer (the
-        // REQUEST_FAILURE reply to our probe included) resets the tracker in
-        // the read arm above. `SSH_ALIVE_INTERVAL=0` disables this, matching
-        // OpenSSH's "interval 0 = off" convention.
-        if keepalive.due(now, last_recv) {
-            let mut probe = vec![SSH_MSG_GLOBAL_REQUEST];
-            write_string(&mut probe, b"keepalive@openssh.com");
-            probe.push(1); // want_reply — we need *some* answer, content is irrelevant
-            conn.send_payload(&probe)?;
-            last_recv = now; // one probe per interval, not one per tick
-            if let ProbeOutcome::Dead = keepalive.on_probe_sent() {
-                let silent_secs =
-                    alive_interval_ms * (u64::from(alive_count_max) + 1) / 1000;
-                return Err(ClientError::Msg(format!(
-                    "Timeout, server {host} not responding. \
-                     No data received for {silent_secs}s over {} keepalive probes",
-                    keepalive.count_max + 1,
-                )));
-            }
-        }
-
-        if should_close {
-            // Best-effort: we're returning either way, and a failure here
-            // just means the peer already dropped the connection.
-            let mut close_payload = vec![SSH_MSG_CHANNEL_CLOSE];
-            write_u32(&mut close_payload, remote_channel);
-            if let Err(e) = conn.send_payload(&close_payload) {
-                eprintln(&format!("ssh: couldn't send CHANNEL_CLOSE on the way out: {e}"));
-            }
-            return Ok(exit_code.unwrap_or(255));
         }
 
         if !did_io {
-            wait_for_io(&conn, local_input_done);
+            wait_for_io(
+                conn,
+                !peer_close || conn.rekey.active(),
+                !peer_close && !local_input_done && stdin_pending.len() < MAX_STDIN_PENDING,
+                !stdout_pending.is_empty(),
+            );
         }
     }
 }
 
-/// Block until stdin or the socket has something, or [`IDLE_POLL_MS`] passes.
-///
-/// The pump used to sleep 1 ms per idle pass: about 870 wakeups a second for a
-/// session nobody was typing into (yoga7, `ssh late.sh` in herdr, 2026-12-18),
-/// a core kept out of its idle state for nothing. Safe to block on the socket:
-/// each pass drains every complete packet from `input_buffer`, so what is left
-/// there is a partial packet that only more socket bytes can finish.
-fn wait_for_io(conn: &Connection, local_input_done: bool) {
+fn update_send_window(payload: &[u8], window: &mut u32) -> Result<(), ClientError> {
+    let mut off = 0;
+    if read_u32(payload, &mut off) == Some(LOCAL_CHANNEL) {
+        let add =
+            read_u32(payload, &mut off).ok_or_else(|| protocol_error("malformed WINDOW_ADJUST"))?;
+        *window = window
+            .checked_add(add)
+            .ok_or_else(|| protocol_error("SSH channel window overflow"))?;
+    }
+    Ok(())
+}
+
+/// Level-triggered readiness plus a finite wait for timers and retryable errors.
+fn wait_for_io(conn: &Connection, socket_read: bool, stdin: bool, stdout: bool) {
+    let socket_write = !conn.wire_out.is_empty();
     let mut fds = [
-        libakuma::PollFd { fd: conn.stream.as_raw_fd(), events: libakuma::POLLIN, revents: 0 },
-        libakuma::PollFd { fd: fd::STDIN, events: libakuma::POLLIN, revents: 0 },
+        PollFd {
+            fd: if socket_read || socket_write {
+                conn.stream.as_raw_fd()
+            } else {
+                -1
+            },
+            events: (if socket_read { POLLIN } else { 0 })
+                | (if socket_write { POLLOUT } else { 0 }),
+            revents: 0,
+        },
+        PollFd {
+            fd: if stdin { fd::STDIN } else { -1 },
+            events: POLLIN,
+            revents: 0,
+        },
+        PollFd {
+            fd: if stdout { fd::STDOUT } else { -1 },
+            events: POLLOUT,
+            revents: 0,
+        },
     ];
-    let n = if local_input_done { 1 } else { 2 };
-    if libakuma::poll(&mut fds[..n], IDLE_POLL_MS) < 0 {
-        // A poll that fails cannot be trusted to have waited; don't spin.
+    if poll(&mut fds, IDLE_POLL_MS) < 0 {
         sleep_ms(10);
     }
 }
 
-/// Longest an idle pass waits, so the keepalive check (whole seconds) still runs.
 const IDLE_POLL_MS: i32 = 250;
 
 // ============================================================================
@@ -1062,7 +1258,19 @@ const IDLE_POLL_MS: i32 = 250;
 /// deadline/keepalive logic keys off this rather than `time()` because
 /// monotonic time can't jump when the RTC changes.
 fn now_ms() -> u64 {
-    uptime() / 1000
+    let mut ts = Timespec::default();
+    if clock_gettime(CLOCK_BOOTTIME, &mut ts) == 0 {
+        ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
+    } else {
+        uptime() / 1000
+    }
+}
+
+fn rekey_limit(name: &str, default: u64) -> u64 {
+    env_u64(name)
+        .filter(|&value| value > 0)
+        .unwrap_or(default)
+        .min(default)
 }
 
 fn env_u64(name: &str) -> Option<u64> {
@@ -1112,9 +1320,8 @@ fn resolve_target(host: &str) -> Result<[u8; 4], ClientError> {
     if let Some(ip) = SocketAddrV4::parse_ip(host) {
         return Ok(ip);
     }
-    resolve_host(host).map_err(|errno| {
-        ClientError::Msg(format!("cannot resolve host '{host}' (errno {errno})"))
-    })
+    resolve_host(host)
+        .map_err(|errno| ClientError::Msg(format!("cannot resolve host '{host}' (errno {errno})")))
 }
 
 fn read_version_line(conn: &mut Connection) -> Result<Vec<u8>, ClientError> {
@@ -1123,6 +1330,9 @@ fn read_version_line(conn: &mut Connection) -> Result<Vec<u8>, ClientError> {
     let mut line: Vec<u8> = Vec::new();
     let mut last_activity = now_ms();
     loop {
+        let now = now_ms();
+        conn.check_handshake_deadline(now, last_activity)?;
+        conn.flush_wire(now)?;
         // Drain what we already have before touching the socket: a server
         // that pipelines its banner/version line (or its version line and
         // first packet) into one write leaves bytes in `input_buffer`, and
@@ -1146,7 +1356,7 @@ fn read_version_line(conn: &mut Connection) -> Result<Vec<u8>, ClientError> {
                 }
                 // RFC 4253 §4.2: a server may send other lines (e.g. a
                 // banner) before its version line — print and keep reading.
-                println(&String::from_utf8_lossy(&l));
+                eprintln(&String::from_utf8_lossy(&l));
             } else {
                 line.push(b);
                 if line.len() > 1024 {
@@ -1165,10 +1375,7 @@ fn read_version_line(conn: &mut Connection) -> Result<Vec<u8>, ClientError> {
                 conn.input_buffer.extend_from_slice(&buf[..n]);
                 last_activity = now_ms();
             }
-            Err(e) if e.kind() == NetErrorKind::WouldBlock => {
-                conn.wait_for_handshake_io(last_activity)?;
-            }
-            Err(e) if e.kind() == NetErrorKind::Interrupted => continue,
+            Err(e) if transient_io(&e) => wait_for_io(conn, true, false, false),
             Err(e) => return Err(ClientError::from(e)),
         }
     }
@@ -1213,7 +1420,7 @@ fn read_version_line(conn: &mut Connection) -> Result<Vec<u8>, ClientError> {
 /// handled: the answers are three characters long and a wrong one is safe (it
 /// declines).
 fn prompt_yes_no(prompt: &str) -> bool {
-    print(prompt);
+    eprint(prompt);
     let mut line = Vec::new();
     loop {
         let mut byte = [0u8; 1];
@@ -1224,23 +1431,34 @@ fn prompt_yes_no(prompt: &str) -> bool {
         // Either terminator ends the answer. See the header: raw-mode Enter is
         // `\r`, cooked-mode Enter is `\n`, and this prompt is reached both ways.
         if byte[0] == b'\n' || byte[0] == b'\r' {
-            print("\r\n");
+            eprint("\r\n");
             break;
         }
         if line.len() < 16 {
             line.push(byte[0]);
             // Echo the character, so the operator can see what they typed.
-            print(core::str::from_utf8(&byte).unwrap_or(""));
+            eprint(core::str::from_utf8(&byte).unwrap_or(""));
         }
     }
-    let answer = core::str::from_utf8(&line).unwrap_or("").trim().to_lowercase();
+    let answer = core::str::from_utf8(&line)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
     answer == "yes" || answer == "y"
 }
 
 fn get_local_winsize() -> (u16, u16) {
     const TIOCGWINSZ: u64 = 0x5413;
     let mut winsz: [u16; 4] = [0; 4]; // ws_row, ws_col, ws_xpixel, ws_ypixel
-    let ret = syscall(syscall::IOCTL, fd::STDIN as u64, TIOCGWINSZ, winsz.as_mut_ptr() as u64, 0, 0, 0);
+    let ret = syscall(
+        syscall::IOCTL,
+        fd::STDIN as u64,
+        TIOCGWINSZ,
+        winsz.as_mut_ptr() as u64,
+        0,
+        0,
+        0,
+    );
     if (ret as i64) < 0 || winsz[1] == 0 {
         return (80, 24);
     }
