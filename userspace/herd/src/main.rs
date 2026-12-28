@@ -71,7 +71,22 @@ const HERD_AVAILABLE_DIR: &str = "/etc/herd/available";
 /// for a directory that was almost always empty — and which could not carry an
 /// answer back. The listener is non-blocking, so an idle tick costs one
 /// `accept` returning `EAGAIN`.
-const HERD_CONTROL_ADDR: &str = "127.0.0.1:7117";
+const HERD_CONTROL_PORT: u16 = 7117;
+
+/// One line with another port for the control socket. A box shares the host's loopback, so a herd inside one needs a
+/// port of its own: without it the daemon cannot listen, and the CLI in the box talks to the host's daemon.
+const CONTROL_PORT_PATH: &str = "/etc/herd/port";
+
+/// `text` as a port; anything but a number from 1 to 65535 is the default.
+fn control_port(text: &str) -> u16 {
+    text.trim().parse().ok().filter(|&p| p != 0).unwrap_or(HERD_CONTROL_PORT)
+}
+
+/// Where the daemon listens and the CLI connects: always loopback, [`CONTROL_PORT_PATH`]'s port or the default.
+fn control_addr() -> String {
+    let port = read_file_string(CONTROL_PORT_PATH).map_or(HERD_CONTROL_PORT, |t| control_port(&t));
+    format!("127.0.0.1:{port}")
+}
 
 /// How long a stopped service gets to exit after SIGTERM before SIGKILL.
 const STOP_TERM_GRACE_MS: u64 = 3_000;
@@ -93,7 +108,7 @@ const CONTROL_READ_TIMEOUT_MS: u64 = 250;
 /// bounded by the stop grace periods instead, and is not cut short.
 const CONTROL_TICK_BUDGET_MS: u64 = 500;
 
-/// Where the daemon that owns [`HERD_CONTROL_ADDR`] writes its control token
+/// Where the daemon that owns [`control_addr`] writes its control token
 /// (hex, mode 0600), which `start` and `stop` requests must carry.
 ///
 /// The socket is loopback TCP, so anything that can open a loopback
@@ -486,7 +501,7 @@ struct HerdState {
     /// program per core (core_init overwrites the pending program), so herd must reject a
     /// second service pinned to an already-claimed core rather than silently clobber it.
     pinned_cores: BTreeMap<u32, String>,
-    /// The `herd start`/`herd stop` listener on [`HERD_CONTROL_ADDR`], or
+    /// The `herd start`/`herd stop` listener on [`control_addr`], or
     /// `None` if it could not be opened (the daemon still supervises).
     control: Option<TcpListener>,
     /// The token `start`/`stop` must carry ([`CONTROL_TOKEN_PATH`]); `None`
@@ -1879,15 +1894,15 @@ fn decode_reply(wire: &str) -> (bool, &str) {
     }
 }
 
-/// Bind [`HERD_CONTROL_ADDR`], non-blocking. A listener that cannot be made
+/// Bind [`control_addr`], non-blocking. A listener that cannot be made
 /// non-blocking is dropped rather than kept: a blocking `accept` would park the
 /// whole supervisor until someone ran `herd start`.
 fn open_control_socket() -> Option<TcpListener> {
-    let listener = match TcpListener::bind(HERD_CONTROL_ADDR) {
+    let listener = match TcpListener::bind(&control_addr()) {
         Ok(l) => l,
         Err(_) => {
             print("[herd] Warning: cannot listen on ");
-            print(HERD_CONTROL_ADDR);
+            print(&control_addr());
             print("; `herd start`/`herd stop` will not reach this daemon\n");
             return None;
         }
@@ -1999,11 +2014,11 @@ fn handle_request(state: &mut HerdState, line: &str) -> Reply {
     reply
 }
 
-/// Whether a herd daemon owns [`HERD_CONTROL_ADDR`]: one that answers a
+/// Whether a herd daemon owns [`control_addr`]: one that answers a
 /// `status` request (it needs no token) with any reply line, `ok` or `err`.
 /// Waits up to 5 s, enough for a busy supervisor tick to reach the accept.
 fn supervisor_running() -> bool {
-    let Ok(stream) = TcpStream::connect(HERD_CONTROL_ADDR) else { return false };
+    let Ok(stream) = TcpStream::connect(&control_addr()) else { return false };
     let mut buf = [0u8; 256];
     stream.write_all(b"status\n").is_ok()
         && read_control_line(&stream, &mut buf, 5000).is_some_and(|line| !line.is_empty())
@@ -2601,7 +2616,7 @@ fn cmd_enable(name: &str) -> bool {
         print(if linked { "' (linked)\n" } else { "' (copied)\n" });
         // Make the running daemon see it now instead of at its next tick.
         // Without a daemon (boot-time `herd enable`) it is picked up on start.
-        if TcpStream::connect(HERD_CONTROL_ADDR).is_ok() {
+        if TcpStream::connect(&control_addr()).is_ok() {
             let _ = send_control("reload", "");
         } else {
             print("Service will start when the herd daemon starts.\n");
@@ -2634,7 +2649,7 @@ fn cmd_disable(name: &str) -> bool {
         print("Disabled service '");
         print(name);
         print("'\n");
-        if TcpStream::connect(HERD_CONTROL_ADDR).is_ok() {
+        if TcpStream::connect(&control_addr()).is_ok() {
             let _ = send_control("reload", "");
         }
         true
@@ -2659,14 +2674,14 @@ fn cmd_stop(name: &str) -> bool {
     send_control("stop", name)
 }
 
-/// Send one request to the running daemon on [`HERD_CONTROL_ADDR`] and print
+/// Send one request to the running daemon on [`control_addr`] and print
 /// its reply. Returns whether the daemon reported success.
 fn send_control(verb: &str, name: &str) -> bool {
-    let stream = match TcpStream::connect(HERD_CONTROL_ADDR) {
+    let stream = match TcpStream::connect(&control_addr()) {
         Ok(s) => s,
         Err(_) => {
             print("Error: cannot reach the herd daemon on ");
-            print(HERD_CONTROL_ADDR);
+            print(&control_addr());
             print(" (is it running?)\n");
             return false;
         }
@@ -2750,6 +2765,14 @@ mod tests {
 
     fn died(code: i32) -> Exit {
         Exit::code(code)
+    }
+
+    #[test]
+    fn control_port_is_a_port_or_the_default() {
+        assert_eq!(control_port("7118\n"), 7118);
+        for bad in ["", "0", "65536", "-1", "7118 x", "127.0.0.1:7118"] {
+            assert_eq!(control_port(bad), HERD_CONTROL_PORT, "{bad}");
+        }
     }
 
     #[test]
