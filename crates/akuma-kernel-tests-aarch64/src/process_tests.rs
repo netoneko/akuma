@@ -4273,6 +4273,7 @@ fn test_box_isolation_syscall_guards() {
             creator_pid: 1,
             primary_pid: 1,
             parent_box_id: Some(0),
+            uname_release: akuma_exec::process::UnameRelease::Inherit,
         });
     }
 
@@ -8746,6 +8747,7 @@ fn test_box_crossing_spawn_gets_fresh_terminal_state() {
         creator_pid: 1,
         primary_pid: 1,
         parent_box_id: Some(0),
+        uname_release: akuma_exec::process::UnameRelease::Inherit,
     });
 
     let tid = current_thread_id();
@@ -9493,6 +9495,7 @@ fn test_kill_box_removes_its_msgqueues() {
         creator_pid: 1,
         primary_pid: 1,
         parent_box_id: Some(0),
+        uname_release: akuma_exec::process::UnameRelease::Inherit,
     });
 
     // Create the queue as a process inside the box, then leave it.

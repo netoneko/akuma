@@ -25,6 +25,7 @@ fn host() -> BoxInfo {
         creator_pid: 0,
         primary_pid: 1,
         parent_box_id: None,
+        uname_release: super::UnameRelease::Inherit,
     }
 }
 

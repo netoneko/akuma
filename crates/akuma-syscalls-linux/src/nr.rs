@@ -150,6 +150,10 @@ pub const CORE_INIT: u64 = 327;
 /// is the floor control: the arm is one immediate. Layout and reasoning in
 /// `src/syscall/version.rs`.
 pub const AKUMA_GET_VERSION: u64 = 328;
+/// Select what `uname -r` answers inside a box.
+///
+/// arg0 = box_id, arg1 = 0 inherit, 1 Akuma's version, 2 `6.6.0-akuma-<version>` (`akuma_isolation::box_registry::UnameRelease`). The owner's call, like `SET_BOX_STACK`.
+pub const SET_BOX_UNAME: u64 = 329;
 pub const GETPID: u64 = 172;
 pub const GETPPID: u64 = 173;
 pub const GETUID: u64 = 174;
