@@ -255,7 +255,7 @@ Boot to ssh-ready for both guests in parallel: 21 s. Scala hello (compile + run)
 | gap | syscall / errno | status |
 |---|---|---|
 | **JVM dies before `main`**: `SIGSEGV at pc=0xffffffffff600800` | `getcpu` (x86_64 nr 309) returned `-38 ENOSYS` (`strace_err`: `nr=309 -> -38`); HotSpot then falls back to the legacy vsyscall page, which is not mapped | **fixed**: one arm in `crates/akuma-kernel-amd64/src/usermode/dispatch.rs` calling the existing, host-tested `akuma_syscalls_glue::sched::sys_getcpu`; gate probe `getcpu` added. Kernels that depended on the old behaviour: only the main amd64 kernel was changed; taoxichuan/shanghai/denver amd64 are unchanged (denver wires it behind its `getcpu` feature) |
-| box child stdout not delivered to an ssh exec session | none (no errno; output lost) | **open**, E1 in `proposals/FUTURE_WORK.md`; `eco-box` captures via a file |
+| box child stdout not delivered to an ssh exec session | none (no errno; output lost) | fixed 2026-12-28 (`BOX_OUTPUT_LOST_OVER_SSH.md`); `eco-box` still captures via a file |
 | path through a relative directory symlink inside an overlay box fails | `ENOENT` | **open**, E2; the scala root has no such link |
 | no outbound route / NAT for the bridge | n/a | **open**, E3 |
 

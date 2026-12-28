@@ -148,6 +148,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "akuma-tty"
+version = "0.1.0"
+
+[[package]]
 name = "akuma-vfs"
 version = "0.1.0"
 dependencies = [
@@ -195,6 +199,7 @@ dependencies = [
 name = "box"
 version = "0.1.0"
 dependencies = [
+ "akuma-tty",
  "crc32fast",
  "libakuma",
  "libakuma-tls",

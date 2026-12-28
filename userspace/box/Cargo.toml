@@ -14,13 +14,15 @@ edition = "2021"
 # syscall wrappers) without dragging in TLS, tar, and the whole image-pull
 # pipeline it never calls — see docs/archive/HERD_PLUS_BOX.md.
 default = ["akuma", "pull"]
-akuma = ["dep:libakuma"]
+akuma = ["dep:libakuma", "dep:akuma-tty"]
 pull = ["akuma", "dep:libakuma-tls", "dep:akuma-tar", "akuma-tar/akuma"]
 
 [dependencies]
 # Optional only so the `boxlib` unit tests can build for the host — the binary
 # always needs all three (see [features]).
 libakuma = { path = "../libakuma", features = ["chunked-allocator"], optional = true }
+# The termios vocabulary, for `box grab`'s raw mode.
+akuma-tty = { path = "../../crates/akuma-tty", optional = true }
 libakuma-tls = { path = "../libakuma-tls", optional = true }
 # Layer extraction is linked in, not spawned as /bin/tar — see tar/src/lib.rs.
 akuma-tar = { package = "tar", path = "../tar", optional = true, default-features = false }

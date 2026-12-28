@@ -1110,9 +1110,28 @@ pub fn write_at_open_file_or_path(
     let r = write_at_open_file(key, offset, data);
     invalidate_file_pages(path);
     if let Ok(n) = r {
-        notify_mapped_write(path, offset, &data[..n.min(data.len())]);
+        notify_open_file_write(path, key, offset, &data[..n.min(data.len())]);
     }
     r
+}
+
+/// Whether `path`, as this process resolves it, is on the mount `key` was
+/// opened on.
+///
+/// It is not for a descriptor that crossed into a container (`box run ... > f`):
+/// there the same path names another file, or none.
+fn path_is_on_mount_of(path: &str, key: FileKey) -> bool {
+    mount_id_of(path) == Some(key.parts().0)
+}
+
+/// [`notify_mapped_write`] for a write that went to `key`, not to `path`.
+fn notify_open_file_write(path: &str, key: FileKey, offset: usize, data: &[u8]) {
+    let Some(h) = mapped_file_hooks() else { return };
+    if path_is_on_mount_of(path, key) {
+        notify_mapped_write(path, offset, data);
+    } else if !data.is_empty() {
+        (h.wrote)(key, offset, data);
+    }
 }
 
 /// Write data at a specific offset within a file
@@ -1132,22 +1151,36 @@ pub fn write_at(path: &str, offset: usize, data: &[u8]) -> Result<usize, FsError
 ///
 /// By path while the name still finds the file (the filesystem picks the end
 /// inside its own write lock, so two appenders cannot overwrite each other);
-/// when the name is gone — the file was unlinked after `open` — by inode at the
-/// size the inode reports, which is not atomic against another appender but is
-/// the only way to reach the file.
+/// by inode when it does not: the name is gone (the file was unlinked after
+/// `open`), or the writer is in a container and the descriptor is not, where the
+/// path would make and fill a file of that name inside the container.
+///
+/// Not by inode always: in a container the first append to an image file copies
+/// it up, and the descriptor still names the image's inode.
 pub fn append_open_file(
     path: &str,
     key: Option<FileKey>,
     data: &[u8],
 ) -> Result<(usize, usize), FsError> {
-    match append(path, data) {
-        Err(FsError::NotFound) if key.is_some() => {
-            let size = metadata_open_file(path, key)?.size as usize;
-            let n = write_at_open_file_or_path(path, key, size, data)?;
-            Ok((size, n))
+    let Some(key) = key else {
+        return append(path, data);
+    };
+    if path_is_on_mount_of(path, key) {
+        match append(path, data) {
+            Err(FsError::NotFound) => {}
+            other => return other,
         }
-        other => other,
     }
+    let (mount_id, inode) = key.parts();
+    let fs = fs_for_mount_id(mount_id).ok_or(FsError::NotFound)?;
+    let r = fs.append_by_inode(inode, data);
+    if cfg_shared_file_pages_enabled() {
+        akuma_fpcache::invalidate_inode(inode);
+    }
+    if let Ok((offset, n)) = r {
+        notify_open_file_write(path, key, offset, &data[..n.min(data.len())]);
+    }
+    r
 }
 
 /// `O_APPEND` write: at the end of the file as the filesystem sees it inside

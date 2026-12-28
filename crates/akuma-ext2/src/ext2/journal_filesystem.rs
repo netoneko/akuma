@@ -157,6 +157,7 @@ impl<B: JournalStorage> Filesystem for JournaledFilesystem<B> {
     fn write_at(&self, path: &str, offset: usize, data: &[u8]) -> Result<usize, FsError> { self.mutate(|fs| fs.write_at(path, offset, data)) }
     fn append(&self, path: &str, data: &[u8]) -> Result<(usize, usize), FsError> { self.mutate(|fs| fs.append(path, data)) }
     fn write_at_by_inode(&self, inode: u32, offset: usize, data: &[u8]) -> Result<usize, FsError> { self.mutate(|fs| fs.write_at_by_inode(inode, offset, data)) }
+    fn append_by_inode(&self, inode: u32, data: &[u8]) -> Result<(usize, usize), FsError> { self.mutate(|fs| fs.append_by_inode(inode, data)) }
     fn create_dir(&self, path: &str) -> Result<(), FsError> { self.mutate(|fs| fs.create_dir(path)) }
     fn remove_file(&self, path: &str) -> Result<(), FsError> { self.mutate(|fs| fs.remove_file(path)) }
     fn remove_dir(&self, path: &str) -> Result<(), FsError> { self.mutate(|fs| fs.remove_dir(path)) }

@@ -41,8 +41,8 @@ box close demo                                   # stop a box
 
 - `--rm` — kill the box and delete the container directory on exit
 - `-d` / `--detached` — start in background, print the pid
-- `-i` / `--interactive` — keep stdin attached (output is always attached in the
-  foreground)
+- `-i` / `--interactive` — accepted for Docker's sake: a foreground container has
+  the caller's stdin, stdout and stderr either way
 - `--name <id>` — container id (default `<image>-<uptime>`)
 - `--entrypoint <path>` — override the image's Entrypoint
 - `-w <dir>` / `--workdir <dir>` — override `WorkingDir`
@@ -87,6 +87,9 @@ detached by a later `-d` grab) — it doesn't wait for you to notice the
 process is gone. See
 [`../../docs/archive/REATTACH_STALE_CHANNEL_HANG.md`](../../docs/archive/REATTACH_STALE_CHANNEL_HANG.md)
 for why neither of those was true before 2026-08-23.
+
+A process started in the foreground has its starter's terminal or files, not a
+channel, and cannot be grabbed; `box grab` says so.
 
 ## How it works
 

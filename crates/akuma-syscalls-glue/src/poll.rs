@@ -754,7 +754,19 @@ fn epoll_check_fd_readiness_at(fd_num: u32, requested: u32, waker: Option<&Waker
                     // and a program that polls before it reads (busybox's line
                     // editor) has to be told so, or it parks for good. Linux also
                     // sets `POLLHUP` here; this reports `POLLIN` only.
-                    FdState::Stdin { has_data: ch.has_stdin_data() || ch.is_stdin_closed() }
+                    //
+                    // So is a line the discipline has completed and not yet handed
+                    // out: the first one-byte `read` of a line moves all of it out of
+                    // the channel, and ash's `read` polls before every byte.
+                    let has_line = || {
+                        ch.is_terminal()
+                            && akuma_exec::process::current_terminal_state()
+                                .is_some_and(|ts| {
+                                    let ts = akuma_exec::sync::lock_bounded(&ts);
+                                    ts.is_canonical() && ts.has_line()
+                                })
+                    };
+                    FdState::Stdin { has_data: ch.has_stdin_data() || ch.is_stdin_closed() || has_line() }
                 } else {
                     FdState::Stdin { has_data: false }
                 }

@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::runtime::config;
-use crate::process::types::{Pid, YieldOnce};
+use crate::process::types::{Pid, ProcessState, YieldOnce};
 use crate::process::channel::get_channel;
 use crate::process::children::{lookup_process_shared, read_current_pid};
 #[cfg(feature = "elf-loader")]
@@ -258,10 +258,15 @@ pub fn reattach_process_ext(caller_pid: Option<Pid>, target_pid: Pid, force: boo
     // 1b. Already-attached check. `grabbed_by` is trusted only if that pid is
     // still alive — a grabber that already exited leaves a harmless stale
     // value here, self-correcting on the next check rather than needing an
-    // explicit clear on every exit path.
+    // explicit clear on every exit path. A zombie holds nothing either: one
+    // whose parent died first is never reaped, and refused every later grab.
     let existing_grabber = lookup_process_shared(target_pid)
         .and_then(|target| target.grabbed_by.get())
-        .filter(|&existing| Some(existing) != caller_pid && lookup_process_shared(existing).is_some());
+        .filter(|&existing| {
+            Some(existing) != caller_pid
+                && lookup_process_shared(existing)
+                    .is_some_and(|p| !matches!(p.state.load(), ProcessState::Zombie(_)))
+        });
 
     if existing_grabber.is_some() && !force {
         return Err("Already attached");

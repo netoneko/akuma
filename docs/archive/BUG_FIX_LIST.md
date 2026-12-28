@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1881
-- **Docs contributing at least one fix:** 584
+- **Total distinct fixes counted:** 1894
+- **Docs contributing at least one fix:** 586
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -29,12 +29,12 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
 | SSH | 63 | 3.3% | 24 |
 | VFS & Filesystem | 158 | 8.4% | 53 |
-| Boot & Drivers | 191 | 10.2% | 46 |
+| Boot & Drivers | 198 | 10.5% | 47 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
 | Misc / Cross-cutting | 104 | 5.5% | 31 |
 | Console & Terminal | 67 | 3.6% | 25 |
-| Containers | 81 | 4.3% | 16 |
-| **Total** | **1881** | **100.0%** | **584** |
+| Containers | 87 | 4.6% | 17 |
+| **Total** | **1894** | **100.0%** | **586** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2328,7 +2328,16 @@ aren't recorded anywhere else.)
 ### docs/archive/EXT2_HTREE_INDEX_FLAG.md
 - Akuma's ext2 added entries to directories Linux had converted to htrees by splitting `..` over the index root, while `EXT2_INDEX_FL` still said "indexed", so `e2fsck` and Linux read file-name bytes as the index (three corrupt directories on the yoga7 root); a directory Akuma edits now stops claiming an index.
 
-## Boot & Drivers (191 fixes, 46 docs)
+## Boot & Drivers (198 fixes, 47 docs)
+
+### docs/archive/AMDGPU_DRIVER_REVIEW_FIXES.md
+- HIP kept one launch-configuration stack for the whole process, so two launching threads could run with each other's grid and compute wrong results; the stack and last error are per thread.
+- A GPU page fault stayed latched and every later process failed with it; the fault is read AMD's way and cleared.
+- `close("/dev/gpu0")` gave up ownership while the mappings stayed, so a second process could drive the same ring; ownership ends at exit.
+- A shader that never ended, or a queue stopped by a fault, needed a reboot; `gpu queue` forces a queue reset, and a printed sequence brings the GPU back.
+- `gpu queue` zeroed the ring while the old queue could still read it; it stops the queue first.
+- The queue's 64-bit write pointer was published as two stores; it is one.
+- `gpu gart` pointed the GPU at its page table before the writes were known to have arrived; it reads the table back first.
 
 ### docs/archive/AMDGPU_DRIVER_LOG.md
 - GFX remained power-gated after PSP autoload; the userspace driver asks the SMU to send `EnableGfxImu`.
@@ -3036,7 +3045,15 @@ aren't recorded anywhere else.)
 ### docs/archive/AKUMA_MULTIARCH_ATTEMPT_0.md
 - amd64 `setpgid` outside a pty session was a no-op, so `^C` on the serial console reached an empty foreground group; the shared spawn gives each child a group and amd64 uses glue's `setpgid`/`getpgid`
 
-## Containers (81 fixes, 16 docs)
+## Containers (87 fixes, 17 docs)
+
+### docs/archive/BOX_OUTPUT_LOST_OVER_SSH.md
+- foreground `box run`/`open`/`use -i` handed the program the caller's kernel channel through `reattach`, which over ssh is sshd's (its sessions are `fork` + pipes or a pty), so all output went to herd's `sshd.log`; the program now inherits descriptors 0-2 (`SPAWN_STDIO_INHERIT`)
+- `box grab` lost output the same way; a helper process that owns a channel is reattached and `box` copies to its own descriptors
+- an `O_APPEND` write went by path even when the descriptor came from another mount namespace, so `box run … >> file` created and filled a file inside the container; it goes by inode there (`Filesystem::append_by_inode`)
+- `poll` on a channel terminal ignored a line the discipline had completed and only partly handed out, so ash's `read` in a grabbed container answered one line late
+- `reattach` counted a zombie as the current holder, so every later `box grab` was refused as already attached
+- `paws` ran `sh`/`dash` through `spawn` + `reattach` and lost their output; it uses `spawn_inherit`
 
 ### docs/archive/BOX_DOCKER_COMPAT.md
 - `bootstrap/bin/tar` was never deployed by `userspace/build.sh`, so `/bin/tar` was a busybox applet whose hardlinks go through `link()` — which `sys_linkat` implements as a full file copy that also loses the mode — turning a 1.9 MB busybox layer into 467.7 MB of `0644` copies that a shell's `PATH` search then refused with "Permission denied"; fixed by linking in `akuma_tar`, which applies the archived mode bits (layer store 467.7 MB → 4.1 MB)
