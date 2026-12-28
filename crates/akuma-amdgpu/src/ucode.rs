@@ -162,7 +162,7 @@ fn rlc<'a>(b: &'a [u8], out: &mut [Option<Piece<'a>>; 8]) -> Result<(), Error> {
     let c = common(b, F)?;
     need(&c, F, 2, None)?;
     let minor = c.header_minor;
-    let mut parts: [(&'static str, u32, (usize, usize), u16); 7] = [
+    let parts: [(&'static str, u32, (usize, usize), u16); 7] = [
         ("RLC_RESTORE_LIST_CNTL", fw_type::RLC_RESTORE_LIST_SRM_CNTL, RLC_SRLC, 1),
         ("RLC_RESTORE_LIST_GPM", fw_type::RLC_RESTORE_LIST_GPM_MEM, RLC_SRLG, 1),
         ("RLC_RESTORE_LIST_SRM", fw_type::RLC_RESTORE_LIST_SRM_MEM, RLC_SRLS, 1),
@@ -172,16 +172,16 @@ fn rlc<'a>(b: &'a [u8], out: &mut [Option<Piece<'a>>; 8]) -> Result<(), Error> {
         ("RLC_V", fw_type::RLC_V, RLC_V, 3),
     ];
     let mut n = 0;
-    for (name, ty, (size_at, off_at), since) in &mut parts {
+    for (name, ty, (size_at, off_at), since) in parts {
         // v2_3 and v2_4 differ after RLC_V; this parser stops at v2_3's fields.
-        if minor < *since || (*since == 3 && minor != 3) {
+        if minor < since || (since == 3 && minor != 3) {
             continue;
         }
-        let size = u32_at(b, *size_at, F)?;
+        let size = u32_at(b, size_at, F)?;
         if size == 0 {
             continue;
         }
-        out[n] = Some(Piece { name, fw_type: *ty, bytes: slice(b, u32_at(b, *off_at, F)?, size, F)? });
+        out[n] = Some(Piece { name, fw_type: ty, bytes: slice(b, u32_at(b, off_at, F)?, size, F)? });
         n += 1;
     }
     out[n] = Some(Piece {

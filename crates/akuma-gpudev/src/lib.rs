@@ -232,24 +232,14 @@ impl Device {
     /// [`GPU_IOC_INFO`]'s answer.
     #[must_use]
     pub fn info(&self) -> Info {
-        let mut bars = [WireBar::default(); BARS];
-        for (w, b) in bars.iter_mut().zip(self.bars.iter()) {
-            if let Some(b) = b {
-                *w = WireBar { phys: b.phys, size: b.size };
-            }
-        }
-        let mut reserved = [[0u64; 2]; RESERVED];
-        for (w, &(s, e)) in reserved.iter_mut().zip(self.reserved.iter()) {
-            *w = (s, e).into();
-        }
         Info {
             vendor: self.vendor,
             device: self.device,
             revision: self.revision,
             wc_bar: u8::try_from(self.wc_bar).unwrap_or(u8::MAX),
             pad: [0; 2],
-            bars,
-            reserved,
+            bars: self.bars.map(|bar| bar.map_or_else(WireBar::default, |b| WireBar { phys: b.phys, size: b.size })),
+            reserved: self.reserved.map(Into::into),
             vram_mc_base: self.vram_mc_base,
             sysmem: self.sysmem.map_or_else(WireBar::default, |b| WireBar { phys: b.phys, size: b.size }),
         }
