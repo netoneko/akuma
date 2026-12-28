@@ -322,6 +322,13 @@ impl Filesystem for SubdirFs {
         self.inner.write_at_by_inode(inode, offset, data)
     }
 
+    fn append_by_inode(&self, inode: u32, data: &[u8]) -> Result<(usize, usize), FsError> {
+        if self.read_only {
+            return Err(FsError::ReadOnly);
+        }
+        self.inner.append_by_inode(inode, data)
+    }
+
     fn truncate_by_inode(&self, inode: u32, length: u64) -> Result<(), FsError> {
         if self.read_only {
             return Err(FsError::ReadOnly);

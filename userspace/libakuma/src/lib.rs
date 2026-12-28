@@ -243,6 +243,7 @@ pub mod syscall {
         /// default dispositions and an empty mask before `execve`.
         pub const RT_SIGACTION: u64 = 134;
         pub const RT_SIGPROCMASK: u64 = 135;
+        pub const RT_SIGPENDING: u64 = 136;
         /// `close_range(2)`: 436 in both tables.
         pub const CLOSE_RANGE: u64 = 436;
         /// asm-generic `reboot(2)`. See [`super::super::reboot`].
@@ -353,6 +354,7 @@ pub mod syscall {
         /// `rt_sigaction(2)` / `rt_sigprocmask(2)` — x86_64 13 / 14.
         pub const RT_SIGACTION: u64 = 13;
         pub const RT_SIGPROCMASK: u64 = 14;
+        pub const RT_SIGPENDING: u64 = 127;
         /// `close_range(2)`: 436, the same as asm-generic.
         pub const CLOSE_RANGE: u64 = 436;
         /// Real x86_64 `reboot(2)` — **169**, not the asm-generic 142 (which is
@@ -2254,6 +2256,19 @@ fn spawn_full(
     env: &[&str],
     flags: u64,
 ) -> Option<SpawnResult> {
+    spawn_channel(path, args, stdin, env, flags)
+}
+
+/// Akuma's own `SPAWN`, whichever ABI [`spawn`] was built for: the child reads
+/// and writes a kernel channel, which is the thing [`reattach`] hands over. A
+/// child made of pipes or a pty owns none.
+pub fn spawn_channel(
+    path: &str,
+    args: Option<&[&str]>,
+    stdin: Option<&[u8]>,
+    env: &[&str],
+    flags: u64,
+) -> Option<SpawnResult> {
     let (path_terminated, _args_terminated, argv, _env_terminated, envp) = build_argv_envp(path, args, env);
 
     // A NULL `envp` and a pointer to a lone NULL both mean "empty environment"
@@ -2628,6 +2643,26 @@ pub fn fork() -> Result<ForkResult, i32> {
         0 => Ok(ForkResult::Child),
         n if n > 0 => Ok(ForkResult::Parent(n as u32)),
         e => Err(e as i32),
+    }
+}
+
+/// Start `path` on this process's own standard streams and environment, whatever
+/// descriptors 0, 1 and 2 are: `fork` + `execve`, returning the child's pid.
+///
+/// [`spawn`] gives a child a channel its caller has to read; [`reattach`] joins
+/// two channels and is no way to hand on a stdout that is a pipe or a pty
+/// (`docs/archive/BOX_OUTPUT_LOST_OVER_SSH.md`). A child that cannot be executed
+/// exits 127.
+pub fn spawn_inherit(path: &str, args: Option<&[&str]>) -> Option<u32> {
+    let env: alloc::vec::Vec<&str> = env_all().collect();
+    // The strings are what the pointer arrays point into; they live to the end.
+    let (path_terminated, _args_terminated, argv, _env_terminated, envp) = build_argv_envp(path, args, &env);
+    match fork().ok()? {
+        ForkResult::Parent(pid) => Some(pid),
+        ForkResult::Child => {
+            syscall(syscall::EXECVE, path_terminated.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, 0, 0, 0);
+            exit(127);
+        }
     }
 }
 

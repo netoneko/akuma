@@ -176,7 +176,6 @@ Found while building and verifying the three images on the main amd64 kernel (20
 
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
-| E1 | **`box run` / `box use` / `box open` child output never reaches an ssh exec session** (not with `-tt` either, not through a pipe or a file redirect of `box` itself, not on the serial console). The container runs and its files appear in `containers/<id>/upper`; only its stdout/stderr is lost. `box`'s own `print()` lines do arrive. `scripts/box_amd64_suite.py` expects the output, so this is a regression or an environment difference, not bisected | an agent's launcher or a harness cannot read what a boxed command printed; `eco-box` works around it by writing to a file in the box and reading it from the host | bisect against the suite on `headless` (the `sshd` pty change `53e06880` is the first suspect), then delete `eco-box`'s file capture |
 | E2 | A path **through a relative directory symlink inside an overlay box** does not resolve (`cd /opt/scala/bin` ENOENT where `/opt/scala -> scala3-3.3.6`; the real path works). Plain-filesystem symlinks were not tested | scala's launcher scripts `cd "$(dirname $0)/.."`; any image built from a tarball with such links breaks silently | a box probe in `scripts/box_amd64_suite.py`, then the overlay resolver; the image build avoids the link |
 | E3 | Firecracker guests have no outbound route (QEMU guests use SLIRP since 2026-11-19) | agents need model APIs | wire Firecracker (tap + MMDS) in stage 3 |
 | E4 | The guest disk image is **not byte-reproducible** (the root layers are): `mkfs.ext2 -d` copies each file's host ctime/atime into the inode. `scripts/gate`-style identity is the layer digest | "rebuilt twice, same digest" holds for the roots only | build the ext2 image with `debugfs` and fixed times, or declare the layer digest the image identity |
@@ -184,6 +183,17 @@ Found while building and verifying the three images on the main amd64 kernel (20
 | E7b | **Linux-style `execve` from a thread** (`de_thread` + leader transfer): kill the other threads and the leader, the caller takes over the leader's pid, `Process` and wait identity, the new program keeps the pid a parent waits on | the detach fix (`docs/archive/EXEC_FROM_THREAD_DETACH.md`) changes pids and wait semantics | `stop_siblings` for a non-leader (everyone but the caller, the leader included); leader transfer across the identity caches (`THREAD_IDENTITY`, `THREAD_PID_MAP`, child channels); gate probe from `execthread`; check the AArch64 exec path's `stop_siblings` too |
 | E8 | The kernel's `uname` sysname is `Akuma` (every kernel since 2026-12-09, Denver included; `docs/archive/UNAME_BUILD_IDENTITY.md`; the release became Linux-shaped, `6.6.6-akuma-<version>`, the same day, but the sysname did not), so the JVM reports `os.name=Akuma` and coursier's directories library (scala-cli) throws `UnsupportedOperatingSystemException`. Worked around in the image with `-Dos.name=Linux` in the scala-cli launcher | any JVM tool that switches on `os.name` fails the same way | decide whether sysname should be `Linux` for ABI-compat (musl/glibc ignore it; JVM tools do not) |
 | E9 | **Intermittent `cargo build` failure: a rlib rustc just wrote is not found** (`error: extern location for gitserver_http does not exist: .../deps/libgitserver_http-....rlib`) in a box on the main amd64 kernel. 2 of 6 stage-2 runs, retry succeeds; same `cargo build --release --locked` otherwise passes in ~5 min | an agent's first build can fail for no reason in its code | a file-visibility probe (create, rename, hard-link, stat across threads/processes in an overlay box) |
+
+### Boxes (`docs/archive/BOX_OUTPUT_LOST_OVER_SSH.md`)
+
+Found 2026-12-28 while fixing the lost output.
+
+| # | Item | Why it matters | What closes it |
+|---|---|---|---|
+| B1 | **A container can change its image.** A write through a descriptor opened without `O_TRUNC` on a file only the image has (`echo x 1<>/etc/motd`) goes to the image layer's inode: `OverlayFs` copies up on a write by path, but an open file writes by the inode `open` bound, which is the lower one | every later container of that image sees the change; one container can alter what another runs | copy up at `open` for writing (before `open_file_ids` binds the inode), then a check in `scripts/box_amd64_suite.py` |
+| B2 | A detached container that prints more than 1 MiB with nobody attached stops in `write` until it is grabbed (`ProcessChannel::write_bounded`) | a chatty background container hangs silently | a log file for `box run -d`, or dropping the oldest output of a channel nobody reads |
+| B3 | After `box grab` of a herd service ends, the service writes to a channel that is gone; herd's log gets nothing more until a restart | a look at a service ends its log | `reattach` remembers the previous channel and gives it back when the grabber goes |
+| B4 | `eco-box exec` still reads a box's output from a file in its upper directory | needed only while the output was lost | drop the capture and rerun the ecosystem demo |
 
 ### Codex code-mode host on the main kernel (`docs/archive/CODEX_CODE_MODE_HOST_KEEPALIVE.md`)
 
@@ -1475,7 +1485,6 @@ Generated by `scripts/future_work_scan.py`: **1954 hits in 634 files** (306 outs
 <details><summary>docs/archive/AKUMA_ECOSYSTEM_DEMO.md (5)</summary>
 
 - L193: rerun from step 2; the dry run is not done until step 3 needs no environment fixes).  _(maybe resolved)_
-- L258: / box child stdout not delivered to an ssh exec session / none (no errno; output lost) / **open**, E1 in 'proposals/FUTURE_WORK.md'; 'eco-box' captures via a file /
 - L259: / path through a relative directory symlink inside an overlay box fails / 'ENOENT' / **open**, E2; the scala root has no such link /
 - L260: / no outbound route / NAT for the bridge / n/a / **open**, E3 /
 - L336: / **guest 1 kernel panic** during 'scala-cli run' of the board / 'execve' from a non-leader thread replaced the group's address space under its siblings ('[execve] from …  _(maybe resolved)_

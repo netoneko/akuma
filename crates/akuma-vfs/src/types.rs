@@ -382,6 +382,15 @@ pub trait Filesystem: Send + Sync {
         Err(FsError::NotSupported)
     }
 
+    /// [`Filesystem::append`] by inode, for an open file whose path does not lead
+    /// to it from where the writer stands. The same rule: a filesystem written
+    /// concurrently overrides this with one critical section.
+    fn append_by_inode(&self, inode: u32, data: &[u8]) -> Result<(usize, usize), FsError> {
+        let offset = self.metadata_by_inode(inode)?.size as usize;
+        let n = self.write_at_by_inode(inode, offset, data)?;
+        Ok((offset, n))
+    }
+
     /// `ftruncate(2)` by inode, for the same nameless files as
     /// [`Filesystem::write_at_by_inode`]. Defaults to `NotSupported`.
     fn truncate_by_inode(&self, _inode: u32, _length: u64) -> Result<(), FsError> {

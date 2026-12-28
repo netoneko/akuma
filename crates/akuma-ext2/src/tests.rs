@@ -3510,6 +3510,24 @@ fn write_at_by_inode_lands_on_an_unlinked_pinned_inode() {
     drop(pin);
 }
 
+/// A boxed program appending to the host file it was given as stdout: the end
+/// is the file's own, and no name is looked up or made.
+#[test]
+fn append_by_inode_lands_at_the_end_without_a_name() {
+    let _serial = pin_test_serial();
+    let fs = mount_empty();
+    fs.write_file("/log", b"one\n").unwrap();
+    let inode = fs.resolve_inode("/log").unwrap();
+    assert_eq!(fs.append_by_inode(inode, b"two\n").unwrap(), (4, 4));
+    assert_eq!(fs.read_file("/log").unwrap(), b"one\ntwo\n");
+
+    let pin = akuma_primitives::InodePin::new(inode);
+    fs.remove_file("/log").unwrap();
+    assert_eq!(fs.append_by_inode(inode, b"three\n").unwrap(), (8, 6));
+    assert!(fs.metadata("/log").is_err());
+    drop(pin);
+}
+
 #[test]
 fn write_at_by_inode_refuses_a_directory() {
     let _serial = pin_test_serial();

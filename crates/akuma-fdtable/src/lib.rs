@@ -407,6 +407,27 @@ impl<'t, D> FdTable<'t, D> {
         }
     }
 
+    /// The table of a child that is given its parent's standard streams and
+    /// nothing else: names 0, 1 and 2, less the close-on-exec ones, because a
+    /// spawn is a fork and an exec in one. A name closed in the parent stays
+    /// closed. Effects as for [`Self::fork_copy`]: one reference per value.
+    pub fn stdio_copy(&self, keep: impl Fn(&D) -> bool) -> Forked<D>
+    where
+        D: Clone,
+    {
+        let names: BTreeMap<u32, D> = self
+            .names
+            .range(0..=2)
+            .filter(|(fd, payload)| !self.cloexec.contains(fd) && keep(payload))
+            .map(|(&fd, payload)| (fd, payload.clone()))
+            .collect();
+        Forked {
+            nonblock: FlagSet(self.nonblock.iter().copied().filter(|fd| names.contains_key(fd)).collect()),
+            names: Names(names),
+            cloexec: FlagSet::new(),
+        }
+    }
+
     // ---------- flags ----------
 
     pub fn set_cloexec(&mut self, fd: u32) {
@@ -697,6 +718,26 @@ mod tests {
         let mut child = view(&mut child_parts);
         assert_eq!(child.close(4), Some(8));
         assert!(t.with(4, |tok| *tok).is_some(), "parent untouched by the child's close");
+    }
+
+    #[test]
+    fn stdio_copy_is_the_open_standard_streams_less_the_cloexec_ones() {
+        let mut parts = table();
+        with_stdio(&mut parts);
+        let mut t = view(&mut parts);
+        t.alloc_fd_from(0, 7); // 3
+        t.set_nonblock(1);
+        t.set_nonblock(3);
+        t.set_cloexec(2);
+
+        let child = t.stdio_copy(|_| true);
+        assert_eq!(child.names.iter().map(|(&n, &d)| (n, d)).collect::<Vec<_>>(), [(0, 100), (1, 101)]);
+        assert_eq!(child.nonblock.iter().copied().collect::<Vec<_>>(), [1]);
+        assert!(child.cloexec.is_empty());
+
+        assert_eq!(t.stdio_copy(|d| *d != 100).names.len(), 1, "the kernel's policy applies");
+        t.close(0);
+        assert!(!t.stdio_copy(|_| true).names.contains_key(&0), "a closed stream stays closed");
     }
 
     #[test]

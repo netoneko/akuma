@@ -687,6 +687,11 @@ impl Filesystem for OverlayFs {
     }
 
     /// Upper layer only, for the reason `write_at_by_inode` gives.
+    fn append_by_inode(&self, inode: u32, data: &[u8]) -> Result<(usize, usize), FsError> {
+        self.layer(0).append_by_inode(inode, data)
+    }
+
+    /// Upper layer only, for the reason `write_at_by_inode` gives.
     fn truncate_by_inode(&self, inode: u32, length: u64) -> Result<(), FsError> {
         self.layer(0).truncate_by_inode(inode, length)
     }

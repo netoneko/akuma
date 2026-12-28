@@ -180,7 +180,7 @@ fn execute_single_command(args: &[String], mode: Mode, out: &mut dyn Out) -> Flo
         return not_in_builtin_shell(&args[0], out);
     }
     match args[0].as_str() {
-        "dash" | "sh" => Flow::Continue(execute_external_reattach(args, out)),
+        "dash" | "sh" => Flow::Continue(execute_external_inherit(args, out)),
         _ => Flow::Continue(execute_external(args, out)),
     }
 }
@@ -630,18 +630,16 @@ fn print_exec(tag: &str, path: &str, arg_refs: &[&str], out: &mut dyn Out) {
     out.line("");
 }
 
-fn execute_external_reattach(args: &[String], out: &mut dyn Out) -> i32 {
+fn execute_external_inherit(args: &[String], out: &mut dyn Out) -> i32 {
     let path = find_bin(&args[0]);
     let arg_refs = external_args(args);
-    print_exec("paws: executing (reattach) ", &path, &arg_refs, out);
+    print_exec("paws: executing ", &path, &arg_refs, out);
 
-    if let Some(res) = spawn(&path, Some(&arg_refs)) {
-        // Delegate our I/O to the child. Freshly spawned — nobody else can
-        // already hold it, so there's nothing to force past.
-        reattach(res.pid, false);
-
+    // A shell needs the terminal itself, not a copy of its output.
+    if let Some(pid) = spawn_inherit(&path, Some(&arg_refs)) {
         loop {
-            if let Some((_, exit_code)) = waitpid(res.pid) {
+            if let Some(st) = waitpid_status(pid) {
+                let exit_code = st.shell_code();
                 out.line(&format!("paws: process {path} exited with status {exit_code}"));
                 return exit_code;
             }
