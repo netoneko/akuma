@@ -571,4 +571,3 @@ impl Launcher {
         self.unrung = false;
     }
 }
-

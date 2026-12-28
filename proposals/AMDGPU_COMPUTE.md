@@ -3,7 +3,10 @@
 **Status:** 2026-12-26: option K2 chosen (userspace driver first). Phases 0-4 done on the yoga7: the PSP loads the
 firmware, a compute queue runs PM4, and a Rust-built `gfx1153` kernel (`gpu run iota`) runs and checks out. Phase 5a
 and 5b done: a HIP-built `vadd` (AMD's compiler, offload bundle, hidden arguments) runs over arrays in `gpumem=` RAM
-through our GART. Next is 5c, the HIP shim. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
+through our GART. Development process and running log: `docs/archive/AMDGPU_DRIVER_LOG.md`.
+
+**2026-12-28 update.** Phase 5c shipped the musl HIP shim. The [LFM3 GPU record](../docs/archive/LFM3_GPU_DECODE_840M.md)
+covers model runs on the shim and the later runtime measurements.
 
 ## Why
 

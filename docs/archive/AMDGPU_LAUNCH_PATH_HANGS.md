@@ -104,8 +104,9 @@ After fix 1, on one queue, with no reboot between steps:
 - **Recovery is still a queue reload.** `gpu queue` + `gpu gart` recovers a wedged queue on the yoga without
   a reboot, but nothing kills a hung wave. `SQ_CMD` (0x111b) exists in the MIT GC 11.5 headers; its command
   values do not appear in any permissive source found so far.
-- **Each launch still waits for its own fence.** The next step is batching a token's dispatches into one
-  submission.
+**2026-12-28 update.** Mode 4 added queued launches and drains on host access (`bbf33e1a`).
+Doorbell batching landed in `8c04b70b`. See [the runtime record](LFM3_GPU_DECODE_840M.md#the-runtime-draining-parking-and-a-comparison-that-was-not-one)
+for the corrected comparison.
 
 ## Afterwards: GART page size does not change streaming bandwidth
 

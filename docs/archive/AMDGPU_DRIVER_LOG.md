@@ -146,7 +146,7 @@ on the yoga.
 - Firmware for the run is in the yoga's `/lib/firmware/amdgpu/`, copied from Pop's (same versions
   Linux loaded); no apk on the box owns those files. `gc_11_5_3_imu.bin` is a symlink to
   `gc_11_5_2_imu.bin` upstream.
-- Not yet run: `gpu psp ring` and `gpu psp load` (they write GPU state).
+- **2026-12-28 update.** The first PSP run below covers `gpu psp ring` and `gpu psp load`.
 
 ### 2026-12-26 — first PSP run on the yoga7 (user at the machine)
 
@@ -164,11 +164,12 @@ The PSP side works end to end: every command frame, fence and response field is 
 encodes it. The machine stayed responsive throughout; the PSP still reads ready, there are no
 throttle flags, and the SoC stayed at 36 °C.
 
-Open: every GC register reads exactly 0, before and after autoload, and `gfxclk`/`gfx_mw` are 0
-even with gfxoff forbidden. Either GC is still power-gated (reads of a gated block return 0), or the
-GC offsets are wrong. Next, both read-only: read the same registers on Pop through
-`amdgpu_regs` to check the offsets against a running GC, and work out what powers GFX up on SMU
-14.0.x beyond `DisallowGfxOff`. Raw output: the `psp-*-run1.txt` files from the session.
+Every GC register read exactly 0, before and after autoload, and `gfxclk`/`gfx_mw` were 0
+even with gfxoff forbidden. The possibilities at the time were a gated block or incorrect GC
+offsets. Raw output is in the session's `psp-*-run1.txt` files.
+
+**2026-12-28 update.** The zero reads came from power gating. The `EnableGfxImu` run below
+brought up GFX and confirmed the offsets.
 
 `/proc/power`'s `smu_metrics` line is a snapshot: the kernel renders the table copied at the last
 `smu_metrics=1` written to `/dev/power` (`crates/akuma-kernel-amd64/src/power.rs`), so the
@@ -196,7 +197,9 @@ Sent by hand with the user at the machine: `echo smu=p:16:1 > /dev/power`, answe
   throttle, no VM fault, PSP still ready.
 
 `gpu psp load` now sends `EnableGfxImu` after `AUTOLOAD_RLC` (`smu14::MSG_ENABLE_GFX_IMU`).
-Phase 2 is done. Next is phase 3: GFX hub/VMID 0 setup and a MEC compute queue.
+Phase 2 is done.
+
+**2026-12-28 update.** The first-packets run below covers the phase 3 VMID 0 setup and MEC queue.
 
 ### 2026-12-26 — first packets: a compute queue runs PM4 under Akuma (0d935145)
 
@@ -244,8 +247,9 @@ the output with poison, and submits `SET_SH_REG` x9 + `DISPATCH_DIRECT` + `RELEA
 | 256 x 64 | 50 us | all 16384 correct |
 
 Descriptor as loaded: rsrc1 0xe0af0000, rsrc2 0x00000084 (2 user SGPRs, TGID_X). Health
-afterwards: no VM fault, GRBM idle, 37 °C. **Phase 3 is done.** Next is phase 4: GPU page tables
-for system memory, and pinned pages from Akuma.
+afterwards: no VM fault, GRBM idle, 37 °C. **Phase 3 is done.**
+
+**2026-12-28 update.** The GART run below covers the phase 4 system-RAM mapping.
 
 ### 2026-12-26 — HIP code objects, guardrails, and the GART (b22c2cca .. e44aa2be)
 
@@ -289,5 +293,5 @@ sets. Refusals are logged: the kernel's to klog, the driver's to stderr and
 `/var/log/gpu-refusals.log`. The driver's `unsafe` all lives in `userspace/gpu-map` (owned,
 bounds-checked `/dev/gpu0` mappings); `userspace/gpu` has none.
 
-Next: 5c, the HIP shim (`libamdhip64` for musl) over this, gated by llama.cpp's
-`test-backend-ops` for LFM3's ops.
+**2026-12-28 update.** The phase 5c HIP shim landed in `926bbb6d`; the LFM3 runs are
+recorded in [LFM3_GPU_DECODE_840M.md](LFM3_GPU_DECODE_840M.md).
