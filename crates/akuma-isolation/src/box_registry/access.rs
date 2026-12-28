@@ -59,6 +59,20 @@ pub fn can_kill_box(
     can_access_box(registry, killer, target, killer_pid)
 }
 
+/// May a process of `caller` change box `target`'s settings (`SET_BOX_OPTION`)?
+///
+/// [`can_access_box`] without its "a box can access itself": what a box is told about its kernel is decided from
+/// outside it. The host (box 0) has no settings; its answers are the kernel build's.
+#[must_use]
+pub fn can_configure_box(
+    registry: &BTreeMap<u64, BoxInfo>,
+    caller: CallerBox,
+    target: BoxId,
+    caller_pid: Pid,
+) -> bool {
+    target.0 != 0 && caller.0.0 != target.0 && can_access_box(registry, caller, target, caller_pid)
+}
+
 /// Decide whether a process may (re)register box `target_box_id` rooted at
 /// `canonical_root_dir`, and what `parent_box_id` the registration should record.
 ///
@@ -173,6 +187,16 @@ mod tests {
         let reg = make_test_registry();
         assert!(can_access_box(&reg, CallerBox(BoxId(1)), BoxId(2), 101)); // box1 can access its child box2
         assert!(can_access_box(&reg, CallerBox(BoxId(0)), BoxId(3), 1));   // host can access box3
+    }
+
+    #[test]
+    fn a_box_is_configured_from_outside_it() {
+        let reg = make_test_registry();
+        let may = |caller, target| can_configure_box(&reg, CallerBox(BoxId(caller)), BoxId(target), 101);
+        assert!(may(0, 1) && may(0, 2) && may(1, 2), "the host and a parent");
+        assert!(!may(1, 1) && !may(2, 2), "not the box itself, though it can access itself");
+        assert!(!may(2, 1) && !may(1, 3), "not a parent or a sibling");
+        assert!(!may(0, 0), "the host has no settings");
     }
 
     #[test]

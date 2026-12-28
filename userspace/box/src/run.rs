@@ -15,7 +15,7 @@ use boxlib::sys::{self, SpawnOptions, spawn_ext_env};
 use crate::images;
 
 const USAGE: &str =
-    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] <image> [cmd [args...]]\n";
+    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] [--uname akuma|linux|host] <image> [cmd [args...]]\n";
 
 /// What a pulled image says to run. An image with no readable config yields an
 /// empty process, which `cmd_run` reports rather than spawning.
@@ -104,6 +104,12 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
             print(" requires a value\n");
             exit(1);
         }
+        Err(RunArgsError::BadValue(flag)) => {
+            print("box run: ");
+            print(flag);
+            print(" takes akuma, linux or host\n");
+            exit(1);
+        }
         Err(RunArgsError::NoImage) => {
             print(USAGE);
             exit(1);
@@ -141,6 +147,21 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
             exit(1);
         }
     }
+
+    // Before anything is created: a label we cannot honour refuses the run.
+    let label = images::load_config(&store)
+        .and_then(|json| boxlib::imgconfig::ImageConfig::parse(&json).labels.remove(spec::UNAME_LABEL));
+    let uname = match spec::uname_for(parsed.uname, label.as_deref()) {
+        Ok(mode) => mode,
+        Err(value) => {
+            print("box run: the image's label ");
+            print(spec::UNAME_LABEL);
+            print("=");
+            print(value);
+            print(" is not akuma, linux or host (--uname overrides it)\n");
+            exit(1);
+        }
+    };
 
     // A container id that is stable when named and unique when not.
     let container = parsed
@@ -191,6 +212,8 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
     // validates and jails to; the overlay then replaces that jail with the
     // union of the image layers over the container's upper directory.
     sys::register_box(box_id, &container, &croot, 0);
+    // Before anything runs in it: `uname -r` inside the box.
+    sys::set_box_uname(box_id, uname);
 
     // Topmost-first: the runtime layer, then the image's layers.
     let mut mount_lowers = Vec::with_capacity(lowerdirs.len() + 1);

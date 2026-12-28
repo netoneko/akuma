@@ -78,7 +78,7 @@ pub extern "C" fn main() {
 fn print_usage() {
     print("box - Container management utility\n\n");
     print("Usage:\n");
-    print("  box run [--rm] [-d] [-i] [--name X] [-e K=V] <image> [cmd ...]  Run a container\n");
+    print("  box run [--rm] [-d] [-i] [--name X] [-e K=V] [--uname M] <image> [cmd ...]  Run a container\n");
     print("  box open <name> [-i <img>] [-d] [--root <dir>] [cmd] [args...]             Start a box\n");
     print("  box build -t <name> [-f Dockerfile] [--build-arg K=V] <context>  Build an image\n");
     print("  box save [-o file.tar] <image>                            Export (docker load format)\n");
