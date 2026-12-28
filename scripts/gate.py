@@ -29,6 +29,7 @@ Logs: $GATE_DIR/logs/<job>.log. $GATE_DIR defaults to /var/tmp/akuma-gate.
 """
 import argparse
 import concurrent.futures as cf
+import json
 import os
 import re
 import shlex
@@ -39,6 +40,7 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.environ.get("GATE_DIR", "/var/tmp/akuma-gate")
@@ -48,6 +50,8 @@ PROBE_TARGET = os.path.join(GATE, "gateprobe-target")
 PROBE_BIN = os.path.join(PROBE_TARGET, "x86_64-unknown-linux-musl", "release", "gateprobe")
 GATE_ROOT = os.path.join(GATE, "gate-root.img")
 AKUMA_ROOT = os.path.join(GATE, "akuma-root.img")
+AKUMA_PROBES = Path(GATE, "kernels", "akuma-amd64-probes")
+AKUMA_PROBE_BUILD = "akuma-amd64-headless"
 XFAIL_FILE = os.path.join(REPO, "scripts", "gate", "xfail.txt")
 X64, A64 = "x86_64-unknown-none", "aarch64-unknown-none"
 CMDLINE_DEVICES = "virtio_mmio.device=512@0xfeb00000:5 virtio_mmio.device=512@0xfeb00200:6"
@@ -217,6 +221,23 @@ def shared_target_dir(args):
     return os.path.join(GATE, "target", "shared-" + re.search(r"--target (\S+)", args).group(1))
 
 
+def keep_akuma_probes(log):
+    package = Path(REPO, "crates", "akuma-kernel-amd64").as_uri() + "#"
+    with open(log) as messages:
+        for line in messages:
+            if not line.startswith("{"):
+                continue
+            message = json.loads(line)
+            if message["reason"] == "build-script-executed" and message["package_id"].startswith(package):
+                out_dir = Path(message["out_dir"])
+                break
+        else:
+            raise Fail(f"akuma-kernel-amd64 build script's output directory missing from {log}")
+    AKUMA_PROBES.mkdir(parents=True, exist_ok=True)
+    for name in ("hello.elf", "fdprobe.elf", "isoprobe.elf"):
+        shutil.copy2(out_dir / name, AKUMA_PROBES / name)
+
+
 def build_jobs():
     steps = subprocess.run([os.path.join(REPO, "scripts", "premerge_build.sh"), "--emit-steps"],
                            capture_output=True, text=True, check=True, cwd=REPO).stdout.split("\n")
@@ -264,11 +285,13 @@ def make_jobs(no_build, with_jvm=False):
             os.remove(AKUMA_ROOT)
         # mkdisk builds the userspace programs with cargo: ~8 min alone on a cold cache (2026-12-08), past 600 s
         # beside the gate's parallel kernel builds.
-        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log, timeout=1500)
+        run(["sh", "amd64/mkdisk.sh", AKUMA_ROOT, "128"], log,
+            env={"AKUMA_PROBE_DIR": str(AKUMA_PROBES)}, timeout=1500)
         for c in (f"write {PROBE_BIN} /bin/gateprobe", "set_inode_field /bin/gateprobe mode 0100755"):
             run(["debugfs", "-w", "-R", c, AKUMA_ROOT], log)
 
-    add("prep:akuma-root", "prep", "akuma-root", "light", mkakuma, needs=["prep:gateprobe"], timeout=1600)
+    root_needs = ["prep:gateprobe"] if no_build else ["prep:gateprobe", f"build:{AKUMA_PROBE_BUILD}"]
+    add("prep:akuma-root", "prep", "akuma-root", "build", mkakuma, needs=root_needs, timeout=1600)
 
     # static
     # Both budget checks consume the same production counts.
@@ -324,8 +347,15 @@ def make_jobs(no_build, with_jvm=False):
     for name, args in build_jobs():
         def mk(name=name, args=args):
             tdir = shared_target_dir(args)
-            run(["cargo", "build", "--release"] + shlex.split(args), logpath(f"build:{name}"),
-                env={"CARGO_TARGET_DIR": tdir}, timeout=1500)
+            log = logpath(f"build:{name}")
+            cmd = ["cargo", "build", "--release"] + shlex.split(args)
+            if name == AKUMA_PROBE_BUILD:
+                cmd.append("--message-format=json-render-diagnostics")
+                # Read the build-script output directory for this invocation, including fresh builds.
+                Path(log).write_text("")
+            run(cmd, log, env={"CARGO_TARGET_DIR": tdir}, timeout=1500)
+            if name == AKUMA_PROBE_BUILD:
+                keep_akuma_probes(log)
             pkg = re.search(r"-p (\S+)", args).group(1)
             triple = re.search(r"--target (\S+)", args).group(1)
             os.makedirs(os.path.join(GATE, "kernels"), exist_ok=True)
