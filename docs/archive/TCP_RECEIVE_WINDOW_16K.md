@@ -58,7 +58,7 @@ Benched with `userspace/probes/forktest/c_stress/tcpbench.c` (`tcpbench serve PO
 **Open**
 
 - 2 MiB sends slower than 512 KiB over the internet; the cause was not looked for.
-- In QEMU a download gets 2 MB/s whatever the buffer, with 11 ms pauses.
+- In QEMU a download gets 2 MB/s whatever the buffer, with 11 ms pauses: amd64 has no NIC interrupt, and the network thread sleeps 10 ms when idle.
 - AArch64 and the tokio kernels set no budget and keep 16 KiB.
 - The old rate was 218, not 282 kB/s: about 17 ms a round trip unexplained (ACK and window-update timing suspected).
 - The station joins as HT20, so at most 144 Mbit/s on the air.

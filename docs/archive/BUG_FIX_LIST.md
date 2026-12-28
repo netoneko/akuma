@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1896
-- **Docs contributing at least one fix:** 588
+- **Total distinct fixes counted:** 1900
+- **Docs contributing at least one fix:** 589
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -23,7 +23,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 215 | 11.4% | 78 |
 | Scheduler & Process Management | 170 | 9.0% | 61 |
 | SMP & Locking | 147 | 7.8% | 65 |
-| Networking | 143 | 7.5% | 51 |
+| Networking | 147 | 7.7% | 52 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
@@ -1394,7 +1394,13 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (143 fixes, 51 docs)
+## Networking (147 fixes, 52 docs)
+
+### docs/archive/CLOSED_SOCKET_NO_RESET.md
+- A socket closed with unread data never reset its peer (`abort()` and removal in one step), whose `write` blocked for ever; the reset is sent, and before the socket goes.
+- A send on a connection the peer had reset waited for ever, or returned `EAGAIN` for ever; it returns `EPIPE`.
+- `httpd` served one connection at a time, so a silent client or a large download held up all others; those go to a forked child.
+- Sockets from `accept` had 16 KiB buffers whatever `tcp_wmem` said; a listener's pool gets up to 256 KiB each.
 
 ### docs/archive/TCP_RECEIVE_WINDOW_16K.md
 - Every TCP socket had a 16 KiB receive buffer, so a download got at most one of those a round trip (0.22 MB/s at 58 ms); sockets from `socket(2)` get up to 4 MiB from a budget on amd64.

@@ -9,6 +9,7 @@ A simple HTTP/1.0 server that serves static files and supports CGI scripts.
 - GET, HEAD, and POST methods
 - MIME type detection
 - Directory traversal protection
+- One process for small files; a slow request, a CGI script or a file above 64 KiB is served by a forked child (at most 32)
 
 ## Configuration
 

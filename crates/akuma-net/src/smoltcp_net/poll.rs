@@ -179,17 +179,22 @@ pub fn poll() -> bool {
                     net.pending_removal.swap_remove(i);
                     continue;
                 }
-                let state = net.sockets.get::<tcp::Socket>(handle).state();
-                let timed_out = now_us.saturating_sub(added_at) > SOCKET_GC_TIMEOUT_US;
-                if state == tcp::State::Closed || timed_out {
-                    if timed_out && state != tcp::State::Closed {
-                        net.sockets.get_mut::<tcp::Socket>(handle).abort();
-                    }
+                let s = net.sockets.get_mut::<tcp::Socket>(handle);
+                let age = now_us.saturating_sub(added_at);
+                // A reset takes one more poll to go out, and only then does the socket forget its peer. Removed before
+                // that, it leaves a peer that is still writing to wait for ever.
+                let gone = s.state() == tcp::State::Closed && s.remote_endpoint().is_none();
+                if gone || age > SOCKET_GC_TIMEOUT_US + RESET_GRACE_US {
                     sockets::remove_tcp(&mut net.sockets, handle);
                     net.pending_removal.swap_remove(i);
-                } else {
-                    i += 1;
+                    continue;
                 }
+                // Data nobody will read: tell the peer, as Linux does, once what we had to say is through.
+                let unread = s.recv_queue() > 0 && s.send_queue() == 0;
+                if s.state() != tcp::State::Closed && (unread || age > SOCKET_GC_TIMEOUT_US) {
+                    s.abort();
+                }
+                i += 1;
             }
 
             // Bound `SynSent`. An entry leaves this list the moment the socket

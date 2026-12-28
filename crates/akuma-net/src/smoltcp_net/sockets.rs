@@ -124,8 +124,8 @@ pub fn socket_soft_cap() -> usize {
 }
 
 /// A zeroed buffer of up to `want` bytes from [`tcp_mem`]'s budget; smaller when the budget or the heap says so.
-fn buffer(want: usize) -> tcp::SocketBuffer<'static> {
-    let mut size = tcp_mem::take(want);
+fn buffer(want: usize, share: usize) -> tcp::SocketBuffer<'static> {
+    let mut size = tcp_mem::take(want, share);
     while size > tcp_mem::SMALL {
         let mut v = Vec::new();
         if v.try_reserve_exact(size).is_ok() {
@@ -133,7 +133,7 @@ fn buffer(want: usize) -> tcp::SocketBuffer<'static> {
             return tcp::SocketBuffer::new(v);
         }
         tcp_mem::release(size);
-        size = tcp_mem::take(size / 2);
+        size = tcp_mem::take(size / 2, share);
     }
     tcp::SocketBuffer::new(vec![0; tcp_mem::SMALL])
 }
@@ -152,16 +152,19 @@ pub(crate) fn remove_tcp(sockets: &mut SocketSet<'static>, handle: SocketHandle)
     SOCKETS_LIVE.fetch_sub(1, Ordering::Relaxed);
 }
 
-/// A TCP socket for a listener's pool: small buffers, held for the listener's whole life.
+/// A TCP socket for a listener's pool: smaller buffers, for the listener holds eight of them.
+///
+/// They are a served connection's too: `accept` hands out the socket the handshake was made on.
 #[must_use]
 pub fn socket_create() -> Option<SocketHandle> {
-    create_tcp(TCP_RX_BUFFER_SIZE, TCP_TX_BUFFER_SIZE)
+    let size = |s: &tcp_mem::Sizes| s.default_size().min(tcp_mem::POOLED);
+    create_tcp(size(&tcp_mem::RECV), size(&tcp_mem::SEND), tcp_mem::LISTENER)
 }
 
 /// A TCP socket for `socket(2)`, most likely to connect out, with the buffers `tcp_rmem` and `tcp_wmem` name.
 #[must_use]
 pub fn socket_create_stream() -> Option<SocketHandle> {
-    create_tcp(tcp_mem::RECV.default_size(), tcp_mem::SEND.default_size())
+    create_tcp(tcp_mem::RECV.default_size(), tcp_mem::SEND.default_size(), tcp_mem::CONNECTION)
 }
 
 /// `SO_RCVBUF` (`recv`) or `SO_SNDBUF`: a buffer of `asked` bytes, for a socket that has not connected yet.
@@ -175,7 +178,7 @@ pub fn socket_set_buffer(handle: SocketHandle, recv: bool, asked: usize) {
     };
     let Some((rx, tx)) = with_network(idle).flatten() else { return };
     let (rx, tx) = if recv { (tcp_mem::RECV.clamp(asked), tx) } else { (rx, tcp_mem::SEND.clamp(asked)) };
-    let mut spare = Some(new_tcp(rx, tx));
+    let mut spare = Some(new_tcp(rx, tx, tcp_mem::CONNECTION));
     // The old socket, or the new one if another thread connected meanwhile, is freed outside the lock.
     // Not `mem::swap`, whose copy loop alone takes 4 KiB of stack on AArch64.
     let _ = with_network(|net| {
@@ -206,8 +209,8 @@ pub fn socket_buffers(handle: SocketHandle) -> Option<(usize, usize)> {
 }
 
 #[inline(never)] // its copies of a socket are not added to a caller's stack frame
-fn new_tcp(rx: usize, tx: usize) -> tcp::Socket<'static> {
-    let mut socket = tcp::Socket::new(buffer(rx), buffer(tx));
+fn new_tcp(rx: usize, tx: usize, share: usize) -> tcp::Socket<'static> {
+    let mut socket = tcp::Socket::new(buffer(rx, share), buffer(tx, share));
     // Reno where a window can overrun a queue on the way. Not for the small buffers, whose 11 segments never have and
     // which would only gain a slow start.
     socket.set_congestion_control(if socket.send_capacity() > tcp_mem::SMALL {
@@ -240,9 +243,9 @@ fn new_tcp(rx: usize, tx: usize) -> tcp::Socket<'static> {
     socket
 }
 
-fn create_tcp(rx: usize, tx: usize) -> Option<SocketHandle> {
+fn create_tcp(rx: usize, tx: usize, share: usize) -> Option<SocketHandle> {
     // Outside the lock: zeroing megabytes takes a good part of a millisecond.
-    let mut made = Some(new_tcp(rx, tx));
+    let mut made = Some(new_tcp(rx, tx, share));
     let handle = with_network(|net| {
         let mut cap = SOCKET_SOFT_CAP.load(Ordering::Relaxed);
         if sockets_live() >= cap {
@@ -284,17 +287,17 @@ mod buffer_tests {
     #[test]
     fn a_socket_takes_its_buffers_from_the_budget_and_returns_them() {
         const M: usize = 1024 * 1024;
-        assert_eq!(new_tcp(M, M).recv_capacity(), tcp_mem::SMALL, "no budget until the kernel sets one");
+        assert_eq!(new_tcp(M, M, 8).recv_capacity(), tcp_mem::SMALL, "no budget until the kernel sets one");
         tcp_mem::set_budget(16 * M);
         let mut set = SocketSet::new(Vec::new());
         SOCKETS_LIVE.fetch_add(2, Ordering::Relaxed);
-        let large = set.add(new_tcp(2 * M, tcp_mem::SMALL));
-        let half = set.add(new_tcp(2 * M, tcp_mem::SMALL));
+        let large = set.add(new_tcp(2 * M, tcp_mem::SMALL, 8));
+        let half = set.add(new_tcp(2 * M, tcp_mem::SMALL, 8));
         assert_eq!(set.get::<tcp::Socket>(large).recv_capacity(), 2 * M);
         assert_eq!(set.get::<tcp::Socket>(half).recv_capacity(), M, "14 MiB left: an eighth is less than 2");
         remove_tcp(&mut set, large);
         remove_tcp(&mut set, half);
-        assert_eq!(tcp_mem::take(2 * M), 2 * M, "all of it came back");
+        assert_eq!(tcp_mem::take(2 * M, 8), 2 * M, "all of it came back");
         tcp_mem::set_budget(0);
     }
 }

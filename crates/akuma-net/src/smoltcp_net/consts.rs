@@ -25,11 +25,9 @@ pub(crate) const MAX_SOCKETS: usize = 256;
 /// the rest as headroom.
 pub(crate) const SOCKET_SOFT_CAP_START: usize = if MAX_SOCKETS < 128 { MAX_SOCKETS } else { 128 };
 
-/// Per direction, for a listener's pool, whose sockets are held for the listener's whole life. A `socket(2)` socket's
-/// sizes are [`crate::tcp_mem`]'s.
-pub(crate) const TCP_RX_BUFFER_SIZE: usize = crate::tcp_mem::SMALL;
-pub(crate) const TCP_TX_BUFFER_SIZE: usize = crate::tcp_mem::SMALL;
 pub(crate) const SOCKET_GC_TIMEOUT_US: u64 = 30_000_000; // 30 seconds
+/// How long after that a reset may take to leave.
+pub(crate) const RESET_GRACE_US: u64 = 1_000_000;
 
 /// How long a TCP socket may sit in `SynSent` before the connect is abandoned.
 ///

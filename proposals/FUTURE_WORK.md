@@ -38,7 +38,7 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
 | NT1 | AArch64 and the tokio kernels set no TCP buffer budget, so every socket has 16 KiB ([record](../docs/archive/TCP_RECEIVE_WINDOW_16K.md)) | at most 0.28 MB/s a connection at 58 ms | `tcp_mem::set_budget` on every kernel, measured |
-| NT4 | In QEMU a download gets 2 MB/s at any buffer size, with 11 ms pauses | perhaps a wait the real links have too | the cause of the pauses |
+| NT4 | No NIC interrupt on amd64: the network thread sleeps 10 ms when idle, and the wifi driver polls its card every 2 ms ([record](../docs/archive/CLOSED_SOCKET_NO_RESET.md)) | in a VM 9 ms a small request and 2 MB/s a download; on the yoga7 all cores are idle for only 77 % of an idle second ([power](../docs/archive/NETWORK_POWER_YOGA7.md)) | the virtio-net interrupt and the MT7925's MSI wake their threads |
 | NT2 | The MT7925 joins as HT20 | at most 144 Mbit/s where the access point offers 80 MHz | VHT/HE association |
 | NT3 | Reading a 31 MB file from the FAT boot partition takes about a minute of CPU | staging a kernel cannot be checked from Akuma | `md5sum` of the kernel on the ESP in seconds |
 

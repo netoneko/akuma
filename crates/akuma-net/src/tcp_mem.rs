@@ -11,6 +11,12 @@ pub const SMALL: usize = 16 * 1024;
 /// The largest that `max` may be set to.
 const LARGEST: usize = 64 * 1024 * 1024;
 
+/// A listener's pool holds eight sockets for its whole life, so their buffers are at most this.
+pub const POOLED: usize = 256 * 1024;
+/// [`take`]'s `share` for a socket of `socket(2)`, and for one of a listener's pool.
+pub const CONNECTION: usize = 8;
+pub const LISTENER: usize = 64;
+
 /// One direction's sizes: the default of a `socket(2)` socket, and the most `setsockopt` may ask for.
 pub struct Sizes {
     default: AtomicUsize,
@@ -79,21 +85,21 @@ pub fn set_budget(bytes: usize) {
 
 /// Take up to `want` bytes from the budget and return how many. Give the answer back with [`release`].
 ///
-/// Never more than an eighth of what is left, so many connections get smaller buffers and not a few large ones and the
-/// rest [`SMALL`]. [`SMALL`] costs no budget.
+/// Never more than one `share`-th of what is left ([`CONNECTION`] or [`LISTENER`]), so many connections get smaller
+/// buffers and not a few large ones and the rest [`SMALL`]. [`SMALL`] costs no budget.
 #[must_use]
-pub fn take(want: usize) -> usize {
+pub fn take(want: usize, share: usize) -> usize {
     let mut got = SMALL;
     let _ = LEFT.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-        got = size_for(want, left);
+        got = size_for(want, left / share);
         if got == SMALL { None } else { left.checked_sub(got) }
     });
     got
 }
 
-fn size_for(want: usize, left: usize) -> usize {
+fn size_for(want: usize, most: usize) -> usize {
     let mut size = want;
-    while size > SMALL && size > left / 8 {
+    while size > SMALL && size > most {
         size /= 2;
     }
     size.max(SMALL)
@@ -114,10 +120,11 @@ mod tests {
     fn sizes_shrink_with_the_budget() {
         const M: usize = 1024 * 1024;
         assert_eq!(size_for(4 * M, 0), SMALL, "no budget until the kernel sets one");
-        assert_eq!(size_for(4 * M, 32 * M), 4 * M);
-        assert_eq!(size_for(4 * M, 31 * M), 2 * M);
-        assert_eq!(size_for(4 * M, M), 128 * 1024);
+        assert_eq!(size_for(4 * M, 32 * M / CONNECTION), 4 * M);
+        assert_eq!(size_for(4 * M, 31 * M / CONNECTION), 2 * M);
+        assert_eq!(size_for(4 * M, M / CONNECTION), 128 * 1024);
         assert_eq!(size_for(SMALL, 32 * M), SMALL);
+        assert_eq!(size_for(POOLED, 8 * M / LISTENER), 128 * 1024);
         assert_eq!(size_for(20_000, 100), SMALL, "never below the smallest");
     }
 

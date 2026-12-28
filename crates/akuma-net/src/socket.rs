@@ -59,9 +59,8 @@ pub const MAX_SOCKETS: usize = 128;
 /// more (`userspace/sshd/docs/PROCESS_PER_SESSION.md`). The `many-sessions`
 /// feature that set it to 32 was removed 2026-11-11.
 ///
-/// Each entry costs one smoltcp socket, i.e. `TCP_RX_BUFFER_SIZE +
-/// TCP_TX_BUFFER_SIZE` = 32 KB of heap held for the listener's whole life, paid
-/// by every listener in the image; at 32 entries that is ~1 MB per listener.
+/// Each entry costs one smoltcp socket and its two buffers (32 KiB to 2 x
+/// `tcp_mem::POOLED`) for the listener's whole life, paid by every listener.
 /// Raising it also needs `smoltcp_net::MAX_SOCKETS` to cover a full backlog plus
 /// the accepted connections.
 #[cfg(feature = "smoltcp")]
@@ -1623,6 +1622,12 @@ fn timeout_is_eagain(r: Result<(), i32>) -> Result<(), i32> {
     r.map_err(|e| if e == libc_errno::ETIMEDOUT { libc_errno::EAGAIN } else { e })
 }
 
+/// Whether a send has its answer now: there is room, or there never will be (the peer reset or we shut the sending side).
+#[cfg(feature = "smoltcp")]
+fn send_would_not_wait(s: &tcp::Socket<'_>) -> bool {
+    s.can_send() || !(s.may_send() || matches!(s.state(), tcp::State::SynSent | tcp::State::SynReceived))
+}
+
 #[cfg(feature = "smoltcp")]
 pub fn socket_send(idx: usize, buf: &[u8], nonblock: bool) -> Result<usize, i32> {
     let (handle, sndtimeo) = with_table(|table| {
@@ -1634,16 +1639,14 @@ pub fn socket_send(idx: usize, buf: &[u8], nonblock: bool) -> Result<usize, i32>
     }).ok_or(libc_errno::EBADF)?;
 
     if nonblock {
-        let can = with_network(|net| smoltcp_net::tcp_get(&net.sockets, handle, smoltcp::socket::tcp::Socket::can_send))
-            .flatten()
-            .unwrap_or(false);
-        if !can { return Err(libc_errno::EAGAIN); }
+        let can = with_network(|net| smoltcp_net::tcp_get(&net.sockets, handle, send_would_not_wait)).flatten();
+        if can == Some(false) { return Err(libc_errno::EAGAIN); }
     } else {
         // `sndtimeo` (None = forever) replaces what used to be an unconditional
         // 5 s cap. A blocking write that cannot make room in the transmit
         // buffer must block, not invent an `ETIMEDOUT` the caller never asked
         // for — see `KernelSocket::sndtimeo_us`.
-        timeout_is_eagain(wait_until(|| with_network(|net| smoltcp_net::tcp_get(&net.sockets, handle, smoltcp::socket::tcp::Socket::can_send)).flatten().unwrap_or(true), sndtimeo))?;
+        timeout_is_eagain(wait_until(|| with_network(|net| smoltcp_net::tcp_get(&net.sockets, handle, send_would_not_wait)).flatten().unwrap_or(true), sndtimeo))?;
     }
 
     let res = with_network(|net| {

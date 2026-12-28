@@ -20,10 +20,8 @@ use stats::{Phase, Stats};
 
 use core::fmt::Write as _;
 
-/// Request buffer size. Was an 8 KB `alloc::vec!` per connection; it is a single
-/// reusable buffer now because `httpd` serves one connection at a time (see the
-/// accept loop in `main`), so there is never a second live request to overlap
-/// with it.
+/// Request buffer size. One reusable buffer: a process serves one connection at
+/// a time, and what may take long moves to a child ([`Kids`]).
 const REQUEST_BUF: usize = 8192;
 
 /// Files at or below this size are served out of a reusable buffer with no
@@ -39,7 +37,7 @@ const PATH_BUF: usize = 512;
 
 use libakuma::net::{TcpListener, TcpStream, Error, Shutdown};
 use libakuma::{print, open, read_fd, fstat, close, open_flags, lseek, seek_mode};
-use libakuma::{spawn_with_env, waitpid};
+use libakuma::{exit, fork, poll, spawn_with_env, wait_any, waitpid, ForkResult, PollFd, POLLIN};
 #[cfg(feature = "cgi-log")]
 use libakuma::write_fd;
 
@@ -53,6 +51,54 @@ const CGI_WALL_TIMEOUT_MS: u32 = 60_000*10;
 const CGI_BUF: usize = 4096;
 /// Max bytes to read from the temp file when scanning for CGI headers
 const CGI_HEADER_SCAN: usize = 4096;
+
+/// How long the server itself waits for a request; a slower client gets a child.
+const REQUEST_WAIT_MS: i32 = 20;
+/// How long a child waits for one.
+const REQUEST_LIMIT_MS: i32 = 10_000;
+/// Children at once; past it the server does the work itself, and the next connection waits.
+const MAX_KIDS: usize = 32;
+
+/// Work that would hold up the next connection, each piece in a forked child: a slow request, a CGI script, a file
+/// larger than the reusable buffer. A small file is answered in place, which costs no fork.
+struct Kids {
+    listener: i32,
+    running: usize,
+    is_child: bool,
+}
+
+impl Kids {
+    /// Fork. `true`: this process does the work, as the child or because there can be no child. `false`: a child has it.
+    fn hand_off(&mut self) -> bool {
+        if self.is_child || self.running >= MAX_KIDS {
+            return true;
+        }
+        match fork() {
+            Ok(ForkResult::Child) => {
+                self.is_child = true;
+                // A long transfer must not keep the port from a restarted server.
+                close(self.listener);
+                true
+            }
+            Ok(ForkResult::Parent(_)) => {
+                self.running += 1;
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn reap(&mut self) {
+        while self.running > 0 && wait_any().is_some() {
+            self.running -= 1;
+        }
+    }
+}
+
+fn readable(stream: &TcpStream, timeout_ms: i32) -> bool {
+    let mut fds = [PollFd { fd: stream.as_raw_fd(), events: POLLIN, revents: 0 }];
+    poll(&mut fds, timeout_ms) > 0
+}
 
 #[no_mangle]
 pub extern "C" fn main() {
@@ -88,6 +134,8 @@ pub extern "C" fn main() {
     // One reusable file buffer for small responses (see STATIC_FILE_BUF).
     let mut file = alloc::vec![0u8; STATIC_FILE_BUF];
 
+    let mut kids = Kids { listener: listener.as_raw_fd(), running: 0, is_child: false };
+
     loop {
         st.begin();
         match listener.accept() {
@@ -101,7 +149,11 @@ pub extern "C" fn main() {
                     print(&format!("httpd: connection from {}\n", libakuma::net::format_addr(&addr)));
                 }
                 st.mark(Phase::Log);
-                handle_connection(stream, &mut st, &mut dates, &mut req, &mut file);
+                handle_connection(stream, &mut st, &mut dates, &mut req, &mut file, &mut kids);
+                if kids.is_child {
+                    exit(0);
+                }
+                kids.reap();
                 st.finish_request();
             }
             Err(e) => {
@@ -122,7 +174,11 @@ fn handle_connection(
     dates: &mut DateCache,
     buf: &mut [u8],
     file: &mut [u8],
+    kids: &mut Kids,
 ) {
+    if !readable(&stream, REQUEST_WAIT_MS) && (!kids.hand_off() || !readable(&stream, REQUEST_LIMIT_MS)) {
+        return;
+    }
     let n = match stream.read(buf) {
         Ok(n) => n,
         Err(_) => return,
@@ -170,6 +226,9 @@ fn handle_connection(
     }
 
     if path.starts_with("/cgi-bin/") {
+        if !kids.hand_off() {
+            return;
+        }
         let body = if method == "POST" {
             extract_post_body(&buf[..n], &stream)
         } else {
@@ -211,7 +270,7 @@ fn handle_connection(
     st.mark(Phase::Log);
 
     let content_type = get_content_type(fs_path);
-    match serve_file(&stream, fs_path, content_type, is_head, dates, file, st) {
+    match serve_file(&stream, fs_path, content_type, is_head, dates, file, st, kids) {
         Ok(n) => st.add_tx(n),
         Err(_) => {
             let _ = send_error(&stream, 404);
@@ -235,6 +294,7 @@ fn serve_file(
     dates: &mut DateCache,
     buf: &mut [u8],
     st: &mut Stats,
+    kids: &mut Kids,
 ) -> Result<usize, i32> {
     let fd = open(path, open_flags::O_RDONLY);
     if fd < 0 {
@@ -252,6 +312,10 @@ fn serve_file(
     let size = stat.st_size as usize;
     lseek(fd, 0, seek_mode::SEEK_SET);
     st.mark(Phase::File);
+    if size > buf.len() && !head_only && !kids.hand_off() {
+        close(fd);
+        return Ok(0);
+    }
 
     if send_headers(stream, content_type, size, dates).is_err() {
         close(fd);
