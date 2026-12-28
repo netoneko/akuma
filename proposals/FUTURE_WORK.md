@@ -30,6 +30,7 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | BX2 | Closed and killed containers leave their directory; `box rmi` drops shared build-cache layers | disk fills, builds repeat downloads | a `box` list of dead containers with a prune; a cache with its own references |
 | BX3 | `--network none`, memory and CPU limits, `--init` | running code nobody has read, such as an agent's | the three options, each with a suite check |
 | BX4 | A bootable system image from a Dockerfile: `box build`, then kernel + root as a disk image or an update | one recipe to build, test and distribute a machine | a VM and one real machine boot an image made this way |
+| BX5 | `OverlayFs::find` asks every layer about every prefix of a path, up to three questions each; before the shortcut of 2026-12-28 cargo in an 8-layer box paid 0.75 ms a `stat` ([record](../docs/archive/SYMLINKED_DIRECTORY_PATHS.md)) | a build in a box is slower than beside it | `stat` in a box within 2x of the host, by a cache or by asking the winning layer for the whole path first |
 
 ### Network throughput (2026-12-28)
 
