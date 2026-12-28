@@ -47,6 +47,7 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr};
 use akuma_virtio::net::NetRaw;
 use crate::runtime::runtime;
 use crate::runtime::PreemptGuard;
+use crate::tcp_mem;
 use akuma_net_nic::nicstat;
 use akuma_net_nic::nic::Nic;
 #[cfg(feature = "rtl8169")]

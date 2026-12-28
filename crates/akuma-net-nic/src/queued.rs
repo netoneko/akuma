@@ -25,6 +25,14 @@
 //! within a frame copy: a single `try_lock` turned every such collision into a
 //! drop (the yoga7's first all-cores boot, 2026-11-30).
 //!
+//! # A full transmit queue is "wait", not a loss
+//!
+//! TCP hands over a whole window in one poll, more than the queue holds, and a frame dropped here costs a
+//! retransmission: with a 512 KiB send buffer an upload fell from 8 to 0.4 MB/s. So [`QueuedDevice::has_room`] refuses
+//! the stack a transmit token near the top, the frames stay in the sockets' buffers, and the driver, once it has made
+//! room, sees [`FrameQueues::take_refused`] and wakes the stack. A driver that takes nothing for [`STUCK_US`] is not
+//! waited for: tokens are for loopback too, which has to work while a radio does not.
+//!
 //! # Link changes
 //!
 //! A link that joins and drops (wifi) tells the stack through an atomic
@@ -45,6 +53,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 #[cfg(feature = "smoltcp")]
 use smoltcp::phy::DeviceCapabilities;
+#[cfg(feature = "smoltcp")]
+use smoltcp::time::Instant;
 use spinning_top::Spinlock;
 
 /// Bytes per frame slot: an Ethernet frame of MTU 1500 (1514), rounded up.
@@ -58,6 +68,10 @@ pub const MAX_SLOTS: usize = 256;
 /// One TCP window arrives faster than the stack's poll drains 16, the old
 /// fixed size (`docs/archive/WIFI_QUEUE_SIZES.md`).
 pub const DEFAULT_SLOTS: usize = 128;
+
+/// How long a full transmit queue may go without the driver taking a frame before the stack stops waiting for it.
+#[cfg(feature = "smoltcp")]
+const STUCK_US: i64 = 50_000;
 
 /// Attempts at a contended queue lock before giving up.
 ///
@@ -138,6 +152,11 @@ pub struct FrameQueues {
     /// Frames dropped because a queue was full or busy.
     pub rx_dropped: AtomicU32,
     pub tx_dropped: AtomicU32,
+    /// Frames in the transmit queue, and how often the driver has taken one; readable without its lock.
+    tx_count: AtomicUsize,
+    tx_taken: AtomicU32,
+    /// The stack was refused a token since [`FrameQueues::take_refused`].
+    tx_refused: AtomicBool,
     /// [`FrameQueues::capacity`], readable without a queue lock (the "no
     /// spinning" rule: the driver asks it every lap).
     cap: AtomicUsize,
@@ -158,6 +177,9 @@ impl FrameQueues {
             tx_pending: AtomicBool::new(false),
             rx_dropped: AtomicU32::new(0),
             tx_dropped: AtomicU32::new(0),
+            tx_count: AtomicUsize::new(0),
+            tx_taken: AtomicU32::new(0),
+            tx_refused: AtomicBool::new(false),
             cap: AtomicUsize::new(DEFAULT_SLOTS),
         }
     }
@@ -173,6 +195,7 @@ impl FrameQueues {
             r.head = 0;
             r.count = 0;
         }
+        self.tx_count.store(0, Ordering::Relaxed);
         self.cap.store(n, Ordering::Relaxed);
     }
 
@@ -230,7 +253,17 @@ impl FrameQueues {
 
     /// Driver side: the next Ethernet frame the stack sent, into `out`.
     pub fn next_transmit(&self, out: &mut [u8]) -> Option<usize> {
-        brief(&self.tx)?.pop(out)
+        let mut tx = brief(&self.tx)?;
+        let n = tx.pop(out)?;
+        self.tx_count.store(tx.count, Ordering::Relaxed);
+        self.tx_taken.fetch_add(1, Ordering::Relaxed);
+        Some(n)
+    }
+
+    /// Driver side, after draining: whether the stack was refused room since the last call, and so waits for a wake.
+    #[must_use]
+    pub fn take_refused(&self) -> bool {
+        self.tx_refused.swap(false, Ordering::AcqRel)
     }
 
     /// Driver side: forget every queued transmit (the link went down).
@@ -238,6 +271,7 @@ impl FrameQueues {
         if let Some(mut t) = brief(&self.tx) {
             t.head = 0;
             t.count = 0;
+            self.tx_count.store(0, Ordering::Relaxed);
         }
     }
 }
@@ -260,13 +294,16 @@ pub fn ring_deferred() {
 pub struct QueuedDevice {
     q: &'static FrameQueues,
     tx_scratch: [u8; FRAME_MAX],
+    /// [`FrameQueues::tx_taken`] as last seen, and when the queue last had room or had moved.
+    taken_seen: u32,
+    moved_us: i64,
 }
 
 #[cfg(feature = "smoltcp")]
 impl QueuedDevice {
     #[must_use]
     pub const fn new(q: &'static FrameQueues) -> Self {
-        Self { q, tx_scratch: [0; FRAME_MAX] }
+        Self { q, tx_scratch: [0; FRAME_MAX], taken_seen: 0, moved_us: 0 }
     }
 
     #[must_use]
@@ -286,6 +323,23 @@ impl QueuedDevice {
         caps
     }
 
+    /// Whether the stack may have a transmit token: not while three quarters of the queue are taken (the rest is for
+    /// the replies that come with a received frame), unless the driver is stuck.
+    pub(crate) fn has_room(&mut self, now: Instant) -> bool {
+        let now = now.total_micros();
+        let taken = self.q.tx_taken.load(Ordering::Relaxed);
+        let room = self.q.tx_count.load(Ordering::Relaxed) < self.q.capacity().div_ceil(4) * 3;
+        if room || taken != self.taken_seen {
+            self.taken_seen = taken;
+            self.moved_us = now;
+        }
+        if room || now - self.moved_us > STUCK_US {
+            return true;
+        }
+        self.q.tx_refused.store(true, Ordering::Release);
+        false
+    }
+
     /// The next received frame, copied into the caller's `scratch`.
     pub(crate) fn take_rx_frame<'s>(&self, scratch: &'s mut [u8]) -> Option<crate::device::RxFrame<'s>> {
         let n = brief(&self.q.rx)?.pop(scratch)?;
@@ -303,7 +357,11 @@ impl QueuedDevice {
         if divert(&self.tx_scratch[..end]) {
             return res;
         }
-        let ok = brief(&self.q.tx).is_some_and(|mut t| t.push(&self.tx_scratch[..end]));
+        let ok = brief(&self.q.tx).is_some_and(|mut t| {
+            let ok = t.push(&self.tx_scratch[..end]);
+            self.q.tx_count.store(t.count, Ordering::Relaxed);
+            ok
+        });
         if ok {
             // Rung later, outside the stack's lock (`ring_deferred`).
             self.q.tx_pending.store(true, Ordering::Release);
@@ -319,6 +377,29 @@ mod tests {
     use super::*;
 
     static Q: FrameQueues = FrameQueues::new();
+
+    #[test]
+    fn a_full_queue_refuses_until_the_driver_moves_or_is_stuck() {
+        static FULL: FrameQueues = FrameQueues::new();
+        let q: &'static FrameQueues = &FULL;
+        q.set_capacity(8);
+        let mut dev = QueuedDevice::new(q);
+        let at = Instant::from_micros;
+        for _ in 0..6 {
+            assert!(dev.has_room(at(1_000_000)));
+            dev.emit_frame(60, |_| (), |_| false);
+        }
+        assert!(!dev.has_room(at(1_000_100)), "6 of 8 taken");
+        assert!(!dev.has_room(at(1_000_000 + STUCK_US)));
+        assert!(q.take_refused() && !q.take_refused());
+        let mut out = [0; FRAME_MAX];
+        assert_eq!(q.next_transmit(&mut out), Some(60));
+        assert!(dev.has_room(at(1_100_000)));
+        dev.emit_frame(60, |_| (), |_| false);
+        assert!(!dev.has_room(at(1_100_010)), "full again, and the driver moved just now");
+        assert!(dev.has_room(at(1_100_020 + STUCK_US)), "nothing taken for longer: a stuck driver is not waited for");
+        assert_eq!(q.tx_dropped.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn frames_cross_in_order_and_a_full_queue_drops() {

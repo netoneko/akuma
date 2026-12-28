@@ -1433,7 +1433,7 @@ impl Station {
         let now = now_us();
         let mut eth = [0u8; FRAME_MAX];
         for _ in 0..LINK.capacity() {
-            if peer.tx_ba.waiting() {
+            if peer.tx_ba.waiting() || !card.tx_has_room() {
                 break;
             }
             let Some(n) = LINK.next_transmit(&mut eth) else { break };
@@ -1454,6 +1454,9 @@ impl Station {
                 }
                 peer.tx_ba.sent(now, aggregation::TX_TID);
             }
+        }
+        if LINK.take_refused() {
+            akuma_kernel_amd64::drivers::services::net::wake_netpoll();
         }
         if now_us() >= self.next_report {
             self.next_report = now_us() + LINK_REPORT_US;

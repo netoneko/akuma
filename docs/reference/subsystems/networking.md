@@ -145,9 +145,23 @@ spawn. Source: `crates/akuma-rump/src/syscall_translation.rs`,
 
 ## TCP buffers on the native stack
 
-A sender has at most one receive buffer in flight a round trip, so the buffer sets a download's ceiling. A socket from `socket(2)` gets `TCP_RX_BUFFER_LARGE` (128 KiB) while the budget set by
-`set_large_rx_budget` lasts (amd64: 1/64 of the heap; other kernels: none) and 16 KiB after that; a listener's pool always has 16 KiB. Every send buffer is 16 KiB. TCP sockets leave the set only through
-`sockets::remove_tcp`, which returns the buffer to the budget. `SO_RCVBUF`/`SO_SNDBUF` are accepted and ignored. Background: [`archive/TCP_RECEIVE_WINDOW_16K.md`](../../archive/TCP_RECEIVE_WINDOW_16K.md).
+A sender has at most one receive buffer in flight a round trip, so the buffer sets a download's ceiling. `akuma_net::tcp_mem` owns the sizes:
+
+| | default | set with |
+|---|---|---|
+| receive | 4 MiB, max 16 MiB | `/proc/sys/net/ipv4/tcp_rmem` (`min default max`, or the default alone), `SO_RCVBUF` |
+| send | 512 KiB, max 16 MiB | `/proc/sys/net/ipv4/tcp_wmem`, `SO_SNDBUF` |
+
+- The files are writable by root on the host, not in a box. The socket options work until the socket connects (the window scale is agreed in the first packet); `getsockopt` tells the real size.
+- Buffers above 16 KiB come from a budget (`tcp_mem::set_budget`; amd64: 1/8 of the heap, other kernels: none), one taking at most 1/8 of what is left. Without budget or heap a socket gets 16 KiB. A listener's pool always has 16 KiB.
+- TCP sockets leave the set only through `sockets::remove_tcp`, which returns the buffers to the budget.
+- A send buffer above 16 KiB runs Reno; a smaller one has no congestion control.
+- **A full transmit queue makes the stack wait, it does not drop.** `QueuedDevice::has_room` refuses a transmit token at three quarters full (not for a driver that has taken nothing for 50 ms), and the driver wakes the stack when `FrameQueues::take_refused` says so.
+  The loopback ring does the same with 4 of its 32 slots left. A driver asks its card for room (`Card::tx_has_room`) before it takes a frame off the queue.
+
+**The machine's own address goes round the loopback ring** (`LoopbackAwareDevice::set_own_address`, ARP included), so host and boxes reach each other by it.
+
+Background and measurements: [`archive/TCP_RECEIVE_WINDOW_16K.md`](../../archive/TCP_RECEIVE_WINDOW_16K.md).
 
 ## `connect(2)` semantics on the native stack
 

@@ -31,12 +31,14 @@ not reproduce is closed as "not reproducible, <date>", not deleted silently.
 | BX3 | `--network none`, memory and CPU limits, `--init` | running code nobody has read, such as an agent's | the three options, each with a suite check |
 | BX4 | A bootable system image from a Dockerfile: `box build`, then kernel + root as a disk image or an update | one recipe to build, test and distribute a machine | a VM and one real machine boot an image made this way |
 | BX5 | `OverlayFs::find` asks every layer about every prefix of a path, up to three questions each; before the shortcut of 2026-12-28 cargo in an 8-layer box paid 0.75 ms a `stat` ([record](../docs/archive/SYMLINKED_DIRECTORY_PATHS.md)) | a build in a box is slower than beside it | `stat` in a box within 2x of the host, by a cache or by asking the winning layer for the whole path first |
+| BX6 | A box with its own address from the network's DHCP server. One interface and one MAC today; an access point takes frames only from the MAC that joined, so on wifi the boxes must share it: a DHCP client identifier per box, several addresses on the interface, and a source address per box | a box is a machine of its own on the network, its ports included | two boxes with two leases, reached from another machine on the same port |
 
 ### Network throughput (2026-12-28)
 
 | # | Item | Why it matters | What closes it |
 |---|---|---|---|
-| NT1 | 16 KiB send buffer; 16 KiB receive buffer on AArch64 and the tokio kernels; `SO_RCVBUF`/`SO_SNDBUF` ignored ([record](../docs/archive/TCP_RECEIVE_WINDOW_16K.md)) | at most 0.28 MB/s a connection at 58 ms | measured uploads and a budget on every kernel |
+| NT1 | AArch64 and the tokio kernels set no TCP buffer budget, so every socket has 16 KiB ([record](../docs/archive/TCP_RECEIVE_WINDOW_16K.md)) | at most 0.28 MB/s a connection at 58 ms | `tcp_mem::set_budget` on every kernel, measured |
+| NT4 | In QEMU a download gets 2 MB/s at any buffer size, with 11 ms pauses | perhaps a wait the real links have too | the cause of the pauses |
 | NT2 | The MT7925 joins as HT20 | at most 144 Mbit/s where the access point offers 80 MHz | VHT/HE association |
 | NT3 | Reading a 31 MB file from the FAT boot partition takes about a minute of CPU | staging a kernel cannot be checked from Akuma | `md5sum` of the kernel on the ESP in seconds |
 

@@ -765,6 +765,15 @@ impl<B: Bus, M: Mem> Card<B, M> {
         self.tx_busy.limit()
     }
 
+    /// Whether a data frame can be sent now. Ask before taking one off a queue: a frame [`Card::send_frame`] refuses is
+    /// lost. A few tokens stay back for the frames that keep the link (EAPOL, Block Ack).
+    #[must_use]
+    pub fn tx_has_room(&self) -> bool {
+        const KEPT: u32 = 8;
+        let limit = u32::from(self.tx_token_limit());
+        self.tx_in_flight() < limit.saturating_sub(KEPT).max(1)
+    }
+
     /// Give every TX0 token back, for a card that stopped returning them
     /// (after its DMA index shows the ring drained); returns how many.
     pub fn tx_forget(&mut self) -> u32 {

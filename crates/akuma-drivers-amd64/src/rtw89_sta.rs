@@ -1034,6 +1034,9 @@ impl Station {
                 stats.tx_failed += 1;
             }
         }
+        if LINK.take_refused() {
+            akuma_kernel_amd64::drivers::services::net::wake_netpoll();
+        }
         if now_us() >= self.next_report {
             self.next_report = now_us() + LINK_REPORT_US;
             link_report(card, &self.stats);

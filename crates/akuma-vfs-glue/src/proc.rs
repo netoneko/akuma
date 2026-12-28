@@ -372,6 +372,34 @@ fn sys_kernel_file(path: &str) -> Option<tree::SysKernelFile> {
     tree::SysKernelFile::ALL.into_iter().find(|f| f.name() == name)
 }
 
+/// `sys/net/ipv4/<name>` (relative to the mount) as the sizes it shows.
+fn sys_ipv4_sizes(path: &str) -> Option<&'static akuma_net::tcp_mem::Sizes> {
+    let name = path.strip_prefix("sys/net/ipv4/")?;
+    tree::SysIpv4File::ALL.into_iter().find(|f| f.name() == name).map(|f| match f {
+        tree::SysIpv4File::TcpRmem => &akuma_net::tcp_mem::RECV,
+        tree::SysIpv4File::TcpWmem => &akuma_net::tcp_mem::SEND,
+    })
+}
+
+/// `min default max`, tab-separated as Linux prints them.
+fn render_sizes(sizes: &akuma_net::tcp_mem::Sizes, buf: &mut [u8; 64]) -> usize {
+    use core::fmt::Write;
+    let [min, default, max] = sizes.triple();
+    let mut pos = 0;
+    let _ = writeln!(akuma_primitives::console::FmtBuf { buf, pos: &mut pos }, "{min}\t{default}\t{max}");
+    pos
+}
+
+/// [`render_sizes`]'s text from `offset` into `buf`, off `read_at`'s own stack frame.
+#[inline(never)]
+fn read_sizes(sizes: &akuma_net::tcp_mem::Sizes, offset: usize, buf: &mut [u8]) -> usize {
+    let mut text = [0u8; 64];
+    let len = render_sizes(sizes, &mut text);
+    let n = buf.len().min(len.saturating_sub(offset));
+    buf[..n].copy_from_slice(&text[offset.min(len)..][..n]);
+    n
+}
+
 fn node_inode(node: Node) -> u64 {
     let mut buf = [0u8; CANONICAL_MAX];
     let len = write_canonical(node, &mut buf);
@@ -914,7 +942,7 @@ impl ProcFilesystem {
         const LINK: u32 = 0o120_777;
 
         Ok(match node {
-            Node::Root | Node::NetDir | Node::SysvipcDir | Node::SysDir | Node::SysKernelDir | Node::Pid(_) | Node::FdDir(_) | Node::FdinfoDir(_) | Node::NsDir(_) => {
+            Node::Root | Node::NetDir | Node::SysvipcDir | Node::SysDir | Node::SysKernelDir | Node::SysNetDir | Node::SysIpv4Dir | Node::Pid(_) | Node::FdDir(_) | Node::FdinfoDir(_) | Node::NsDir(_) => {
                 meta(DIR, 0, None)
             }
             // A link count of `2 + threads`, as on Linux — Chromium reads
@@ -987,6 +1015,7 @@ impl ProcFilesystem {
                 meta(LINK, ns_link(v.pid, f, &mut buf).map_or(0, <[u8]>::len) as u64, None)
             }
             Node::SysKernel(f) => meta(RO, f.contents().len() as u64, None),
+            Node::SysIpv4(_) => meta(RW, 0, None),
             Node::Fdinfo(v, fd) => meta(RO, fdinfo_bytes(v.pid, fd).map_or(0, |b| b.len()) as u64, None),
             Node::PidFile(v, f) => match f {
                 PidFile::Mounts => {
@@ -1042,18 +1071,26 @@ impl ProcFilesystem {
         })
     }
 
+    /// `Ok` for a process of the host (box 0) with uid 0: who may change what the whole kernel does.
+    fn host_root() -> Result<(), FsError> {
+        if process::current_process_shared().is_some_and(|p| p.box_id != 0) {
+            return Err(FsError::NotFound);
+        }
+        if process::current_creds().is_root() { Ok(()) } else { Err(FsError::PermissionDenied) }
+    }
+
+    /// A write to `/proc/sys/net/ipv4/tcp_rmem` or `tcp_wmem`; for sockets made after it.
+    fn write_sizes(sizes: &akuma_net::tcp_mem::Sizes, data: &[u8]) -> Result<usize, FsError> {
+        Self::host_root()?;
+        if sizes.set(data) { Ok(data.len()) } else { Err(FsError::InvalidPath) }
+    }
+
     /// A write to `/proc/dac`: `1` turns permission enforcement on, `0` off.
     /// Only a host (box 0) uid-0 process may flip it — a boxed or dropped
     /// process switching enforcement off would be the whole policy undone.
     /// Anything else written is `InvalidPath` (`EINVAL`).
     fn write_dac(data: &[u8]) -> Result<usize, FsError> {
-        let me = process::current_process_shared();
-        if me.is_some_and(|p| p.box_id != 0) {
-            return Err(FsError::NotFound);
-        }
-        if !process::current_creds().is_root() {
-            return Err(FsError::PermissionDenied);
-        }
+        Self::host_root()?;
         match data.first() {
             Some(b'1') => akuma_isolation::dac::set_enforcing(true),
             Some(b'0') => akuma_isolation::dac::set_enforcing(false),
@@ -1344,6 +1381,9 @@ impl Filesystem for ProcFilesystem {
         // /proc/meminfo, /proc/stat, /proc/uptime, /proc/loadavg — rendered
         // straight into the caller's buffer, no intermediate `Vec`: this is
         // what busybox `top`/`free` re-`read()` on every refresh.
+        if let Some(sizes) = sys_ipv4_sizes(path) {
+            return Ok(read_sizes(sizes, offset, buf));
+        }
         if let Some(f) = sys_kernel_file(path) {
             let data = f.contents();
             if offset >= data.len() {
@@ -1699,6 +1739,11 @@ impl Filesystem for ProcFilesystem {
         // exists for callers that want the whole file as a `Vec` (e.g. `cat`
         // via a full-file read), so the one allocation below is the trait
         // boundary's, not this renderer's.
+        if let Some(sizes) = sys_ipv4_sizes(path) {
+            let mut text = [0u8; 64];
+            let len = render_sizes(sizes, &mut text);
+            return Ok(text[..len].to_vec());
+        }
         if let Some(f) = sys_kernel_file(path) {
             return Ok(f.contents().to_vec());
         }
@@ -1897,6 +1942,9 @@ impl Filesystem for ProcFilesystem {
         if path.trim_start_matches('/') == "dac" {
             return Self::write_dac(data).map(|_| ());
         }
+        if let Some(sizes) = sys_ipv4_sizes(path.trim_start_matches('/')) {
+            return Self::write_sizes(sizes, data).map(|_| ());
+        }
         if let Some(pid) = Self::pid_oom_file(path) {
             return if Self::oom_visible(pid) { Ok(()) } else { Err(FsError::NotFound) };
         }
@@ -1914,6 +1962,9 @@ impl Filesystem for ProcFilesystem {
         let path = canon.as_str();
         if path.trim_start_matches('/') == "dac" {
             return Self::write_dac(data);
+        }
+        if let Some(sizes) = sys_ipv4_sizes(path.trim_start_matches('/')) {
+            return Self::write_sizes(sizes, data);
         }
         if let Some(pid) = Self::pid_oom_file(path) {
             return if Self::oom_visible(pid) { Ok(data.len()) } else { Err(FsError::NotFound) };

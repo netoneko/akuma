@@ -62,6 +62,7 @@ pub fn poll() -> bool {
                 net.seen_link_gen = generation;
             }
 
+            net.device.set_own_address(net.iface.ipv4_addr().map_or([0; 4], |a| a.octets()));
             let p1 = net.iface.poll(timestamp, &mut net.device, &mut net.sockets);
             
             // Handle DHCP

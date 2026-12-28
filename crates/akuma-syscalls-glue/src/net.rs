@@ -936,6 +936,9 @@ pub(super) fn sys_setsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
                     0
                 }
                 SO_RCVBUF | SO_SNDBUF => {
+                    if let Ok(asked) = usize::try_from(val) {
+                        socket::set_socket_buffer(idx, optname == SO_RCVBUF, asked);
+                    }
                     0
                 }
                 SO_LINGER => {
@@ -1113,8 +1116,9 @@ pub(super) fn sys_getsockopt(fd: u32, level: i32, optname: i32, optval: u64, opt
                     1
                 }
             }
-            SO_SNDBUF => 131072,
-            SO_RCVBUF => 131072,
+            SO_SNDBUF | SO_RCVBUF => get_socket_from_fd(fd).and_then(socket::socket_buffers).map_or(131_072, |(rx, tx)| {
+                i32::try_from(if optname == SO_RCVBUF { rx } else { tx }).unwrap_or(i32::MAX)
+            }),
             SO_KEEPALIVE => 0,
             _ => 0,
         }

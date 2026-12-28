@@ -13,7 +13,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1891
+- **Total distinct fixes counted:** 1896
 - **Docs contributing at least one fix:** 588
 - **Subsystem categories:** 15
 
@@ -23,7 +23,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Memory & Virtual Memory | 215 | 11.4% | 78 |
 | Scheduler & Process Management | 170 | 9.0% | 61 |
 | SMP & Locking | 147 | 7.8% | 65 |
-| Networking | 138 | 7.3% | 51 |
+| Networking | 143 | 7.5% | 51 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
@@ -1394,10 +1394,15 @@ aren't recorded anywhere else.)
 ### docs/archive/UNSAFE_BOUNDARIES.md
 - `OnceCopy::set` let two concurrent setters both pass its load before either stored (torn or second write); it now claims the cell with a compare-exchange and readers see only `READY`.
 
-## Networking (138 fixes, 51 docs)
+## Networking (143 fixes, 51 docs)
 
 ### docs/archive/TCP_RECEIVE_WINDOW_16K.md
-- Every TCP socket had a 16 KiB receive buffer, so a download got at most one of those a round trip (0.22 MB/s at 58 ms); sockets from `socket(2)` get 128 KiB from a budget on amd64.
+- Every TCP socket had a 16 KiB receive buffer, so a download got at most one of those a round trip (0.22 MB/s at 58 ms); sockets from `socket(2)` get up to 4 MiB from a budget on amd64.
+- `SO_RCVBUF`/`SO_SNDBUF` were accepted and ignored and `getsockopt` always said 128 KiB; they now set and report the real buffers until the socket connects.
+- A full wifi transmit queue dropped what TCP sent beyond it (an upload with a 512 KiB buffer: 0.4 MB/s); the stack now waits for room.
+- The MT7925 driver took frames off the queue with no transmit token free and lost them; it asks first.
+- The 32-frame loopback ring dropped frames when full, stalling two of four parallel local connections for a second at a time; it refuses instead.
+- Connecting to the machine's own LAN address failed, from the host and from boxes; those frames now go round the loopback ring.
 
 ### docs/archive/LISTENER_SHUTDOWN_ACCEPT_HANG.md
 - A listener shutdown left blocked `accept` waiting and let later accepts proceed; shutdown wakes its waiters and accept refuses a terminal listener.

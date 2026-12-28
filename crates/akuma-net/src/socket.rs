@@ -576,6 +576,30 @@ pub fn set_tcp_nodelay(idx: usize, enabled: bool) {
     });
 }
 
+/// `SO_RCVBUF` (`recv`) / `SO_SNDBUF` on a stream socket that is not connected yet; anything else ignores it.
+#[cfg(feature = "smoltcp")]
+pub fn set_socket_buffer(idx: usize, recv: bool, asked: usize) {
+    if let Some(handle) = stream_handle(idx) {
+        smoltcp_net::socket_set_buffer(handle, recv, asked);
+    }
+}
+
+/// `(receive, send)` buffer sizes of a stream socket.
+#[cfg(feature = "smoltcp")]
+#[must_use]
+pub fn socket_buffers(idx: usize) -> Option<(usize, usize)> {
+    smoltcp_net::socket_buffers(stream_handle(idx)?)
+}
+
+#[cfg(feature = "smoltcp")]
+fn stream_handle(idx: usize) -> Option<smoltcp_net::SocketHandle> {
+    with_socket(idx, |s| match s.inner {
+        SocketType::Stream(handle) => Some(handle),
+        _ => None,
+    })
+    .flatten()
+}
+
 /// Linux's `tcp_keepalive_time`: idle seconds before the first probe.
 ///
 /// smoltcp has a single interval rather than Linux's time/intvl/probes triple,

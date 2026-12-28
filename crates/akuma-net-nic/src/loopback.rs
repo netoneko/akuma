@@ -108,6 +108,14 @@ impl ExternalDevice {
         }
     }
 
+    /// Whether the stack may build a frame now; `false` only for a link that queues and has no room.
+    fn has_room(&mut self, now: Instant) -> bool {
+        match self {
+            Self::Queued(d) => d.has_room(now),
+            _ => true,
+        }
+    }
+
     pub(crate) fn capabilities(&self) -> DeviceCapabilities {
         match self {
             Self::Virtio(d) => d.capabilities(),
@@ -167,7 +175,12 @@ impl ExternalDevice {
                 }).expect("absent TX scratch already borrowed")
             }
             #[cfg(test)]
-            Self::Scripted(_) => fill(&mut alloc::vec![0u8; len]),
+            Self::Scripted(_) => {
+                let mut frame = alloc::vec![0u8; len];
+                let res = fill(&mut frame);
+                divert(&frame);
+                res
+            }
         }
     }
 }
@@ -209,6 +222,9 @@ const LOOPBACK_FRAME_BUF: usize = 2048;
 /// Loopback frames that may be queued at once: enough to cover one
 /// TCP-handshake-shaped burst between two `poll()` calls, not a backlog.
 const LOOPBACK_RING: usize = 32;
+
+/// Slots a new segment may not take: they are for the replies that come with a received frame.
+const LOOPBACK_RESERVE: usize = 4;
 
 /// Frame storage for the loopback ring. Not a `LoopbackAwareDevice` field —
 /// `NetworkState` (which owns the device) is built on the stack before being
@@ -351,6 +367,17 @@ impl LoopbackRing {
     }
 }
 
+/// Whether an outgoing frame is addressed to this machine's own address `own`, IPv4 or an ARP question about it: no
+/// access point or switch sends such a frame back, so it goes round the ring as Linux sends it over `lo`.
+fn is_to_self(frame: &[u8], own: [u8; 4]) -> bool {
+    let at = match frame.get(12..14) {
+        Some([0x08, 0x06]) => 38,
+        Some([0x08, 0x00]) => 30,
+        _ => return false,
+    };
+    own != [0; 4] && frame.get(at..at + 4) == Some(&own[..])
+}
+
 /// A composite device that wraps `VirtIO` for external traffic and an internal
 /// ring for loopback (127.x.x.x) traffic.
 ///
@@ -361,6 +388,8 @@ impl LoopbackRing {
 pub struct LoopbackAwareDevice {
     external: ExternalDevice,
     loopback: LoopbackRing,
+    /// The interface's address, for [`is_to_self`]; zeros while it has none.
+    own: [u8; 4],
     /// Where a copying device (`Rtl8169`, `Queued`) puts a received frame. A
     /// field of its own so the `RxToken` borrows it while the `TxToken`
     /// borrows `external` and `loopback`: disjoint borrows, no raw pointers.
@@ -373,6 +402,7 @@ impl LoopbackAwareDevice {
         Self {
             external,
             loopback: LoopbackRing::new(),
+            own: [0; 4],
             rx_scratch: [0; RX_SCRATCH],
         }
     }
@@ -380,6 +410,11 @@ impl LoopbackAwareDevice {
     #[must_use]
     pub fn mac_address(&self) -> [u8; 6] {
         self.external.mac_address()
+    }
+
+    /// Say which address is this machine's own, whenever it may have changed.
+    pub const fn set_own_address(&mut self, own: [u8; 4]) {
+        self.own = own;
     }
 
     /// [`ExternalDevice::link_generation`] of the wire behind this device.
@@ -439,6 +474,7 @@ impl Device for LoopbackAwareDevice {
         };
 
         let tx = LoopbackAwareTxToken {
+            own: self.own,
             external: &mut self.external,
             loopback: &mut self.loopback,
         };
@@ -449,8 +485,14 @@ impl Device for LoopbackAwareDevice {
         Some((rx, tx))
     }
 
-    fn transmit(&mut self, _timestamp: Instant) -> Option<Self::TxToken<'_>> {
+    fn transmit(&mut self, timestamp: Instant) -> Option<Self::TxToken<'_>> {
+        // A full ring is "wait", as a full link is: a dropped frame stalled its connection for a second. Whoever polls
+        // next empties it, and every `push` has asked for that poll.
+        if self.loopback.count >= LOOPBACK_RING - LOOPBACK_RESERVE || !self.external.has_room(timestamp) {
+            return None;
+        }
         Some(LoopbackAwareTxToken {
+            own: self.own,
             external: &mut self.external,
             loopback: &mut self.loopback,
         })
@@ -496,6 +538,7 @@ impl smoltcp::phy::RxToken for LoopbackAwareRxToken<'_> {
 }
 
 pub struct LoopbackAwareTxToken<'a> {
+    own: [u8; 4],
     external: &'a mut ExternalDevice,
     loopback: &'a mut LoopbackRing,
 }
@@ -506,11 +549,12 @@ impl smoltcp::phy::TxToken for LoopbackAwareTxToken<'_> {
         F: FnOnce(&mut [u8]) -> R,
     {
         let ring = self.loopback;
+        let own = self.own;
         let mut looped = false;
         let res = self.external.emit_frame(len, f, |frame| {
-            // Frames addressed to 127.x never reach the wire: copy them into the
+            // Frames addressed to 127.x or to ourselves never reach the wire: copy them into the
             // internal ring, which `receive` drains ahead of the device.
-            if !is_loopback_frame(frame) {
+            if !is_loopback_frame(frame) && !is_to_self(frame, own) {
                 return false;
             }
             ring.push(frame);
@@ -647,5 +691,39 @@ mod tests {
         let mut dev = device(frames);
         assert_eq!(next(&mut dev), None);
         assert_eq!(next(&mut dev), Some(good));
+    }
+
+    #[test]
+    fn frames_to_our_own_address_come_back_and_a_full_ring_refuses() {
+        use smoltcp::phy::TxToken;
+        use akuma_primitives::net_runtime::{register, NetRuntime};
+        let _g = SERIAL.lock().unwrap();
+        register(NetRuntime {
+            uptime_us: || 0, utc_seconds: || None, yield_now: || (), blocking_relax: || (),
+            park_until: |_| (), current_waker: || std::task::Waker::noop().clone(),
+            current_core_id: || 0, current_box_id: || 0, current_thread_id: || 0,
+            is_current_interrupted: || false, rng_fill: |b| b.fill(0),
+            wake_netpoll: || (),
+        });
+        let mut dev = device([]);
+        let send = |dev: &mut LoopbackAwareDevice, f: &[u8]| {
+            dev.transmit(Instant::ZERO).map(|t| t.consume(f.len(), |b| b.copy_from_slice(f))).is_some()
+        };
+        let mine = [ipv4(NIC, NIC), arp(NIC, NIC)];
+        assert!(send(&mut dev, &mine[0]));
+        assert_eq!(next(&mut dev), None, "no address known yet: out it goes");
+        dev.set_own_address(NIC);
+        for f in &mine {
+            assert!(send(&mut dev, f));
+            assert_eq!(next(&mut dev).as_ref(), Some(f));
+        }
+        assert!(send(&mut dev, &ipv4(NIC, LAN)));
+        assert_eq!(next(&mut dev), None);
+        let dropped = super::loopback_drop_count();
+        let sent = (0..100).take_while(|_| send(&mut dev, &mine[0])).count();
+        assert_eq!(sent, super::LOOPBACK_RING - super::LOOPBACK_RESERVE);
+        assert_eq!(super::loopback_drop_count(), dropped);
+        assert!(next(&mut dev).is_some());
+        assert!(send(&mut dev, &mine[0]));
     }
 }

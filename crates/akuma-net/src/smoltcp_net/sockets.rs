@@ -123,33 +123,31 @@ pub fn socket_soft_cap() -> usize {
     SOCKET_SOFT_CAP.load(Ordering::Relaxed)
 }
 
-/// How many more sockets may have a [`TCP_RX_BUFFER_LARGE`] receive buffer. 0 until the kernel calls
-/// [`set_large_rx_budget`], so a kernel that never does keeps the small buffers.
-static LARGE_RX_LEFT: AtomicUsize = AtomicUsize::new(0);
-
-/// Let up to `bytes` of heap go to large receive buffers. Called once, at network init.
-pub fn set_large_rx_budget(bytes: usize) {
-    LARGE_RX_LEFT.store(bytes / TCP_RX_BUFFER_LARGE, Ordering::Relaxed);
-}
-
-/// A zeroed large receive buffer, or `None` when the budget is spent or the heap refuses.
-fn large_rx_buffer() -> Option<Vec<u8>> {
-    LARGE_RX_LEFT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).ok()?;
-    let mut v = Vec::new();
-    if v.try_reserve_exact(TCP_RX_BUFFER_LARGE).is_err() {
-        LARGE_RX_LEFT.fetch_add(1, Ordering::Relaxed);
-        return None;
+/// A zeroed buffer of up to `want` bytes from [`tcp_mem`]'s budget; smaller when the budget or the heap says so.
+fn buffer(want: usize) -> tcp::SocketBuffer<'static> {
+    let mut size = tcp_mem::take(want);
+    while size > tcp_mem::SMALL {
+        let mut v = Vec::new();
+        if v.try_reserve_exact(size).is_ok() {
+            v.resize(size, 0);
+            return tcp::SocketBuffer::new(v);
+        }
+        tcp_mem::release(size);
+        size = tcp_mem::take(size / 2);
     }
-    v.resize(TCP_RX_BUFFER_LARGE, 0);
-    Some(v)
+    tcp::SocketBuffer::new(vec![0; tcp_mem::SMALL])
 }
 
-/// The one way a TCP socket leaves the set: it returns a large buffer to the budget.
+/// Give a socket's buffers back to the budget.
+fn release_buffers(s: &tcp::Socket<'_>) {
+    tcp_mem::release(s.recv_capacity());
+    tcp_mem::release(s.send_capacity());
+}
+
+/// The one way a TCP socket leaves the set: its buffers go back to the budget.
 pub(crate) fn remove_tcp(sockets: &mut SocketSet<'static>, handle: SocketHandle) {
-    if let smoltcp::socket::Socket::Tcp(s) = sockets.remove(handle)
-        && s.recv_capacity() == TCP_RX_BUFFER_LARGE
-    {
-        LARGE_RX_LEFT.fetch_add(1, Ordering::Relaxed);
+    if let smoltcp::socket::Socket::Tcp(s) = sockets.remove(handle) {
+        release_buffers(&s);
     }
     SOCKETS_LIVE.fetch_sub(1, Ordering::Relaxed);
 }
@@ -157,18 +155,95 @@ pub(crate) fn remove_tcp(sockets: &mut SocketSet<'static>, handle: SocketHandle)
 /// A TCP socket for a listener's pool: small buffers, held for the listener's whole life.
 #[must_use]
 pub fn socket_create() -> Option<SocketHandle> {
-    create_tcp(false)
+    create_tcp(TCP_RX_BUFFER_SIZE, TCP_TX_BUFFER_SIZE)
 }
 
-/// A TCP socket for `socket(2)`, most likely to connect out. A sender may have one receive buffer in flight
-/// a round trip, so this one is large while the budget lasts.
+/// A TCP socket for `socket(2)`, most likely to connect out, with the buffers `tcp_rmem` and `tcp_wmem` name.
 #[must_use]
 pub fn socket_create_stream() -> Option<SocketHandle> {
-    create_tcp(true)
+    create_tcp(tcp_mem::RECV.default_size(), tcp_mem::SEND.default_size())
 }
 
-fn create_tcp(large_rx: bool) -> Option<SocketHandle> {
+/// `SO_RCVBUF` (`recv`) or `SO_SNDBUF`: a buffer of `asked` bytes, for a socket that has not connected yet.
+///
+/// The window scale is agreed in the first packet, so on any other socket this changes nothing, which `setsockopt` may do.
+pub fn socket_set_buffer(handle: SocketHandle, recv: bool, asked: usize) {
+    let idle = |net: &mut NetworkState| {
+        is_valid_handle(&net.sockets, handle).then(|| net.sockets.get::<tcp::Socket>(handle))
+            .filter(|s| s.state() == tcp::State::Closed && !s.is_open())
+            .map(|s| (s.recv_capacity(), s.send_capacity()))
+    };
+    let Some((rx, tx)) = with_network(idle).flatten() else { return };
+    let (rx, tx) = if recv { (tcp_mem::RECV.clamp(asked), tx) } else { (rx, tcp_mem::SEND.clamp(asked)) };
+    let mut spare = Some(new_tcp(rx, tx));
+    // The old socket, or the new one if another thread connected meanwhile, is freed outside the lock.
+    // Not `mem::swap`, whose copy loop alone takes 4 KiB of stack on AArch64.
+    let _ = with_network(|net| {
+        if idle(net).is_some() {
+            let Some(mut new) = spare.take() else { return };
+            let old = net.sockets.get_mut::<tcp::Socket>(handle);
+            new.set_nagle_enabled(old.nagle_enabled());
+            new.set_keep_alive(old.keep_alive());
+            new.set_timeout(old.timeout());
+            spare = Some(core::mem::replace(old, new));
+        }
+    });
+    if let Some(s) = spare {
+        release_buffers(&s);
+    }
+}
+
+/// `(receive, send)` buffer sizes, for `getsockopt`.
+#[must_use]
+pub fn socket_buffers(handle: SocketHandle) -> Option<(usize, usize)> {
     with_network(|net| {
+        is_valid_handle(&net.sockets, handle).then(|| {
+            let s = net.sockets.get::<tcp::Socket>(handle);
+            (s.recv_capacity(), s.send_capacity())
+        })
+    })
+    .flatten()
+}
+
+#[inline(never)] // its copies of a socket are not added to a caller's stack frame
+fn new_tcp(rx: usize, tx: usize) -> tcp::Socket<'static> {
+    let mut socket = tcp::Socket::new(buffer(rx), buffer(tx));
+    // Reno where a window can overrun a queue on the way. Not for the small buffers, whose 11 segments never have and
+    // which would only gain a slow start.
+    socket.set_congestion_control(if socket.send_capacity() > tcp_mem::SMALL {
+        tcp::CongestionControl::Reno
+    } else {
+        tcp::CongestionControl::None
+    });
+    socket.set_nagle_enabled(false);
+    // Delayed ACK, so a request/response exchange costs ONE transmit
+    // instead of two.
+    //
+    // With `None`, smoltcp ACKs the request the moment it lands — before
+    // the server has produced a reply — so every round trip emits a bare
+    // ACK *and* the response. Measured on redis PING at every core count:
+    // exactly 1.97-2.00 tx packets per rx packet. Each transmit costs
+    // ~14.9 us of `add_notify_wait_pop` spin inside the `NETWORK` lock
+    // (`docs/archive/AKUMA_NET_ISSUES.md` §7), so the duplicate is ~15 us of the 69 us
+    // serialized budget that sets the throughput ceiling.
+    //
+    // The old comment here justified `None` as avoiding a ~65KB/10ms
+    // throttle on receive-heavy workloads. That does not apply to smoltcp
+    // 0.14: `immediate_ack_to_transmit()` forces an immediate ACK once one
+    // full MSS of unacked data has arrived (the Linux rule), and
+    // `window_to_update()` forces one whenever the receive window doubles.
+    // Bulk receive therefore still ACKs per segment; only the sub-MSS
+    // request/response case waits, which is exactly the case that wants to
+    // piggyback. The timer never actually expires here — redis replies in
+    // ~100 us, far inside the delay — so this costs no latency.
+    socket.set_ack_delay(Some(smoltcp::time::Duration::from_millis(10)));
+    socket
+}
+
+fn create_tcp(rx: usize, tx: usize) -> Option<SocketHandle> {
+    // Outside the lock: zeroing megabytes takes a good part of a millisecond.
+    let mut made = Some(new_tcp(rx, tx));
+    let handle = with_network(|net| {
         let mut cap = SOCKET_SOFT_CAP.load(Ordering::Relaxed);
         if sockets_live() >= cap {
             // Pressure valve before giving up: a full table under
@@ -191,59 +266,35 @@ fn create_tcp(large_rx: bool) -> Option<SocketHandle> {
                 }
             }
         }
-        let rx = if large_rx { large_rx_buffer() } else { None };
-        let rx_buffer = tcp::SocketBuffer::new(rx.unwrap_or_else(|| vec![0; TCP_RX_BUFFER_SIZE]));
-        let tx_buffer = tcp::SocketBuffer::new(vec![0; TCP_TX_BUFFER_SIZE]);
-        let mut socket = tcp::Socket::new(rx_buffer, tx_buffer);
-        socket.set_nagle_enabled(false);
-        // Delayed ACK, so a request/response exchange costs ONE transmit
-        // instead of two.
-        //
-        // With `None`, smoltcp ACKs the request the moment it lands — before
-        // the server has produced a reply — so every round trip emits a bare
-        // ACK *and* the response. Measured on redis PING at every core count:
-        // exactly 1.97-2.00 tx packets per rx packet. Each transmit costs
-        // ~14.9 us of `add_notify_wait_pop` spin inside the `NETWORK` lock
-        // (`docs/archive/AKUMA_NET_ISSUES.md` §7), so the duplicate is ~15 us of the 69 us
-        // serialized budget that sets the throughput ceiling.
-        //
-        // The old comment here justified `None` as avoiding a ~65KB/10ms
-        // throttle on receive-heavy workloads. That does not apply to smoltcp
-        // 0.14: `immediate_ack_to_transmit()` forces an immediate ACK once one
-        // full MSS of unacked data has arrived (the Linux rule), and
-        // `window_to_update()` forces one whenever the receive window doubles.
-        // Bulk receive therefore still ACKs per segment; only the sub-MSS
-        // request/response case waits, which is exactly the case that wants to
-        // piggyback. The timer never actually expires here — redis replies in
-        // ~100 us, far inside the delay — so this costs no latency.
-        socket.set_ack_delay(Some(smoltcp::time::Duration::from_millis(10)));
+        let socket = made.take()?;
         SOCKETS_LIVE.fetch_add(1, Ordering::Relaxed);
         Some(net.sockets.add(socket))
-    }).flatten()
+    })
+    .flatten();
+    if let Some(s) = made {
+        release_buffers(&s);
+    }
+    handle
 }
 
 #[cfg(test)]
-mod large_rx_tests {
+mod buffer_tests {
     use super::*;
 
     #[test]
-    fn the_budget_is_spent_and_given_back() {
-        assert!(large_rx_buffer().is_none(), "no budget until the kernel sets one");
-        set_large_rx_budget(2 * TCP_RX_BUFFER_LARGE + 1);
-        let a = large_rx_buffer().unwrap();
-        assert_eq!(a.len(), TCP_RX_BUFFER_LARGE);
-        let _b = large_rx_buffer().unwrap();
-        assert!(large_rx_buffer().is_none());
-
+    fn a_socket_takes_its_buffers_from_the_budget_and_returns_them() {
+        const M: usize = 1024 * 1024;
+        assert_eq!(new_tcp(M, M).recv_capacity(), tcp_mem::SMALL, "no budget until the kernel sets one");
+        tcp_mem::set_budget(16 * M);
         let mut set = SocketSet::new(Vec::new());
         SOCKETS_LIVE.fetch_add(2, Ordering::Relaxed);
-        let tx = || tcp::SocketBuffer::new(vec![0; 16]);
-        let small = set.add(tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX_BUFFER_SIZE]), tx()));
-        let large = set.add(tcp::Socket::new(tcp::SocketBuffer::new(a), tx()));
-        remove_tcp(&mut set, small);
-        assert!(large_rx_buffer().is_none(), "a small socket returns nothing");
+        let large = set.add(new_tcp(2 * M, tcp_mem::SMALL));
+        let half = set.add(new_tcp(2 * M, tcp_mem::SMALL));
+        assert_eq!(set.get::<tcp::Socket>(large).recv_capacity(), 2 * M);
+        assert_eq!(set.get::<tcp::Socket>(half).recv_capacity(), M, "14 MiB left: an eighth is less than 2");
         remove_tcp(&mut set, large);
-        assert!(large_rx_buffer().is_some());
-        set_large_rx_budget(0);
+        remove_tcp(&mut set, half);
+        assert_eq!(tcp_mem::take(2 * M), 2 * M, "all of it came back");
+        tcp_mem::set_budget(0);
     }
 }

@@ -263,6 +263,25 @@ impl SysKernelFile {
     }
 }
 
+/// `/proc/sys/net/ipv4/*`: the TCP buffer sizes. Their bytes are the network stack's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysIpv4File {
+    TcpRmem,
+    TcpWmem,
+}
+
+impl SysIpv4File {
+    pub const ALL: [Self; 2] = [Self::TcpRmem, Self::TcpWmem];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TcpRmem => "tcp_rmem",
+            Self::TcpWmem => "tcp_wmem",
+        }
+    }
+}
+
 /// The namespaces `/proc/<pid>/ns/` names.
 ///
 /// Akuma has boxes, not Linux namespaces,
@@ -454,6 +473,10 @@ pub enum Node {
     SysDir,
     SysKernelDir,
     SysKernel(SysKernelFile),
+    /// `/proc/sys/net`, `/proc/sys/net/ipv4` and the files in it.
+    SysNetDir,
+    SysIpv4Dir,
+    SysIpv4(SysIpv4File),
     Pid(PidDir),
     PidFile(PidDir, PidFile),
     FdDir(PidDir),
@@ -478,6 +501,8 @@ impl Node {
             | Self::SysvipcDir
             | Self::SysDir
             | Self::SysKernelDir
+            | Self::SysNetDir
+            | Self::SysIpv4Dir
             | Self::Pid(_)
             | Self::FdDir(_)
             | Self::FdinfoDir(_)
@@ -486,7 +511,7 @@ impl Node {
             Self::SelfLink | Self::Fd(..) | Self::Ns(..) => Kind::Symlink,
             Self::PidFile(_, f) => f.kind(),
             Self::Fdinfo(..) => Kind::File,
-            Self::Global(_) | Self::Net(_) | Self::SysvipcMsg | Self::SysKernel(_) => Kind::File,
+            Self::Global(_) | Self::Net(_) | Self::SysvipcMsg | Self::SysKernel(_) | Self::SysIpv4(_) => Kind::File,
         }
     }
 
@@ -519,6 +544,9 @@ impl Node {
             Self::SysDir => out.write_str("sys"),
             Self::SysKernelDir => out.write_str("sys/kernel"),
             Self::SysKernel(f) => write!(out, "sys/kernel/{}", f.name()),
+            Self::SysNetDir => out.write_str("sys/net"),
+            Self::SysIpv4Dir => out.write_str("sys/net/ipv4"),
+            Self::SysIpv4(f) => write!(out, "sys/net/ipv4/{}", f.name()),
             Self::Pid(v) => write!(out, "{}", v.pid),
             Self::PidFile(v, f) => write!(out, "{}/{}", v.pid, f.name()),
             Self::FdDir(v) => write!(out, "{}/fd", v.pid),
@@ -661,6 +689,11 @@ pub fn resolve<M: ProcModel + ?Sized>(m: &M, path: &str) -> Option<Node> {
         "sys" => match rest {
             None => Some(Node::SysDir),
             Some("kernel") => Some(Node::SysKernelDir),
+            Some("net") => Some(Node::SysNetDir),
+            Some("net/ipv4") => Some(Node::SysIpv4Dir),
+            Some(r) if r.starts_with("net/ipv4/") => {
+                SysIpv4File::ALL.into_iter().find(|f| f.name() == &r["net/ipv4/".len()..]).map(Node::SysIpv4)
+            }
             Some(r) => r
                 .strip_prefix("kernel/")
                 .and_then(|n| SysKernelFile::ALL.into_iter().find(|f| f.name() == n))
@@ -834,6 +867,17 @@ pub fn list_node<M: ProcModel + ?Sized>(
         }
         Node::SysDir => {
             emit("kernel", Kind::Dir);
+            emit("net", Kind::Dir);
+            Ok(())
+        }
+        Node::SysNetDir => {
+            emit("ipv4", Kind::Dir);
+            Ok(())
+        }
+        Node::SysIpv4Dir => {
+            for f in SysIpv4File::ALL {
+                emit(f.name(), Kind::File);
+            }
             Ok(())
         }
         Node::SysKernelDir => {
@@ -894,6 +938,7 @@ pub fn list_node<M: ProcModel + ?Sized>(
         | Node::Net(_)
         | Node::SysvipcMsg
         | Node::SysKernel(_)
+        | Node::SysIpv4(_)
         | Node::PidFile(..)
         | Node::Ns(..)
         | Node::Fdinfo(..)

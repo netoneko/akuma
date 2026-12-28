@@ -19,6 +19,7 @@ use log as _; // Apply the native stack’s compile-time log filter.
 
 pub mod runtime;
 pub mod socket_table;
+pub mod tcp_mem;
 pub mod wait_hooks;
 /// Re-exported so `crate::safe_print!(…)` resolves here as it does in
 /// `akuma-virtio`. This crate prints with `safe_print!` rather than `log::`:
