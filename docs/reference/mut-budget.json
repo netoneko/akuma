@@ -15,7 +15,7 @@
   "crates/akuma-dma": 21,
   "crates/akuma-dmesg": 5,
   "crates/akuma-dns": 21,
-  "crates/akuma-drivers-amd64": 783,
+  "crates/akuma-drivers-amd64": 785,
   "crates/akuma-dwi2c": 3,
   "crates/akuma-elf": 57,
   "crates/akuma-elf-exec": 11,

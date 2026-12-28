@@ -155,23 +155,29 @@ pub fn init(cmdline: &str) -> Option<u32> {
 /// ranges of VRAM the kernel uses refused to its mappings: the console's framebuffer and the
 /// SMU buffer pages after it ([`metrics_page`]). Sizes are the probed ones.
 fn offer_to_userspace(dev: &pci::Device) {
-    let bars = core::array::from_fn(|i| {
-        let Some(akuma_pci::Bar::Memory { address, size, .. }) = dev.bars[i] else {
-            return None;
-        };
-        let size = if size != 0 { size } else { pci::probe_bar_size(dev.addr, i as u8).0 };
-        (size != 0).then_some(akuma_gpudev::Bar { phys: address, size })
-    });
-    let fb = akuma_kernel_amd64::drivers::services::display::geometry()
-        .map_or((0, 0), |g| (g.phys, g.phys + u64::from(g.pitch) * u64::from(g.height)));
-    let metrics = metrics_page().map_or((0, 0), |(page, _)| (page, page + 8192));
+    let mut bars = [None; akuma_gpudev::BARS];
+    for (i, slot) in bars.iter_mut().enumerate() {
+        if let Some(akuma_pci::Bar::Memory { address, size, .. }) = dev.bars[i] {
+            let size = if size != 0 { size } else { pci::probe_bar_size(dev.addr, i as u8).0 };
+            if size != 0 {
+                *slot = Some(akuma_gpudev::Bar { phys: address, size });
+            }
+        }
+    }
+    let mut reserved = [(0, 0); akuma_gpudev::RESERVED];
+    if let Some(g) = akuma_kernel_amd64::drivers::services::display::geometry() {
+        reserved[0] = (g.phys, g.phys + u64::from(g.pitch) * u64::from(g.height));
+    }
+    if let Some((page, _)) = metrics_page() {
+        reserved[1] = (page, page + 8192);
+    }
     akuma_kernel_amd64::drivers::services::gpudev::register(akuma_gpudev::Device {
         vendor: dev.header.vendor_id,
         device: dev.header.device_id,
         revision: dev.header.revision,
         bars,
         wc_bar: VRAM_BAR,
-        reserved: [fb, metrics],
+        reserved,
         vram_mc_base: VRAM_MC_BASE.unwrap_or(0),
         // The kernel's `gpudev::register` fills this from `gpumem=`.
         sysmem: None,
