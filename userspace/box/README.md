@@ -50,6 +50,8 @@ box close demo                                   # stop a box
   `-e <K>` passes `K` through from `box`'s own environment.
 - `--uname akuma|linux|host` — what `uname -r` answers inside (default: the image's `sh.akuma.uname` label, else
   `linux`)
+- `--device /dev/gpu0` — let the container open the GPU (the only device it takes). One program on the machine owns
+  the GPU at a time, and it can reach all of the machine's memory: only for a container you trust
 
 Arguments after the image replace the image's **Cmd** and are passed to its
 Entrypoint, as `docker run` does.

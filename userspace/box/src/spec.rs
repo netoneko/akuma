@@ -318,6 +318,8 @@ pub struct RunArgs {
     /// `--uname`: what `uname -r` answers inside the box (`SET_BOX_OPTION`'s value). `None` leaves it to
     /// [`uname_for`].
     pub uname: Option<u64>,
+    /// `--device`: the machine's devices to mount into the box, each at its own path.
+    pub devices: Vec<String>,
     pub image: String,
     /// Everything after the image name, untouched — including anything that
     /// looks like a flag, which belongs to the container's program, not to us.
@@ -396,6 +398,7 @@ pub fn parse_run_args(args: &[&str]) -> Result<RunArgs, RunArgsError> {
             "-e" | "--env" => out.env.push(value_of(args, &mut i, "--env")?),
             "-w" | "--workdir" => out.workdir = Some(value_of(args, &mut i, "--workdir")?),
             "-u" | "--user" => out.user = Some(value_of(args, &mut i, "--user")?),
+            "--device" => out.devices.push(value_of(args, &mut i, "--device")?),
             "--uname" => {
                 let v = value_of(args, &mut i, "--uname")?;
                 out.uname = Some(uname_mode(&v).ok_or(RunArgsError::BadValue("--uname"))?);
@@ -653,6 +656,13 @@ mod tests {
         assert_eq!(uname_for(Some(0), Some("akuma")), Ok(0));
         assert_eq!(uname_for(None, Some("5.4")), Err("5.4"));
         assert_eq!(uname_for(Some(2), Some("5.4")), Ok(2));
+    }
+
+    #[test]
+    fn devices_are_listed_in_order() {
+        assert_eq!(parse_run_args(&["--device", "/dev/gpu0", "img"]).unwrap().devices, ["/dev/gpu0"]);
+        assert!(parse_run_args(&["img", "--device", "/dev/gpu0"]).unwrap().devices.is_empty(), "the program's own");
+        assert_eq!(parse_run_args(&["--device"]), Err(RunArgsError::MissingValue("--device")));
     }
 
     #[test]

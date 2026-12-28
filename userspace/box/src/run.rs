@@ -15,7 +15,7 @@ use boxlib::sys::{self, SpawnOptions, spawn_ext_env};
 use crate::images;
 
 const USAGE: &str =
-    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] [--uname akuma|linux|host] <image> [cmd [args...]]\n";
+    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] [--uname akuma|linux|host] [--device /dev/gpu0] <image> [cmd [args...]]\n";
 
 /// What a pulled image says to run. An image with no readable config yields an
 /// empty process, which `cmd_run` reports rather than spawning.
@@ -232,6 +232,16 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
     // is host-only, so it happens here, from box 0, before the container starts.
     if libakuma::mount_in_ns(box_id, "/proc", "proc", None) != 0 {
         print("box run: warning: could not mount /proc in the container\n");
+    }
+    for device in &parsed.devices {
+        let rc = libakuma::mount_in_ns(box_id, device, "device", None);
+        if rc != 0 {
+            print("box run: cannot give the container ");
+            print(device);
+            println(&format!(": errno {}", -rc));
+            sys::kill_box(box_id);
+            exit(1);
+        }
     }
 
     let mut image_proc = image_process(&store);

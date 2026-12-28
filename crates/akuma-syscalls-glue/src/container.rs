@@ -498,6 +498,15 @@ pub(super) fn sys_mount_in_ns(box_id: u64, target_ptr: UserAddr, target_len: usi
     let target = akuma_vfs_glue::canonicalize_path(core::str::from_utf8(&target_buf).unwrap_or(""));
     let fstype = core::str::from_utf8(&fstype_buf).unwrap_or("");
 
+    // One of the machine's devices, at its own path: the mount is what lets the box open it.
+    if fstype == "device" {
+        return match akuma_vfs_glue::mount_device(root, box_id, &target) {
+            Ok(()) => Ok(0),
+            Err(akuma_vfs_glue::FsError::NotSupported) => Err(Errno::ENODEV),
+            Err(_) => Err(Errno::EINVAL),
+        };
+    }
+
     let fs: alloc::sync::Arc<dyn akuma_vfs_glue::Filesystem> = match fstype {
         "proc" => alloc::sync::Arc::new(akuma_vfs_glue::proc::ProcFilesystem::new()),
         "tmpfs" => alloc::sync::Arc::new(akuma_vfs::MemoryFilesystem::new()),

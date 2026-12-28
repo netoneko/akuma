@@ -52,6 +52,7 @@ across runs and an unnamed one (`<image>-<uptime>`) is unique.
 | `USER` / `-u user[:group]` | ✅ (2026-10-14) — resolved against the image's own `/etc/passwd` and `/etc/group`; an unknown name refuses to start. Enforced only while `/proc/dac` is `1` — [`../../../docs/reference/subsystems/permissions.md`](../../../docs/reference/subsystems/permissions.md) |
 | Layer file owners and directory modes | ✅ (2026-10-14) — images pulled earlier are root-owned; re-pull |
 | `--uname akuma\|linux\|host` | Akuma only: what `uname -r` answers inside: `0.0.x`, `6.6.6-akuma-0.0.x` (the default) or the host's answer. An image can ask with `LABEL sh.akuma.uname=akuma`; the flag wins, and an unknown label value refuses to start |
+| `--device /dev/gpu0` | ✅ a mount of fstype `device` in the box (`docs/reference/subsystems/containers.md`); no other device, no `host:container` form |
 | cgroups, capabilities, seccomp | ❌ — isolation here is namespace + network-stack |
 | Docker-in-docker | ❌ **by design** — see below |
 | Interactive (`-i`), including from an SSH login shell | ✅ (fixed 2026-08-11 — a container's exit used to close the login shell; see the archive doc) |

@@ -145,6 +145,40 @@ pub fn mount_in_namespace(_root: akuma_primitives::HostRoot, box_id: u64, path: 
     ns.mount.lock().mount(path, fs)
 }
 
+/// The machine's devices the host root may mount into a box, by the path they have on both sides.
+#[cfg(feature = "sc-containers")]
+const MOUNTABLE_DEVICES: [&str; 1] = ["/dev/gpu0"];
+
+/// Mount one of the machine's devices into a box, at its own path: the box may then open it ([`device_mounted`]).
+///
+/// Nothing in a box can mount, and a box inside this one starts with a namespace of its own, so the grant stays with
+/// `box_id` and ends with it.
+///
+/// # Errors
+/// `NotSupported` for a path that is no such device; otherwise [`mount_in_namespace`]'s.
+#[cfg(feature = "sc-containers")]
+pub fn mount_device(root: akuma_primitives::HostRoot, box_id: u64, path: &str) -> Result<(), FsError> {
+    if !MOUNTABLE_DEVICES.contains(&path) {
+        return Err(FsError::NotSupported);
+    }
+    mount_in_namespace(root, box_id, path, Arc::new(DevNodeFile { name: DEVICE_MOUNT, ino: 2, mode: 0o20600 }))
+}
+
+/// Is `path` a device the host root mounted into the caller's box ([`mount_device`])?
+#[cfg(feature = "sc-containers")]
+#[must_use]
+pub fn device_mounted(path: &str) -> bool {
+    MOUNTABLE_DEVICES.contains(&path)
+        && resolve_mount(path).is_some_and(|r| r.fs.name() == DEVICE_MOUNT && r.rel.trim_matches('/').is_empty())
+}
+
+/// A kernel built without boxes has none to mount into.
+#[cfg(not(feature = "sc-containers"))]
+#[must_use]
+pub fn device_mounted(_path: &str) -> bool {
+    false
+}
+
 /// The caller's namespace (its box's) for a private-namespace operation.
 #[cfg(feature = "sc-private-ns")]
 fn private_ns_of(tok: akuma_primitives::NsCreator) -> Result<Arc<Namespace>, FsError> {
@@ -222,7 +256,11 @@ pub fn resolve_for_bind(path: &str) -> Result<BindSource, FsError> {
     let rel = if r.rel.is_empty() { String::from("/") } else { r.rel };
     if r.fs.name() == StandInDev::NAME && rel != "/" {
         let node = StandInDev::node(&rel).ok_or(FsError::NotFound)?;
-        return Ok(BindSource::DeviceNode(Arc::new(DevNodeFile(node))));
+        return Ok(BindSource::DeviceNode(Arc::new(DevNodeFile {
+            name: "devnode",
+            ino: StandInDev::ino(node),
+            mode: 0o20666,
+        })));
     }
     if !r.fs.metadata(&rel)?.is_dir {
         return Err(FsError::NotADirectory);
@@ -230,14 +268,22 @@ pub fn resolve_for_bind(path: &str) -> Result<BindSource, FsError> {
     Ok(BindSource::Dir(r.fs, rel))
 }
 
-/// One device node as a filesystem whose root *is* the node (a file bind's mount).
-#[cfg(feature = "sc-private-ns")]
-struct DevNodeFile((&'static str, u32, u32));
+/// The filesystem name that marks a [`mount_device`] mount; nothing else makes one.
+#[cfg(feature = "sc-containers")]
+const DEVICE_MOUNT: &str = "device";
 
-#[cfg(feature = "sc-private-ns")]
+/// One device node as a filesystem whose root *is* the node (a file bind's mount).
+#[cfg(feature = "sc-containers")]
+struct DevNodeFile {
+    name: &'static str,
+    ino: u64,
+    mode: u32,
+}
+
+#[cfg(feature = "sc-containers")]
 impl Filesystem for DevNodeFile {
     fn name(&self) -> &'static str {
-        "devnode"
+        self.name
     }
     fn read_dir(&self, _path: &str) -> Result<Vec<DirEntry>, FsError> {
         Err(FsError::NotADirectory)
@@ -261,10 +307,27 @@ impl Filesystem for DevNodeFile {
         true
     }
     fn metadata(&self, _path: &str) -> Result<Metadata, FsError> {
-        Ok(StandInDev::meta(false, 2 + u64::from(self.0.1 * 16 + self.0.2)))
+        Ok(node_meta(self.mode, self.ino))
     }
     fn stats(&self) -> Result<akuma_vfs::FsStats, FsError> {
         Ok(akuma_vfs::FsStats { block_size: 4096, total_blocks: 0, free_blocks: 0 })
+    }
+}
+
+/// The root's, with no size and no times; `mode` says whether it is a directory.
+#[cfg(feature = "sc-containers")]
+fn node_meta(mode: u32, inode: u64) -> Metadata {
+    Metadata {
+        is_dir: mode & 0o170_000 == 0o040_000,
+        size: 0,
+        inode,
+        mode,
+        created: None,
+        modified: None,
+        accessed: None,
+        links: None,
+        uid: 0,
+        gid: 0,
     }
 }
 
@@ -286,19 +349,8 @@ impl StandInDev {
         Self::NODES.iter().copied().find(|n| n.0 == name)
     }
 
-    fn meta(is_dir: bool, ino: u64) -> Metadata {
-        Metadata {
-            is_dir,
-            size: 0,
-            inode: ino,
-            mode: if is_dir { 0o40755 } else { 0o20666 },
-            created: None,
-            modified: None,
-            accessed: None,
-            links: None,
-            uid: 0,
-            gid: 0,
-        }
+    fn ino((_, major, minor): (&'static str, u32, u32)) -> u64 {
+        2 + u64::from(major * 16 + minor)
     }
 }
 
@@ -339,9 +391,9 @@ impl Filesystem for StandInDev {
     }
     fn metadata(&self, path: &str) -> Result<Metadata, FsError> {
         if path.trim_matches('/').is_empty() {
-            return Ok(Self::meta(true, 1));
+            return Ok(node_meta(0o40755, 1));
         }
-        Self::node(path).map(|n| Self::meta(false, 2 + u64::from(n.1 * 16 + n.2))).ok_or(FsError::NotFound)
+        Self::node(path).map(|n| node_meta(0o20666, Self::ino(n))).ok_or(FsError::NotFound)
     }
     fn stats(&self) -> Result<akuma_vfs::FsStats, FsError> {
         Ok(akuma_vfs::FsStats { block_size: 4096, total_blocks: 0, free_blocks: 0 })

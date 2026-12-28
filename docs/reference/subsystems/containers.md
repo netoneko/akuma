@@ -60,6 +60,7 @@ the box's recorded `creator_pid`.
 | `SET_BOX_STACK` | `can_access_box` | `EPERM` |
 | `SET_BOX_OPTION` | `can_configure_box`: `can_access_box`, but never the caller's own box and never box 0. A new per-box setting is a new `BoxOption`, not a new syscall number. Option 1 is `uname -r` inside the box; nested boxes inherit it | `EPERM` |
 | `MOUNT_IN_NS` | caller must be box 0. With fstype `overlay` at `/`, the target box must additionally have **no processes** and a still-pristine root | `EPERM` |
+| `MOUNT_IN_NS`, fstype `device` | the host's root; mounts one of the machine's devices (only `/dev/gpu0`) at its own path. The mount **is** the permission: `/dev/gpu0` opens in a box only through it, and only for the box's root. Not inherited by a box inside the box, gone with the box. The GPU can reach all of RAM, so a box that has it is not isolated from the machine | `EPERM`, `ENODEV` |
 | `MOUNT` | caller must be box 0 (since 2026-08-11 — a boxed process could previously mount into its own namespace) | `EPERM` |
 | `UMOUNT2` | caller must be box 0 (since 2026-08-11 — a box could previously unmount anything but `/`); real since 2026-08-24, always `EBUSY` on `/` | `EPERM` |
 | `sethostname`, `setdomainname` | Host root | `EPERM` |

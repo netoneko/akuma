@@ -29,8 +29,10 @@ pub fn register() {
 fn open(path: &str, flags: u32) -> Option<u64> {
     // Who may have a hardware node. These are the machine's devices, so:
     //
-    // * a boxed process has none of them. `None` rather than an errno, so the
-    //   path resolves in the box's own filesystem like any other name;
+    // * a boxed process has none of them, except the one the host root mounted
+    //   into its box (`akuma_vfs_glue::mount_device`), and that as the box's
+    //   root. `None` rather than an errno, so the path resolves in the box's
+    //   own filesystem like any other name;
     // * the nodes that *control* the machine (the hypervisor, power, the radio,
     //   a tap into the hypervisor's network) are the host root's, `EACCES` to
     //   any other uid, and so is the key node (`/dev/input/kbd0`), which is every
@@ -40,8 +42,11 @@ fn open(path: &str, flags: u32) -> Option<u64> {
     let control =
         matches!(path, "/dev/wifi0" | "/dev/power" | "/dev/gpu0" | "/dev/kvm0" | "/dev/kvm" | "/dev/net/tun" | "/dev/input/kbd0");
     if control || matches!(path, "/dev/fb0" | "/dev/input/mouse0") {
-        if akuma_exec::process::current_process_shared().is_some_and(|p| p.box_id != 0) {
-            return None;
+        if let Some(p) = akuma_exec::process::current_process_shared().filter(|p| p.box_id != 0) {
+            if path != "/dev/gpu0" || !akuma_vfs_glue::device_mounted(path) {
+                return None;
+            }
+            return Some(if p.creds.get().is_root() { open_gpu(flags) } else { errno::EACCES });
         }
         if control {
             // The machine's control nodes are the host root's; the opens below take the proof.
@@ -70,7 +75,7 @@ fn open_control(root: akuma_primitives::HostRoot, path: &str, flags: u32) -> Opt
         // a box with no EC and no screen still has idle facts.
         "/dev/power" => open_power(root, flags),
         // The GPU's BARs for a userspace driver (`crate::gpudev`), when a GPU driver offered them.
-        "/dev/gpu0" => open_gpu(root, flags),
+        "/dev/gpu0" => open_gpu(flags),
         // The hypervisor's control device (`drivers::Hypervisor`), when armed.
         "/dev/kvm0" => open_kvm(root, flags),
         // The census stub, only with the `kvmapi` boot flag.
@@ -129,7 +134,8 @@ fn open_power(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
     install(FileDescriptor::DevPower, flags)
 }
 
-fn open_gpu(_root: akuma_primitives::HostRoot, flags: u32) -> u64 {
+/// For the host root, or the root of a box the device is mounted into.
+fn open_gpu(flags: u32) -> u64 {
     let Some(proc) = akuma_exec::process::current_process_shared() else {
         return errno::ESRCH;
     };
