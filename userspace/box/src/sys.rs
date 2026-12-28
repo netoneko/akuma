@@ -80,12 +80,12 @@ impl SpawnOptions {
 #[cfg(feature = "akuma")]
 use libakuma::syscall::{
     KILL_BOX as SYSCALL_KILL_BOX, REGISTER_BOX as SYSCALL_REGISTER_BOX,
-    SET_BOX_STACK as SYSCALL_SET_BOX_STACK, SET_BOX_UNAME as SYSCALL_SET_BOX_UNAME, SPAWN_EXT as SYSCALL_SPAWN_EXT,
+    SET_BOX_STACK as SYSCALL_SET_BOX_STACK, SET_BOX_OPTION as SYSCALL_SET_BOX_OPTION, SPAWN_EXT as SYSCALL_SPAWN_EXT,
 };
 
 #[cfg(feature = "akuma")]
 mod calls {
-    use super::{SpawnOptions, SYSCALL_KILL_BOX, SYSCALL_REGISTER_BOX, SYSCALL_SET_BOX_STACK, SYSCALL_SET_BOX_UNAME, SYSCALL_SPAWN_EXT};
+    use super::{SpawnOptions, SYSCALL_KILL_BOX, SYSCALL_REGISTER_BOX, SYSCALL_SET_BOX_STACK, SYSCALL_SET_BOX_OPTION, SYSCALL_SPAWN_EXT};
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -119,10 +119,13 @@ mod calls {
         libakuma::syscall(SYSCALL_SET_BOX_STACK, box_id, 1, 0, 0, 0, 0);
     }
 
-    /// What `uname -r` answers inside the box: `SET_BOX_UNAME`'s mode (0 the host's, 1 Akuma's, 2 Linux-shaped).
+    /// `SET_BOX_OPTION`'s option for [`set_box_uname`].
+    const BOX_OPTION_UNAME: u64 = 1;
+
+    /// What `uname -r` answers inside the box: `SET_BOX_OPTION`'s option 1 (0 the host's, 1 Akuma's, 2 Linux-shaped).
     /// A kernel without the call answers `ENOSYS` and the box keeps the host's answer, which is what it had.
     pub fn set_box_uname(box_id: u64, mode: u64) {
-        libakuma::syscall(SYSCALL_SET_BOX_UNAME, box_id, mode, 0, 0, 0, 0);
+        libakuma::syscall(SYSCALL_SET_BOX_OPTION, box_id, BOX_OPTION_UNAME, mode, 0, 0, 0);
     }
 
     /// Spawn `path` under `options`. `args` excludes `path` itself; the

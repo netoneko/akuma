@@ -58,6 +58,7 @@ the box's recorded `creator_pid`.
 | `KILL_BOX` | `can_kill_box`. The namespace and the box's SysV message queues are dropped only after the kill succeeds | `EPERM` |
 | `SPAWN_EXT` (`box_id != 0`) | `can_access_box` — the child inherits that box's `box_id` **and** its mount namespace. `box_id == 0` means "inherit the caller's box" and is unchecked | `EPERM` |
 | `SET_BOX_STACK` | `can_access_box` | `EPERM` |
+| `SET_BOX_OPTION` | `can_configure_box`: `can_access_box`, but never the caller's own box and never box 0. A new per-box setting is a new `BoxOption`, not a new syscall number. Option 1 is `uname -r` inside the box; nested boxes inherit it | `EPERM` |
 | `MOUNT_IN_NS` | caller must be box 0. With fstype `overlay` at `/`, the target box must additionally have **no processes** and a still-pristine root | `EPERM` |
 | `MOUNT` | caller must be box 0 (since 2026-08-11 — a boxed process could previously mount into its own namespace) | `EPERM` |
 | `UMOUNT2` | caller must be box 0 (since 2026-08-11 — a box could previously unmount anything but `/`); real since 2026-08-24, always `EBUSY` on `/` | `EPERM` |

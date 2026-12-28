@@ -48,6 +48,8 @@ box close demo                                   # stop a box
 - `-w <dir>` / `--workdir <dir>` — override `WorkingDir`
 - `-e <K=V>` / `--env <K=V>` — set an environment variable; repeatable. A bare
   `-e <K>` passes `K` through from `box`'s own environment.
+- `--uname akuma|linux|host` — what `uname -r` answers inside (default: the image's `sh.akuma.uname` label, else
+  `linux`)
 
 Arguments after the image replace the image's **Cmd** and are passed to its
 Entrypoint, as `docker run` does.

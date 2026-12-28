@@ -227,8 +227,9 @@ pub mod syscall {
         pub const PPOLL: u64 = 73;
         /// Select a box's network stack (`0` smoltcp, `1` NetBSD rump).
         pub const SET_BOX_STACK: u64 = 324;
-        /// What `uname -r` answers inside a box (`0` the host's, `1` Akuma's, `2` `6.6.0-akuma-<version>`).
-        pub const SET_BOX_UNAME: u64 = 329;
+        /// `(box_id, option, value)`: one setting of a box. Option 1 is what `uname -r` answers inside it (`0` the
+        /// host's, `1` Akuma's, `2` `6.6.6-akuma-<version>`).
+        pub const SET_BOX_OPTION: u64 = 329;
         /// Real Linux asm-generic numbers, used only by the `linux-abi`
         /// `spawn_full` (see below) to build a process the way Linux actually
         /// wants one built — `fork`+`pipe2`+`dup3`+`execve` — since Akuma's own
@@ -335,8 +336,9 @@ pub mod syscall {
         pub const PPOLL: u64 = 271;
         /// Select a box's network stack (`0` smoltcp, `1` NetBSD rump).
         pub const SET_BOX_STACK: u64 = AKUMA_PRIVATE_BASE + 324;
-        /// What `uname -r` answers inside a box (`0` the host's, `1` Akuma's, `2` `6.6.0-akuma-<version>`).
-        pub const SET_BOX_UNAME: u64 = AKUMA_PRIVATE_BASE + 329;
+        /// `(box_id, option, value)`: one setting of a box. Option 1 is what `uname -r` answers inside it (`0` the
+        /// host's, `1` Akuma's, `2` `6.6.6-akuma-<version>`).
+        pub const SET_BOX_OPTION: u64 = AKUMA_PRIVATE_BASE + 329;
         /// Real x86_64 numbers for the `linux-abi` `spawn_full` path, the
         /// twins of the aarch64 pair above. These are the *x86_64* spellings
         /// (59 / 292), NOT the asm-generic ones (221 / 24) — on x86_64, 221

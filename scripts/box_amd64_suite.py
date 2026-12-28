@@ -103,6 +103,13 @@ def main():
     check("box run propagates the exit code", out.rstrip().endswith("rc=7"), out)
     out = ssh("/bin/box run --rm -e FOO=zzz -w /etc --entrypoint /bin/busybox testimg sh -c 'echo $FOO; pwd'")
     check("box run -e / -w", "zzz" in out and "/etc" in out, out)
+    # 7: what `uname -r` answers inside. Written to a file, so a lost output line is not read as a wrong answer.
+    names = {"akuma": "--uname akuma", "linux": "--uname linux", "default": ""}
+    out = ssh("".join(f"/bin/box run --name un{n} {flag} --entrypoint /bin/busybox testimg sh -c '/bin/busybox uname -r > /u' "
+                      f">/dev/null; echo {n}=$(cat /var/lib/box/containers/un{n}/upper/u); " for n, flag in names.items()))
+    got = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    check("box run --uname: akuma, linux, and linux by default",
+          got.get("akuma", "").startswith("0.") and got.get("linux", "").startswith("6.") and got.get("default") == got.get("linux"), out)
     out = ssh("/bin/box run -d --name det1 --entrypoint /bin/busybox testimg sleep 100; "
               "/bin/box run -d --name det1 --entrypoint /bin/busybox testimg sleep 100; /bin/box ps")
     check("a live name is refused and the first container survives",

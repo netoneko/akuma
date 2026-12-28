@@ -193,6 +193,16 @@ mod tests {
         assert_eq!(UnameRelease::from_raw(3), None);
     }
 
+    #[test]
+    fn box_options_decode_only_what_exists() {
+        use super::super::BoxOption;
+        assert_eq!(BoxOption::from_raw(1, 2), Some(BoxOption::Uname(UnameRelease::Linux)));
+        assert_eq!(BoxOption::from_raw(1, 3), None, "a value uname does not take");
+        assert_eq!(BoxOption::from_raw(0, 0), None, "option 0 is never assigned");
+        assert_eq!(BoxOption::from_raw(2, 0), None);
+        assert_eq!(BoxOption::from_raw(u64::MAX, 0), None);
+    }
+
     use super::*;
     // The registry fixture both this module and its sibling assert against lives
     // one level up, in `box_mod` itself — see `make_test_registry`'s doc comment.

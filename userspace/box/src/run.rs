@@ -148,6 +148,21 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
         }
     }
 
+    // Before anything is created: a label we cannot honour refuses the run.
+    let label = images::load_config(&store)
+        .and_then(|json| boxlib::imgconfig::ImageConfig::parse(&json).labels.remove(spec::UNAME_LABEL));
+    let uname = match spec::uname_for(parsed.uname, label.as_deref()) {
+        Ok(mode) => mode,
+        Err(value) => {
+            print("box run: the image's label ");
+            print(spec::UNAME_LABEL);
+            print("=");
+            print(value);
+            print(" is not akuma, linux or host (--uname overrides it)\n");
+            exit(1);
+        }
+    };
+
     // A container id that is stable when named and unique when not.
     let container = parsed
         .name
@@ -198,7 +213,7 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
     // union of the image layers over the container's upper directory.
     sys::register_box(box_id, &container, &croot, 0);
     // Before anything runs in it: `uname -r` inside the box.
-    sys::set_box_uname(box_id, parsed.uname.unwrap_or(spec::UNAME_DEFAULT));
+    sys::set_box_uname(box_id, uname);
 
     // Topmost-first: the runtime layer, then the image's layers.
     let mut mount_lowers = Vec::with_capacity(lowerdirs.len() + 1);

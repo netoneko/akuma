@@ -299,7 +299,7 @@ pub(super) fn sys_uname(buf: u64) -> u64 {
             }
         }
     }
-    // A box's own release (`SET_BOX_UNAME`), over the kernel's: decided under the registry lock, written after it.
+    // A box's own release (`SET_BOX_OPTION`), over the kernel's: decided under the registry lock, written after it.
     let (caller_box, _) = super::caller_box_and_pid();
     let release = match akuma_exec::process::box_uname_release(caller_box) {
         akuma_exec::process::UnameRelease::Inherit => None,
@@ -2006,22 +2006,23 @@ pub fn sys_set_box_stack(box_id: u64, stack: u64) -> u64 {
     0
 }
 
-/// `SET_BOX_UNAME(box_id, mode)` — what `uname -r` answers inside a box (`nr::SET_BOX_UNAME`).
+/// `SET_BOX_OPTION(box_id, option, value)` — one setting of a whole box (`nr::SET_BOX_OPTION`; the options are
+/// `akuma_isolation::box_registry::BoxOption`).
 ///
-/// The owner's call, gated like [`sys_set_box_stack`]. The host (box 0) is refused: its answer is the kernel
-/// build's (`linux-compat`). `EINVAL` for a mode outside the three, `ESRCH` for a box that is not registered.
+/// For whoever manages the box, never the box itself ([`can_configure_box`]). `EINVAL` for an option or a value that
+/// does not exist, `EPERM` for the host (box 0), the caller's own box or one outside its reach, `ESRCH` for a box
+/// that is not registered.
+///
+/// [`can_configure_box`]: akuma_exec::process::box_access::can_configure_box
 #[cfg(feature = "akuma-native")]
-pub fn sys_set_box_uname(box_id: u64, mode: u64) -> u64 {
-    let Some(release) = akuma_exec::process::UnameRelease::from_raw(mode) else { return EINVAL };
-    if box_id == 0 {
-        return EPERM;
-    }
+pub fn sys_set_box_option(box_id: u64, option: u64, value: u64) -> u64 {
+    let Some(option) = akuma_exec::process::BoxOption::from_raw(option, value) else { return EINVAL };
     let (caller_box, caller_pid) = super::caller_box_and_pid();
     let registry = akuma_exec::process::registry_snapshot();
-    if !akuma_exec::process::box_access::can_access_box(&registry, CallerBox(BoxId(caller_box)), BoxId(box_id), caller_pid) {
+    if !akuma_exec::process::box_access::can_configure_box(&registry, CallerBox(BoxId(caller_box)), BoxId(box_id), caller_pid) {
         return EPERM;
     }
-    if akuma_exec::process::set_box_uname_release(box_id, release) { 0 } else { ESRCH }
+    if akuma_exec::process::set_box_option(box_id, option) { 0 } else { ESRCH }
 }
 
 /// `CLOSE_CHILD_STDIN(pid)` — deliver EOF to a spawned child's stdin.

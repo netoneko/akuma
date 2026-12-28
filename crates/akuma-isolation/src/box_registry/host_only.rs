@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use akuma_primitives::Pid;
 
-use super::BoxInfo;
+use super::{BoxInfo, BoxOption, UnameRelease};
 
 /// The host box, as the live registry's `init_box_registry` registers it.
 fn host() -> BoxInfo {
@@ -25,7 +25,7 @@ fn host() -> BoxInfo {
         creator_pid: 0,
         primary_pid: 1,
         parent_box_id: None,
-        uname_release: super::UnameRelease::Inherit,
+        uname_release: UnameRelease::Inherit,
     }
 }
 
@@ -68,6 +68,18 @@ pub fn find_primary_box(_pid: Pid) -> Option<u64> {
     None
 }
 
+/// There is no box to change: the host has no settings.
+#[must_use]
+pub fn set_box_option(_id: u64, _option: BoxOption) -> bool {
+    false
+}
+
+/// The host's answer is the kernel build's.
+#[must_use]
+pub fn box_uname_release(_box_id: u64) -> UnameRelease {
+    UnameRelease::Inherit
+}
+
 /// Every process is in box 0, which reaches everything.
 #[must_use]
 pub fn box_reaches(_source: u64, _target: u64) -> bool {
@@ -101,6 +113,12 @@ pub mod access {
     #[must_use]
     pub fn can_access_box(_registry: &BTreeMap<u64, BoxInfo>, _source: crate::box_registry::CallerBox, _target: crate::box_registry::BoxId, _pid: Pid) -> bool {
         true
+    }
+
+    /// Only a box other than the host has settings, and there is none.
+    #[must_use]
+    pub fn can_configure_box(_registry: &BTreeMap<u64, BoxInfo>, _caller: crate::box_registry::CallerBox, target: crate::box_registry::BoxId, _pid: Pid) -> bool {
+        target.0 != 0
     }
 
     /// No box has descendants, so a cascade is the box itself.

@@ -861,7 +861,7 @@ pub fn handle_syscall(syscall_num: u64, args: &[u64; 6]) -> u64 {
         #[cfg(feature = "akuma-native")]
         nr::SET_BOX_STACK => proc::sys_set_box_stack(args[0], args[1]),
         #[cfg(feature = "akuma-native")]
-        nr::SET_BOX_UNAME => proc::sys_set_box_uname(args[0], args[1]),
+        nr::SET_BOX_OPTION => proc::sys_set_box_option(args[0], args[1], args[2]),
         #[cfg(feature = "akuma-native")]
         nr::CLOSE_CHILD_STDIN => proc::sys_close_child_stdin(args[0] as u32),
         #[cfg(feature = "akuma-native")]

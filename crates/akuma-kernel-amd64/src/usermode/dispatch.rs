@@ -487,8 +487,8 @@ fn akuma_private(nr: u64, a: [u64; 6]) -> u64 {
         // a rump box's network stack. `stack == 0` (smoltcp, the only
         // stack amd64 has) is a genuine accept.
         324 => to_glue_raw(akuma_syscalls_linux::nr::SET_BOX_STACK, [a1, a2, 0, 0, 0, 0]),
-        // `set_box_uname(box_id, mode)`: what `uname -r` answers inside the box.
-        329 => to_glue_raw(akuma_syscalls_linux::nr::SET_BOX_UNAME, [a1, a2, 0, 0, 0, 0]),
+        // `set_box_option(box_id, option, value)`: one setting of a whole box, such as its `uname -r`.
+        329 => to_glue_raw(akuma_syscalls_linux::nr::SET_BOX_OPTION, [a1, a2, a3, 0, 0, 0]),
         // `mount_in_ns(box_id, target_ptr, target_len, fstype_ptr, fstype_len, data_ptr)`
         // — composes a box's namespace mounts from box 0, before anything
         // runs in it. See `container.rs`'s own header for why this is

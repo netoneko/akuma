@@ -94,10 +94,10 @@ pub struct BoxInfo {
     pub uname_release: UnameRelease,
 }
 
-/// The release a box's processes see in `uname -r`, set with `SET_BOX_UNAME`.
+/// The release a box's processes see in `uname -r`, set with `SET_BOX_OPTION` ([`BoxOption::Uname`]).
 ///
 /// The kernel owns both strings: `Akuma` is the plain kernel version (`0.0.10`), `Linux` the Linux-shaped
-/// `6.6.0-akuma-0.0.10` that glibc's minimum-version check accepts (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
+/// `6.6.6-akuma-0.0.10` that glibc's minimum-version check accepts (`docs/archive/UNAME_LINUX_COMPAT_RELEASE.md`).
 /// A box cannot claim an arbitrary version.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnameRelease {
@@ -106,18 +106,44 @@ pub enum UnameRelease {
     Inherit,
     /// Akuma's own version.
     Akuma,
-    /// `6.6.0-akuma-<version>`.
+    /// `6.6.6-akuma-<version>`.
     Linux,
 }
 
 impl UnameRelease {
-    /// `SET_BOX_UNAME`'s argument: 0 inherit, 1 Akuma, 2 Linux; anything else is `None` (`EINVAL`).
+    /// The option's value: 0 inherit, 1 Akuma, 2 Linux; anything else is `None` (`EINVAL`).
     #[must_use]
     pub const fn from_raw(raw: u64) -> Option<Self> {
         match raw {
             0 => Some(Self::Inherit),
             1 => Some(Self::Akuma),
             2 => Some(Self::Linux),
+            _ => None,
+        }
+    }
+}
+
+/// One per-box setting of `SET_BOX_OPTION(box_id, option, value)`: which, and its checked value.
+///
+/// A new setting is a variant here, its number in [`BoxOption::from_raw`] and its arm in `registry::set_box_option`;
+/// it needs no new syscall number. An option states a fact about the whole box; what belongs to one program goes in
+/// `SPAWN_EXT`'s options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxOption {
+    /// Option 1: what `uname -r` answers inside the box.
+    Uname(UnameRelease),
+}
+
+impl BoxOption {
+    /// `None` (`EINVAL`) for an unknown option or a value the option does not take. Option 0 is never assigned, so a
+    /// zeroed argument is an error.
+    #[must_use]
+    pub const fn from_raw(option: u64, value: u64) -> Option<Self> {
+        match option {
+            1 => match UnameRelease::from_raw(value) {
+                Some(r) => Some(Self::Uname(r)),
+                None => None,
+            },
             _ => None,
         }
     }

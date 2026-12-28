@@ -72,7 +72,7 @@ pub const RELEASE: &str = env!("AKUMA_KERNEL_VERSION");
 /// Akuma's own `0.0.x` always is (`akuma_build_identity::LINUX_COMPAT_VERSION`). Banners keep [`RELEASE`].
 pub const UNAME_RELEASE: &str = if cfg!(feature = "linux-compat") { LINUX_COMPAT_RELEASE } else { RELEASE };
 
-/// `6.6.0-akuma-<RELEASE>`, whatever the build's own answer: what a box set to `Linux` reports (`SET_BOX_UNAME`).
+/// `6.6.6-akuma-<RELEASE>`, whatever the build's own answer: what a box set to `Linux` reports (`SET_BOX_OPTION`).
 pub const LINUX_COMPAT_RELEASE: &str = env!("AKUMA_LINUX_COMPAT_RELEASE");
 
 /// The commit, as the numeric value of the abbreviated git SHA.
