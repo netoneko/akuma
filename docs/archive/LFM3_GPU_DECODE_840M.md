@@ -630,3 +630,10 @@ needs the file itself replaced. Measured that way, 4 repetitions each, twice:
 - Packed weights are a second copy (~870 MB); MMQ would have to read the packed layout to drop it.
 
 Where each part of a token goes, function by function, and what could be cut: `LFM3_DECODE_TOKEN_CATALOGUE.md`.
+
+## The merged build, checked on the yoga7 (28 December 2026)
+
+ebcde68d (merged to `main` as dc2f6392) changes types in the GPU and claimed-RAM paths, not values. Old and new kernel, `gpu` and HIP library ran the same script: 2437 `MUL_MAT` tests pass on
+both; 300 tokens of greedy text from LFM3 and from Ministral are the same bytes; decode 81.0 -> 82.4 and 42.4 -> 42.6 tok/s at 2400 MHz; 20 programs in a row lose no memory; the GPU works after five
+`kill -9` in the middle of a run. Then 400 Ministral agent runs without an error. An ssh connection was lost for about 90 seconds in the first two minutes after boot; it did not come back in 568 pings,
+434 of them during the matrix tests, and has no known cause.
