@@ -516,6 +516,8 @@ def fake_case(args, binary, case, directory, identity, old):
         settings["SSH_REKEY_SECONDS"] = "1"
     if case == "partial-keepalive":
         settings.update(SSH_ALIVE_INTERVAL="1", SSH_ALIVE_COUNT_MAX="1")
+    if case == "command-lost":
+        settings["SSH_AUTO_RECONNECT"] = "1"
     if case == "rekey-stall":
         settings.update(SSH_ALIVE_INTERVAL="1", SSH_ALIVE_COUNT_MAX="1")
     expected = b"ok"
@@ -541,6 +543,8 @@ def fake_case(args, binary, case, directory, identity, old):
         else:
             peer.setup(window=max(2**20, len(data)))
 
+        if case == "command-lost":
+            return  # the command was accepted, and now the connection breaks
         if case in ("fragment-and-repeat", "non-strict"):
             peer.exchange(fragment=True, guess=True, in_flight=lambda msg: None)
             peer.exchange(fragment=True)
@@ -622,10 +626,17 @@ def fake_case(args, binary, case, directory, identity, old):
             bad_stdout=case == "stdout-error", closed_stdout=case == "stdout-closed",
         )
         server.join(6)
+        sock.settimeout(0.1)
+        with contextlib.suppress(TimeoutError):
+            sock.accept()[0].close()
+            errors.append("the client connected again")
 
     assert not server.is_alive(), "fake server did not finish"
     assert not errors, f"{'; '.join(errors)}; client exit {result[0]}, stderr={result[2].strip()!r}"
     code, _, stderr, elapsed = result
+    if case == "command-lost":
+        assert code == 255 and "not sent again" in stderr, result
+        return "a command whose connection broke is not run again"
     if case == "rekey-stall":
         minimum = 5 if args.guest_port else 29
         assert code == 255 and "SSH rekey timed out" in stderr and minimum <= elapsed < 36, result
@@ -652,7 +663,7 @@ def fake_case(args, binary, case, directory, identity, old):
 CASES = (
     "openssh-time", "openssh-keepalive", "openssh-pty", "openssh-bytes", "before-exec-reply", "setup-window", "fragment-and-repeat",
     "non-strict", "zero-window", "tcp-backpressure", "stdout-backpressure", "stdout-error", "stdout-closed", "client-bytes",
-    "client-time", "rekey-stall", "changed-host", "partial-keepalive",
+    "client-time", "rekey-stall", "changed-host", "partial-keepalive", "command-lost",
 )
 
 

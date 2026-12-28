@@ -313,6 +313,9 @@ limitations accepted and documented rather than silently left).
   `sshd::client_resilience` owns liveness and reconnect policy. The binary
   drives these with nonblocking I/O and returns receive-window credit as
   stdout accepts data.
+- **A command is sent once.** The client reconnects a lost shell, and any session that fails before its request was sent; once
+  `exec` was sent, a lost connection is an error. Every loop in sshd that reads the socket answers global requests, which
+  is what a client's keepalive waits for ([a quiet command ran up to ten times](../../archive/SSH_COMMAND_RUN_TWICE.md)).
 
 ## Auth model
 

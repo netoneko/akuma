@@ -91,8 +91,8 @@ const CONNECT_ATTEMPTS: u32 = 3;
 /// Enabled by default (`SSH_AUTO_RECONNECT=0` turns it off);
 /// `SSH_RECONNECT_ATTEMPTS` overrides the count. The session itself does not
 /// survive server-side, but for an interactive shell on a flapping link a
-/// fresh prompt beats a dead terminal, and for `exec` the command simply
-/// runs again. Delay between attempts grows linearly from
+/// fresh prompt beats a dead terminal. A command (`exec`) is never sent twice: once it
+/// was sent, a lost connection is an error, because it may have run or still be running. Delay between attempts grows linearly from
 /// `RECONNECT_DELAY_BASE_MS`, capped at `RECONNECT_DELAY_CAP_MS`.
 const DEFAULT_RECONNECT_ATTEMPTS: u64 = 10;
 const RECONNECT_DELAY_BASE_MS: u64 = 2_000;
@@ -148,7 +148,7 @@ impl core::fmt::Display for ClientError {
 /// Entry point: runs the session, auto-reconnecting on failure.
 ///
 /// Every error out of `run_once` — connect refused mid-flap, handshake
-/// timeout, keepalive-dead, reset mid-session — is retried from a clean
+/// timeout, keepalive-dead, reset mid-shell — is retried from a clean
 /// slate (new TCP connection, new KEX, re-auth, new channel) up to
 /// `DEFAULT_RECONNECT_ATTEMPTS` total attempts, with a linearly growing
 /// delay between them, unless disabled via `SSH_AUTO_RECONNECT=0`. A clean
@@ -317,8 +317,9 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
         write_string(&mut req, b"exec");
         req.push(1);
         write_string(&mut req, cmd.as_bytes());
-        conn.send_payload(&req)?;
-        expect_channel_reply(&mut conn, "exec", &mut send_window)?;
+        conn.send_payload(&req)
+            .and_then(|()| expect_channel_reply(&mut conn, "exec", &mut send_window))
+            .map_err(command_lost)?;
     } else {
         write_string(&mut req, b"shell");
         req.push(1);
@@ -348,7 +349,17 @@ fn run_once(cfg: &ClientConfig) -> Result<i32, ClientError> {
     }
     set_fd_status_flags(fd::STDOUT, stdout_flags);
     set_fd_status_flags(fd::STDIN, stdin_flags);
-    result
+    if want_pty { result } else { result.map_err(command_lost) }
+}
+
+/// The connection was lost after a command was sent. `Fatal`, so that `run` does not run it again.
+fn command_lost(e: ClientError) -> ClientError {
+    match e {
+        ClientError::Fatal(_) => e,
+        e => ClientError::Fatal(format!(
+            "connection lost: {e}. The command may have run or still be running; it was not sent again."
+        )),
+    }
 }
 
 fn verify_initial_host(cfg: &ClientConfig, host_key: &VerifyingKey) -> Result<(), ClientError> {

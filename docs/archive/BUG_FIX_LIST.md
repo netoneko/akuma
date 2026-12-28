@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1894
-- **Docs contributing at least one fix:** 586
+- **Total distinct fixes counted:** 1896
+- **Docs contributing at least one fix:** 587
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -27,7 +27,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.3% | 16 |
-| SSH | 63 | 3.3% | 24 |
+| SSH | 65 | 3.4% | 25 |
 | VFS & Filesystem | 158 | 8.4% | 53 |
 | Boot & Drivers | 198 | 10.5% | 47 |
 | Signals & Exceptions | 58 | 3.1% | 24 |
@@ -1945,7 +1945,12 @@ aren't recorded anywhere else.)
 - A cargo-cached ELF is uplifted without relinking, so the wrapper never runs and the gate's aarch64 control kernel booted the middleware `.bin`; `mw_gate.sh` runs `mkbin.sh` on the ELF after every build
 - `shanghai/build.rs` was amd64-only (no `BOOT_STACK_SIZE` branch), so Shanghai did not build for aarch64
 
-## SSH (63 fixes, 24 docs)
+## SSH (65 fixes, 25 docs)
+
+### docs/archive/SSH_COMMAND_RUN_TWICE.md
+
+- sshd answers a client's keepalive while a command runs
+- The ssh client no longer runs a command again after a lost connection
 
 ### docs/archive/SSH_CLIENT_REKEY_FREEZE.md
 - the SSH client ignored a server's KEXINIT in the pump or rejected it during channel setup. Both now share the initial exchange path, with automatic rekey and an absolute exchange deadline
