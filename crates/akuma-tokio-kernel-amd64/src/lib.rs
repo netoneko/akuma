@@ -1616,7 +1616,7 @@ fn tokio_surface(nr: u64, args: [u64; 6]) -> Option<u64> {
     // Akuma's private x86 ABI occupies a separate range from Linux calls.
     #[cfg(feature = "containers")]
     if let Some(private) = nr.checked_sub(0x1000)
-        && matches!(private, 301 | 302 | 303 | 305 | 315 | 316 | 317 | 318 | 319 | 324 | 325 | 326)
+        && matches!(private, 301 | 302 | 303 | 305 | 315 | 316 | 317 | 318 | 319 | 324 | 325 | 326 | 329)
     {
         return Some(akuma_syscalls_glue::handle_syscall(private, &args));
     }

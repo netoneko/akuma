@@ -7,7 +7,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use libakuma::{close, exit, mkdir_p, open, open_flags, print, println, read_fd, waitpid_status};
+use libakuma::{close, exit, mkdir_p, open, open_flags, print, println, read_fd};
 
 use boxlib::spec::{self, ImageProcess, RunArgsError};
 use boxlib::sys::{self, SpawnOptions, spawn_ext_env};
@@ -15,7 +15,7 @@ use boxlib::sys::{self, SpawnOptions, spawn_ext_env};
 use crate::images;
 
 const USAGE: &str =
-    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] <image> [cmd [args...]]\n";
+    "Usage: box run [--rm] [-d] [-i] [--name X] [-w dir] [-u user[:group]] [-e K=V] [--uname akuma|linux|host] <image> [cmd [args...]]\n";
 
 /// What a pulled image says to run. An image with no readable config yields an
 /// empty process, which `cmd_run` reports rather than spawning.
@@ -104,6 +104,12 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
             print(" requires a value\n");
             exit(1);
         }
+        Err(RunArgsError::BadValue(flag)) => {
+            print("box run: ");
+            print(flag);
+            print(" takes akuma, linux or host\n");
+            exit(1);
+        }
         Err(RunArgsError::NoImage) => {
             print(USAGE);
             exit(1);
@@ -113,7 +119,7 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
     let image_ref = parsed.image;
     let rm = parsed.rm;
     let detached = parsed.detached;
-    let interactive = parsed.interactive;
+    // `parsed.interactive` changes nothing: a foreground container always has stdin.
     let cmd_argv = parsed.argv;
 
     let store = images::sanitize_name(&image_ref);
@@ -141,6 +147,21 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
             exit(1);
         }
     }
+
+    // Before anything is created: a label we cannot honour refuses the run.
+    let label = images::load_config(&store)
+        .and_then(|json| boxlib::imgconfig::ImageConfig::parse(&json).labels.remove(spec::UNAME_LABEL));
+    let uname = match spec::uname_for(parsed.uname, label.as_deref()) {
+        Ok(mode) => mode,
+        Err(value) => {
+            print("box run: the image's label ");
+            print(spec::UNAME_LABEL);
+            print("=");
+            print(value);
+            print(" is not akuma, linux or host (--uname overrides it)\n");
+            exit(1);
+        }
+    };
 
     // A container id that is stable when named and unique when not.
     let container = parsed
@@ -191,6 +212,8 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
     // validates and jails to; the overlay then replaces that jail with the
     // union of the image layers over the container's upper directory.
     sys::register_box(box_id, &container, &croot, 0);
+    // Before anything runs in it: `uname -r` inside the box.
+    sys::set_box_uname(box_id, uname);
 
     // Topmost-first: the runtime layer, then the image's layers.
     let mut mount_lowers = Vec::with_capacity(lowerdirs.len() + 1);
@@ -272,6 +295,7 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
         box_id,
         env_ptr: 0,
         env_len: 0,
+        flags: if detached { 0 } else { sys::SPAWN_STDIO_INHERIT },
         ..Default::default()
     };
     // Borrowed by `options` until the spawn below returns.
@@ -308,24 +332,9 @@ pub fn cmd_run(args: libakuma::Args) -> ! {
         exit(0);
     }
 
-    // Attaching is what pumps the child's stdout to this terminal, so a
-    // foreground run always does it — `-i` only matters for keeping stdin
-    // hooked up. Without this the container runs to completion in silence.
-    let _ = interactive;
-    // Freshly spawned by this call — nobody else can already hold it, so
-    // there's nothing to force past.
-    if libakuma::reattach(res.pid, false) != 0 {
+    let Some(code) = crate::attach::foreground(res.pid) else {
         print("box run: reattach failed\n");
         exit(1);
-    }
-
-    let code = loop {
-        // `waitpid_status`, not `waitpid`: a container killed by a signal
-        // reported exit 0, so `box run img cmd && next` carried on after a crash.
-        if let Some(st) = waitpid_status(res.pid) {
-            break st.shell_code();
-        }
-        libakuma::sleep_ms(50);
     };
 
     if rm {

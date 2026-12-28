@@ -45,6 +45,9 @@ pub(super) fn sys_register_box(id: u64, name_ptr: UserAddr, name_len: usize, roo
         creator_pid: caller_pid,
         primary_pid,
         parent_box_id,
+        // `box run` registers twice (pid 0, then the child's): the second must not reset what `SET_BOX_OPTION` chose.
+        uname_release: akuma_exec::process::get_box_info(id)
+            .map_or(akuma_exec::process::UnameRelease::Inherit, |b| b.uname_release),
     });
 
     akuma_vfs_glue::create_box_namespace(id, &root);

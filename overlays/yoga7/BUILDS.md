@@ -23,7 +23,8 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| `/bin/gpu` | `c048000a04a57d168d8ab8513c519250` | akuma ebcde68d (typed GPU addresses); the one before is `/opt/hip/variants/pre-merge/gpu` | `cargo build --release -p gpu --target x86_64-unknown-none` | ryzen, 2026-12-28 |
+| `/bin/gpu` | `2ef3a10a920be58eb4ac9dead9481568` | akuma `amdgpu-user`, the commit that adds `AMDGPU_DRIVER_REVIEW_FIXES.md` (forced queue reset, recovery sequence); the one before is `/opt/hip/variants/pre-review/gpu` | as the row below | ryzen, 2026-12-28 |
+| ~~`/bin/gpu`~~ | `c048000a04a57d168d8ab8513c519250` | akuma ebcde68d (typed GPU addresses); the one before is `/opt/hip/variants/pre-merge/gpu` | `cargo build --release -p gpu --target x86_64-unknown-none` | ryzen, 2026-12-28 |
 | ~~`/bin/gpu`~~ | `ef0ebf46f8f10bab126b69c83ebcafb8` | akuma `amdgpu-user`, the commit that adds `AMDGPU_GART_INVALIDATE_RANGE.md` (invalidation range, `mtype=mix` default, `gpu reg`) | same toolchain as the rows below | ryzen, 2026-12-27 |
 | ~~`/bin/gpu`~~ | `fcd4e5a8275336c4cb40b2e687a9250c` | akuma `amdgpu-user`, the `gpu gart mtype=` commit after 834047c8 | same toolchain as the row below | ryzen, 2026-12-26 |
 | ~~`/bin/gpu`~~ | `9d24fdf66ae08cc418321495a514deb5` | akuma `amdgpu-user`, the scratch + `SH_MEM_BASES` commit after 3c94e874 | rustc nightly above, `x86_64-unknown-none` (libakuma, static) | ryzen, 2026-12-26 |
@@ -31,7 +32,8 @@ from a clang no newer than the one that links it.
 | ~~`/bin/gpu`~~ | `c8559df49104a7612c0f6c101aba4c88` | superseded: 9a5aa60e (HDP read-back) | | ryzen |
 | ~~`/bin/gpu`~~ | `b5f5931886d019915f6fd9a8b4ab00a0` | superseded: between ccc1f639 and 436d2453 | | ryzen |
 | `/opt/hip/variants/batch/libamdhip64.so` | `bbd0ee29a5a98a1f49d9b2a5207b07bb` | akuma `amdgpu-user`, batched doorbells and no per-launch allocations; never actually loaded by a test (no soname) | same toolchain as the rows below | ryzen, 2026-12-26 |
-| `/opt/hip/lib/libamdhip64.so` | `45a9868ef5256509c839af7ca45af64c` | akuma ebcde68d (typed GPU addresses); the one before is `variants/pre-merge/` | `x86_64-unknown-linux-musl`, `-C target-feature=-crt-static`, musl-gcc | ryzen, 2026-12-28 |
+| `/opt/hip/lib/libamdhip64.so` | `5fb902dd503f7e8cc523eceeed160c3e` | akuma `amdgpu-user`, the driver review commit (launch stack per thread, faults cleared, one-store write pointer); the one before is `variants/pre-review/` | as the row below | ryzen, 2026-12-28 |
+| ~~`/opt/hip/lib/libamdhip64.so`~~ | `45a9868ef5256509c839af7ca45af64c` | akuma ebcde68d (typed GPU addresses); the one before is `variants/pre-merge/` | `x86_64-unknown-linux-musl`, `-C target-feature=-crt-static`, musl-gcc | ryzen, 2026-12-28 |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `b9945410e7e5ca428d33eb44a6f74dd8` | akuma `amdgpu-user`, the commit that adds `REPORT-astra.md` (built before a lint-only edit): invalidation kept after a refused launch, `drain` checks for a timeout | same toolchain as the rows below | ryzen, 2026-12-27 |
 | ~~`/opt/hip/lib/libamdhip64.so`~~, `variants/park/`, `variants/before-audit/` | `5c2cec872084c52f7dd4f8b59e4d071d` | akuma `amdgpu-user`: drains the queue at start, parks on the fence (`AKUMA_HIP_WAIT`), soname; the one before is `variants/mode4/` | same toolchain as the rows below | ryzen, 2026-12-27 |
 | ~~`/opt/hip/lib/libamdhip64.so`~~ | `8219b26cbf25d6e7535bfa0ba866bd00` | akuma `amdgpu-user`, async launch mode 4 (default; `AKUMA_HIP_LAUNCH=3` for the synchronous path); the previous build is kept as `/root/libamdhip64.so.mode3-30aaf030` | same toolchain as the row below | ryzen, 2026-12-26 |

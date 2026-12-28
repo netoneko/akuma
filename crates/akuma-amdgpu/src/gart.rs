@@ -184,6 +184,8 @@ pub mod regs {
     pub const GCMC_VM_FB_LOCATION_TOP: (usize, u32) = (0, 0x167d);
     pub const GCVM_L2_CNTL3: (usize, u32) = (0, 0x15c2);
     pub const GCVM_L2_CNTL3__L2_CACHE_BIGK_FRAGMENT_SIZE: u32 = 0x000f_8000;
+    pub const GCVM_L2_PROTECTION_FAULT_CNTL: (usize, u32) = (0, 0x15c8);
+    pub const GCVM_L2_PROTECTION_FAULT_CNTL__CLEAR_PROTECTION_FAULT_STATUS_ADDR: u32 = 0x0000_0001;
     pub const GCVM_L2_PROTECTION_FAULT_STATUS: (usize, u32) = (0, 0x15cc);
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_LO32: (usize, u32) = (0, 0x15cd);
     pub const GCVM_L2_PROTECTION_FAULT_ADDR_HI32: (usize, u32) = (0, 0x15ce);
@@ -199,6 +201,23 @@ pub mod regs {
     pub const INV_REQ__INVALIDATE_L2_PDE1: u32 = 0x0020_0000;
     pub const INV_REQ__INVALIDATE_L2_PDE2: u32 = 0x0040_0000;
     pub const INV_REQ__INVALIDATE_L1_PTES: u32 = 0x0080_0000;
+}
+
+/// Take the VM fault the hub recorded, if any: its status and page, cleared so that it is reported once.
+///
+/// The order of `gmc_v11_0_process_interrupt`: a dummy read first, because the status may lag behind the fault on this
+/// GRBM interface; then the status, the address, and the clear. Nothing else clears the status, so a fault left in it
+/// would be reported against every later process's first launch.
+pub fn take_fault<R: Regs>(gc: &mut Block<'_, R>) -> Option<(u32, u64)> {
+    let _ = gc.read(regs::GCVM_L2_PROTECTION_FAULT_STATUS);
+    let status = gc.read(regs::GCVM_L2_PROTECTION_FAULT_STATUS);
+    if status == 0 {
+        return None;
+    }
+    let lo = gc.read(regs::GCVM_L2_PROTECTION_FAULT_ADDR_LO32);
+    let hi = gc.read(regs::GCVM_L2_PROTECTION_FAULT_ADDR_HI32);
+    gc.modify(regs::GCVM_L2_PROTECTION_FAULT_CNTL, |v| v | regs::GCVM_L2_PROTECTION_FAULT_CNTL__CLEAR_PROTECTION_FAULT_STATUS_ADDR);
+    Some((status, (u64::from(hi) << 32 | u64::from(lo)) << 12))
 }
 
 /// What the hub keeps context 0 away from, read from `gc`.

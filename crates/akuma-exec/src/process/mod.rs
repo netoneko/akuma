@@ -467,6 +467,7 @@ pub use crate::box_registry::{
     BoxInfo, register_box, unregister_box, list_boxes,
     find_box_by_name, get_box_name, get_box_info, find_primary_box,
     init_box_registry, registry_snapshot,
+    BoxOption, UnameRelease, set_box_option, box_uname_release,
 };
 
 /// Box permission checks. Every syscall that crosses a box boundary — register,

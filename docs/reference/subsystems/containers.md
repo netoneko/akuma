@@ -58,6 +58,7 @@ the box's recorded `creator_pid`.
 | `KILL_BOX` | `can_kill_box`. The namespace and the box's SysV message queues are dropped only after the kill succeeds | `EPERM` |
 | `SPAWN_EXT` (`box_id != 0`) | `can_access_box` — the child inherits that box's `box_id` **and** its mount namespace. `box_id == 0` means "inherit the caller's box" and is unchecked | `EPERM` |
 | `SET_BOX_STACK` | `can_access_box` | `EPERM` |
+| `SET_BOX_OPTION` | `can_configure_box`: `can_access_box`, but never the caller's own box and never box 0. A new per-box setting is a new `BoxOption`, not a new syscall number. Option 1 is `uname -r` inside the box; nested boxes inherit it | `EPERM` |
 | `MOUNT_IN_NS` | caller must be box 0. With fstype `overlay` at `/`, the target box must additionally have **no processes** and a still-pristine root | `EPERM` |
 | `MOUNT` | caller must be box 0 (since 2026-08-11 — a boxed process could previously mount into its own namespace) | `EPERM` |
 | `UMOUNT2` | caller must be box 0 (since 2026-08-11 — a box could previously unmount anything but `/`); real since 2026-08-24, always `EBUSY` on `/` | `EPERM` |
@@ -422,6 +423,21 @@ installs under `/usr/local/bin` and every official Entrypoint died on
 `exec: <prog>: not found`. `box run` still resolves a bare Entrypoint against the
 standard `PATH` directories itself, since the kernel's spawn takes a path.
 
+### Standard streams
+
+- **Foreground** (`box run`, `box open`, `box use -i`, a `RUN` step): `SPAWN_EXT` with `SPAWN_STDIO_INHERIT` (`flags`
+  bit 2). The program gets the caller's descriptors 0, 1 and 2, whatever they are, and on a pty the caller's controlling
+  terminal and process group. Its `TerminalState` stays its own. It cannot be combined with `stdin_ptr` (`EINVAL`).
+- **Detached** (`-d`, `box use` without `-i`) and **herd services**: without the flag, a kernel channel, read through
+  `ChildStdout` (herd's log) or handed over by `reattach`.
+- **`reattach` joins channels, not descriptors.** It is no way to show a program's output on a pipe, a pty or a file:
+  a caller made by `fork` + `execve` (every ssh session) has its *parent's* channel. `box grab` therefore starts a helper
+  that owns a channel, reattaches the helper, and copies.
+- **A descriptor can cross into a box**, so its path may name another file there. Read, write and append on an open file
+  go by its inode whenever the path does not lead to its mount.
+
+Why: [`../../archive/BOX_OUTPUT_LOST_OVER_SSH.md`](../../archive/BOX_OUTPUT_LOST_OVER_SSH.md).
+
 ### Not implemented
 - **No per-process credentials**, and this is the live blocker for running an
   official image under its own Entrypoint. `setresuid`/`setuid`/`setgid`/
@@ -493,6 +509,7 @@ Regression: `scripts/box_amd64_suite.py`. History and open items:
 - `archive/BWRAP_ON_BOXES.md` — real bubblewrap on private namespaces; `archive/BOX0_ONLY_AUDIT.md` — what a box's root
   can still reach.
 - `archive/AKUMA_AMD64_BOXES_AUDIT.md` — boxes on amd64: eight faults and the suite.
+- `archive/BOX_OUTPUT_LOST_OVER_SSH.md` — why a foreground container inherits descriptors.
 - `archive/BOX_CONTAINERS.md`, `archive/CONTAINERS_STAGE_1_PLAN.md`,
   `archive/CONTAINERS_STAGE_2_PLAN.md`, `archive/RUMP_PLUS_HERD.md`.
 - `archive/BOX_PTY_INTERACTIVE_SHELL.md`, `archive/BOX_SUBDIR_FS_LIMITATIONS.md`.

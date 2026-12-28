@@ -315,16 +315,52 @@ pub struct RunArgs {
     /// passthrough request the caller resolves against its own environment
     /// before composing — this layer keeps it verbatim.
     pub env: Vec<String>,
+    /// `--uname`: what `uname -r` answers inside the box (`SET_BOX_OPTION`'s value). `None` leaves it to
+    /// [`uname_for`].
+    pub uname: Option<u64>,
     pub image: String,
     /// Everything after the image name, untouched — including anything that
     /// looks like a flag, which belongs to the container's program, not to us.
     pub argv: Vec<String>,
 }
 
+/// `box run`'s default `--uname`: `linux`. An image is a Linux userland, and glibc in one refuses to start under
+/// Akuma's own `0.0.x` (`FATAL: kernel too old`).
+pub const UNAME_DEFAULT: u64 = 2;
+
+/// The image label that says what `uname -r` should answer in its containers, with `--uname`'s values
+/// (`LABEL sh.akuma.uname=akuma`).
+pub const UNAME_LABEL: &str = "sh.akuma.uname";
+
+/// The mode a container starts with: the flag, else the image's [`UNAME_LABEL`], else [`UNAME_DEFAULT`].
+///
+/// # Errors
+/// The label's value, if it is not one `--uname` takes and no flag overrides it.
+pub fn uname_for<'a>(flag: Option<u64>, label: Option<&'a str>) -> Result<u64, &'a str> {
+    match (flag, label) {
+        (Some(mode), _) => Ok(mode),
+        (None, Some(v)) => uname_mode(v).ok_or(v),
+        (None, None) => Ok(UNAME_DEFAULT),
+    }
+}
+
+/// `--uname`'s value as `SET_BOX_OPTION`'s: `host` 0 (whatever the host answers), `akuma` 1, `linux` 2.
+#[must_use]
+pub fn uname_mode(value: &str) -> Option<u64> {
+    match value {
+        "host" => Some(0),
+        "akuma" => Some(1),
+        "linux" => Some(2),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunArgsError {
     /// A flag that takes a value was last on the line.
     MissingValue(&'static str),
+    /// A flag's value is not one it accepts.
+    BadValue(&'static str),
     /// No image was named.
     NoImage,
 }
@@ -360,6 +396,10 @@ pub fn parse_run_args(args: &[&str]) -> Result<RunArgs, RunArgsError> {
             "-e" | "--env" => out.env.push(value_of(args, &mut i, "--env")?),
             "-w" | "--workdir" => out.workdir = Some(value_of(args, &mut i, "--workdir")?),
             "-u" | "--user" => out.user = Some(value_of(args, &mut i, "--user")?),
+            "--uname" => {
+                let v = value_of(args, &mut i, "--uname")?;
+                out.uname = Some(uname_mode(&v).ok_or(RunArgsError::BadValue("--uname"))?);
+            }
             _ => {
                 out.image = String::from(arg);
                 out.argv = args[i..].iter().map(|a| String::from(*a)).collect();
@@ -604,6 +644,25 @@ mod tests {
     fn no_name_maps_to_box_zero() {
         // Box 0 is the host: a container landing there would not be contained.
         assert_ne!(box_id_for(""), 0);
+    }
+
+    #[test]
+    fn uname_is_the_flag_then_the_label_then_linux() {
+        assert_eq!(uname_for(None, None), Ok(2));
+        assert_eq!(uname_for(None, Some("akuma")), Ok(1));
+        assert_eq!(uname_for(Some(0), Some("akuma")), Ok(0));
+        assert_eq!(uname_for(None, Some("5.4")), Err("5.4"));
+        assert_eq!(uname_for(Some(2), Some("5.4")), Ok(2));
+    }
+
+    #[test]
+    fn uname_takes_three_modes_and_refuses_the_rest() {
+        assert_eq!(parse_run_args(&["--uname", "akuma", "img"]).unwrap().uname, Some(1));
+        assert_eq!(parse_run_args(&["--uname", "linux", "img"]).unwrap().uname, Some(2));
+        assert_eq!(parse_run_args(&["--uname", "host", "img"]).unwrap().uname, Some(0));
+        assert_eq!(parse_run_args(&["img"]).unwrap().uname, None);
+        assert_eq!(parse_run_args(&["--uname", "6.1", "img"]), Err(RunArgsError::BadValue("--uname")));
+        assert_eq!(parse_run_args(&["--uname"]), Err(RunArgsError::MissingValue("--uname")));
     }
 
     #[test]

@@ -4273,6 +4273,7 @@ fn test_box_isolation_syscall_guards() {
             creator_pid: 1,
             primary_pid: 1,
             parent_box_id: Some(0),
+            uname_release: akuma_exec::process::UnameRelease::Inherit,
         });
     }
 
@@ -4362,6 +4363,9 @@ fn test_box_isolation_syscall_guards() {
     ]), EPERM);
 
     // 7. Repointing a sibling's network stack at a rump server it does not own.
+    // 7b. Changing a sibling's settings, and its own: both are for whoever manages the box.
+    check!("set_box_option(sibling)", handle_syscall(nr::SET_BOX_OPTION, &[BOX_B, nr::BOX_OPTION_UNAME, 1, 0, 0, 0]), EPERM);
+    check!("set_box_option(own box)", handle_syscall(nr::SET_BOX_OPTION, &[BOX_A, nr::BOX_OPTION_UNAME, 1, 0, 0, 0]), EPERM);
     check!("set_box_stack(sibling)", handle_syscall(nr::SET_BOX_STACK, &[BOX_B, 1, 0, 0, 0, 0]), EPERM);
 
     // 8. Unmounting the jail root. The namespace goes empty, and `with_fs` then
@@ -8746,6 +8750,7 @@ fn test_box_crossing_spawn_gets_fresh_terminal_state() {
         creator_pid: 1,
         primary_pid: 1,
         parent_box_id: Some(0),
+        uname_release: akuma_exec::process::UnameRelease::Inherit,
     });
 
     let tid = current_thread_id();
@@ -9493,6 +9498,7 @@ fn test_kill_box_removes_its_msgqueues() {
         creator_pid: 1,
         primary_pid: 1,
         parent_box_id: Some(0),
+        uname_release: akuma_exec::process::UnameRelease::Inherit,
     });
 
     // Create the queue as a process inside the box, then leave it.

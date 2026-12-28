@@ -1970,6 +1970,8 @@ fn exit_teardown(status: u64) {
     if let Some(p) = current_process() {
         // A process that owned `/dev/fb0` hands the screen back as it exits.
         crate::fbdev::release(p.tgid);
+        // `/dev/gpu0` too, and only here: a `close` leaves the mappings, so the process still drives the GPU.
+        crate::gpudev::release(p.tgid);
         // The rest of the exit is both kernels' one sequence: close the fds,
         // mark the process a zombie, reparent the group's children to init,
         // publish the exit to the parent, complete a vfork. The publish is last,

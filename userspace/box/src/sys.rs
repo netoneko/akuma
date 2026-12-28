@@ -37,7 +37,7 @@ pub struct SpawnOptions {
     /// on a newer kernel and simply gets the default environment.
     pub env_ptr: u64,
     pub env_len: usize,
-    /// The child's credentials, applied only when `cred_flags` has
+    /// The child's credentials, applied only when `flags` has
     /// [`SPAWN_CREDS_SET`] — set them with [`SpawnOptions::set_creds`].
     /// Appended like `env_*`: a kernel that predates them reads the first 88
     /// bytes and the child inherits the caller's credentials, as before. The
@@ -46,11 +46,16 @@ pub struct SpawnOptions {
     pub gid: u32,
     pub groups_ptr: u64,
     pub ngroups: u32,
-    pub cred_flags: u32,
+    pub flags: u32,
 }
 
-/// `SpawnOptions::cred_flags`: apply `uid`/`gid`/`groups` to the child.
+/// `SpawnOptions::flags`: apply `uid`/`gid`/`groups` to the child.
 pub const SPAWN_CREDS_SET: u32 = 1;
+/// `SpawnOptions::flags`: the child reads and writes the caller's own
+/// descriptors 0, 1 and 2, whatever they are, as after `fork` + `exec`. What a
+/// foreground container wants; without it the child writes a channel only the
+/// caller's `SpawnResult::stdout_fd` can read (herd's log, a detached box).
+pub const SPAWN_STDIO_INHERIT: u32 = 2;
 
 impl SpawnOptions {
     /// Start the child as `uid`/`gid` with supplementary `groups` — `box run`'s
@@ -61,7 +66,7 @@ impl SpawnOptions {
         self.gid = gid;
         self.groups_ptr = groups.as_ptr() as u64;
         self.ngroups = groups.len() as u32;
-        self.cred_flags |= SPAWN_CREDS_SET;
+        self.flags |= SPAWN_CREDS_SET;
     }
 }
 
@@ -80,12 +85,12 @@ impl SpawnOptions {
 #[cfg(feature = "akuma")]
 use libakuma::syscall::{
     KILL_BOX as SYSCALL_KILL_BOX, REGISTER_BOX as SYSCALL_REGISTER_BOX,
-    SET_BOX_STACK as SYSCALL_SET_BOX_STACK, SPAWN_EXT as SYSCALL_SPAWN_EXT,
+    SET_BOX_STACK as SYSCALL_SET_BOX_STACK, SET_BOX_OPTION as SYSCALL_SET_BOX_OPTION, SPAWN_EXT as SYSCALL_SPAWN_EXT,
 };
 
 #[cfg(feature = "akuma")]
 mod calls {
-    use super::{SpawnOptions, SYSCALL_KILL_BOX, SYSCALL_REGISTER_BOX, SYSCALL_SET_BOX_STACK, SYSCALL_SPAWN_EXT};
+    use super::{SpawnOptions, SYSCALL_KILL_BOX, SYSCALL_REGISTER_BOX, SYSCALL_SET_BOX_STACK, SYSCALL_SET_BOX_OPTION, SYSCALL_SPAWN_EXT};
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -117,6 +122,15 @@ mod calls {
     /// so the kernel routes that box's AF_INET syscalls to its rump_server.
     pub fn set_box_stack_rump(box_id: u64) {
         libakuma::syscall(SYSCALL_SET_BOX_STACK, box_id, 1, 0, 0, 0, 0);
+    }
+
+    /// `SET_BOX_OPTION`'s option for [`set_box_uname`].
+    const BOX_OPTION_UNAME: u64 = 1;
+
+    /// What `uname -r` answers inside the box: `SET_BOX_OPTION`'s option 1 (0 the host's, 1 Akuma's, 2 Linux-shaped).
+    /// A kernel without the call answers `ENOSYS` and the box keeps the host's answer, which is what it had.
+    pub fn set_box_uname(box_id: u64, mode: u64) {
+        libakuma::syscall(SYSCALL_SET_BOX_OPTION, box_id, BOX_OPTION_UNAME, mode, 0, 0, 0);
     }
 
     /// Spawn `path` under `options`. `args` excludes `path` itself; the
@@ -212,7 +226,7 @@ mod calls {
 }
 
 #[cfg(feature = "akuma")]
-pub use calls::{kill_box, register_box, set_box_stack_rump, spawn_ext, spawn_ext_env};
+pub use calls::{kill_box, register_box, set_box_stack_rump, set_box_uname, spawn_ext, spawn_ext_env};
 
 #[cfg(test)]
 mod tests {
@@ -242,6 +256,6 @@ mod tests {
         assert_eq!(core::mem::offset_of!(SpawnOptions, gid), 92);
         assert_eq!(core::mem::offset_of!(SpawnOptions, groups_ptr), 96);
         assert_eq!(core::mem::offset_of!(SpawnOptions, ngroups), 104);
-        assert_eq!(core::mem::offset_of!(SpawnOptions, cred_flags), 108);
+        assert_eq!(core::mem::offset_of!(SpawnOptions, flags), 108);
     }
 }

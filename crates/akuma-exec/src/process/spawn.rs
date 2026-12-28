@@ -7,6 +7,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 use alloc::sync::Arc;
 use alloc::format;
+use core::sync::atomic::Ordering;
 
 use crate::runtime::{runtime, config};
 use crate::process::types::{Pid, DEFAULT_ENV};
@@ -258,7 +259,7 @@ pub fn spawn_process_with_creds(
     pty: bool,
     creds: Option<super::Creds>,
 ) -> Result<(usize, Arc<ProcessChannel>, Pid), String> {
-    spawn_process_named(path, None, false, args, env, stdin, cwd, box_id, pty, creds, None)
+    spawn_process_named(path, None, false, args, env, stdin, cwd, box_id, pty, creds, Stdio::Own)
 }
 
 /// A process that takes over a terminal that already exists, instead of being
@@ -275,6 +276,24 @@ pub struct Attach {
     pub channel: Arc<ProcessChannel>,
     pub terminal: Arc<spinning_top::Spinlock<akuma_tty::TerminalState>>,
     pub pid: Option<Pid>,
+}
+
+/// Where a spawned child's standard streams go.
+pub enum Stdio {
+    /// To a channel of its own, which the spawner reads through `ChildStdout`:
+    /// a supervisor's service, a detached container.
+    Own,
+    /// To a terminal that already exists.
+    Attach(Attach),
+    /// To wherever the caller's go, as after `fork` + `exec`: descriptors 0, 1
+    /// and 2 are the caller's, whatever they name (a pipe, a pty, a file), and
+    /// so are the I/O channel behind the ones that name a channel and, when a
+    /// pty controls the caller, its controlling terminal and process group. A
+    /// foreground container.
+    ///
+    /// The child's `TerminalState` stays its own when it enters a box
+    /// ([`spawn_inherits_terminal`]).
+    Inherit,
 }
 
 #[cfg(feature = "elf-loader")]
@@ -300,7 +319,7 @@ pub fn spawn_process_named(
     box_id: u64,
     pty: bool,
     creds: Option<super::Creds>,
-    attach: Option<Attach>,
+    stdio: Stdio,
 ) -> Result<(usize, Arc<ProcessChannel>, Pid), String> {
     // NOTE: the LifecycleGuard is acquired at the PUBLISH point (just before
     // `register_process`, below), NOT here. The whole load phase above it — path/
@@ -479,8 +498,8 @@ pub fn spawn_process_named(
     }
 
     // Set the channel in the process struct (UNIFIED I/O)
-    let attach_terminal = match attach {
-        Some(Attach { channel: io, terminal, pid }) => {
+    let attach_terminal = match stdio {
+        Stdio::Attach(Attach { channel: io, terminal, pid }) => {
             process.channel.set(Some(io));
             if let Some(pid) = pid {
                 process.pid = pid;
@@ -489,8 +508,24 @@ pub fn spawn_process_named(
             }
             Some(terminal)
         }
-        None => {
+        Stdio::Own => {
             process.channel.set(Some(channel.clone()));
+            None
+        }
+        Stdio::Inherit => {
+            let caller = read_current_pid()
+                .and_then(lookup_process_shared)
+                .ok_or("No calling process to take the standard streams from")?;
+            process.fds = Arc::new(caller.fds.clone_stdio());
+            process.channel.set(caller.channel.get());
+            // Job control on a pty works by process group: outside the
+            // foreground one, `^C` misses the child and a shell in it waits to
+            // be brought to the foreground.
+            let ctty = caller.ctty.load(Ordering::Relaxed);
+            if ctty != 0 {
+                process.ctty.store(ctty, Ordering::Relaxed);
+                process.pgid.set(caller.pgid.get());
+            }
             None
         }
     };

@@ -145,6 +145,21 @@ impl SharedFdTable {
             fd_view!(self.table, self.cloexec, self.nonblock)
                 .fork_copy(|fd| !matches!(fd, FileDescriptor::EpollFd(_)))
         });
+        Self::from_forked(forked)
+    }
+
+    /// The table of a spawned child that shares this one's standard streams
+    /// ([`FdTable::stdio_copy`]), one reference taken per descriptor.
+    #[must_use]
+    pub fn clone_stdio(&self) -> Self {
+        Self::from_forked(with_irqs_disabled(|| {
+            fd_view!(self.table, self.cloexec, self.nonblock)
+                .stdio_copy(|fd| !matches!(fd, FileDescriptor::EpollFd(_)))
+        }))
+    }
+
+    /// Take the references a copied table owes and give it its locks.
+    fn from_forked(forked: akuma_fdtable::Forked<FileDescriptor>) -> Self {
         for entry in forked.names.values() {
             clone_fd_refs(entry);
         }

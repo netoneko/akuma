@@ -299,6 +299,18 @@ pub(super) fn sys_uname(buf: u64) -> u64 {
             }
         }
     }
+    // A box's own release (`SET_BOX_OPTION`), over the kernel's: decided under the registry lock, written after it.
+    let (caller_box, _) = super::caller_box_and_pid();
+    let release = match akuma_exec::process::box_uname_release(caller_box) {
+        akuma_exec::process::UnameRelease::Inherit => None,
+        akuma_exec::process::UnameRelease::Akuma => Some(crate::version::RELEASE),
+        akuma_exec::process::UnameRelease::Linux => Some(crate::version::LINUX_COMPAT_RELEASE),
+    };
+    if let Some(release) = release
+        && copy_to_user(buf + (2 * UTS_FIELD_LEN) as u64, uts_join(&[release]).as_bytes()).is_err()
+    {
+        return EFAULT;
+    }
     // Overlay the two writable fields. Copied out under the lock and written
     // after it drops: `copy_to_user` can fault.
     for (index, cell) in [(1usize, &NODENAME), (5, &DOMAINNAME)] {
@@ -1646,7 +1658,7 @@ pub struct SpawnOptions {
     /// which `read_user_into` zero-fills past — hence 0 meaning "default".
     pub env_ptr: u64,
     pub env_len: usize,
-    /// The child's credentials, honoured only when `cred_flags` has
+    /// The child's credentials, honoured only when `flags` has
     /// [`SPAWN_CREDS_SET`] — otherwise it inherits the caller's, as every
     /// spawn did before these fields existed. Appended (2026-10-14), so a
     /// caller that supplies the 88-byte layout reads them as zero = unset.
@@ -1663,7 +1675,7 @@ pub struct SpawnOptions {
     /// `akuma_isolation::creds::NGROUPS`.
     pub groups_ptr: u64,
     pub ngroups: u32,
-    pub cred_flags: u32,
+    pub flags: u32,
 }
 akuma_pod::pod!(SpawnOptions {
     cwd_ptr: u64,
@@ -1681,11 +1693,16 @@ akuma_pod::pod!(SpawnOptions {
     gid: u32,
     groups_ptr: u64,
     ngroups: u32,
-    cred_flags: u32,
+    flags: u32,
 });
 
-/// `SpawnOptions::cred_flags`: apply `uid`/`gid`/`groups` to the child.
+/// `SpawnOptions::flags`: apply `uid`/`gid`/`groups` to the child.
 pub const SPAWN_CREDS_SET: u32 = 1;
+/// `SpawnOptions::flags`: the child's standard streams are the caller's.
+///
+/// `akuma_exec::process::Stdio::Inherit`, instead of a channel the caller has
+/// to read. Not together with `stdin_ptr`, which feeds that channel.
+pub const SPAWN_STDIO_INHERIT: u32 = 2;
 
 // This layout is restated independently in userspace (`boxlib::sys::SpawnOptions`,
 // docs/archive/HERD_PLUS_BOX.md) because a kernel crate cannot depend on a
@@ -1710,7 +1727,7 @@ const _: () = {
     assert!(core::mem::offset_of!(SpawnOptions, gid) == 92);
     assert!(core::mem::offset_of!(SpawnOptions, groups_ptr) == 96);
     assert!(core::mem::offset_of!(SpawnOptions, ngroups) == 104);
-    assert!(core::mem::offset_of!(SpawnOptions, cred_flags) == 108);
+    assert!(core::mem::offset_of!(SpawnOptions, flags) == 108);
 };
 
 #[cfg(feature = "exec")]
@@ -1719,7 +1736,7 @@ const _: () = {
 /// privilege-dropping wrapper makes them. `None` = not requested (inherit).
 fn spawn_creds(o: &SpawnOptions) -> Result<Option<akuma_isolation::creds::Creds>, Errno> {
     use akuma_isolation::creds::{CredError, NGROUPS};
-    if o.cred_flags & SPAWN_CREDS_SET == 0 {
+    if o.flags & SPAWN_CREDS_SET == 0 {
         return Ok(None);
     }
     let n = o.ngroups as usize;
@@ -1837,7 +1854,8 @@ pub fn spawn_request(
     let env_vec: Vec<String> = envp.into_iter().map(utf8_lossy_owned).collect();
     let args_refs: Vec<&str> = args_vec.iter().map(String::as_str).collect();
     match akuma_exec::process::spawn_process_named(
-        &path, argv0.as_deref(), own_terminal, Some(&args_refs), Some(&env_vec), stdin, None, 0, pty, None, attach,
+        &path, argv0.as_deref(), own_terminal, Some(&args_refs), Some(&env_vec), stdin, None, 0, pty, None,
+        attach.map_or(akuma_exec::process::Stdio::Own, akuma_exec::process::Stdio::Attach),
     ) {
         Ok((_tid, ch, pid)) => {
             let spawner = akuma_exec::process::current_process_shared().map_or(0, |p| p.pid);
@@ -1928,6 +1946,8 @@ pub fn sys_spawn_ext(path_ptr: UserAddr, options_ptr: UserAddr, options_len: u64
     let args_refs: Vec<&str> = args_vec.iter().skip(1).map(alloc::string::String::as_str).collect();
     let args_opt = if args_refs.is_empty() { None } else { Some(args_refs.as_slice()) };
 
+    let stdio = if o.flags & SPAWN_STDIO_INHERIT == 0 { akuma_exec::process::Stdio::Own } else { akuma_exec::process::Stdio::Inherit };
+    if o.stdin_ptr != 0 && matches!(stdio, akuma_exec::process::Stdio::Inherit) { return Err(Errno::EINVAL); }
     let stdin_data = if o.stdin_ptr != 0 {
         if o.stdin_len > SPAWN_STDIN_MAX { return Err(Errno::E2BIG); }
         let Ok(data) = read_user_vec(o.stdin_ptr, o.stdin_len, SPAWN_STDIN_MAX) else { return Err(Errno::EFAULT) };
@@ -1946,7 +1966,9 @@ pub fn sys_spawn_ext(path_ptr: UserAddr, options_ptr: UserAddr, options_len: u64
     let env_opt = if env_vec.is_empty() { None } else { Some(env_vec.as_slice()) };
 
     let creds = spawn_creds(&o)?;
-    let spawned = akuma_exec::process::spawn_process_with_creds(&path, args_opt, env_opt, stdin_slice, cwd_ref, o.box_id, false, creds);
+    let spawned = akuma_exec::process::spawn_process_named(
+        &path, None, false, args_opt, env_opt, stdin_slice, cwd_ref, o.box_id, false, creds, stdio,
+    );
     // Every failure below collapses to ENOMEM for the caller; the reason is the
     // only thing that tells a missing file from a full slot table.
     if let Err(ref e) = spawned {
@@ -1992,6 +2014,25 @@ pub fn sys_set_box_stack(box_id: u64, stack: u64) -> u64 {
     #[cfg(not(feature = "rump"))]
     let _ = (box_id, stack);
     0
+}
+
+/// `SET_BOX_OPTION(box_id, option, value)` — one setting of a whole box (`nr::SET_BOX_OPTION`; the options are
+/// `akuma_isolation::box_registry::BoxOption`).
+///
+/// For whoever manages the box, never the box itself ([`can_configure_box`]). `EINVAL` for an option or a value that
+/// does not exist, `EPERM` for the host (box 0), the caller's own box or one outside its reach, `ESRCH` for a box
+/// that is not registered.
+///
+/// [`can_configure_box`]: akuma_exec::process::box_access::can_configure_box
+#[cfg(feature = "akuma-native")]
+pub fn sys_set_box_option(box_id: u64, option: u64, value: u64) -> u64 {
+    let Some(option) = akuma_exec::process::BoxOption::from_raw(option, value) else { return EINVAL };
+    let (caller_box, caller_pid) = super::caller_box_and_pid();
+    let registry = akuma_exec::process::registry_snapshot();
+    if !akuma_exec::process::box_access::can_configure_box(&registry, CallerBox(BoxId(caller_box)), BoxId(box_id), caller_pid) {
+        return EPERM;
+    }
+    if akuma_exec::process::set_box_option(box_id, option) { 0 } else { ESRCH }
 }
 
 /// `CLOSE_CHILD_STDIN(pid)` — deliver EOF to a spawned child's stdin.

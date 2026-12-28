@@ -21,7 +21,7 @@ use akuma_amdgpu::GpuAddr;
 use akuma_amdgpu::codeobj::{self, Launch};
 use akuma_amdgpu::hsameta::{self, Shape};
 use akuma_gpu_map::{Kind, Mapping, store_fence};
-use akuma_hip::{Arena, Configs, HipError, Registry, check_shape};
+use akuma_hip::{Arena, HipError, Registry, check_shape};
 use akuma_amdgpu::compute::pm4::gcr;
 use gpu_run::{CODE, CODE_BYTES, COMPUTE, GART_CONTROL, GART_VA, Gpu, Launcher, Q_FENCE, Q_KERNARGS, Q_KERNARGS_BYTES, Window};
 
@@ -93,7 +93,6 @@ pub struct Runtime {
     arena: Arena,
     mc_base: u64,
     pub registry: Registry,
-    pub configs: Configs,
     /// `AKUMA_HIP_LAUNCH` (default 4), for A/B measurement: 0 the one-shot
     /// `dispatch_and_wait` (21.7 us a launch); 1 a persistent [`Launcher`], fence in VRAM, full
     /// acquire (11.5); 2 as 1 with the fence in RAM (6.5); 3 as 2 with the kernel arguments in
@@ -118,6 +117,9 @@ pub struct Runtime {
     /// A wait timed out: the queue is stuck and nothing queued after it will run. Every later
     /// launch and wait fails at once rather than after its own [`LAUNCH_TIMEOUT_US`].
     wedged: bool,
+    /// A kernel of this process missed a page. What it computed is not to be trusted, so every
+    /// later wait fails too (the GPU itself reports a fault once).
+    faulted: bool,
     /// `AKUMA_HIP_WAIT=<TSC ticks>` ([`PARK_TICKS`]): park on the fence (`MWAITX`) for up to that
     /// long between polls; 0 spins.
     park: u32,
@@ -236,7 +238,6 @@ impl Runtime {
             arena,
             mc_base,
             registry: Registry::new(),
-            configs: Configs::new(),
             mode,
             last_seq: 0,
             done_seq: 0,
@@ -246,6 +247,7 @@ impl Runtime {
             unrung: 0,
             launcher: None,
             wedged: false,
+            faulted: false,
             park: std::env::var("AKUMA_HIP_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(PARK_TICKS),
             scratch,
             code_dirty: true,
@@ -596,7 +598,7 @@ impl Runtime {
     }
 
     const fn check_wedged(&self) -> Result<(), HipError> {
-        if self.wedged { Err(HipError::LaunchFailure) } else { Ok(()) }
+        if self.wedged || self.faulted { Err(HipError::LaunchFailure) } else { Ok(()) }
     }
 
     /// Open the queue and wait out whatever an earlier process left on it. A killed process's
@@ -613,7 +615,12 @@ impl Runtime {
         self.done_seq = seq - 1;
         self.last_seq = seq;
         self.wait_for(seq, "init, draining the queue")
-            .map_err(|_| refuse(HipError::NoDevice, "init: the queue is stuck on an earlier process's launch; reload it: gpu queue; gpu gart"))
+            .map_err(|_| refuse(HipError::NoDevice, "init: the queue is stuck on an earlier process's launch; reload it: gpu queue; gpu gart"))?;
+        // Theirs, not ours: taken here so that this process's first wait does not fail for it.
+        if let (status @ 1.., page) = self.gpu.vm_fault() {
+            std::eprintln!("akuma-hip: an earlier process left a VM fault, status {status:#x} page {page:#x}; cleared");
+        }
+        Ok(())
     }
 
     /// Wait until the fence reaches `seq` (sequences only grow within a process).
@@ -814,7 +821,10 @@ impl Runtime {
     fn check_fault(&mut self, name: &str) -> Result<(), HipError> {
         match self.gpu.vm_fault() {
             (0, _) => Ok(()),
-            (status, page) => Err(refuse(HipError::LaunchFailure, &format!("{name}: VM fault status {status:#x} page {page:#x}"))),
+            (status, page) => {
+                self.faulted = true;
+                Err(refuse(HipError::LaunchFailure, &format!("{name}: VM fault status {status:#x} page {page:#x}")))
+            }
         }
     }
 
