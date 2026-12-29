@@ -545,6 +545,21 @@ fn create_and_read_symlink() {
     assert!(fs.exists("/link.txt"));
 }
 
+/// 59 bytes is the longest target stored in the inode; 60 takes a block. `e2fsck` calls a 60-byte inline link invalid
+/// and clears it (found 2026-12-29 on `/etc/ssl/certs`, whose QuoVadis link points at a 60-byte path).
+#[test]
+fn a_60_byte_symlink_target_takes_a_block() {
+    let fs = mount_empty();
+    for (len, inline) in [(58, true), (59, true), (60, false), (61, false)] {
+        let (link, target) = (format!("/l{len}"), "t".repeat(len));
+        fs.create_symlink(&link, &target).unwrap();
+        assert_eq!(fs.read_symlink(&link).unwrap(), target);
+        let state = fs.state.read();
+        let ino = fs.lookup_path_internal(&state, &link).unwrap();
+        assert_eq!(fs.read_inode(&state, ino).unwrap().sectors_used == 0, inline, "{len} bytes");
+    }
+}
+
 // ── AF_UNIX socket nodes (S_IFSOCK) ─────────────────────────────────
 
 /// A socket node must `stat` as `S_IFSOCK` (0o14xxxx), not as a regular file.

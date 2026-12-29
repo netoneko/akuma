@@ -321,6 +321,10 @@ An undercounted inode is freed by the first unlink or rename-over of any one of 
 to do so. `e2fsck -fn` reports "ref count is 1, should be N". Incident:
 [`MKDISK_BUSYBOX_LINK_COUNT.md`](../../archive/MKDISK_BUSYBOX_LINK_COUNT.md).
 
+**Short symlinks.** A target of up to 59 bytes is stored in the inode; 60 bytes or more takes a data block. A 60-byte
+inline target is still read (older kernels wrote them), never written: `e2fsck` deletes it. Incident:
+[`EXT2_60_BYTE_SYMLINK.md`](../../archive/EXT2_60_BYTE_SYMLINK.md).
+
 ## procfs
 
 `src/vfs/proc.rs`. Entries:

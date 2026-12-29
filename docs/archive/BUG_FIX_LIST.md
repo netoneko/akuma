@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1917
-- **Docs contributing at least one fix:** 594
+- **Total distinct fixes counted:** 1918
+- **Docs contributing at least one fix:** 595
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -28,7 +28,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.2% | 16 |
 | SSH | 65 | 3.4% | 25 |
-| VFS & Filesystem | 160 | 8.4% | 54 |
+| VFS & Filesystem | 161 | 8.4% | 55 |
 | Boot & Drivers | 202 | 10.5% | 48 |
 | Signals & Exceptions | 62 | 3.2% | 26 |
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
@@ -2079,7 +2079,7 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (160 fixes, 54 docs)
+## VFS & Filesystem (161 fixes, 55 docs)
 
 ### docs/archive/SYMLINKED_DIRECTORY_PATHS.md
 - `open(link, O_DIRECTORY)` was `ENOTDIR` for a link to a directory, so listing through a link failed; the target decides now, for `O_CREAT` too.
@@ -2087,6 +2087,9 @@ aren't recorded anywhere else.)
 
 ### docs/archive/EXT2_SYNC_WRITE_COST.md
 - Every ext2 file write flushed its data and inode-table blocks to the device before returning (132 µs for an 80-byte append on the yoga7's NVMe against 1.3 µs on Linux), so a program logging to a file on the root crawled; `/dev/power` `ext2_flush_ms` defers data writes to a periodic flusher (off by default; `fsync`/`sync`/`reboot` still flush at once)
+
+### docs/archive/EXT2_60_BYTE_SYMLINK.md
+- A symlink whose target is exactly 60 bytes was stored inline, where the format allows 59; `e2fsck` calls it invalid and deletes it on repair.
 
 ### docs/archive/EXT2_DIRENT_OVERRUN_PANIC.md
 - `add_dir_entry` trusted an on-disk `rec_len` that ran past the directory, so creating a file there indexed past the buffer and panicked the kernel inside the BKL, wedging every core (yoga7, Chromium scrolling); `add_dir_entry` and `remove_dir_entry` now check each entry and return `Corrupt`

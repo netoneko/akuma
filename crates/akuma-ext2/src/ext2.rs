@@ -596,8 +596,9 @@ const DEFAULT_SOCKET_PERMS: u16 = S_IFSOCK | 0o755;
 /// umask in this kernel, as for sockets).
 const DEFAULT_FIFO_PERMS: u16 = S_IFIFO | 0o644;
 
-/// Maximum target length for fast (inline) symlinks.
-/// Stored in direct_blocks[12] + indirect + double_indirect + triple_indirect = 60 bytes.
+/// Size of the inline symlink window: direct_blocks[12] + indirect + double_indirect + triple_indirect = 60 bytes.
+/// A target is **stored** there only when it is shorter than this (the format reserves the last byte for a NUL, and
+/// `e2fsck` clears a 60-byte inline link); one of exactly 60 bytes is still read, older kernels wrote them.
 pub(crate) const FAST_SYMLINK_MAX: usize = 60;
 
 /// Directory entry file type constants
@@ -3545,7 +3546,7 @@ impl<B: BlockDevice> Ext2Filesystem<B> {
             ..Default::default()
         };
 
-        if target_bytes.len() <= FAST_SYMLINK_MAX {
+        if target_bytes.len() < FAST_SYMLINK_MAX {
             // Fast symlink: store the target across the 15 pointer words —
             // bytes 40..100 of the serialized inode, Linux's exact convention
             // (docs/archive/AKUMA_EXT2_CLEANUP.md §3).
