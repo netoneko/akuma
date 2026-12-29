@@ -399,8 +399,8 @@ what is unconfirmed: [`../../archive/AKUMA_FIRECRACKER_KVM.md`](../../archive/AK
   MMIO address is returned through the run page and completed at the next `RUN`. A registered `IOEVENTFD` doorbell signals its
   eventfd and never leaves the kernel; an `IRQFD` eventfd is **polled** at every entry and idle wake and raises PIC pin `gsi`
   (< 16): up to a millisecond of interrupt latency, no waker hook yet.
-- **Never put a large value on the kernel stack in this path.** The kernel stack is **32 KiB with no guard page** (heap-allocated,
-  `sched::STACK_SIZE`); an overflow corrupts the neighbouring heap chunk. The vCPU, its CPUID table, FPU image and event
+- **Never put a large value on the kernel stack in this path.** The kernel stack is **32 KiB** (heap-allocated,
+  `sched::STACK_SIZE`); an overflow hits its guard page and stops the machine. The vCPU, its CPUID table, FPU image and event
   snapshot are heap-allocated once at `CREATE_VCPU` (fallible) and `RUN` moves pointers; the first version copied ~6 KiB
   through closures and the ryzen died in `talc::free` on the fifth run (`../../archive/AKUMA_FIRECRACKER_KVM.md` § *Metal*).
 - **Split irqchip** (`ENABLE_CAP` 0x79, QEMU's `kernel-irqchip=split`): the platform is the local APICs only, every port

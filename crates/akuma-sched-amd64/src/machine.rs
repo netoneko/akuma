@@ -22,18 +22,40 @@ pub struct Stacks {
     size: usize,
 }
 
+/// One zeroed stack of `size` bytes from the heap, leaked, with nothing below it.
+///
+/// No alignment is promised beyond 8, and none is needed: the context builder masks the entry
+/// slot to 16 (`build_closure_context`) and the trap stack's top is masked by the caller.
+#[must_use]
+pub fn leak_stack(size: usize) -> &'static [AtomicU64] {
+    let words: Vec<AtomicU64> = (0..size / 8).map(|_| AtomicU64::new(0)).collect();
+    words.leak()
+}
+
+/// Bytes of a guard page.
+pub const GUARD_SIZE: usize = 4096;
+
+/// [`leak_stack`] with a page-aligned page of its own directly below it: `(guard, stack)`. The
+/// kernel unmaps the guard, so a stack that overflows faults instead of writing into a neighbour.
+#[must_use]
+pub fn leak_guarded(size: usize) -> (&'static [AtomicU64], &'static [AtomicU64]) {
+    // A whole extra page to align in, less the word the allocation is already aligned to.
+    let block = leak_stack(size + 2 * GUARD_SIZE - 8);
+    let skip = block.as_ptr().align_offset(GUARD_SIZE);
+    block[skip..skip + (GUARD_SIZE + size) / 8].split_at(GUARD_SIZE / 8)
+}
+
 impl Stacks {
     /// Two fresh zeroed stacks of `size` bytes, leaked: a thread's stack must outlive the
     /// frame that made it. Bounded by the slot count, because a slot is given its pair once.
     #[must_use]
     pub fn leak_new(size: usize) -> Self {
-        fn one(size: usize) -> &'static [AtomicU64] {
-            let words: Vec<AtomicU64> = (0..size / 8).map(|_| AtomicU64::new(0)).collect();
-            // No alignment is promised beyond 8, and none is needed: the context builder
-            // masks the entry slot to 16 (`build_closure_context`) and the trap stack's
-            // top is masked by the caller.
-            words.leak()
-        }
+        Self::leak_with(size, leak_stack)
+    }
+
+    /// [`Self::leak_new`] with the kernel's own way to make one stack of `size` bytes.
+    #[must_use]
+    pub fn leak_with(size: usize, one: fn(usize) -> &'static [AtomicU64]) -> Self {
         Self { kernel: one(size), trap: one(size), size }
     }
 
@@ -82,7 +104,7 @@ pub struct Machine<U> {
     /// An FP image on its way between this thread's registers and one of its signal
     /// frames (delivery and `rt_sigreturn`). Not `fx`: a switch during the user copy
     /// saves the live registers over `fx`. Per slot because, with AVX-512 on, an image
-    /// is up to 2,688 bytes, too big for a 32 KiB kernel stack with no guard page.
+    /// is up to 2,688 bytes, too big for a 32 KiB kernel stack.
     pub sig_fx: BorrowCell<FxArea>,
     /// Runs for the life of the kernel and never finishes (a netpoll loop, a core's idle
     /// thread): "all user tasks finished" ignores these.

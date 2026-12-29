@@ -614,9 +614,10 @@ __ap_pml4:   .skip 4096
  * in .bootbss beside the page tables rather than in the high .bss.
  *
  * 256 KiB, and the size is not arbitrary. This stack grows DOWN into the page
- * directories declared immediately above it, so an overflow does not fault on a
- * guard page -- there is no guard page -- it silently rewrites the map the CPU
- * is executing through, and the next instruction fetch triple-faults. The
+ * directories declared immediately above it. Until memory bring-up unmaps the
+ * page below it (`paging::guard_boot_stack`), an overflow does not fault: it
+ * silently rewrites the map the CPU is executing through, and the next
+ * instruction fetch triple-faults. The
  * symptom is a machine that resets with nothing on the screen, which on a board
  * with no serial port is indistinguishable from never having started.
  *
@@ -625,7 +626,10 @@ __ap_pml4:   .skip 4096
  * in a single frame. The grid is smaller now and passed by reference, but the
  * stack is sized so that being wrong about that again is survivable. */
 .section .bss.bootstack, "aw", @nobits
-.align 16
+.align 4096
+.globl __boot_stack_guard
+__boot_stack_guard:
+    .skip 4096
 __boot_stack:
     .skip 256 * 1024
 __boot_stack_top:

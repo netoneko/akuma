@@ -38,6 +38,12 @@ pub trait Platform: 'static {
     /// chains are known to need more than `STACK_SIZE` (the KVM VM task, docs/archive/
     /// KERNEL_STACK_FRAMES.md). Only the slots that ever run one pay for it.
     const LARGE_STACK_SIZE: usize = 128 * 1024;
+    /// Make one zeroed stack of `size` bytes that lives forever. A kernel that can unmap a guard page
+    /// below it (`leak_guarded`) overrides this.
+    #[must_use]
+    fn new_stack(size: usize) -> &'static [AtomicU64] {
+        crate::leak_stack(size)
+    }
     /// Reload `CR3` even when the incoming root equals the active one. A kernel that can prove a root
     /// frame was not freed and reissued (the metal kernel's freed-L0 ring) skips the write; one that
     /// cannot must keep it, because it doubles as the flush a recycled root frame needs.
@@ -276,7 +282,7 @@ fn prepare_slot<P: Platform>(slot: usize, large: bool) -> Option<usize> {
     let stacks = if let Some(stacks) = cell.get() {
         stacks
     } else {
-        cell.set(Stacks::leak_new(size));
+        cell.set(Stacks::leak_with(size, P::new_stack));
         cell.get()?
     };
     m.large_active.store(large, Ordering::Release);

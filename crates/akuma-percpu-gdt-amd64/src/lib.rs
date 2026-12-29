@@ -52,6 +52,16 @@ struct Gdtr {
 /// If `cpu >= MAX_CPUS`, or `cpu`'s slot was already initialised.
 #[cfg(target_arch = "x86_64")]
 pub fn init_cpu(cpu: usize, rsp0: u64) {
+    init_cpu_with_ist(cpu, rsp0, &[]);
+}
+
+/// [`init_cpu`], with interrupt stacks: `ist[n]` is the top of IST slot `n + 1`, for the gates that name
+/// one (`akuma_idt_amd64::Idt::set_ist`). The caller owns the stacks: each is this core's alone.
+///
+/// # Panics
+/// As [`init_cpu`], or if `ist` holds more than 7 stacks.
+#[cfg(target_arch = "x86_64")]
+pub fn init_cpu_with_ist(cpu: usize, rsp0: u64, ist: &[u64]) {
     assert!(cpu < MAX_CPUS, "cpu index out of range for the GDT table");
     assert!(!CLAIMED[cpu].swap(true, Ordering::AcqRel), "GDT slot initialised twice");
     // SAFETY: the slot was claimed just above, so no other `init_cpu` touches it, and `set_rsp0` only
@@ -60,6 +70,9 @@ pub fn init_cpu(cpu: usize, rsp0: u64) {
     unsafe {
         let tss = (&raw mut TSS).cast::<Tss>().add(cpu);
         (*tss).set_rsp0(rsp0);
+        for (i, &top) in ist.iter().enumerate() {
+            (*tss).set_ist(i + 1, top);
+        }
         let gdt = (&raw mut GDT).cast::<[u64; SLOTS]>().add(cpu);
         *gdt = akuma_gdt::table(tss as u64);
         let gdtr = Gdtr { limit: GDT_LIMIT, base: gdt as u64 };

@@ -61,8 +61,7 @@ pub const USER_GATE: u8 = 0xEE;
 /// high: offset[63:32] | reserved(0) << 32
 /// ```
 ///
-/// `ist` is always 0 ("use the current stack"): there is no IST in this kernel
-/// yet, and a double fault therefore runs on the faulting stack.
+/// `ist` is 0 here ("use the current stack"); [`encode_ist`] names one.
 #[must_use]
 pub const fn encode(handler: u64, type_attr: u8) -> (u64, u64) {
     let low = (handler & 0xFFFF)
@@ -71,6 +70,17 @@ pub const fn encode(handler: u64, type_attr: u8) -> (u64, u64) {
         | (((handler >> 16) & 0xFFFF) << 48);
     let high = handler >> 32;
     (low, high)
+}
+
+/// [`encode`] for a gate that runs on interrupt stack `ist` (1-7) of the core's TSS.
+///
+/// # Panics
+/// If `ist` is not 1-7.
+#[must_use]
+pub const fn encode_ist(handler: u64, type_attr: u8, ist: u8) -> (u64, u64) {
+    assert!(ist >= 1 && ist <= 7, "IST slots are 1-7");
+    let (low, high) = encode(handler, type_attr);
+    (low | (ist as u64) << 32, high)
 }
 
 /// One 16-byte gate, as the CPU reads it.
@@ -132,6 +142,15 @@ impl Idt {
     /// As [`Self::set`] with DPL 3: a ring-3 `int n` may raise it.
     pub fn set_user(&self, vector: u8, handler: usize) {
         self.gates[usize::from(vector)].store(encode(handler as u64, USER_GATE));
+    }
+
+    /// As [`Self::set`], on interrupt stack `ist` (1-7).
+    ///
+    /// Every core that loads this table must have that slot set in its TSS first
+    /// (`akuma_percpu_gdt_amd64::init_cpu_with_ist`): the CPU switches to whatever the
+    /// slot holds, and 0 is a double fault inside the handler's own delivery.
+    pub fn set_ist(&self, vector: u8, handler: usize, ist: u8) {
+        self.gates[usize::from(vector)].store(encode_ist(handler as u64, KERNEL_GATE, ist));
     }
 
     /// Point every vector at `handler`.
@@ -232,6 +251,13 @@ mod tests {
         assert_eq!((low >> 40) & 0xFF, u64::from(KERNEL_GATE), "type_attr");
         assert_eq!((low >> 48) & 0xFFFF, 0x1234, "offset[31:16]");
         assert_eq!(high, 0xFFFF_8000, "offset[63:32], reserved zero");
+    }
+
+    #[test]
+    fn an_ist_gate_differs_only_in_the_ist_field() {
+        let (k, kh) = encode(0xFFFF_FFFF_8010_2030, KERNEL_GATE);
+        let (i, ih) = encode_ist(0xFFFF_FFFF_8010_2030, KERNEL_GATE, 2);
+        assert_eq!((k ^ i, kh), (2 << 32, ih));
     }
 
     #[test]

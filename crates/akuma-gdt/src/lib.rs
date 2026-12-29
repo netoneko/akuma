@@ -90,13 +90,14 @@ pub const D_KERNEL_DATA: u64 = 0x00CF_9200_0000_FFFF;
 pub const D_USER_DATA: u64 = 0x00CF_F200_0000_FFFF;
 pub const D_USER_CODE: u64 = 0x00AF_FA00_0000_FFFF;
 
-/// 64-bit TSS. 104 bytes, and the only field this kernel sets is `rsp0`.
+/// 64-bit TSS. 104 bytes; `rsp0` and the IST slots are what a kernel sets.
 ///
 /// `rsp0` is the stack the CPU switches to when an interrupt or exception is
 /// taken **while in ring 3**. Without it, the first ring-3 page fault pushes its
 /// frame onto the user stack — or onto garbage — and escalates to a triple
-/// fault. It is the single reason a TSS exists here; nothing uses the IST slots
-/// yet.
+/// fault. The IST slots hold the stacks of the vectors that must not run on the
+/// interrupted one (`#DF`, `#MC`): a double fault caused *by* the stack cannot be
+/// delivered on it, and an undeliverable double fault resets the machine.
 #[repr(C, packed)]
 pub struct Tss {
     reserved0: u32,
@@ -142,6 +143,26 @@ impl Tss {
     #[must_use]
     pub fn rsp0(&self) -> u64 {
         self.rsp0
+    }
+
+    /// Set interrupt stack `slot` (1-7, the number a gate's `ist` field names) to
+    /// `top`. The CPU switches to it unconditionally for a gate that names it, from
+    /// any ring.
+    ///
+    /// # Panics
+    /// If `slot` is not 1-7.
+    pub fn set_ist(&mut self, slot: usize, top: u64) {
+        assert!((1..=7).contains(&slot), "IST slots are 1-7");
+        let mut ist = self.ist;
+        ist[slot - 1] = top;
+        self.ist = ist;
+    }
+
+    /// Interrupt stack `slot` (1-7); 0 for one never set.
+    #[must_use]
+    pub fn ist(&self, slot: usize) -> u64 {
+        let ist = self.ist;
+        slot.checked_sub(1).and_then(|i| ist.get(i).copied()).unwrap_or(0)
     }
 }
 

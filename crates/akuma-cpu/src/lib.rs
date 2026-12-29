@@ -240,6 +240,7 @@ pub mod ctlreg {
     const CR0_MP: u64 = 1 << 1;
     const CR0_EM: u64 = 1 << 2;
     const CR0_WP: u64 = 1 << 16;
+    const CR4_MCE: u64 = 1 << 6;
     const CR4_OSFXSR: u64 = 1 << 9;
     const CR4_OSXMMEXCPT: u64 = 1 << 10;
     const CR4_OSXSAVE: u64 = 1 << 18;
@@ -305,6 +306,16 @@ pub mod ctlreg {
         };
         #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
         let _ = xcr0;
+    }
+
+    /// Enable machine-check exceptions on this core: `CR4.MCE=1`.
+    ///
+    /// With the bit clear (its value after `INIT`, so on every AP) a machine check does not
+    /// raise vector 18: the CPU shuts down, and the machine resets with nothing printed (APM
+    /// Vol. 2, 9.3.2). The caller has a vector-18 handler installed and has checked CPUID leaf 1
+    /// `EDX` bit 7.
+    pub fn enable_machine_check() {
+        write_cr4(cr4() | CR4_MCE);
     }
 
     /// Enable `CR4.SMEP` and/or `CR4.SMAP` on this core.
@@ -454,16 +465,70 @@ pub mod msr {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct NonCanonical;
 
+    /// One machine-check bank's error registers.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct McaBank {
+        /// `MCi_STATUS`: bit 63 set means the rest describes an error.
+        pub status: u64,
+        /// `MCi_ADDR`, or 0 when `status` says it holds nothing (`ADDRV`, bit 58).
+        pub addr: u64,
+        /// `MCi_MISC0`, or 0 when `status` says it holds nothing (`MISCV`, bit 59).
+        pub misc: u64,
+    }
+
+    /// Banks this core has (`MCG_CAP` bits 7:0), at most 32. The caller has checked CPUID leaf 1
+    /// `EDX` bit 14 (MCA); without it the registers do not exist and reading them is `#GP`.
+    #[must_use]
+    pub fn mca_banks() -> u32 {
+        (read_raw(0x179) & 0xFF).min(32) as u32
+    }
+
+    /// Bank `bank` of this core, or `None` past [`mca_banks`]. Reads only; the CPU keeps the
+    /// error, across a warm reset too, until software clears it. The same CPUID gate.
+    #[must_use]
+    pub fn mca_bank(bank: u32) -> Option<McaBank> {
+        if bank >= mca_banks() {
+            return None;
+        }
+        // `MC0_CTL` is 0x400, four registers a bank: control, status, address, misc. Scalable-MCA
+        // parts keep these as aliases for banks 0-31 (AMD PPR, "MCA Legacy Registers").
+        let base = 0x400 + bank * 4;
+        let status = read_raw(base + 1);
+        let addr = if status >> 58 & 1 == 1 { read_raw(base + 2) } else { 0 };
+        let misc = if status >> 59 & 1 == 1 { read_raw(base + 3) } else { 0 };
+        Some(McaBank { status, addr, misc })
+    }
+
+    /// Clear bank `bank`'s status, so an error already reported is not reported again. Does
+    /// nothing past [`mca_banks`].
+    pub fn mca_clear(bank: u32) {
+        if bank < mca_banks() {
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            // SAFETY: `MCi_STATUS` of a bank `MCG_CAP` says exists; writing 0 is its
+            // architectural clear and touches no memory.
+            unsafe {
+                core::arch::asm!("wrmsr", in("ecx") 0x401 + bank * 4, in("eax") 0u32, in("edx") 0u32,
+                                 options(nomem, nostack, preserves_flags));
+            };
+        }
+    }
+
     /// Read `msr`.
     #[inline(always)]
     pub fn read(msr: Msr) -> u64 {
+        read_raw(msr as u32)
+    }
+
+    /// The one `rdmsr`. Private: a register a caller may name is an [`Msr`] or a function here.
+    #[inline(always)]
+    fn read_raw(msr: u32) -> u64 {
         #[cfg(all(target_os = "none", target_arch = "x86_64"))]
         {
             let (lo, hi): (u32, u32);
-            // SAFETY: copies a register that exists on every x86-64 part into
+            // SAFETY: copies a register the caller knows exists on this part into
             // locals; no memory, no side effect.
             unsafe {
-                core::arch::asm!("rdmsr", in("ecx") msr as u32, out("eax") lo, out("edx") hi,
+                core::arch::asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi,
                                  options(nomem, nostack, preserves_flags));
             };
             (u64::from(hi) << 32) | u64::from(lo)

@@ -7,12 +7,30 @@ being reduced (`proposals/FUTURE_WORK.md` § Kernel stack frames).
 
 | kernel | thread | size | guard page |
 |---|---|---:|---|
-| amd64 | every task slot (kernel and trap stack each) | 32 KiB (`sched::STACK_SIZE`) | none |
-| amd64 | a large task (`spawn_daemon_large`, `spawn_daemon_on_large`) | 128 KiB (`Platform::LARGE_STACK_SIZE`) | none |
-| amd64 | boot thread | 256 KiB | none |
+| amd64 | every task slot (kernel and trap stack each) | 32 KiB (`sched::STACK_SIZE`) | yes |
+| amd64 | a large task (`spawn_daemon_large`, `spawn_daemon_on_large`) | 128 KiB (`Platform::LARGE_STACK_SIZE`) | yes |
+| amd64 | each secondary core's first stack (its idle thread's) | 32 KiB | yes |
+| amd64 | boot thread | 256 KiB | yes, from `boot::install_shared_sinks` on |
+| amd64 | double-fault and machine-check stacks, one of each per core (`gdt::IST`) | 16 KiB | none |
+| Taoxichuan, Shanghai, Denver (amd64) | every task slot | 32 KiB | none |
 | aarch64 | system and user-thread kernel stacks | 512 KiB (`src/config.rs`) | canary only |
 
 A stack with no guard page does not fault on overflow; it writes over the heap below it.
+
+**How an overflow is reported on amd64.** The page below the stack is taken out of the physmap
+(`akuma_boot_amd64::paging::guard_page`), so the write faults; the page fault cannot push its own frame
+there either, so the CPU raises a double fault, which runs on the core's own interrupt stack (TSS IST
+slot 1) and prints `#DF double fault: KERNEL STACK OVERFLOW (guard page hit)` with the core, the task slot
+and `rip`. Three rules keep that true:
+
+- **Vector 8 keeps its IST slot on every core.** Without it an overflow resets the machine in silence.
+- **Stacks stay in the physmap.** The guard is a hole in it, not a separate mapping window: a driver that
+  turns a stack buffer's address into a physical one stays right.
+- **Make a stack with `sched::guarded_stack`**, never with a bare `vec!`. `sched::unguarded_stacks()` counts
+  the ones whose guard could not be made; the boot suite holds it at 0.
+
+`crashtest=overflow`, `overflow-ap` and `overflow-boot` on a boot-suite kernel's command line break it on purpose.
+The debugging story: [`KERNEL_STACK_GUARD_PAGES.md`](../archive/KERNEL_STACK_GUARD_PAGES.md).
 
 ## Rules
 

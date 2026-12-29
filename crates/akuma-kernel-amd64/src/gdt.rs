@@ -65,6 +65,32 @@ struct TrapStack(#[allow(dead_code)] [u8; KERNEL_TRAP_STACK_SIZE]);
 
 static mut TRAP_STACK: TrapStack = TrapStack([0; KERNEL_TRAP_STACK_SIZE]);
 
+/// The interrupt stack `#DF` runs on: IST slot 1. The faulting stack may be the reason for the
+/// double fault (an overflow into its guard page), and a frame that cannot be pushed resets the
+/// machine with nothing printed.
+pub const IST_DOUBLE_FAULT: u8 = 1;
+/// The interrupt stack `#MC` runs on: IST slot 2. A machine check arrives at any instruction,
+/// including the ones in `syscall_entry` that still run on the program's stack.
+pub const IST_MACHINE_CHECK: u8 = 2;
+/// Interrupt stacks per core.
+const IST_STACKS: usize = 2;
+/// Enough for the crash dump, the only thing either handler does.
+const IST_STACK_SIZE: usize = 16 * 1024;
+
+/// One core's interrupt stacks, as memory only the CPU and the two handlers use.
+#[repr(align(16))]
+struct IstStacks(#[allow(dead_code)] [[u8; IST_STACK_SIZE]; IST_STACKS]);
+
+static mut IST: [IstStacks; MAX_CPUS] = [const { IstStacks([[0; IST_STACK_SIZE]; IST_STACKS]) }; MAX_CPUS];
+
+/// The core whose interrupt stacks hold address `sp`. How a handler on one finds its core:
+/// `gs` is the program's if the event came in ring 3 or before `syscall_entry`'s `swapgs`.
+#[must_use]
+pub fn core_of_ist(sp: usize) -> Option<usize> {
+    let core = sp.checked_sub((&raw const IST) as usize)? / size_of::<IstStacks>();
+    (core < MAX_CPUS).then_some(core)
+}
+
 const _: () = assert!(MAX_CPUS <= akuma_percpu_gdt_amd64::MAX_CPUS, "the GDT/TSS table holds fewer cores than smp");
 
 /// Point this core's TSS at the stack a ring-3 trap should switch to.
@@ -94,12 +120,16 @@ pub fn init() {
 }
 
 /// Build core `idx`'s GDT and TSS, with `rsp0` as its initial trap stack, and
-/// load both on the calling core (`akuma_percpu_gdt_amd64::init_cpu`: each slot
+/// load both on the calling core (`akuma_percpu_gdt_amd64::init_cpu_with_ist`: each slot
 /// is claimed once, so a second init of a core panics rather than racing it).
 ///
 /// The BSP calls this as core 0 before `smp::init_bsp`, so it must not read
 /// `gs:` — it takes the index as an argument for that reason.
 pub fn init_cpu(idx: usize, rsp0: u64) {
     assert!(idx < MAX_CPUS, "cpu index out of range for the GDT table");
-    akuma_percpu_gdt_amd64::init_cpu(idx, rsp0);
+    // Tops, as address arithmetic on a `static` (no dereference), like `init`'s.
+    let base = (&raw mut IST).cast::<u8>().wrapping_add(idx * size_of::<IstStacks>()) as u64;
+    let top = |slot: u8| base + u64::from(slot) * IST_STACK_SIZE as u64;
+    let ist = [top(IST_DOUBLE_FAULT), top(IST_MACHINE_CHECK)];
+    akuma_percpu_gdt_amd64::init_cpu_with_ist(idx, rsp0, &ist);
 }

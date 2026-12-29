@@ -135,3 +135,14 @@ fn rsp0_is_settable_and_nothing_else_moves() {
     let (r1, r2, iomap) = (t.rsp1, t.rsp2, t.iomap_base);
     assert_eq!((r1, r2, iomap), (0, 0, TSS_SIZE as u16));
 }
+
+#[test]
+fn ist_slots_land_where_the_cpu_reads_them() {
+    let mut t = Tss::new();
+    t.set_ist(1, 0x1111_2222_3333_4444);
+    t.set_ist(7, 0x7777);
+    assert_eq!((t.ist(0), t.ist(1), t.ist(2), t.ist(7), t.ist(8)), (0, 0x1111_2222_3333_4444, 0, 0x7777, 0));
+    // IST1 is at byte 36 and IST7 at byte 84 of the TSS (APM Vol. 2, 12.2.5).
+    assert_eq!(core::mem::offset_of!(Tss, ist), 36);
+    assert_eq!(t.rsp0(), 0);
+}

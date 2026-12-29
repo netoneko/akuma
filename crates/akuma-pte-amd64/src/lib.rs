@@ -248,6 +248,18 @@ pub const fn leaf(pa: u64, prot: PteProt, attr: MemAttr, cow: bool) -> u64 {
     (pa & ADDR_MASK) | encode_pte(prot, attr, cow)
 }
 
+/// Entry `i` (0-511) of the table that replaces the 2 MiB entry `large`.
+///
+/// It maps the 4 KiB page at offset `i * 4096` with the same permissions and
+/// cacheability, so the replacement changes no translation. The PAT bit moves from
+/// bit 12 to bit 7.
+#[must_use]
+pub const fn split_2m(large: u64, i: usize) -> u64 {
+    let pat = if large & (1 << 12) != 0 { PAT_4K } else { 0 };
+    let flags = large & (0xFFF | NX) & !PS;
+    (large_frame(large, 2) + (i as u64 & 511) * PAGE_SIZE as u64) | flags | pat
+}
+
 /// An intermediate entry pointing at the table in `frame`. Permissive: the leaf
 /// decides, and `NX` is left clear for the same reason.
 #[must_use]
@@ -516,6 +528,15 @@ mod tests {
         assert_eq!(entry_span(2), 2 << 20);
         assert_eq!(entry_span(3), 1 << 30);
         assert_eq!(entry_span(4), 512 << 30);
+    }
+
+    #[test]
+    fn a_split_2m_entry_translates_and_permits_as_before() {
+        let large = 0x1_2340_0000 | NX | D | PS | RW | P;
+        assert_eq!(split_2m(large, 0), 0x1_2340_0000 | NX | D | RW | P);
+        assert_eq!(split_2m(large, 511), 0x1_235f_f000 | NX | D | RW | P);
+        // PAT is bit 12 in a large entry and bit 7 (PS's place) in a small one.
+        assert_eq!(split_2m(0x40_0000 | 1 << 12 | PS | P, 1), 0x40_1000 | PAT_4K | P);
     }
 
     /// Values are Intel SDM Vol. 3A §4.7.

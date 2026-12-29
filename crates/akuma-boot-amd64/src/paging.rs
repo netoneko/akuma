@@ -28,6 +28,7 @@ use akuma_pagetable::PhysMap;
 use akuma_pagetable::amd64 as walk;
 
 use crate::phys::phys_to_virt;
+use akuma_primitives::addr::VirtAddr;
 
 /// The error code the CPU pushes for vector 14, asked as questions — the crate's
 /// (`akuma-pte-amd64`), re-exported for the fault paths of whichever kernel
@@ -264,4 +265,118 @@ pub fn boot_pd(i: usize) -> (&'static akuma_pagetable::Table, usize) {
     // SAFETY: `__pd0..` is `PHYSMAP_PDS` contiguous 4 KiB-aligned page directories in `.bootbss`, live for the
     // whole boot and never freed; `i` was checked to name one of them.
     (unsafe { akuma_pagetable::Table::at(pd0 + (i / 512) * 4096) }, i % 512)
+}
+
+/// Why [`guard_page`] did not unmap a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGuard {
+    /// Not one page-aligned page of the physmap.
+    NotAPhysmapPage,
+}
+
+/// Take `page` out of the physmap, so the next access to it faults: the guard below a
+/// kernel stack.
+///
+/// The caller gives the page up for good. It must be memory nobody uses again (a leaked
+/// allocation's own page), which is what the `'static` borrow of exactly one page is for;
+/// anything that does touch it faults, it does not corrupt.
+///
+/// **In place, not in a separate window**: a stack keeps its physmap address, so a driver
+/// that turns a stack buffer's address into a physical one stays right. The 2 MiB entry
+/// covering the page is first replaced by a table of 4 KiB entries that translate the same
+/// (`akuma_pte_amd64::split_2m`), by compare-and-swap, so two cores splitting one region
+/// agree on one table and the CPU's own accessed/dirty updates are not lost.
+///
+/// Other cores may keep the old translation until their next `CR3` load. That is harmless:
+/// until then the guard is only absent there, and the bytes under it are nobody's.
+///
+/// # Errors
+/// [`NoGuard`]; the page is then still mapped.
+#[cfg(target_arch = "x86_64")]
+pub fn guard_page(page: &'static [core::sync::atomic::AtomicU64]) -> Result<(), NoGuard> {
+    let va = page.as_ptr() as usize;
+    if core::mem::size_of_val(page) != PAGE_SIZE {
+        return Err(NoGuard::NotAPhysmapPage);
+    }
+    unmap_physmap_page(VirtAddr::new(va))
+}
+
+/// One page-aligned page for a table, from the kernel heap: where the stacks the split is
+/// for come from, so a frame count taken around a process's life does not see it.
+#[cfg(target_arch = "x86_64")]
+struct TablePage(alloc::vec::Vec<core::sync::atomic::AtomicU64>);
+
+#[cfg(target_arch = "x86_64")]
+impl TablePage {
+    fn new() -> Self {
+        // One page, and room to align it in.
+        Self((0..(2 * PAGE_SIZE) / 8 - 1).map(|_| core::sync::atomic::AtomicU64::new(0)).collect())
+    }
+
+    /// The page's physical address: the heap is in the physmap.
+    fn phys(&self) -> u64 {
+        (self.0.as_ptr() as u64).next_multiple_of(PAGE_SIZE as u64) - crate::phys::PHYSMAP_BASE
+    }
+
+    fn leak(self) {
+        self.0.leak();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn unmap_physmap_page(at: VirtAddr) -> Result<(), NoGuard> {
+    let va = at.get();
+    use crate::phys::{PHYSMAP_BASE, PHYSMAP_LIMIT};
+    use akuma_pte_amd64 as pte;
+    let Some(pa) = (va as u64).checked_sub(PHYSMAP_BASE).filter(|pa| *pa < PHYSMAP_LIMIT && pa % PAGE_SIZE as u64 == 0)
+    else {
+        return Err(NoGuard::NotAPhysmapPage);
+    };
+    let (pd, idx) = boot_pd((pa >> 21) as usize);
+    let slot = pd.slot(idx);
+    let mut table: Option<TablePage> = None;
+    let pt = loop {
+        let old = slot.get();
+        if !pte::is_present(old) {
+            return Err(NoGuard::NotAPhysmapPage);
+        }
+        if !pte::is_large(old) {
+            break pte::frame(old);
+        }
+        let new = table.get_or_insert_with(TablePage::new).phys();
+        for i in 0..512 {
+            akuma_pagetable::set_entry::<Physmap>(new, i, pte::split_2m(old, i));
+        }
+        // The table is complete before the directory points at it.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        if slot.compare_exchange(old, pte::table_entry(new, false)).is_ok() {
+            // The CPU walks it from here on, for the kernel's lifetime.
+            if let Some(used) = table.take() {
+                used.leak();
+            }
+            break new;
+        }
+    };
+    // A table still here lost the race to another core and was never published: dropped.
+    drop(table);
+    akuma_pagetable::set_entry::<Physmap>(pt, (pa >> 12) as usize & 511, 0);
+    // Drops the large translation too: `invlpg` invalidates every entry that covers `va`.
+    invlpg(va);
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    /// The page `boot.s` leaves below the boot stack, for [`guard_boot_stack`].
+    static __boot_stack_guard: u8;
+}
+
+/// Unmap the page below the boot stack. After memory bring-up (a split allocates).
+///
+/// # Errors
+/// As [`guard_page`].
+#[cfg(target_arch = "x86_64")]
+pub fn guard_boot_stack() -> Result<(), NoGuard> {
+    // The symbol's address is physical (`.bss.bootstack` is linked where it is loaded).
+    unmap_physmap_page(VirtAddr::new(phys_to_virt((&raw const __boot_stack_guard) as u64) as usize))
 }

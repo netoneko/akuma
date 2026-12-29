@@ -76,8 +76,7 @@ use akuma_exec_core::process::UserContext;
 use akuma_primitives::cell::BorrowCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Per-thread kernel stack. Generous: these are `Vec` allocations from a large
-/// heap, and a stack overflow here has no guard page to catch it.
+/// Per-thread kernel stack: a heap block with an unmapped page below it ([`guarded_stack`]).
 pub const STACK_SIZE: usize = 32 * 1024;
 
 /// Maximum threads, including the boot thread in slot 0.
@@ -139,6 +138,47 @@ fn current() -> usize {
     smp::current_task()
 }
 
+/// Kernel stacks whose guard page could not be unmapped (0 is the expected value).
+static UNGUARDED: AtomicU64 = AtomicU64::new(0);
+
+/// Kernel stacks running without a guard page: only their canary would notice an overflow.
+#[must_use]
+pub fn unguarded_stacks() -> u64 {
+    UNGUARDED.load(Ordering::Relaxed)
+}
+
+/// One zeroed kernel stack of `size` bytes that lives forever, with the page below it unmapped:
+/// an overflow is a `#PF` on that page, which cannot push its own frame there, so a `#DF` on the
+/// core's interrupt stack, which reports it (`idt::double_fault`).
+#[must_use]
+pub fn guarded_stack(size: usize) -> &'static [AtomicU64] {
+    let (guard, stack) = akuma_sched_amd64::leak_guarded(size);
+    if paging::guard_page(guard).is_err() {
+        // The stack works without it, as every stack did before; the count says so.
+        UNGUARDED.fetch_add(1, Ordering::Relaxed);
+    }
+    stack
+}
+
+/// Every kernel stack made so far has an unmapped page directly below it, and is itself mapped.
+#[cfg(not(feature = "no-tests"))]
+pub fn stack_guard_smoke_test(t: &mut Suite) {
+    let stack = guarded_stack(STACK_SIZE);
+    let base = stack.as_ptr() as usize;
+    t.check("stack guard: the stack starts on a page", base.is_multiple_of(akuma_sched_amd64::GUARD_SIZE));
+    t.check("stack guard: the page below a stack is not mapped", paging::translate(base - 1).is_none());
+    t.check(
+        "stack guard: the stack keeps its physmap translation",
+        paging::translate(base) == Some(base as u64 - crate::phys::PHYSMAP_BASE)
+            && paging::translate(base + STACK_SIZE - 1) == Some((base + STACK_SIZE - 1) as u64 - crate::phys::PHYSMAP_BASE),
+    );
+    let bare = MACHINE.iter().filter_map(Machine::active_stacks).any(|s| {
+        paging::translate(s.kernel_base() - 1).is_some() || paging::translate(s.trap_base() - 1).is_some()
+    });
+    t.check("stack guard: every task's stacks are guarded", !bare);
+    t.check("stack guard: no stack was left without one", unguarded_stacks() == 0);
+}
+
 /// This kernel, as `akuma-sched-amd64` sees it: the facts a switch needs (page tables, the TSS,
 /// the per-CPU block) and the diagnostics this kernel wires to its own counters and console.
 struct Amd64;
@@ -151,6 +191,9 @@ impl akuma_sched_amd64::Platform for Amd64 {
     type User = UserCtx;
     const STACK_SIZE: usize = STACK_SIZE;
 
+    fn new_stack(size: usize) -> &'static [AtomicU64] {
+        guarded_stack(size)
+    }
     fn machines() -> &'static [Machine] {
         &MACHINE
     }
@@ -1575,12 +1618,9 @@ pub fn read_user_context(task_slot: usize) -> Option<UserContext> {
 ///
 /// `akuma-threading` has canary machinery, and it does not cover these stacks:
 /// it paints the ones *it* allocates from the PMM, and amd64 supplies its own
-/// (`prepare_task_slot`, two `vec![0u8; STACK_SIZE].leak()` per task). Those are
-/// plain heap blocks — **no guard page and, until 2026-09-12, no canary** — so a
-/// thread that ran off the bottom of its stack wrote silently into whatever the
-/// allocator had put below it, which under `MAX_TASKS` stacks allocated back to
-/// back is very often another task's stack, at the end where its *saved frames*
-/// live.
+/// ([`guarded_stack`], two per task). The guard page stops a stack running off its
+/// end; the canary, above it, also catches a **neighbour's** wild write, and an
+/// overflow on a stack whose guard could not be made ([`unguarded_stacks`]).
 ///
 /// That is the shape of the ssh/apk wedge: an off-CPU thread's saved `rflags`
 /// comes back with bits nothing in this kernel sets, or an `iretq` frame comes

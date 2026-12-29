@@ -290,5 +290,8 @@ fn run(t: &mut Suite, cx: &SuiteCtx) -> Verdict {
     // other core sat IRQ-masked behind it. Compared against the previous
     // boot's note by eye — an order-of-magnitude jump is the regression.
     t.note("bkl: longest waiter spins this boot", akuma_bkl::sync::max_wait_spins());
-    Verdict { passed: t.report() }
+    k::sched::stack_guard_smoke_test(t);
+    let passed = t.report();
+    k::idt::crash_test(cx.cmdline);
+    Verdict { passed }
 }

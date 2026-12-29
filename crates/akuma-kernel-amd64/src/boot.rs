@@ -116,6 +116,11 @@ pub fn early_init() -> SmapStatus {
 /// `register` also installs the shared console and clock sinks, so `[T…]`
 /// stamps in shared crates start being real here rather than `[T0.00]`.
 pub fn install_shared_sinks() {
+    // After memory bring-up, before anything deep runs on it: the boot thread's stack gets the
+    // guard page every other kernel stack is made with.
+    if crate::paging::guard_boot_stack().is_err() {
+        crate::serial::puts("  [stack] the boot stack has NO guard page\n");
+    }
     // `safe_print!` discards output until a hook is registered, so without this
     // every diagnostic `akuma-virtio` emits — including the one naming why a
     // device failed to initialise — is silently dropped.
@@ -125,6 +130,7 @@ pub fn install_shared_sinks() {
     // report through `log::warn!`/`info!`; with no logger installed every one
     // of those lines was dropped on this target. Info and above, heap-free.
     akuma_kernel_core::klog::init();
+    crate::idt::report_old_machine_checks();
     crate::exec_runtime::init();
     // The wall clock, from the CMOS RTC, before anything is mounted: every
     // inode stamp from here on carries the year. Both boot protocols, for the

@@ -32,12 +32,11 @@
 //!
 //! # What is deliberately missing
 //!
-//! **No IST.** (`gdt.rs` has grown a TSS since this was written — ring 3 needs
-//! `rsp0` — but its IST slots are unused.) A double fault therefore runs on the
-//! faulting stack, which is fine while nothing can overflow it and wrong the
-//! moment a guard page exists: a stack-overflow double fault would fault again
-//! pushing its own frame and triple-fault. When a guard page appears, vector 8
-//! needs an IST entry *before* it.
+//! **Only two vectors have an interrupt stack** (`gdt::IST_DOUBLE_FAULT`,
+//! `gdt::IST_MACHINE_CHECK`). The kernel stacks have guard pages, so an overflow's
+//! double fault cannot push its frame on the stack it came from; without its own
+//! stack it would reset the machine in silence. Everything else runs on the
+//! interrupted stack.
 //!
 //! **No hardware interrupts.** Vectors 32+ are unmapped and the PIC is not even
 //! masked; `IF` has been 0 since `boot.s`, so nothing can arrive. A timer means
@@ -67,6 +66,7 @@ use crate::paging::{self, MemAttr, PageFaultCode, PteProt};
 use crate::phys::phys_ptr;
 
 use crate::serial;
+use akuma_primitives::addr::VirtAddr;
 use akuma_idt_amd64::Idt;
 use akuma_trap_amd64::{self as trap, Kind, Trap};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -176,6 +176,10 @@ fn stack_word(rsp: u64, idx: isize) -> u64 {
     if (addr as u64) < crate::phys::PHYSMAP_BASE {
         return 0;
     }
+    // A stack's guard page is a hole in the physmap: reading it would fault the dump.
+    if in_stack_guard(VirtAddr::new(addr)) {
+        return 0;
+    }
     let mut b = [0u8; 8];
     let pa = akuma_primitives::addr::virt_to_phys(addr) as u64;
     if akuma_phys::peek_ram(akuma_phys::PhysAddr::new(pa), &mut b) { u64::from_le_bytes(b) } else { 0 }
@@ -242,6 +246,7 @@ fn fatal(vector: &str, frame: &InterruptStackFrame, error_code: Option<u64>) -> 
         serial::fatal_puts(" slot_root=0x");
         serial::fatal_hex(crate::sched::task_space_root(slot));
     }
+    fatal_mca();
 
     // Dump the words at the faulting rsp. For a fault *on* an `iretq` this is
     // the return frame the CPU was rejecting — rip, cs, rflags, rsp, ss — which
@@ -306,10 +311,134 @@ fn fatal(vector: &str, frame: &InterruptStackFrame, error_code: Option<u64>) -> 
     crate::halt();
 }
 
+/// Point `gs` back at this core's block, in a handler that runs on an interrupt stack.
+///
+/// `#DF` and `#MC` can arrive in ring 3 or before `syscall_entry`'s `swapgs`, where `gs` is the
+/// program's, and the dump reads the core and task through it. The stack says which core this
+/// is. Neither handler returns, so nothing is owed its old `gs`.
+fn reclaim_percpu() {
+    let here = 0u8;
+    if let Some(core) = crate::gdt::core_of_ist((&raw const here) as usize) {
+        crate::smp::install_percpu(core);
+    }
+}
+
+/// Runs on the core's own interrupt stack (`gdt::IST_DOUBLE_FAULT`), because the usual cause is
+/// that the interrupted one cannot take a frame. Diverging by signature: `iretq` from a double
+/// fault is not architecturally defined to work, so there is nothing to return to.
 extern "x86-interrupt" fn double_fault(frame: InterruptStackFrame, code: u64) -> ! {
-    // Diverging by signature: `iretq` from a double fault is not architecturally
-    // defined to work, so there is nothing to return to.
-    fatal("#DF double fault", &frame, Some(code));
+    reclaim_percpu();
+    let name = if in_stack_guard(VirtAddr::new(read_cr2() as usize)) || in_stack_guard(VirtAddr::new(frame.rsp as usize)) {
+        "#DF double fault: KERNEL STACK OVERFLOW (guard page hit)"
+    } else {
+        "#DF double fault"
+    };
+    fatal(name, &frame, Some(code));
+}
+
+/// Is `addr` in a page this kernel took out of the physmap: a kernel stack's guard?
+fn in_stack_guard(addr: VirtAddr) -> bool {
+    let addr = addr.get() as u64;
+    use crate::phys::{PHYSMAP_BASE, PHYSMAP_LIMIT};
+    let root = crate::sched::kernel_root();
+    root != 0
+        && addr.checked_sub(PHYSMAP_BASE).is_some_and(|pa| pa < PHYSMAP_LIMIT)
+        && paging::translate_in(root, addr as usize).is_none()
+}
+
+/// `#MC`, on its own interrupt stack. The hardware found an error it could not correct; the
+/// banks say where. Never returns, even if the CPU says it could: the state is suspect.
+extern "x86-interrupt" fn machine_check(frame: InterruptStackFrame) {
+    reclaim_percpu();
+    fatal("#MC machine check (hardware error)", &frame, None);
+}
+
+/// Whether this CPU has machine-check registers (CPUID leaf 1 `EDX` bits 7 and 14).
+fn has_mca() -> bool {
+    core::arch::x86_64::__cpuid(1).edx & (1 << 7 | 1 << 14) == (1 << 7 | 1 << 14)
+}
+
+/// Deliver machine checks to [`machine_check`] on this core. Every core, after its TSS and the
+/// IDT are loaded: with `CR4.MCE` clear a machine check shuts the CPU down instead, and the
+/// machine resets without a word.
+pub fn enable_machine_check() {
+    if has_mca() {
+        akuma_cpu::ctlreg::enable_machine_check();
+    }
+}
+
+/// Report and clear errors this core's banks hold from before this boot: they survive a warm
+/// reset, so after an unexplained one they are the only witness.
+pub fn report_old_machine_checks() {
+    if !has_mca() {
+        return;
+    }
+    let core = crate::smp::cpu_index();
+    for bank in 0..akuma_cpu::msr::mca_banks() {
+        let Some(b) = akuma_cpu::msr::mca_bank(bank) else { break };
+        if b.status >> 63 == 1 {
+            akuma_primitives::safe_print!(
+                160,
+                "  [mca] core {} bank {}: error from before this boot: status=0x{:016x} addr=0x{:x} misc=0x{:x}\n",
+                core, bank, b.status, b.addr, b.misc
+            );
+            akuma_cpu::msr::mca_clear(bank);
+        }
+    }
+}
+
+/// The machine-check banks that hold an error, for [`fatal`].
+fn fatal_mca() {
+    if !has_mca() {
+        return;
+    }
+    for bank in 0..akuma_cpu::msr::mca_banks() {
+        let Some(b) = akuma_cpu::msr::mca_bank(bank) else { break };
+        if b.status >> 63 == 1 {
+            serial::fatal_puts("\n  mca bank=");
+            serial::fatal_dec(u64::from(bank));
+            serial::fatal_puts(" status=0x");
+            serial::fatal_hex(b.status);
+            serial::fatal_puts(" addr=0x");
+            serial::fatal_hex(b.addr);
+            serial::fatal_puts(" misc=0x");
+            serial::fatal_hex(b.misc);
+        }
+    }
+}
+
+/// `crashtest=<what>` on a boot-suite image: break this kernel on purpose.
+///
+/// To see that it says so. `overflow` runs a task off the end of its stack, `overflow-ap` one on core 1,
+/// `overflow-boot` the boot thread itself.
+#[cfg(not(feature = "no-tests"))]
+pub fn crash_test(cmdline: &str) {
+    #[allow(unconditional_recursion, clippy::only_used_in_recursion)]
+    #[inline(never)]
+    fn dig(depth: u64) -> u64 {
+        let pad = core::hint::black_box([depth; 16]);
+        dig(depth + 1) + core::hint::black_box(pad)[(depth % 16) as usize]
+    }
+    extern "C" fn overflow() -> ! {
+        core::hint::black_box(dig(0));
+        crate::halt()
+    }
+    let Some(what) = crate::boot::token_value(cmdline, "crashtest=") else { return };
+    serial::puts("  [crashtest] ");
+    serial::puts(what);
+    serial::puts("\n");
+    match what {
+        "overflow" => {
+            let _ = crate::sched::spawn_daemon(overflow);
+        }
+        "overflow-ap" => {
+            let _ = crate::sched::spawn_daemon_on(overflow, 1);
+        }
+        "overflow-boot" => {
+            core::hint::black_box(dig(0));
+        }
+        _ => serial::puts("  [crashtest] unknown\n"),
+    }
 }
 
 extern "x86-interrupt" fn unhandled(frame: InterruptStackFrame) {
@@ -331,7 +460,7 @@ extern "x86-interrupt" fn unhandled(frame: InterruptStackFrame) {
 /// architectural list (`#TS`, `#NP`, `#SS`, `#AC`, `#CP`, `#VC`, `#SX`), not a
 /// preference.
 ///
-/// Vectors 0/6/8/13/14 keep their own handlers and are not generated here;
+/// Vectors 0/6/8/13/14/18 keep their own handlers and are not generated here;
 /// everything at 32 and above is a device or IPI vector that `set_handler`
 /// claims at wire-up time and stays on plain [`unhandled`], where a wrong one
 /// means "nobody installed it" rather than "the CPU objected".
@@ -375,7 +504,6 @@ exception_stubs! {
     vec_br  =  5, "#BR bound range";
     vec_nm  =  7, "#NM device not available";
     vec_cso =  9, "#CSO coprocessor segment overrun";
-    vec_mc  = 18, "#MC machine check";
     vec_ve  = 20, "#VE virtualization";
     vec_hv  = 28, "#HV hypervisor injection";
 }
@@ -1482,7 +1610,8 @@ pub fn init() {
     IDT.fill(unhandled as usize);
     install_exception_stubs(&IDT);
     install_exception_stubs_with_code(&IDT);
-    IDT.set(8, double_fault as usize);
+    IDT.set_ist(8, double_fault as usize, crate::gdt::IST_DOUBLE_FAULT);
+    IDT.set_ist(18, machine_check as usize, crate::gdt::IST_MACHINE_CHECK);
     // The hand-assembled entries; see the module header. Each kind knows its
     // vector and whether ring 3 may raise it (`#BP`, from `int3`), so adding a
     // trap is one `Kind` arm and one `register` line.
@@ -1496,6 +1625,7 @@ pub fn init() {
         }
     }
     load();
+    enable_machine_check();
 }
 
 /// Load the (one, shared) IDT on the calling core.

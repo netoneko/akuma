@@ -47,7 +47,7 @@ pub mod fs {
 }
 
 pub mod idt {
-    pub use crate::idt::{smoke_test, user_copy_smoke_test};
+    pub use crate::idt::{crash_test, smoke_test, user_copy_smoke_test};
 }
 
 pub mod lapic {
@@ -99,7 +99,7 @@ pub mod sched {
     pub use crate::sched::ring0_preempt_smoke_test;
     pub use crate::sched::{
         all_user_tasks_finished, backstop_wakes, block_smoke_test, blocks, current_task,
-        publish_task, reaper_smoke_test, smoke_test, user_context_smoke_test, wakes, yield_now,
+        publish_task, reaper_smoke_test, smoke_test, stack_guard_smoke_test, user_context_smoke_test, wakes, yield_now,
         STACK_SIZE,
     };
 }

@@ -169,7 +169,7 @@ static ONLINE: AtomicUsize = AtomicUsize::new(1);
 /// `IA32_KERNEL_GS_BASE` is set to 0 as well: it holds the *user's* GS base
 /// while the kernel runs, and a fresh core has no user yet. The scheduler keeps
 /// it current per task from then on (`UserCtx::gs_base`).
-fn install_percpu(idx: usize) {
+pub fn install_percpu(idx: usize) {
     akuma_usermode_amd64::install_percpu(&PERCPU[idx].head, idx as u32);
 }
 
@@ -519,7 +519,7 @@ pub fn start_secondaries(madt: Option<&Madt>, page: ap::TrampolinePage) -> usize
         // for the life of the kernel. The top is offset by one word so the
         // trampoline's `jmp` lands with `rsp ≡ 8 (mod 16)`, the state System V
         // defines for a function entered by `call`.
-        let stack = alloc::vec![0u8; AP_STACK_SIZE].leak();
+        let stack = sched::guarded_stack(AP_STACK_SIZE);
         let stack_top = (stack.as_ptr() as usize + AP_STACK_SIZE) & !0xf;
         cpu.stack_top.store(stack_top as u64, Ordering::Relaxed);
 
@@ -633,7 +633,7 @@ fn start_late(idx: usize, id: u32) -> bool {
     let cpu = &PERCPU[idx];
     cpu.head.lapic_id.store(id, Ordering::Relaxed);
     cpu.head.index.store(idx as u32, Ordering::Relaxed);
-    let stack = alloc::vec![0u8; AP_STACK_SIZE].leak();
+    let stack = sched::guarded_stack(AP_STACK_SIZE);
     let stack_top = (stack.as_ptr() as usize + AP_STACK_SIZE) & !0xf;
     cpu.stack_top.store(stack_top as u64, Ordering::Relaxed);
     let Some(idle_slot) = sched::register_idle_task(idx) else {
@@ -1113,11 +1113,13 @@ extern "C" fn ap_entry64(index: u64) -> ! {
     crate::drivers::pat_init_ap();
     gdt::init_cpu(idx, PERCPU[idx].stack_top.load(Ordering::Relaxed));
     idt::load();
+    idt::enable_machine_check();
     install_percpu(idx);
     uaccess::init_smap();
     usermode::init_syscall();
     lapic::init_ap();
     observe_cpu(idx);
+    idt::report_old_machine_checks();
 
     // Report in BEFORE taking the BKL: the BSP holds the lock while it waits
     // for this flag, and only lets go inside `yield_now`. Entering first would
