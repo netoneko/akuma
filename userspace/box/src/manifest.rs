@@ -54,6 +54,11 @@ pub fn is_manifest_list(doc: &str) -> bool {
 /// Manifest lists also carry attestation entries whose platform is
 /// `unknown/unknown`; matching on both architecture *and* os skips those.
 pub fn select_platform_digest(doc: &str) -> Result<String, String> {
+    select_digest_for(doc, ARCH)
+}
+
+/// [`select_platform_digest`] for the architecture with these spellings, the first of which names it in the error.
+fn select_digest_for(doc: &str, arch: [&str; 2]) -> Result<String, String> {
     // Fields are matched per array element: an entry's digest counts only when
     // that same entry's platform matched.
     let mut arch_ok: Option<usize> = None;
@@ -63,7 +68,7 @@ pub fn select_platform_digest(doc: &str) -> Result<String, String> {
 
     json::walk(doc, |path, value| {
         let Value::Str(s) = value else { return };
-        if path.matches(&["manifests", "*", "platform", "architecture"]) && ARCH.contains(&s) {
+        if path.matches(&["manifests", "*", "platform", "architecture"]) && arch.contains(&s) {
             arch_ok = path.index_at(1);
         } else if path.matches(&["manifests", "*", "platform", "os"]) && s == OS {
             os_ok = path.index_at(1);
@@ -82,7 +87,7 @@ pub fn select_platform_digest(doc: &str) -> Result<String, String> {
     })
     .map_err(|e| alloc::format!("malformed manifest list: {:?}", e))?;
 
-    matched.ok_or_else(|| alloc::format!("no linux/{} manifest found in manifest list", ARCH[0]))
+    matched.ok_or_else(|| alloc::format!("no linux/{} manifest found in manifest list", arch[0]))
 }
 
 /// The config and layer digests of a platform manifest.
@@ -190,6 +195,18 @@ mod tests {
         ]
     }"#;
 
+    /// The documents below are read as an arm64 machine would, whatever runs the tests.
+    fn select_arm64(doc: &str) -> Result<String, String> {
+        select_digest_for(doc, ["arm64", "aarch64"])
+    }
+
+    #[test]
+    fn the_target_picks_its_own_entry() {
+        let own = format!(r#"{{"manifests":[{{"digest":"sha256:own","platform":{{"architecture":"{}","os":"linux"}}}}]}}"#, ARCH[0]);
+        assert_eq!(select_platform_digest(&own).unwrap(), "sha256:own");
+        assert_eq!(select_digest_for(MANIFEST_LIST, ["amd64", "x86_64"]).unwrap(), "sha256:amd64digest");
+    }
+
     #[test]
     fn recognises_a_manifest_list() {
         assert!(is_manifest_list(MANIFEST_LIST));
@@ -214,7 +231,7 @@ mod tests {
     #[test]
     fn selects_the_arm64_entry() {
         assert_eq!(
-            select_platform_digest(MANIFEST_LIST).unwrap(),
+            select_arm64(MANIFEST_LIST).unwrap(),
             "sha256:arm64digest"
         );
     }
@@ -224,7 +241,7 @@ mod tests {
         let doc = r#"{"manifests":[
             {"digest":"sha256:a","platform":{"architecture":"aarch64","os":"linux"}}
         ]}"#;
-        assert_eq!(select_platform_digest(doc).unwrap(), "sha256:a");
+        assert_eq!(select_arm64(doc).unwrap(), "sha256:a");
     }
 
     #[test]
@@ -237,7 +254,7 @@ mod tests {
             {"digest":"sha256:amd","platform":{"architecture":"amd64","os":"linux"}},
             {"digest":"sha256:wrongos","platform":{"architecture":"arm64","os":"plan9"}}
         ]}"#;
-        assert!(select_platform_digest(doc).is_err());
+        assert!(select_arm64(doc).is_err());
     }
 
     #[test]
@@ -248,7 +265,7 @@ mod tests {
             {"platform":{"architecture":"amd64","os":"linux"},"digest":"sha256:amd"},
             {"platform":{"architecture":"arm64","os":"linux"},"digest":"sha256:arm"}
         ]}"#;
-        assert_eq!(select_platform_digest(doc).unwrap(), "sha256:arm");
+        assert_eq!(select_arm64(doc).unwrap(), "sha256:arm");
     }
 
     #[test]
@@ -256,7 +273,7 @@ mod tests {
         let doc = r#"{"manifests":[
             {"digest":"sha256:att","platform":{"architecture":"unknown","os":"unknown"}}
         ]}"#;
-        assert!(select_platform_digest(doc).is_err());
+        assert!(select_arm64(doc).is_err());
     }
 
     #[test]
@@ -265,7 +282,7 @@ mod tests {
             {"digest":"sha256:amd","platform":{"architecture":"amd64","os":"linux"}}
         ]}"#;
         assert_eq!(
-            select_platform_digest(doc).unwrap_err(),
+            select_arm64(doc).unwrap_err(),
             "no linux/arm64 manifest found in manifest list"
         );
     }

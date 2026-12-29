@@ -32,6 +32,8 @@ Run with no arguments (or `herd daemon`), it becomes a foreground supervisor:
    `/var/log/herd`.
 2. **Opens its control socket** — `127.0.0.1:7117`, non-blocking, for `herd
    start`/`herd stop` (see [CLI](#cli)).
+   `/etc/herd/port` (one number) moves it: a herd inside a box needs a port of its own, because
+   the box shares the host's loopback.
 3. **Loads config** — reads every `*.conf` in `/etc/herd/enabled` and builds an
    in-memory service table.
 4. **Starts enabled services** — spawns each, honoring any per-service start delay.

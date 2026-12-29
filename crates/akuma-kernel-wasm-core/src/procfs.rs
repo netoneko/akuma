@@ -278,6 +278,8 @@ fn render(k: &Kernel, node: Node, out: &mut [u8; FILE_MAX]) -> usize {
                 groups: &[],
                 processor: 0,
                 switch_ins: None,
+                size_pages: 0,
+                resident_pages: 0,
             };
             let buf = &mut *text.buf;
             return match f {

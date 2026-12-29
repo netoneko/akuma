@@ -151,6 +151,10 @@ pub struct ProcStat<'a> {
     /// preemption. `status` prints it as `switch_ins:` — not Linux's
     /// `voluntary_ctxt_switches`, which counts only the first kind.
     pub switch_ins: Option<u64>,
+    /// Mapped address space and physical pages held, in 4 KiB pages: `statm`'s first two numbers. 0 for a zombie, or
+    /// where the kernel cannot say.
+    pub size_pages: u64,
+    pub resident_pages: u64,
 }
 
 impl ProcStat<'_> {
@@ -196,11 +200,9 @@ impl ProcStat<'_> {
 /// cnswap exit_signal processor rt_priority policy delayacct_blkio_ticks
 /// guest_time cguest_time`.
 ///
-/// Everything neither kernel tracks per-process — memory, scheduling, fault
-/// counts — reads as 0 or a neutral placeholder. That is enough for `ps`/`top`
-/// to list PID/PPID/STATE/COMMAND and a CPU time; real per-process memory
-/// accounting is a separate, larger feature and a zero is an honest answer
-/// rather than a fabricated one.
+/// `vsize` is in bytes and `rss` in pages, as on Linux. Everything neither
+/// kernel tracks per-process — scheduling, fault counts, segment addresses —
+/// reads as 0 or a neutral placeholder: an honest answer, not a fabricated one.
 ///
 /// `pgrp` and `session` report the pid itself: neither kernel has process
 /// groups, so every process is its own leader, which is the same answer their
@@ -212,26 +214,27 @@ pub fn render_pid_stat(p: &ProcStat, buf: &mut [u8]) -> usize {
     let utime = p.utime_jiffies();
     let processor = p.processor;
     let threads = p.num_threads.max(1);
+    let (vsize, rss) = (p.size_pages.saturating_mul(4096), p.resident_pages);
     let mut pos = 0usize;
     let mut w = FmtBuf { buf, pos: &mut pos };
     let _ = writeln!(
         w,
-        "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 0 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {processor} 0 0 0 0 0"
+        "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 0 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 0 {vsize} {rss} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {processor} 0 0 0 0 0"
     );
     pos
 }
 
 /// A buffer size [`render_pid_stat`] can never overflow.
 ///
-/// The fixed text is under 100 bytes; the variable parts are three `u32`/`u64`
+/// The fixed text is under 100 bytes; the variable parts are seven `u32`/`u64`
 /// decimals and a [`COMM_LEN`]-byte `comm`.
 pub const STAT_LINE_MAX: usize = 256;
 
 /// `/proc/<pid>/status` — the human-readable form.
 ///
 /// Returns bytes written. `Uid`/`Gid` repeat one id four times because real,
-/// effective, saved and filesystem ids are one value in this kernel. The `Vm*`
-/// figures are 0 for the same reason `stat`'s memory fields are.
+/// effective, saved and filesystem ids are one value in this kernel. `VmPeak`
+/// repeats `VmSize`: no peak is kept.
 ///
 /// One format string for every state. The four arms this replaced on the
 /// AArch64 side were identical apart from the state word and the zombie's
@@ -254,9 +257,10 @@ pub fn render_status(p: &ProcStat, buf: &mut [u8]) -> usize {
     for g in p.groups {
         let _ = write!(w, "{g} ");
     }
+    let (size, rss) = (p.size_pages.saturating_mul(4), p.resident_pages.saturating_mul(4));
     let _ = write!(
         w,
-        "\nVmPeak:\t0 kB\nVmSize:\t0 kB\nVmRSS:\t0 kB\nThreads:\t{threads}\n\
+        "\nVmPeak:\t{size} kB\nVmSize:\t{size} kB\nVmRSS:\t{rss} kB\nThreads:\t{threads}\n\
          CapInh:\t{CAP_EMPTY_MASK}\nCapPrm:\t{held}\nCapEff:\t{held}\n\
          CapBnd:\t{CAP_FULL_MASK}\nCapAmb:\t{CAP_EMPTY_MASK}\nNoNewPrivs:\t0\nSeccomp:\t0\n"
     );

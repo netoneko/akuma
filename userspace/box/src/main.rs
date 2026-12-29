@@ -63,6 +63,7 @@ pub extern "C" fn main() {
         "images" => cmd_images(),
         "cp" => cmd_cp(args_iter),
         "ps" => cmd_ps(),
+        "ls" | "list" => cmd_ls(),
         "use" | "exec" => cmd_use(args_iter),
         "grab" | "attach" => cmd_grab(args_iter),
         attach::HELPER => attach::helper(args_iter),
@@ -97,6 +98,7 @@ fn print_usage() {
     print("  box grab <name|id> [pid]                                  Reattach to process\n");
     print("  box cp <source> <dest>                                    Copy directory\n");
     print("  box ps                                                    List active boxes\n");
+    print("  box ls                                                    List all boxes, stopped ones too\n");
     print("  box close <name|id>                                       Stop a box\n");
     print("  box show <name|id>                                        Display details\n");
     print("  box test [--net]                                           Run tests (--net for network)\n");
@@ -468,6 +470,29 @@ fn cmd_ps() -> ! {
             "  {:<12}  {:<10}  {:<10}  {:<10}  {}",
             id_hex, e.name, e.root, e.creator, e.primary
         ));
+    }
+    exit(0);
+}
+
+/// Every box, stopped containers included: name, state, image and where its files are.
+fn cmd_ls() -> ! {
+    let all = boxes::list_all(&boxes::parse(&read_proc_boxes()), images::list_containers());
+    if all.is_empty() {
+        println("No boxes. `box run --name X <image>` makes one.");
+        exit(0);
+    }
+    let name_width = all.iter().map(|b| b.name.len()).max().unwrap_or(0).max(4);
+    println(&format!("{:<name_width$}  {:<7}  {:<28}  FILES", "NAME", "STATE", "IMAGE"));
+    for b in &all {
+        let state = if b.running { "running" } else { "stopped" };
+        let (image, files) = if b.kept {
+            let store = fsx::read_text(&images::container_image_file(&b.name)).unwrap_or_default();
+            (String::from(store.trim()), images::container_upper(&b.name))
+        } else {
+            (String::new(), String::new())
+        };
+        let image = if image.is_empty() { "-" } else { image.as_str() };
+        println(format!("{:<name_width$}  {state:<7}  {image:<28}  {files}", b.name).trim_end());
     }
     exit(0);
 }

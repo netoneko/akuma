@@ -42,7 +42,7 @@ use gpu_run::{
 };
 use libakuma::{close, eprint, exit, open, open_flags, print, read_fd, uptime, write_fd};
 
-const USAGE: &str = "usage: gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart [frag=N] [bigk=N] [mtype=uc|nc|mix] [l1=N] | gpu reg SEG OFF [N] | gpu forkcheck | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
+const USAGE: &str = "usage: gpu up | gpu health | gpu discovery | gpu psp ring | gpu psp load [toc|tmr|fw] | gpu queue | gpu ping | gpu run iota [workgroups] | gpu gart [frag=N] [bigk=N] [mtype=uc|nc|mix] [l1=N] | gpu reg SEG OFF [N] | gpu forkcheck | gpu run vadd [n [ram|vram|cvram]] | gpu gfxoff allow|forbid\n";
 
 
 const FW_DIR: &str = "/lib/firmware/amdgpu/";
@@ -211,6 +211,33 @@ fn psp_ring(g: &mut Gpu) {
     print_psp(&psp::state(&mut g.regs, g.mp0));
 }
 
+/// Has the graphics firmware been started since boot?
+fn firmware_runs(g: &mut Gpu) -> bool {
+    let boot = g.gc_read(gc11::RLC_RLCS_BOOTLOAD_STATUS);
+    boot != u32::MAX && boot & gc11::BOOTLOAD_COMPLETE != 0
+}
+
+/// Everything a GPU program needs after a boot, and only what is missing of it.
+fn up() {
+    let mut g = open_gpu();
+    if firmware_runs(&mut g) {
+        if g.ready().is_ok() {
+            print("gpu: up already\n");
+            return;
+        }
+    } else {
+        psp_ring(&mut g);
+        psp_load(&mut g, None);
+        if !firmware_runs(&mut g) {
+            fail("the firmware did not start");
+        }
+    }
+    queue(&mut g);
+    gart_on(&mut g, &[]);
+    g.ready().or_die();
+    print("gpu: up\n");
+}
+
 fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
     let g = gpu;
     let addr = g.addressing().or_die();
@@ -233,6 +260,11 @@ fn psp_load(gpu: &mut Gpu, stop: Option<&str>) {
 
     gfxoff(false);
     print("gfxoff: forbidden (GFX stays powered for the load)\n");
+    if firmware_runs(g) {
+        // A second load is what silenced the power firmware on the 840M (2026-12-28), until the next reboot.
+        refusal("the GPU's firmware already runs; it is loaded once per boot");
+        exit(1);
+    }
 
     let mut vram = g.work_window().or_die();
     let mut p = psp::Psp { regs: &mut g.regs, vram: &mut vram, mp0_base: g.mp0, layout: LAYOUT, addr, fence_value: 0, timeout_us: 2_000_000 };
@@ -783,6 +815,7 @@ fn fork_check() {
 pub extern "C" fn main() {
     let a = |i| libakuma::arg(i).unwrap_or("");
     match (a(1), a(2), a(3)) {
+        ("up", "", "") => up(),
         ("health", "", "") => health(&mut open_gpu()),
         ("discovery", "", "") => discovery_list(&open_gpu()),
         ("psp", "ring", "") => psp_ring(&mut open_gpu()),

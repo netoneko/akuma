@@ -14,6 +14,7 @@ box run --rm --entrypoint curl curlimages-curl -sS https://example.com
 box build -t app:1 .                             # build an image from ./Dockerfile
 box save -o app.tar app:1                        # export for `docker load`
 box ps                                           # list active boxes
+box ls                                           # list every box, stopped ones too
 box close demo                                   # stop a box
 ```
 
@@ -30,6 +31,7 @@ box close demo                                   # stop a box
 | `box images` | List locally stored images |
 | `box open <name> [opts] [cmd] [args...]` | Create a plain box and run a command in it |
 | `box ps` | List active boxes |
+| `box ls` | List every box, stopped ones too, with its image and where its files are |
 | `box use <name\|id> [opts] <cmd> [args...]` | Run a command inside an existing box |
 | `box grab [-d] <name\|id> [pid]` | Reattach terminal to a process in a box |
 | `box cp <src> <dest>` | Copy a directory tree |

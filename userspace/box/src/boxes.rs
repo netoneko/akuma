@@ -56,6 +56,30 @@ pub fn parse(content: &str) -> Vec<BoxEntry> {
         .collect()
 }
 
+/// One line of `box ls`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub running: bool,
+    /// Has a directory of its own, which a later `box run --name` continues from.
+    pub kept: bool,
+}
+
+/// Every box there is, by name: the running ones of `/proc/boxes` (without the host) and the containers on disk.
+pub fn list_all(running: &[BoxEntry], containers: Vec<String>) -> Vec<Listed> {
+    let mut all: Vec<Listed> = containers
+        .into_iter()
+        .map(|name| Listed { running: running.iter().any(|b| b.id != 0 && b.name == name), name, kept: true })
+        .collect();
+    for b in running.iter().filter(|b| b.id != 0) {
+        if !all.iter().any(|l| l.name == b.name) {
+            all.push(Listed { name: b.name.clone(), running: true, kept: false });
+        }
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
 /// A box id written *unambiguously*: `0x1f4` or `500`. `None` for anything
 /// else — including bare hex, which cannot be told apart from a name here (see
 /// [`resolve`]).
@@ -145,6 +169,18 @@ mod tests {
     const TABLE: &str = "ID,NAME,ROOT,CREATOR,PRIMARY\n\
         12345,web,/var/lib/box/containers/web,3,17\n\
         678,db,/var/lib/box/containers/db,3,21\n";
+
+    #[test]
+    fn lists_running_boxes_and_stopped_containers_once_each() {
+        let table = format!("{TABLE}0,host,/,0,1\n");
+        let names = |v: &[&str]| v.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+        let l = |name: &str, running, kept| Listed { name: String::from(name), running, kept };
+        assert_eq!(
+            list_all(&parse(&table), names(&["web", "albert"])),
+            [l("albert", false, true), l("db", true, false), l("web", true, true)]
+        );
+        assert!(list_all(&[], Vec::new()).is_empty());
+    }
 
     #[test]
     fn parses_rows_and_skips_the_header() {
