@@ -17,7 +17,8 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| ESP `EFI/akuma/akuma-amd64` | `f0fd1879f8bdce7e44a81e438052ac99` | akuma `stack-guard` 8774c20a (8650e626 + guard pages, `#DF`/`#MC` stacks, `CR4.MCE`) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 |
+| ESP `EFI/akuma/akuma-amd64` | `7cfd8234fbcc698fd7033c839e77094a` | akuma `box-gpu` 3d1bf630 (interrupts off before a new process enters user mode) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 18:28 |
+| ~~the same~~, kept as Pop `/root/akuma-amd64.8774c20a` | `f0fd1879f8bdce7e44a81e438052ac99` | akuma `stack-guard` 8774c20a (8650e626 + guard pages, `#DF`/`#MC` stacks, `CR4.MCE`) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 |
 | ~~the same~~, kept as Pop `/root/akuma-amd64.8650e626` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu` 8650e626 | same | ryzen, 2026-12-28 |
 | Pop `/root/esp-moved/akuma-amd64.avx512` | (moved off the full ESP 2026-12-29) | an older kernel, 2026-12-24 | | |
 | ~~the same~~ | `e60e4ca06e139e4bd6b05df8d5c77cd6` | akuma `amdgpu-user` 926bbb6d | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (30.9 MB, mt7925 present) | ryzen, 2026-12-26 |
