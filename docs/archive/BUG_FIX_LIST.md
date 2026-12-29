@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1917** | **100.0%** | **594** |
+| **Total** | **1918** | **100.0%** | **595** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
