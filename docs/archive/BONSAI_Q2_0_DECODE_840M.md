@@ -37,3 +37,29 @@ decode kernel. Choosing it once per workgroup costs nothing.
 
 **Checks of the prefill work.** `test-backend-ops` for Q2_0, Q4_K and Q6_K: 1104 OK, 0 failed, with packing forced and with it off. Perplexity over
 6 x 512 tokens 37.551 against 37.545 before. LFM3 Q4_K_M speed unchanged (967 / 82 tok/s).
+
+## Short reads, and 4-bit matrices (2026-12-29)
+
+In the recorded agent runs (9B, 50 tasks, bash) 110 of 165 reads add 32 tokens or fewer, 24 on average, and took half of the reading time. The
+prompt cache already works, so these tokens are new. The server read each such prompt in two passes, the last 4 tokens alone, to make a
+checkpoint before them. `a5c906e23` reads up to 128 new tokens in one pass and keeps the checkpoint made before them.
+
+- 52 recorded turns replayed, one token each: 9 short reads, median 326 -> 275 ms; all 52 first tokens the same, log-probability within 0.02.
+- Repeating a turn, going back to an earlier one and returning: 15 of 15 answers equal a read without the cache.
+- Estimate from the measured time per read size, not a rerun: reading in the 50-task run 88 s as recorded (older kernel), 59 s with `q2p`,
+  48 s with `q2p` in one pass. With bash+write 121, 81 and 68 s.
+
+A read is almost all matrix products, in blocks of 16 columns: 8 tokens 125 ms, 16 135, 24 190, 32 204, 512 2672.
+
+**Integer matrices.** Instruction peaks at 2400 MHz: FP16 and int8 2.32 TMAC/s, int4 4.37. Ternary codes fit in 4 bits but the int8 activation
+needs two int4 passes, so the real limit is 2.18. `m4_wmma` in `userspace/hip/tests/q2/q2.hip` (`-DMM -DM4 -DM4C=16|32|48`) does that, without LDS,
+and its results check. Gate/up product of the 9B:
+
+| Columns | FP16 (shipped) | int4, 16 wide | int4, 32 wide | int4, 48 wide |
+|---|---|---|---|---|
+| 8 | 1472 us | 1340 | 1560 | 1570 |
+| 16 | 1514 us | 1352 | 1570 | 1594 |
+| 32 | 2267 us | 2679 | 2448 | 2438 |
+| 512 | 31.9 ms | 42.5 | 39.0 | 36.4 |
+
+About 10 % faster up to 16 columns, slower above. 64 wide does not fit in the registers and spills (62.6 ms at 512). Not shipped.

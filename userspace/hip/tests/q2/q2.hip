@@ -581,6 +581,244 @@ template<int K, bool Gated> static void speed(int rows, uint8_t *buf, size_t siz
     }
     printf("%-26s waves %6d  %8.1f us  %6.1f GB/s\n", name, waves, best * 1e6, pb / best * 1e-9);
 }
+//M4-BEGIN
+// Batched Q2_0 in 4 bits. V_WMMA_I32_16X16X16_IU4 does 1.9 times the products of the FP16 one, and a 2-bit code becomes a 4-bit weight with a
+// shift and a mask, so a wave takes its weights from memory to the matrix instruction without LDS. The activation is int8 with a factor per
+// 64, as high and low nibbles: two products of 4 bits, exact, and 16 times the first is added to the second.
+#ifndef M4C
+#define M4C 32
+#endif
+#ifndef M4W
+#define M4W 4
+#endif
+constexpr int m4_cols = M4C;  // of a workgroup, in tiles of 16
+constexpr int m4_waves = M4W;  // of a workgroup
+
+using I8 = int32_t __attribute__((ext_vector_type(8)));
+using I2 = int32_t __attribute__((ext_vector_type(2)));
+using F2 = float   __attribute__((ext_vector_type(2)));
+
+// Activations of 16 columns: for each 64 of K 1024 bytes, four parts (high nibbles of the first and the second 32, then the low ones) of 16
+// bytes a column, and after all of them {factor, -factor * sum} for each 64 and column.
+static __host__ __device__ constexpr size_t m4_x_bytes(int k, int cols) {
+    return size_t(cols + 15) / 16 * (size_t(k) * 16 + size_t(k) / 64 * 128);
+}
+
+// a thread has four of K; word n of eight nibbles: K 8n + {0, 4, 1, 5, 2, 6, 3, 7}
+__global__ __launch_bounds__(256) void m4_quantize(const float *__restrict__ x, uint8_t *__restrict__ out, int k, int cols) {
+    const int t = threadIdx.x, m = t % 16;
+    const size_t step = size_t(k) * 16 + size_t(k) / 64 * 128;
+    #pragma unroll 1
+    for (size_t i = size_t(blockIdx.x) * 16 + t / 16; i < size_t(cols + 15) / 16 * 16 * (k / 64); i += size_t(gridDim.x) * 16) {
+        const int col = i / (k / 64), g = i % (k / 64);
+        F4 f = {};
+        if (col < cols) {
+            f = read<F4, 16>(x + size_t(col) * k + 64 * g + 4 * m);
+        }
+        float amax = fmaxf(fmaxf(fabsf(f[0]), fabsf(f[1])), fmaxf(fabsf(f[2]), fabsf(f[3])));
+        amax = fmaxf(amax, __shfl_xor(amax, 1));
+        amax = fmaxf(amax, __shfl_xor(amax, 2));
+        amax = fmaxf(amax, __shfl_xor(amax, 4));
+        amax = fmaxf(amax, __shfl_xor(amax, 8));
+        const float d  = amax / 127.0f;
+        const float id = d != 0.0f ? 1.0f / d : 0.0f;
+        uint32_t word = 0;
+        int      sum  = 0;
+        #pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            const int q = int(__builtin_rintf(f[e] * id));
+            word |= uint32_t(q & 0xff) << (8 * e);
+            sum  += q;
+        }
+        sum += __shfl_xor(sum, 1);
+        sum += __shfl_xor(sum, 2);
+        sum += __shfl_xor(sum, 4);
+        sum += __shfl_xor(sum, 8);
+        const uint32_t next = __shfl_xor(word, 1);
+        uint8_t *tile = out + size_t(col / 16) * step;
+        if (m % 2 == 0) {
+            const uint32_t hi = (word >> 4 & 0x0f0f0f0fu) | (next & 0xf0f0f0f0u);
+            const uint32_t lo = (word & 0x0f0f0f0fu) | (next << 4 & 0xf0f0f0f0u);
+            uint8_t *p = tile + size_t(g) * 1024 + 256 * (m / 8) + 16 * (col % 16) + 4 * (m / 2 % 4);
+            __builtin_memcpy(p, &hi, 4);
+            __builtin_memcpy(p + 512, &lo, 4);
+        }
+        if (m == 0) {
+            float *p = reinterpret_cast<float *>(tile + size_t(k) * 16 + size_t(g) * 128 + 8 * (col % 16));
+            p[0] = d;
+            p[1] = -d * float(sum);
+        }
+    }
+}
+
+// `rows` is a multiple of 32. Gated: tile 0 of 16 rows is up, tile 1 gate, and y gets SiLU(gate x) * (up x). Otherwise the two are 32 rows of one matrix.
+template<bool Gated>
+__global__ __launch_bounds__(m4_waves * 32) void m4_wmma(const uint8_t *__restrict__ weights, const uint8_t *__restrict__ rest,
+                                                         const uint8_t *__restrict__ x, float *__restrict__ y, int k, int rows, int cols) {
+    constexpr int tiles = m4_cols / 16;
+    const int lane = threadIdx.x % 32, wave = threadIdx.x / 32, line = lane % 16, four = line / 4, r = line % 4, odd = lane / 16;
+    const int streams = rows / (Gated ? 4 : 8);
+    const int stream0 = int(blockIdx.x) * m4_waves * 4;
+    const int col0    = int(blockIdx.y) * m4_cols;
+    if (stream0 + wave * 4 >= streams) {
+        return;
+    }
+    const uint8_t *base = q2_wave(weights, rest, rows, stream0, k); // uniform
+    const uint32_t stream_bytes = k / q2_chunk_k * q2_chunk;
+    const size_t   x_step = size_t(k) * 16 + size_t(k) / 64 * 128;
+    const uint8_t *x0 = x + size_t(col0 / 16) * x_step;
+    const int      n_tiles = min(tiles, (cols - col0 + 15) / 16);
+
+    // where a line's codes and the factors of four rows are, for tile i
+    const auto stream_of = [&](int i, int f) { return wave * 4 + (Gated ? f : 2 * i + f / 2); };
+    const auto which     = [&](int i, int f) { return Gated ? i : f % 2; };
+    uint32_t codes_at[2], factors_at[2][4];
+    #pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        codes_at[i] = stream_of(i, four) * stream_bytes + 512 * which(i, four);
+        #pragma unroll
+        for (int f = 0; f < 4; ++f) {
+            factors_at[i][f] = stream_of(i, f) * stream_bytes + 1024 * q2_tiles + 128 * which(i, f);
+        }
+    }
+    struct Raw {
+        U4 codes[2][4];
+        U2 d[2][4];
+        U4 x[tiles][4];
+        F2 dx[tiles];
+    } raw;
+    // Each part of the next step is asked for as soon as this step has used it, into the same registers: two steps of everything do not fit.
+    const auto load_codes = [&](int g) {
+        const int b = g % 16;
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            #pragma unroll
+            for (int s = 0; s < 4; ++s) {
+                raw.codes[i][s] = read<U4, 16>(base + (codes_at[i] + g / 16 * q2_chunk + 1024 * (s % 2) + 16 * (4 * (2 * (b / 4) + s / 2) + b % 4)));
+            }
+        }
+    };
+    const auto load_factors = [&](int g) {
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            #pragma unroll
+            for (int f = 0; f < 4; ++f) {
+                raw.d[i][f] = read<U2, 8>(base + (factors_at[i][f] + g / 16 * q2_chunk + 8 * (g % 16)));
+            }
+        }
+    };
+    const auto load_x = [&](int g, int j) {
+        const uint8_t *tile = x0 + j * x_step;
+        #pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            raw.x[j][p] = read<U4, 16>(tile + (uint32_t(g) * 1024 + 256 * p + 16 * line));
+        }
+        raw.dx[j] = read<F2, 8>(tile + (uint32_t(k) * 16 + uint32_t(g) * 128 + 8 * line));
+    };
+
+    F8 acc[2][tiles] = {};
+    load_codes(0);
+    load_factors(0);
+    #pragma unroll
+    for (int j = 0; j < tiles; ++j) {
+        if (j < n_tiles) {
+            load_x(0, j);
+        }
+    }
+    #pragma unroll 1
+    for (int g = 0; g < k / 64; ++g) {
+        const bool more = g + 1 < k / 64;
+        I2 a[2][4];
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            #pragma unroll
+            for (int s = 0; s < 4; ++s) {
+                #pragma unroll
+                for (int e = 0; e < 2; ++e) {
+                    const uint32_t u = raw.codes[i][s][2 * e] >> (2 * r) & 0x03030303u, v = raw.codes[i][s][2 * e + 1] >> (2 * r) & 0x03030303u;
+                    a[i][s][e] = int32_t(u | v << 4);
+                }
+            }
+        }
+        if (more) {
+            load_codes(g + 1);
+        }
+        #pragma unroll
+        for (int j = 0; j < tiles; ++j) {
+            if (j >= n_tiles) {
+                break;
+            }
+            I8 dot[2] = {};
+            #pragma unroll
+            for (int half = 0; half < 2; ++half) {
+                #pragma unroll
+                for (int s = 0; s < 4; ++s) {
+                    const U4 w = raw.x[j][2 * half + s / 2];
+                    const I2 b = {int32_t(w[s % 2 * 2]), int32_t(w[s % 2 * 2 + 1])};
+                    #pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        dot[i] = half == 0 ? __builtin_amdgcn_wmma_i32_16x16x16_iu4_w32(false, a[i][s], true, b, dot[i], false)
+                                           : __builtin_amdgcn_wmma_i32_16x16x16_iu4_w32(false, a[i][s], false, b, dot[i], false);
+                    }
+                }
+                if (half == 0) {
+                    dot[0] <<= 4;
+                    dot[1] <<= 4;
+                }
+            }
+            #pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                #pragma unroll
+                for (int l = 0; l < 8; ++l) {
+                    const uint32_t two = raw.d[i][l / 2][l % 2];
+                    const _Float16 d   = __builtin_bit_cast(_Float16, uint16_t(odd ? two >> 16 : two));
+                    acc[i][j][l] = __builtin_fmaf(__builtin_fmaf(float(dot[i][l]), raw.dx[j][0], raw.dx[j][1]), float(d), acc[i][j][l]);
+                }
+            }
+            if (more) {
+                load_x(g + 1, j);
+            }
+        }
+        if (more) {
+            load_factors(g + 1);
+        }
+    }
+
+    // a lane has every other row of a tile; trade with the other half of the wave for eight in a row
+    const int row0 = stream0 * (Gated ? 4 : 8) + wave * (Gated ? 16 : 32);
+    #pragma unroll
+    for (int j = 0; j < tiles; ++j) {
+        if (j >= n_tiles) {
+            break;
+        }
+        F8 out[2];
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            #pragma unroll
+            for (int l = 0; l < 4; ++l) {
+                const float mine = odd ? acc[i][j][l + 4] : acc[i][j][l], other = __shfl_xor(odd ? acc[i][j][l] : acc[i][j][l + 4], 16);
+                out[i][2 * l]     = odd ? other : mine;
+                out[i][2 * l + 1] = odd ? mine : other;
+            }
+        }
+        const int col = col0 + 16 * j + line;
+        if (col >= cols) {
+            continue;
+        }
+        float *to = y + size_t(col) * rows + row0 + 8 * odd;
+        if constexpr (Gated) {
+            #pragma unroll
+            for (int l = 0; l < 8; ++l) {
+                out[0][l] = out[1][l] / (1.0f + __builtin_expf(-out[1][l])) * out[0][l];
+            }
+        }
+        #pragma unroll
+        for (int i = 0; i < (Gated ? 1 : 2); ++i) {
+            __builtin_memcpy(to + 16 * i, &out[i], 32);
+        }
+    }
+}
+//M4-END
 template<bool Gated> static void mm_check(int K, int rows, int cols) {
     const int nb = K / 64; const size_t bytes = size_t(rows) * nb * 18;
     std::vector<uint8_t> w[2]; std::vector<float> x(size_t(K) * cols), y(size_t(rows) * cols);
@@ -609,11 +847,48 @@ template<bool Gated> static void mm_speed(int K, int rows, int cols, uint8_t *bu
         CK(hipDeviceSynchronize()); best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / n); }
     printf("%-16s cols %4d %9.1f us  %5.2f TMAC/s\n", name, cols, best * 1e6, double(K) * rows * cols * (Gated ? 2 : 1) / best * 1e-12);
 }
+template<bool Gated> static dim3 m4_grid(int rows, int cols) { const int r = m4_waves * (Gated ? 16 : 32); return dim3((rows + r - 1) / r, (cols + m4_cols - 1) / m4_cols); }
+template<bool Gated> static void m4_check(int K, int rows, int cols) {
+    const int nb = K / 64; const size_t bytes = size_t(rows) * nb * 18;
+    std::vector<uint8_t> w[2]; std::vector<float> x(size_t(K) * cols), y(size_t(rows) * cols);
+    for (int m = 0; m < 2; ++m) { w[m].resize(bytes); for (size_t b = 0; b < bytes / 18; ++b) { _Float16 d = _Float16((rand() % 1000 + 1) * 1e-4f); memcpy(&w[m][18 * b], &d, 2);
+        for (int i = 2; i < 18; ++i) { int v = 0; for (int j = 0; j < 4; ++j) v |= rand() % 3 << 2 * j; w[m][18 * b + i] = v; } } }
+    for (auto &v : x) v = (rand() % 2001 - 1000) * 1e-3f;
+    void *dw, *dg, *dp, *dx, *dh, *dy; const int waves = rows / (Gated ? 4 : 8); const size_t pb = size_t(waves) * (K / 1024) * q2_chunk;
+    CK(hipMalloc(&dw, bytes)); CK(hipMalloc(&dg, bytes)); CK(hipMalloc(&dp, pb)); CK(hipMalloc(&dx, 4 * x.size())); CK(hipMalloc(&dh, m4_x_bytes(K, cols))); CK(hipMalloc(&dy, 4 * y.size()));
+    CK(hipMemcpy(dw, w[0].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dg, w[1].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dx, x.data(), 4 * x.size(), hipMemcpyHostToDevice));
+    q2_stream_blocks<true><<<dim3((size_t(waves) * 2 * nb + 127) / 128), 128>>>((uint8_t *) dw, Gated ? (uint8_t *) dg : nullptr, (uint8_t *) dp, nullptr, rows, K);
+    m4_quantize<<<dim3(16), 256>>>((float *) dx, (uint8_t *) dh, K, cols);
+    m4_wmma<Gated><<<m4_grid<Gated>(rows, cols), m4_waves * 32>>>((uint8_t *) dp, nullptr, (uint8_t *) dh, (float *) dy, K, rows, cols);
+    CK(hipDeviceSynchronize()); CK(hipMemcpy(y.data(), dy, 4 * y.size(), hipMemcpyDeviceToHost));
+    double e = 0, n = 0; for (int i = 0; i < 1500; ++i) { const int r = i < 8 ? rows - 1 - i : rand() % rows, c = i % cols; double u[2];
+        for (int m = 0; m < 2; ++m) { double s = 0; for (int b = 0; b < nb; ++b) { const uint8_t *p = &w[m][(size_t(r) * nb + b) * 18]; uint16_t h; memcpy(&h, p, 2); double t = 0;
+            for (int q = 0; q < 64; ++q) t += ((p[2 + q / 4] >> 2 * (q % 4) & 3) - 1) * double(x[size_t(c) * K + 64 * b + q]); s += t * half(h); } u[m] = s; }
+        const double ref = Gated ? u[1] / (1 + exp(-u[1])) * u[0] : u[0], v = y[size_t(c) * rows + r]; e += (v - ref) * (v - ref); n += ref * ref; }
+    printf("m4 check K=%d rows=%d cols=%d gated=%d nmse %.2e %s\n", K, rows, cols, Gated, e / n, e / n < 5e-5 ? "OK" : "WRONG");
+    for (void *p : {dw, dg, dp, dx, dh, dy}) CK(hipFree(p));
+}
+template<bool Gated> static void m4_speed(int K, int rows, int cols, uint8_t *buf, size_t size, void *h, void *y, const char *name) {
+    const size_t pb = size_t(rows) * K / 64 * 18 * (Gated ? 2 : 1); const int slots = size / pb, n = 6; double best = 1e9;
+    for (int rep = 0; rep < 3; ++rep) { CK(hipDeviceSynchronize()); auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i) m4_wmma<Gated><<<m4_grid<Gated>(rows, cols), m4_waves * 32>>>(buf + size_t(i % slots) * pb, nullptr, (uint8_t *) h, (float *) y, K, rows, cols);
+        CK(hipDeviceSynchronize()); best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / n); }
+    printf("%-16s cols %4d %9.1f us  %5.2f TMAC/s\n", name, cols, best * 1e6, double(K) * rows * cols * (Gated ? 2 : 1) / best * 1e-12);
+}
 int main() {
 #if !defined(NO_LOAD) && !defined(NO_MATH)
     check<4096, false>(1024); check<4096, true>(1022); check<12288, false>(509); check<5120, false>(48); check<17408, false>(64); check<6144, false>(77);
 #endif
 #ifdef MM
+#ifdef M4
+    m4_check<false>(4096, 1024, 64); m4_check<true>(4096, 1024, 70); m4_check<false>(12288, 512, 5); m4_check<false>(17408, 320, 33); m4_check<true>(5120, 256, 16);
+    {   const size_t size = 330000000; uint8_t *buf; void *h, *yy; CK(hipMalloc((void **) &buf, size)); CK(hipMemset(buf, 0x15, size)); CK(hipMalloc(&h, m4_x_bytes(17408, 512))); CK(hipMemset(h, 0, m4_x_bytes(17408, 512))); CK(hipMalloc(&yy, size_t(4) * 17408 * 512));
+        for (int c : {8, 16, 32, 64, 256, 512}) m4_speed<true>(4096, 12288, c, buf, size, h, yy, "9B gate/up");
+        for (int c : {16, 32, 64, 512}) m4_speed<false>(12288, 4096, c, buf, size, h, yy, "9B down");
+        for (int c : {16, 512}) m4_speed<false>(4096, 4096, c, buf, size, h, yy, "9B 4096x4096");
+        auto t0 = std::chrono::steady_clock::now(); for (int i = 0; i < 100; ++i) m4_quantize<<<dim3(64), 256>>>((float *) yy, (uint8_t *) h, 4096, 512); CK(hipDeviceSynchronize());
+        printf("quantize 4096 x 512 %.1f us\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1e4); return 0; }
+#endif
     mm_check<false>(4096, 1024, 64); mm_check<true>(4096, 1022, 70); mm_check<false>(12288, 509, 5); mm_check<false>(17408, 300, 33);
 #endif
     const size_t size = 330000000; uint8_t *buf; void *x, *q, *y; CK(hipMalloc((void **) &buf, size)); CK(hipMalloc(&x, 4 * 17408)); CK(hipMalloc(&q, q2_x_bytes(17408))); CK(hipMalloc(&y, 1 << 20));
