@@ -1,6 +1,7 @@
 # A silent reset on the yoga7, and what the amd64 kernel could not say (2026-12-29)
 
-**Status:** the reporting gaps are fixed. **The cause of the reset is not known.** Heat is the leading suspect.
+**Status:** the reporting gaps are fixed. **The cause of the reset is not known.** It is
+repeatable under the same work, and it is not heat (below).
 
 ## What happened
 
@@ -43,20 +44,27 @@ Under KVM: the boot suite at 1 and 2 cores with a disk (0 failures), `crashtest=
 QEMU's monitor (prints the bank). On the yoga7: boots on 1 and 12 cores
 with wifi, ssh and the GPU up.
 
-## The heat evidence
+## It happened again, on the new kernel
 
-- In the boot that reset, the firmware's throttle counters were `thm_core:385, thm_soc:383`: it had reached both thermal
-  limits. The one temperature reading kept, about 50 s before the reset, was 68 C SoC and 73 C core.
-- The GPU ran uncapped in that session (`gfxclk:2742`), and nothing watched the temperature.
-- The same task matrix, started uncapped on the new kernel, took the SoC to 100.9 C within about 90 s and 8 tasks. The
-  thermal guard (`gym/experiments/tbench/thermal-guard.py`, SoC limit 96 C) rebooted the machine.
-- With the clock capped at 2400 MHz (`smu=p:1b:960`, what `serve-gpu.sh` sets) it ran at 56-73 C.
+The same matrix, resumed on 8774c20a with the GPU clock capped at 2400 MHz, stopped answering between 15:43:23 and
+15:43:31. A copy of the kernel log was being taken every 3 s from another machine, so the end is known:
 
-Against it: Linux logged no leftover machine-check error on the next boot. The firmware may clear them, so this is weak.
+- **Not heat.** The SoC was at 48.8 C and the hottest core at 54.5 C at 15:43:23, with every throttle counter at 0.
+- **Not a reset.** Five minutes later the machine answered on neither system. The old kernel's crash was back in Pop within
+  15 s. So the CPU halted, which is what this kernel does after printing a fatal dump.
+- **Where it was.** A task's box had just been killed at its 60 s limit: about 12 `goose` threads, bash and python3 gone,
+  orphans reaped at 15:43:19. The task (`ic-1`, tool set `tasks`) had run `cat` over its own output file, so it left a very
+  large file behind. The same task had survived two minutes earlier.
+- No panic, canary, `[mca]` or `[SWITCH FREED-CR3]` line in the last copy.
+
+### Heat, ruled out as the cause but real
+
+Uncapped, the same work took the SoC to 100.9 C in about 90 s, and the thermal guard rebooted the machine. In the boot of
+the first crash the firmware's counters were `thm_core:385, thm_soc:383`: it had hit both limits. Capped at 2400 MHz
+(`smu=p:1b:960`, what the gym's `serve-gpu.sh` sets) it ran at 56-78 C.
 
 ## Open
 
-- The cause. The next one should print. A crash halts the core that hit it, and the log daemon writes the dump out within
-  60 s if the rest of the machine is alive.
+- The cause: read the dump of the second crash.
 - Taoxichuan, Shanghai and Denver still use bare heap stacks (`proposals/FUTURE_WORK.md` S6).
 - An earlier unexplained reset read `0x00200800` (`proposals/FUTURE_WORK.md` P1). It is a different reason.
