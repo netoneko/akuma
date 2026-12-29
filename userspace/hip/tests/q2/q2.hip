@@ -8,6 +8,9 @@
 #ifdef __HIP_DEVICE_COMPILE__
 #define MV_HAVE_FDOT2
 #endif
+#ifndef REST
+#define REST nullptr
+#endif
 namespace {
 constexpr int block_k = 256;
 constexpr int tile_rows = 4;
@@ -85,9 +88,23 @@ constexpr int q2_tiles   = 2;
 constexpr int q2_chunk   = q2_tiles * (1024 + 128);
 constexpr int q2_block   = 18;
 
+// The stream of a wave. The packed form is exactly as large as the native one and takes its place, so a gate/up pair is in two parts:
+// `rest` (null if there is one part) has the second half of the waves.
+static __device__ __forceinline__ const uint8_t *q2_wave(const uint8_t *weights, const uint8_t *rest, int rows, size_t wave, int k) {
+    const size_t half  = size_t(rows) / 8; // a pair has four rows to a wave
+    const bool   upper = rest && wave >= half;
+    return (upper ? rest : weights) + (upper ? wave - half : wave) * (k / q2_chunk_k) * q2_chunk;
+}
+
 // bytes of the staged activation: K codes and {factor, -factor * sum} for each 32
 static __host__ __device__ constexpr int q2_x_bytes(int k) {
     return k + k / 32 * 8;
+}
+
+// Lane 4 n + q of a wave has the 32 of K at 256 (n / 2) + 64 q + 32 (n % 2) of a chunk: 64 consecutive bytes then hold something for each
+// of four consecutive 64s of K, which is how mm_wmma reads them.
+static __host__ __device__ constexpr int q2_lane(int b32) {
+    return 4 * (2 * (b32 / 8) + b32 % 2) + b32 / 2 % 4;
 }
 
 // Word i of a lane's eight goes to i * 32 + lane of the chunk, so that the lanes of a wave read consecutive words of LDS.
@@ -114,9 +131,10 @@ __global__ __launch_bounds__(threads) void q2_quantize(const float *__restrict__
     sum += __shfl_xor(sum, 1);
     sum += __shfl_xor(sum, 2);
     sum += __shfl_xor(sum, 4);
-    out[(j & ~255) + 32 * (j % 8) + j % 256 / 8] = word;
+    const int lane = q2_lane(j % 256 / 8);
+    out[(j & ~255) + 32 * (j % 8) + lane] = word;
     if (j % 8 == 0) {
-        float *factors = reinterpret_cast<float *>(out + k / 4) + 2 * (j / 8);
+        float *factors = reinterpret_cast<float *>(out + k / 4) + 2 * (j / 256 * 32 + lane);
         factors[0] = d;
         factors[1] = -d * float(sum);
     }
@@ -128,7 +146,7 @@ __device__ __forceinline__ int q2_dot(uint32_t x, uint32_t codes, int acc) {
 
 // y = W x, or silu(G x) * (U x) with up as the first tile and gate as the second
 template<int K, int Threads, bool Gated>
-__global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__ weights, int rows, const U4 *__restrict__ x,
+__global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__ weights, const uint8_t *__restrict__ rest, int rows, const U4 *__restrict__ x,
                                                      float *__restrict__ y) {
 #ifdef MV_HAVE_FDOT2
     __align__(16) __shared__ uint32_t lds[q2_x_bytes(K) / 4];
@@ -146,21 +164,26 @@ __global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__
         return;
     }
     const float   *factors = reinterpret_cast<const float *>(lds + K / 4);
+#ifdef UNI
+    // one choice of the part for the workgroup keeps the base of the loads in scalar registers: 6 % of the kernel
+    const uint8_t *stream  = q2_wave(weights, rest, rows, size_t(blockIdx.x) * (Threads / wave_size), K)
+                           + size_t(threadIdx.x / wave_size) * (K / q2_chunk_k) * q2_chunk;
+#elif defined(UNI2)
+    const int      first   = int(blockIdx.x) * (Threads / wave_size);
+    const bool     upper   = rest && first >= rows / 8;
+    const uint8_t *part    = upper ? rest : weights;
+    const uint8_t *stream  = part + size_t(wave - (upper ? rows / 8 : 0)) * (K / q2_chunk_k) * q2_chunk;
+#elif defined(OLD)
     const uint8_t *stream  = weights + size_t(wave) * (K / q2_chunk_k) * q2_chunk;
+#else
+    const uint8_t *stream  = q2_wave(weights, rest, rows, wave, K);
+#endif
     float acc[4 * q2_tiles] = {};
     #pragma unroll 1
     for (int c = 0; c < K / q2_chunk_k; ++c) {
         const uint8_t *chunk = stream + c * q2_chunk;
         U4 codes[2][q2_tiles];
         U2 scale[q2_tiles];
-#ifdef NO_LOAD
-        #pragma unroll
-        for (int t = 0; t < q2_tiles; ++t) {
-            for (int s = 0; s < 2; ++s) { for (int i = 0; i < 4; ++i) { codes[s][t][i] = uint32_t(lane * 77 + c + i + s * 9) * (t + 3u); } }
-            scale[t] = U2{uint32_t(c + lane), uint32_t(t + lane)};
-            asm volatile("" : "+v"(scale[t]), "+v"(codes[0][t]), "+v"(codes[1][t]));
-        }
-#else
         #pragma unroll
         for (int s = 0; s < 2; ++s) {
             #pragma unroll
@@ -170,16 +193,8 @@ __global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__
         }
         #pragma unroll
         for (int t = 0; t < q2_tiles; ++t) {
-            scale[t] = read<U2, 8>(chunk + 1024 * q2_tiles + 128 * t + 8 * (lane / 2));
+            scale[t] = read<U2, 8>(chunk + 1024 * q2_tiles + 128 * t + 8 * (lane / 8 * 4 + lane % 4));
         }
-#endif
-#ifdef NO_MATH
-        #pragma unroll
-        for (int t = 0; t < q2_tiles; ++t) {
-            const U4 a = codes[0][t] ^ codes[1][t];
-            acc[4 * t] = __builtin_bit_cast(float, __builtin_bit_cast(uint32_t, acc[4 * t]) ^ a[0] ^ a[1] ^ a[2] ^ a[3] ^ scale[t][0] ^ scale[t][1]);
-        }
-#else
         int d[q2_tiles][4] = {};
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
@@ -205,7 +220,6 @@ __global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__
                 acc[4 * t + r]  = __builtin_fmaf(dot, fp16_bits(uint16_t(scale[t][r / 2] >> (16 * (r % 2)))), acc[4 * t + r]);
             }
         }
-#endif
     }
     // sums over the lanes; lane % 8 ends up with row lane % 8
     #pragma unroll
@@ -233,8 +247,11 @@ __global__ __launch_bounds__(Threads) void q2_stream(const uint8_t *__restrict__
 #endif // MV_HAVE_FDOT2
 }
 
-// Native blocks to that layout, one thread for a tile's 64 of K. Rows past the end are zero.
-__global__ void q2_stream_blocks(const uint8_t *__restrict__ w, const uint8_t *__restrict__ gate, uint8_t *__restrict__ dst, int rows, int k) {
+// Native blocks to that layout (Pack) or back, one thread for a tile's 64 of K. For a pair `gate` is set and `rest` may be. The packed side
+// has whole waves: rows past the end are zero in it.
+template<bool Pack>
+__global__ void q2_stream_blocks(uint8_t *__restrict__ w, uint8_t *__restrict__ gate, uint8_t *__restrict__ stream, uint8_t *__restrict__ rest,
+                                 int rows, int k) {
     const size_t i      = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     const int    blocks = k / 64;
     const int    b      = i % blocks;
@@ -245,24 +262,281 @@ __global__ void q2_stream_blocks(const uint8_t *__restrict__ w, const uint8_t *_
     if (first >= size_t(rows)) {
         return;
     }
-    const uint8_t *src   = gate && t ? gate : w;
-    uint8_t       *chunk = dst + (wave * (k / q2_chunk_k) + b / 16) * q2_chunk;
+    uint8_t *native = (gate && t ? gate : w) + (first * blocks + b) * q2_block;
+    uint8_t *chunk  = const_cast<uint8_t *>(q2_wave(stream, rest, rows, wave, k)) + b / 16 * q2_chunk;
+    const auto factor = [&](int r) { return chunk + 1024 * q2_tiles + 128 * t + 8 * (b % 16) + 2 * r; };
+    const auto code   = [&](int n) { // two lanes of two steps of four words
+        return chunk + 512 * (n / 4 % 2 * q2_tiles + t) + 16 * q2_lane(b % 16 * 2 + n / 8) + 4 * (n % 4);
+    };
     uint32_t codes[16] = {}; // four of K each
-    for (int r = 0; r < 4; ++r) {
-        if (first + r >= size_t(rows)) {
+    if constexpr (!Pack) {
+        for (int n = 0; n < 16; ++n) {
+            __builtin_memcpy(&codes[n], code(n), 4);
+        }
+    }
+    for (int r = 0; r < 4 && first + r < size_t(rows); ++r) {
+        uint8_t *row = native + size_t(r) * blocks * q2_block;
+        if constexpr (Pack) {
+            __builtin_memcpy(factor(r), row, 2);
+        } else {
+            __builtin_memcpy(row, factor(r), 2);
+        }
+        for (int n = 0; n < 16; ++n) {
+            if constexpr (Pack) {
+                const uint32_t q = row[2 + n];
+                codes[n] |= ((q & 3) | (q >> 2 & 3) << 8 | (q >> 4 & 3) << 16 | (q >> 6 & 3) << 24) << (2 * r);
+            } else {
+                const uint32_t q = codes[n] >> (2 * r);
+                row[2 + n] = uint8_t((q & 3) | (q >> 8 & 3) << 2 | (q >> 16 & 3) << 4 | (q >> 24 & 3) << 6);
+            }
+        }
+    }
+    if constexpr (Pack) {
+        for (int n = 0; n < 16; ++n) {
+            __builtin_memcpy(code(n), &codes[n], 4);
+        }
+    }
+}
+
+using H8  = _Float16 __attribute__((ext_vector_type(8)));
+using H16 = _Float16 __attribute__((ext_vector_type(16)));
+using F8  = float    __attribute__((ext_vector_type(8)));
+
+constexpr int mm_rows    = 256;
+constexpr int mm_cols    = 64;
+constexpr int mm_k       = 64;
+constexpr int mm_threads = 256;
+
+// A side of the product in LDS: 16 lines (rows or columns) x 16 of K a WMMA operand, in two halves of 8. The 16
+// lanes that read a half touch 256 consecutive bytes, so the LDS banks do not collide.
+__device__ __forceinline__ int mm_slot(int line, int chunk, int half) {
+    return ((line / 16) * (mm_k / 16) + chunk) * 32 + 16 * half + line % 16;
+}
+
+// v, or as much of it as is left of the column
+__device__ __forceinline__ void mm_store(float *dst, F4 v, int left) {
+    if (left >= 4) {
+        __builtin_memcpy(dst, &v, sizeof(v));
+        return;
+    }
+    #pragma unroll
+    for (int e = 0; e < 3; ++e) {
+        if (e < left) {
+            dst[e] = v[e];
+        }
+    }
+}
+
+__global__ void mm_half(const float *__restrict__ x, H8 *__restrict__ xh, size_t n8) {
+#ifdef MV_HAVE_FDOT2
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    #pragma unroll 1
+    for (; i < n8; i += size_t(gridDim.x) * blockDim.x) {
+        const F4 u = read<F4, 16>(x + 8 * i), v = read<F4, 16>(x + 8 * i + 4);
+        xh[i] = {_Float16(u[0]), _Float16(u[1]), _Float16(u[2]), _Float16(u[3]),
+                 _Float16(v[0]), _Float16(v[1]), _Float16(v[2]), _Float16(v[3])};
+    }
+#endif // MV_HAVE_FDOT2
+}
+
+// The packed Q2_0 weights as mm_wmma wants them. Four threads share a tile of four rows, each with 16 of the 64 of K of a step.
+struct MmQ2 {
+    static constexpr int tile_rows = 256, tile_cols = 64;
+    struct Raw {
+        U4 codes[4]; // of a step each
+        U4 factors[2];
+    };
+    const uint8_t *tile;    // where the thread's codes start, in the first chunk
+    const uint8_t *factors;
+    int            k_bytes;
+    bool           live;
+
+    __device__ __forceinline__ MmQ2(const uint8_t *stream, const uint8_t *rest, int k, int rows, int row0, int t, bool gated) {
+        const int four  = t / 4;
+        const int wave  = gated ? row0 / 4 + four % 32 : row0 / 8 + four / 2;
+        const int which = gated ? four < 32 : four % 2;
+        const uint8_t *first = q2_wave(stream, rest, rows, wave, k);
+        tile    = first + 512 * (t / 2 % 2 * q2_tiles + which) + 64 * (t % 2);
+        factors = first + 1024 * q2_tiles + 128 * which;
+        live    = (gated ? wave * 4 : wave * 8 + 4 * which) < rows;
+    }
+    __device__ __forceinline__ void load(int k0, Raw &raw) const {
+        if (!live) {
+            return;
+        }
+        const int chunk = k0 / q2_chunk_k * q2_chunk;
+        const int part  = k0 % q2_chunk_k / 256;
+        #pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            raw.codes[q] = read<U4, 16>(tile + chunk + 128 * part + 16 * q);
+        }
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            raw.factors[i] = read<U4, 16>(factors + chunk + 32 * part + 16 * i);
+        }
+    }
+    template<int q>
+    __device__ __forceinline__ void step(const Raw &raw, int t, H8 *lds) const {
+        const U4       codes = raw.codes[q];
+        const uint32_t f0 = raw.factors[q / 2][q % 2 * 2], f1 = raw.factors[q / 2][q % 2 * 2 + 1];
+        #pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            // another row first in each of the tile's threads, so that they write to different banks
+            const int      row = (r + t) % 4;
+            const uint32_t two = (row & 2 ? f1 : f0) >> (16 * (row & 1));
+            const _Float16 d   = __builtin_bit_cast(_Float16, uint16_t(two));
+            #pragma unroll
+            for (int e = 0; e < 2; ++e) {
+                const H2 a = pair(codes[2 * e] << 8 >> (2 * row), d), b = pair(codes[2 * e] >> (2 * row), d);
+                const H2 c = pair(codes[2 * e + 1] << 8 >> (2 * row), d), g = pair(codes[2 * e + 1] >> (2 * row), d);
+                lds[mm_slot(t / 4 * 4 + row, t % 2 * 2 + t / 2 % 2, e)] = H8{a[0], a[1], b[0], b[1], c[0], c[1], g[0], g[1]};
+            }
+        }
+    }
+    __device__ __forceinline__ void unpack(const Raw &raw, int q, int t, H8 *lds) const {
+        if (!live) {
+            return;
+        }
+        switch (q) {
+            case 0:  step<0>(raw, t, lds); break;
+            case 1:  step<1>(raw, t, lds); break;
+            case 2:  step<2>(raw, t, lds); break;
+            default: step<3>(raw, t, lds); break;
+        }
+    }
+    // Weights whose codes are in the low bits of the upper bytes. The FP16 of -1, 0, 1 and 2 end in a zero byte, and the code picks the
+    // other one from a table.
+    static __device__ __forceinline__ H2 pair(uint32_t q, _Float16 d) {
+        const uint32_t bits = __builtin_amdgcn_perm(0u, 0x403c00bcu, (q & 0x03000300u) | 0x000c000cu);
+        return __builtin_bit_cast(H2, bits) * H2{d, d};
+    }
+    static __device__ __forceinline__ H8 order(H8 x) {
+        return __builtin_shufflevector(x, x, 0, 2, 1, 3, 4, 6, 5, 7);
+    }
+};
+
+// Gated: lines 0-127 of a tile are rows of the gate, 128-255 the same rows of `weights` (up), and y gets
+// SiLU(gate x) * (up x). The two products are never written: at 512 columns they are 31 MB of an LFM3 FFN.
+template<class Weights, bool Gated>
+__global__ __launch_bounds__(mm_threads) void mm_wmma(const uint8_t *__restrict__ weights, const uint8_t *__restrict__ gate,
+                                                      const H8 *__restrict__ x, float *__restrict__ y, int k, int rows, int cols) {
+#ifdef MV_HAVE_FDOT2
+    constexpr int tile_rows_in = Weights::tile_rows; // rows x columns of a workgroup
+    constexpr int tile_cols    = Weights::tile_cols;
+    constexpr int wave_lines   = tile_rows_in / (mm_threads / wave_size); // rows of a wave
+    constexpr int n_a = wave_lines / 16, n_b = tile_cols / 16;
+    __shared__ H8 a_lds[tile_rows_in * mm_k / 8];
+    __shared__ H8 b_lds[tile_cols * mm_k / 8];
+
+    const int t      = threadIdx.x;
+    const int lane   = t % 32;
+    constexpr int tile_rows_out = Gated ? tile_rows_in / 2 : tile_rows_in;
+    const int row0   = int(blockIdx.x) * tile_rows_out;
+    const int col0   = int(blockIdx.y) * tile_cols;
+    const int wrow0  = wave_lines * (t / 32); // in lines of the tile
+    const Weights w(weights, gate, k, rows, row0, t, Gated);
+
+    H8                    f[tile_cols / 32];
+    typename Weights::Raw raw;
+    // 128 consecutive bytes a column an instruction
+    const int fcol = col0 + t / 8;
+    const auto load_x = [&](int k0) {
+        #pragma unroll
+        for (int i = 0; i < tile_cols / 32; ++i) {
+            if (fcol + 32 * i < cols) {
+                f[i] = x[size_t(fcol + 32 * i) * (k / 8) + k0 / 8 + t % 8];
+            }
+        }
+    };
+
+    F8 acc[n_a][n_b] = {};
+    load_x(0);
+    w.load(0, raw);
+    #pragma unroll 1
+    for (int k0 = 0; k0 < k; k0 += mm_k) {
+        w.unpack(raw, k0 / mm_k % 4, t, a_lds);
+        #pragma unroll
+        for (int i = 0; i < tile_cols / 32; ++i) {
+            if (fcol + 32 * i < cols) {
+                b_lds[mm_slot(t / 8 + 32 * i, (t % 8) / 2, t % 2)] = Weights::order(f[i]);
+            }
+        }
+        // the next step's loads run under this step's matrix instructions
+        if (k0 + mm_k < k) {
+            load_x(k0 + mm_k);
+            if ((k0 + mm_k) % block_k == 0) {
+                w.load(k0 + mm_k, raw);
+            }
+        }
+        lds_barrier();
+
+        if (row0 + wrow0 % tile_rows_out < rows) {
+            #pragma unroll 1
+            for (int c = 0; c < mm_k / 16; ++c) {
+                H16 a[n_a];
+                #pragma unroll
+                for (int i = 0; i < n_a; ++i) {
+                    a[i].lo = a_lds[mm_slot(wrow0 + 16 * i + lane % 16, c, 0)];
+                    a[i].hi = a_lds[mm_slot(wrow0 + 16 * i + lane % 16, c, 1)];
+                }
+                #pragma unroll
+                for (int j = 0; j < n_b; ++j) {
+                    if (col0 + 16 * j >= cols) {
+                        break;
+                    }
+                    H16 b;
+                    b.lo = b_lds[mm_slot(16 * j + lane % 16, c, 0)];
+                    b.hi = b_lds[mm_slot(16 * j + lane % 16, c, 1)];
+                    #pragma unroll
+                    for (int i = 0; i < n_a; ++i) {
+                        acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[i], b, acc[i][j]);
+                    }
+                }
+            }
+        }
+        lds_barrier();
+    }
+
+    // A lane holds every other row of one column. Written like that, each result is its own masked write to memory and
+    // the write-back took as long as the product, so 16 columns at a time go through LDS and out as whole lines.
+    float *out = reinterpret_cast<float *>(a_lds);
+    static_assert(sizeof(a_lds) >= 16 * tile_rows_in * sizeof(float));
+    // unrolled: a run-time index into acc would put all of it in private memory
+    #pragma unroll
+    for (int j = 0; j < n_b; ++j) {
+        if (col0 + 16 * j >= cols) {
             break;
         }
-        const uint8_t *in = src + ((first + r) * blocks + b) * q2_block;
-        __builtin_memcpy(chunk + 1024 * q2_tiles + 128 * t + 8 * (b % 16) + 2 * r, in, 2);
-        for (int n = 0; n < 16; ++n) {
-            const uint32_t q = in[2 + n];
-            codes[n] |= ((q & 3) | (q >> 2 & 3) << 8 | (q >> 4 & 3) << 16 | (q >> 6 & 3) << 24) << (2 * r);
+        #pragma unroll
+        for (int i = 0; i < n_a; ++i) {
+            #pragma unroll
+            for (int l = 0; l < 8; ++l) {
+                out[(lane % 16) * tile_rows_in + wrow0 + 16 * i + 2 * l + lane / 16] = acc[i][j][l];
+            }
         }
+        lds_barrier();
+        // whole lines again, a lane has four rows of a column at a time
+        constexpr int per_col = tile_rows_out / 4;
+        #pragma unroll
+        for (int i = 0; i < 16 * per_col / mm_threads; ++i) {
+            const int c = mm_threads / per_col * i + t / per_col;
+            const int r = 4 * (t % per_col);
+            if (col0 + 16 * j + c >= cols) {
+                continue;
+            }
+            F4 v = *reinterpret_cast<const F4 *>(out + c * tile_rows_in + r);
+            if constexpr (Gated) {
+                const F4 u = *reinterpret_cast<const F4 *>(out + c * tile_rows_in + tile_rows_in / 2 + r);
+                #pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    v[e] = v[e] / (1.0f + __builtin_expf(-v[e])) * u[e];
+                }
+            }
+            mm_store(y + size_t(col0 + 16 * j + c) * rows + row0 + r, v, rows - row0 - r);
+        }
+        lds_barrier();
     }
-    for (int n = 0; n < 16; ++n) { // two lanes of two steps of four words
-        const int lane = b % 16 * 2 + n / 8;
-        __builtin_memcpy(chunk + 512 * (n / 4 % 2 * q2_tiles + t) + 16 * lane + 4 * (n % 4), &codes[n], 4);
-    }
+#endif // MV_HAVE_FDOT2
 }
 
 }
@@ -289,9 +563,9 @@ template<int K, bool Gated> static void check(int rows) {
     CK(hipMalloc(&dw, bytes)); CK(hipMalloc(&dg, bytes)); CK(hipMalloc(&dp, pb)); CK(hipMalloc(&dx, 4 * K)); CK(hipMalloc(&dq, q2_x_bytes(K))); CK(hipMalloc(&dy, 4 * rows));
     CK(hipMemcpy(dw, w[0].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dg, w[1].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dx, x.data(), 4 * K, hipMemcpyHostToDevice)); CK(hipMemset(dp, 0, pb));
     const size_t nt = size_t(waves) * 2 * nb;
-    q2_stream_blocks<<<dim3((nt + 127) / 128), 128>>>((uint8_t *) dw, Gated ? (uint8_t *) dg : nullptr, (uint8_t *) dp, rows, K);
+    q2_stream_blocks<true><<<dim3((nt + 127) / 128), 128>>>((uint8_t *) dw, Gated ? (uint8_t *) dg : nullptr, (uint8_t *) dp, nullptr, rows, K);
     q2_quantize<<<dim3((K / 4 + 127) / 128), 128>>>((float *) dx, (uint32_t *) dq, K);
-    q2_stream<K, GROUP, Gated><<<dim3((waves + GROUP / 32 - 1) / (GROUP / 32)), GROUP>>>((uint8_t *) dp, rows, (U4 *) dq, (float *) dy);
+    q2_stream<K, GROUP, Gated><<<dim3((waves + GROUP / 32 - 1) / (GROUP / 32)), GROUP>>>((uint8_t *) dp, nullptr, rows, (U4 *) dq, (float *) dy);
     CK(hipDeviceSynchronize()); CK(hipMemcpy(y.data(), dy, 4 * rows, hipMemcpyDeviceToHost));
     double e = 0, n = 0; for (int r = 0; r < rows; ++r) { e += (y[r] - ref[r]) * (y[r] - ref[r]); n += double(ref[r]) * ref[r]; }
     printf("check K=%d rows=%d gated=%d nmse %.2e %s\n", K, rows, Gated, e / n, e / n < 1e-9 ? "OK" : "WRONG");
@@ -302,17 +576,60 @@ template<int K, bool Gated> static void speed(int rows, uint8_t *buf, size_t siz
     double best = 1e9;
     for (int rep = 0; rep < 4; ++rep) {
         CK(hipDeviceSynchronize()); auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < n; ++i) q2_stream<K, GROUP, Gated><<<dim3((waves + GROUP / 32 - 1) / (GROUP / 32)), GROUP>>>(buf + size_t(i % slots) * pb, rows, (U4 *) q, (float *) y);
+        for (int i = 0; i < n; ++i) q2_stream<K, GROUP, Gated><<<dim3((waves + GROUP / 32 - 1) / (GROUP / 32)), GROUP>>>(buf + size_t(i % slots) * pb, REST, rows, (U4 *) q, (float *) y);
         CK(hipDeviceSynchronize()); best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / n);
     }
     printf("%-26s waves %6d  %8.1f us  %6.1f GB/s\n", name, waves, best * 1e6, pb / best * 1e-9);
+}
+template<bool Gated> static void mm_check(int K, int rows, int cols) {
+    const int nb = K / 64; const size_t bytes = size_t(rows) * nb * 18;
+    std::vector<uint8_t> w[2]; std::vector<float> x(size_t(K) * cols), y(size_t(rows) * cols);
+    for (int m = 0; m < 2; ++m) { w[m].resize(bytes); for (size_t b = 0; b < bytes / 18; ++b) { _Float16 d = _Float16((rand() % 1000 + 1) * 1e-4f); memcpy(&w[m][18 * b], &d, 2);
+        for (int i = 2; i < 18; ++i) { int v = 0; for (int j = 0; j < 4; ++j) v |= rand() % 3 << 2 * j; w[m][18 * b + i] = v; } } }
+    for (auto &v : x) v = float(_Float16((rand() % 2001 - 1000) * 1e-3f));
+    void *dw, *dg, *dp, *dx, *dh, *dy; const int waves = (rows + (Gated ? 3 : 7)) / (Gated ? 4 : 8); const size_t pb = size_t(waves) * (K / 1024) * q2_chunk;
+    CK(hipMalloc(&dw, bytes)); CK(hipMalloc(&dg, bytes)); CK(hipMalloc(&dp, pb)); CK(hipMalloc(&dx, 4 * x.size())); CK(hipMalloc(&dh, 2 * x.size())); CK(hipMalloc(&dy, 4 * y.size()));
+    CK(hipMemcpy(dw, w[0].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dg, w[1].data(), bytes, hipMemcpyHostToDevice)); CK(hipMemcpy(dx, x.data(), 4 * x.size(), hipMemcpyHostToDevice)); CK(hipMemset(dp, 0, pb));
+    q2_stream_blocks<true><<<dim3((size_t(waves) * 2 * nb + 127) / 128), 128>>>((uint8_t *) dw, Gated ? (uint8_t *) dg : nullptr, (uint8_t *) dp, nullptr, rows, K);
+    mm_half<<<dim3(16), 256>>>((float *) dx, (H8 *) dh, x.size() / 8);
+    const int tr = MmQ2::tile_rows / (Gated ? 2 : 1);
+    mm_wmma<MmQ2, Gated><<<dim3((rows + tr - 1) / tr, (cols + MmQ2::tile_cols - 1) / MmQ2::tile_cols), 256>>>((uint8_t *) dp, nullptr, (H8 *) dh, (float *) dy, K, rows, cols);
+    CK(hipDeviceSynchronize()); CK(hipMemcpy(y.data(), dy, 4 * y.size(), hipMemcpyDeviceToHost));
+    double e = 0, n = 0; for (int i = 0; i < 1500; ++i) { const int r = i < 8 ? rows - 1 - i : rand() % rows, c = i % cols; double u[2];
+        for (int m = 0; m < 2; ++m) { double s = 0; for (int b = 0; b < nb; ++b) { const uint8_t *p = &w[m][(size_t(r) * nb + b) * 18]; uint16_t h; memcpy(&h, p, 2); double t = 0;
+            for (int q = 0; q < 64; ++q) t += ((p[2 + q / 4] >> 2 * (q % 4) & 3) - 1) * double(x[size_t(c) * K + 64 * b + q]); s += t * half(h); } u[m] = s; }
+        const double ref = Gated ? u[1] / (1 + exp(-u[1])) * u[0] : u[0], v = y[size_t(c) * rows + r]; e += (v - ref) * (v - ref); n += ref * ref; }
+    printf("mm check K=%d rows=%d cols=%d gated=%d nmse %.2e %s\n", K, rows, cols, Gated, e / n, e / n < 1e-6 ? "OK" : "WRONG");
+    for (void *p : {dw, dg, dp, dx, dh, dy}) CK(hipFree(p));
+}
+template<bool Gated> static void mm_speed(int K, int rows, int cols, uint8_t *buf, size_t size, void *h, void *y, const char *name) {
+    const size_t pb = size_t(rows) * K / 64 * 18 * (Gated ? 2 : 1); const int slots = size / pb, tr = MmQ2::tile_rows / (Gated ? 2 : 1), n = 6; double best = 1e9;
+    for (int rep = 0; rep < 3; ++rep) { CK(hipDeviceSynchronize()); auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i) mm_wmma<MmQ2, Gated><<<dim3((rows + tr - 1) / tr, (cols + MmQ2::tile_cols - 1) / MmQ2::tile_cols), 256>>>(buf + size_t(i % slots) * pb, nullptr, (H8 *) h, (float *) y, K, rows, cols);
+        CK(hipDeviceSynchronize()); best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / n); }
+    printf("%-16s cols %4d %9.1f us  %5.2f TMAC/s\n", name, cols, best * 1e6, double(K) * rows * cols * (Gated ? 2 : 1) / best * 1e-12);
 }
 int main() {
 #if !defined(NO_LOAD) && !defined(NO_MATH)
     check<4096, false>(1024); check<4096, true>(1022); check<12288, false>(509); check<5120, false>(48); check<17408, false>(64); check<6144, false>(77);
 #endif
+#ifdef MM
+    mm_check<false>(4096, 1024, 64); mm_check<true>(4096, 1022, 70); mm_check<false>(12288, 509, 5); mm_check<false>(17408, 300, 33);
+#endif
     const size_t size = 330000000; uint8_t *buf; void *x, *q, *y; CK(hipMalloc((void **) &buf, size)); CK(hipMalloc(&x, 4 * 17408)); CK(hipMalloc(&q, q2_x_bytes(17408))); CK(hipMalloc(&y, 1 << 20));
     CK(hipMemset(buf, 0x15, size)); CK(hipMemset(x, 0, 4 * 17408)); CK(hipMemset(q, 0, q2_x_bytes(17408)));
+#ifdef MM
+    void *h, *yy; CK(hipMalloc(&h, size_t(2) * 17408 * 512)); CK(hipMalloc(&yy, size_t(4) * 17408 * 512)); CK(hipMemset(h, 0, size_t(2) * 17408 * 512));
+    for (int c : {2, 8, 16, 32, 64, 256, 512}) mm_speed<true>(4096, 12288, c, buf, size, h, yy, "9B gate/up");
+    for (int c : {2, 16, 64, 512}) mm_speed<false>(12288, 4096, c, buf, size, h, yy, "9B down");
+    for (int c : {16, 512}) mm_speed<false>(4096, 4096, c, buf, size, h, yy, "9B 4096x4096");
+    return 0;
+#endif
+#ifdef OFFS
+    for (int off : {0, 32, 64, 128, 256, 512, 1024, 2048, 0}) { printf("offset %d\n", off);
+        speed<4096, true>(12288, buf + off, size - 4096, x, q, y, "9B gate/up"); speed<12288, false>(4096, buf + off, size - 4096, x, q, y, "9B down"); }
+    return 0;
+#endif
     speed<4096, true>(12288, buf, size, x, q, y, "9B gate/up"); speed<12288, false>(4096, buf, size, x, q, y, "9B down");
     speed<4096, false>(8192, buf, size, x, q, y, "9B qkv"); speed<4096, false>(4096, buf, size, x, q, y, "9B 4096x4096"); speed<4096, false>(1024, buf, size, x, q, y, "9B k, v");
     speed<4096, false>(248320, buf, size, x, q, y, "9B output");
