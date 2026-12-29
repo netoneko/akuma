@@ -58,7 +58,7 @@ exchange deadline every pass.
 ## Reconnect
 
 A transient error starts fresh TCP, key exchange, authentication and a
-channel. That opens a fresh shell or reruns the exec command. The default is
+channel. That opens a fresh shell. A command is never sent twice: once `exec` was sent, a lost connection is an error. The default is
 ten total attempts with linear backoff from 2 s, capped at 30 s.
 `SSH_AUTO_RECONNECT=0` disables this, and `SSH_RECONNECT_ATTEMPTS` changes the
 count. A clean remote exit or a fatal error such as a changed host key ends

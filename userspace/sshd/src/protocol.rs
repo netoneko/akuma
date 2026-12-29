@@ -281,6 +281,19 @@ async fn send_idle_probe(stream: &mut SshStream, session: &mut SshSession) {
     }
 }
 
+/// Answer a client's global request. sshd implements none, so one with `want_reply` gets
+/// `SSH_MSG_REQUEST_FAILURE` (RFC 4254 §4). That reply is how a client's keepalive
+/// (`keepalive@openssh.com`) knows the server is alive, so every loop that reads the socket
+/// has to call this, the one that runs a command included.
+async fn answer_global_request(stream: &mut SshStream, session: &mut SshSession, payload: &[u8]) -> Result<(), NetError> {
+    let mut offset = 0;
+    let _request_name = read_string(payload, &mut offset);
+    if payload.get(offset).copied().unwrap_or(0) != 0 {
+        send_packet(stream, &[SSH_MSG_REQUEST_FAILURE], session).await?;
+    }
+    Ok(())
+}
+
 /// One step of a lifetime-aware socket read.
 enum ReadStep {
     /// `n` fresh bytes (inbound activity has already been noted).
@@ -1145,6 +1158,8 @@ async fn bridge_process_inner(
                 did_io = true;
                 if msg_type == SSH_MSG_CHANNEL_WINDOW_ADJUST {
                     apply_window_adjust(session, &payload);
+                } else if msg_type == SSH_MSG_GLOBAL_REQUEST {
+                    answer_global_request(stream, session, &payload).await?;
                 } else if msg_type == SSH_MSG_CHANNEL_OPEN {
                     // `ssh -L` forwards and multiplexed sessions arrive here,
                     // mid-session. Unanswered, the client waited on them for ever.
@@ -1244,6 +1259,7 @@ async fn bridge_process_inner(
                     loop {
                         match next_packet(session) {
                             Ok(Some((SSH_MSG_CHANNEL_WINDOW_ADJUST, payload))) => apply_window_adjust(session, &payload),
+                            Ok(Some((SSH_MSG_GLOBAL_REQUEST, payload))) => answer_global_request(stream, session, &payload).await?,
                             Ok(Some(_)) => {}
                             Ok(None) => break,
                             Err(e) => {
@@ -1573,23 +1589,7 @@ async fn handle_message(
                 }
             }
         }
-        SSH_MSG_GLOBAL_REQUEST => {
-            // RFC 4254 §4: unrecognized global requests (e.g. OpenSSH's
-            // `keepalive@openssh.com`, sent every ServerAliveInterval seconds)
-            // must get SSH_MSG_REQUEST_FAILURE when want_reply is set, or the
-            // client has no way to tell the server is still alive. sshd
-            // implements no global requests, so every one gets this reply.
-            // Before this arm existed, an unhandled SSH_MSG_GLOBAL_REQUEST
-            // fell into the `_ => {}` catch-all below and got no reply at
-            // all — after ServerAliveCountMax missed probes the client gave
-            // up with "Timeout, server <host> not responding."
-            let mut offset = 0;
-            let _request_name = read_string(payload, &mut offset);
-            let want_reply = payload.get(offset).copied().unwrap_or(0) != 0;
-            if want_reply {
-                send_packet(stream, &[SSH_MSG_REQUEST_FAILURE], session).await?;
-            }
-        }
+        SSH_MSG_GLOBAL_REQUEST => answer_global_request(stream, session, payload).await?,
         SSH_MSG_CHANNEL_WINDOW_ADJUST => apply_window_adjust(session, payload),
         SSH_MSG_DISCONNECT => return Ok(MessageResult::Disconnect),
         _ => {}

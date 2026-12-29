@@ -17,7 +17,10 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| ESP `EFI/akuma/akuma-amd64` | `e60e4ca06e139e4bd6b05df8d5c77cd6` | akuma `amdgpu-user` 926bbb6d | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (30.9 MB, mt7925 present) | ryzen, 2026-12-26 |
+| ESP `EFI/akuma/akuma-amd64` | `f0fd1879f8bdce7e44a81e438052ac99` | akuma `stack-guard` 8774c20a (8650e626 + guard pages, `#DF`/`#MC` stacks, `CR4.MCE`) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 |
+| ~~the same~~, kept as Pop `/root/akuma-amd64.8650e626` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu` 8650e626 | same | ryzen, 2026-12-28 |
+| Pop `/root/esp-moved/akuma-amd64.avx512` | (moved off the full ESP 2026-12-29) | an older kernel, 2026-12-24 | | |
+| ~~the same~~ | `e60e4ca06e139e4bd6b05df8d5c77cd6` | akuma `amdgpu-user` 926bbb6d | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (30.9 MB, mt7925 present) | ryzen, 2026-12-26 |
 
 ## GPU userspace (Akuma)
 
@@ -52,8 +55,8 @@ from a clang no newer than the one that links it.
 | `/root/hip/gpubench` | `4eedc40fc0008f76895502021f77485f` | akuma `userspace/hip/tests/gpubench.hip` (with the `rows`/shared-vector reads) | Alpine clang 23.1.6, `-O3`, device libs from `/opt/hip/amdgcn/bitcode`, linked as below | akuma |
 | `/root/hip/kqmv` | `8a8f70e3f0c68f6b3d931477274df465` | akuma `userspace/hip/tests/kqmv.hip` (Vulkan-style Q4_K/Q6_K mat-vec prototype) | as `gpubench` | akuma |
 | `/root/hip/sol/matvec-bench` | `2f128ccb69472829546a8a33a3b527fb` | akuma `userspace/hip/tests/matvec/` (Q4_K/Q6_K/fused gate-up mat-vec, checked against a CPU reference) | as `gpubench`, `-std=c++17` | akuma |
-| `/bin/ssh` (and `ssh-keygen`) | `4af9b6dc8dad7ffa15973a3b499ab74a` | akuma `ssh-client-stall`: answers and starts key re-exchange (`docs/archive/SSH_CLIENT_REKEY_FREEZE.md`); the one before is `/bin/ssh.old` | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
-| `/bin/sshd` | `6039c7e8978b99e3285c628d5a566b00` | akuma `ssh-client-stall` 1fd799c5 (the exchange hash shared with the client; no change in behaviour); the one before is `/bin/sshd.old` (`4a8829dc5b730f85bc4586a75d05f140`). Exit codes, a 5 MB round trip, a terminal and six logins at once checked with OpenSSH | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
+| `/bin/ssh` (and `ssh-keygen`) | `5ff5686de599669ae55fa093236ca1d9` | akuma `ssh-client-stall`: never sends a command twice (`docs/archive/SSH_COMMAND_RUN_TWICE.md`); also `/usr/local/bin/ssh` in the box `albert`; the one before is `/bin/ssh.old` (`4af9b6dc8dad7ffa15973a3b499ab74a`) | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
+| `/bin/sshd` | `9db5a44b7c9c64c472e81aeb850915b7` | akuma `ssh-client-stall`: answers a client's keepalive while a command runs (`docs/archive/SSH_COMMAND_RUN_TWICE.md`); in place, runs from the next restart; the same binary has served the trashcan since 2026-12-28; the one before is `/bin/sshd.old` (`6039c7e8978b99e3285c628d5a566b00`) | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/bin/powersaved` | `715aca7eee655331ca7e83a9dcc17034` | akuma `amdgpu-user`, `userspace/powersaved`: the fabric ceiling follows GPU power | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-26 |
 | ~~kernel~~, replaced the same day | `ebff50844e5850df19cdee2626a6d39b` | akuma `tcp-rx-window` 4c62b4ef (buffer sizes as settings, full queues wait, resets on close) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | ~~kernel~~, now `akuma-amd64.prev2` | `49fa701311b2252741bef6b679ccb32a` | the same branch, tree of e90d0723 | `--features no-tests,yoga7` | ryzen, 2026-12-28 |

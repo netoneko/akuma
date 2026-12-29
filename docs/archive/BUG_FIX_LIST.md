@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1911
-- **Docs contributing at least one fix:** 591
+- **Total distinct fixes counted:** 1916
+- **Docs contributing at least one fix:** 593
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
-| Syscall / ABI Compatibility Audits | 290 | 15.2% | 61 |
-| Memory & Virtual Memory | 215 | 11.3% | 78 |
+| Syscall / ABI Compatibility Audits | 290 | 15.1% | 61 |
+| Memory & Virtual Memory | 215 | 11.2% | 78 |
 | Scheduler & Process Management | 170 | 8.9% | 61 |
 | SMP & Locking | 147 | 7.7% | 65 |
 | Networking | 147 | 7.7% | 52 |
 | Userspace Apps & Libraries | 74 | 3.9% | 28 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.2% | 16 |
-| SSH | 63 | 3.3% | 24 |
+| SSH | 65 | 3.4% | 25 |
 | VFS & Filesystem | 160 | 8.4% | 54 |
-| Boot & Drivers | 202 | 10.6% | 48 |
-| Signals & Exceptions | 58 | 3.0% | 24 |
+| Boot & Drivers | 202 | 10.5% | 48 |
+| Signals & Exceptions | 61 | 3.2% | 25 |
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1911** | **100.0%** | **591** |
+| **Total** | **1916** | **100.0%** | **593** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1959,7 +1959,12 @@ aren't recorded anywhere else.)
 - A cargo-cached ELF is uplifted without relinking, so the wrapper never runs and the gate's aarch64 control kernel booted the middleware `.bin`; `mw_gate.sh` runs `mkbin.sh` on the ELF after every build
 - `shanghai/build.rs` was amd64-only (no `BOOT_STACK_SIZE` branch), so Shanghai did not build for aarch64
 
-## SSH (63 fixes, 24 docs)
+## SSH (65 fixes, 25 docs)
+
+### docs/archive/SSH_COMMAND_RUN_TWICE.md
+
+- sshd answers a client's keepalive while a command runs
+- The ssh client no longer runs a command again after a lost connection
 
 ### docs/archive/SSH_CLIENT_REKEY_FREEZE.md
 - the SSH client ignored a server's KEXINIT in the pump or rejected it during channel setup. Both now share the initial exchange path, with automatic rekey and an absolute exchange deadline
@@ -2648,7 +2653,12 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (58 fixes, 24 docs)
+## Signals & Exceptions (61 fixes, 25 docs)
+
+### docs/archive/KERNEL_STACK_GUARD_PAGES.md
+- amd64 kernel stacks were heap blocks with nothing below them, so an overflow wrote over the neighbour in silence; the page below each stack is now taken out of the physmap (`akuma_boot_amd64::paging::guard_page`).
+- A double fault ran on the stack that caused it, so one caused by the stack was a triple fault and a silent reset; `#DF` has an interrupt stack of its own on every core.
+- `CR4.MCE` was never set, so a machine check on a secondary core shut the CPU down with nothing printed; every core sets it, `#MC` has its own stack and prints the error banks, and errors left from before a boot are reported.
 
 ### docs/archive/SIGCHLD_WAIT_MASK_WAKE.md
 - `pselect6`, `ppoll` and `epoll_pwait` discarded their temporary signal masks, so make slept through child exits with SIGCHLD pending but blocked; apply the mask throughout the wait, wake according to it and restore through the handler frame on EINTR.
