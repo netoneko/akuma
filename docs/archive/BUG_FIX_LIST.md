@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1916
-- **Docs contributing at least one fix:** 593
+- **Total distinct fixes counted:** 1917
+- **Docs contributing at least one fix:** 594
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -30,11 +30,11 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | SSH | 65 | 3.4% | 25 |
 | VFS & Filesystem | 160 | 8.4% | 54 |
 | Boot & Drivers | 202 | 10.5% | 48 |
-| Signals & Exceptions | 61 | 3.2% | 25 |
+| Signals & Exceptions | 62 | 3.2% | 26 |
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1916** | **100.0%** | **593** |
+| **Total** | **1917** | **100.0%** | **594** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2653,7 +2653,10 @@ aren't recorded anywhere else.)
 - `HUBP_UNDERFLOW_STATUS` is bits 28-30; Akuma tested only bit 28, so `dcn_underflow=` missed most underflows. The whole three-bit field counts now.
 - `clear_underflow` wrote `HUBP_UNDERFLOW_CLEAR` as 1 and never back to 0, which held the status at 0; the clear is now a pulse (1, then 0).
 
-## Signals & Exceptions (61 fixes, 25 docs)
+## Signals & Exceptions (62 fixes, 26 docs)
+
+### docs/archive/FORK_ENTRY_INTERRUPT_WINDOW.md
+- amd64 `enter_user_mode{,_forked}` loaded the user's `rsp` with interrupts on, so a tick before `sysretq` pushed its frame onto user memory and the core double-faulted (yoga7 dead twice under Goose); both stubs start with `cli`, and so does Taoxichuan's `enter_user`.
 
 ### docs/archive/KERNEL_STACK_GUARD_PAGES.md
 - amd64 kernel stacks were heap blocks with nothing below them, so an overflow wrote over the neighbour in silence; the page below each stack is now taken out of the physmap (`akuma_boot_amd64::paging::guard_page`).

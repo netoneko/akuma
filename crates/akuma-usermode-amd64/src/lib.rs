@@ -613,6 +613,10 @@ syscall_entry:
 
 .global enter_user_mode
 enter_user_mode:
+    /* Interrupts off before `rsp` leaves the kernel stack: ring 0 does not switch stacks for an interrupt, so one
+     * taken between `mov rsp` and `sysretq` pushes its frame onto user memory and the core double-faults
+     * (`docs/archive/FORK_ENTRY_INTERRUPT_WINDOW.md`). `r11` turns them back on in ring 3. */
+    cli
     /* The two checks that make this a `safe fn`. `sysretq` with a non-canonical
      * rcx raises #GP in ring 0 on Intel, with the user's rsp already loaded; a
      * ring-3 rip has bits 63..47 clear. And the per-CPU block must name a
@@ -653,6 +657,10 @@ enter_user_mode:
 
 .global enter_user_mode_forked
 enter_user_mode_forked:
+    /* Interrupts off before `rsp` leaves the kernel stack: ring 0 does not switch stacks for an interrupt, so one
+     * taken between `mov rsp` and `sysretq` pushes its frame onto user memory and the core double-faults
+     * (`docs/archive/FORK_ENTRY_INTERRUPT_WINDOW.md`). `r11` turns them back on in ring 3. */
+    cli
     /* The two checks that make this a `safe fn`. `sysretq` with a non-canonical
      * rcx raises #GP in ring 0 on Intel, with the user's rsp already loaded; a
      * ring-3 rip has bits 63..47 clear. And the per-CPU block must name a

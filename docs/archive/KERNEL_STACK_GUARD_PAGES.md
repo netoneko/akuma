@@ -1,7 +1,7 @@
 # A silent reset on the yoga7, and what the amd64 kernel could not say (2026-12-29)
 
-**Status:** the reporting gaps are fixed. **The cause of the reset is not known.** Heat is
-a suspect, not proven. It has happened once.
+**Status:** fixed. The new `#DF` report named the cause the next time it happened, at 17:04 the same day: a new process
+entered user mode with interrupts on ([FORK_ENTRY_INTERRUPT_WINDOW](FORK_ENTRY_INTERRUPT_WINDOW.md)). Heat was not it.
 
 ## What happened
 
@@ -46,6 +46,8 @@ with wifi, ssh and the GPU up.
 
 ## The heat evidence
 
+Heat was the suspect until the 17:04 report. It is a separate problem, and still a real one.
+
 - In the boot that reset, the firmware's throttle counters were `thm_core:385, thm_soc:383`: it had reached both thermal
   limits. The one temperature reading kept, about 50 s before the reset, was 68 C SoC and 73 C core.
 - The GPU ran uncapped in that session (`gfxclk:2742`). Whether a temperature guard was running is not known.
@@ -63,7 +65,6 @@ before calling it a crash.**
 
 ## Open
 
-- The cause. If it happens again this kernel should print why.
 - How long the wifi was away on 2026-12-29, and why the access point dropped it.
 - Taoxichuan, Shanghai and Denver still use bare heap stacks (`proposals/FUTURE_WORK.md` S6).
 - An earlier unexplained reset read `0x00200800` (`proposals/FUTURE_WORK.md` P1). It is a different reason.

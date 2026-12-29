@@ -75,3 +75,7 @@ python3 scripts/check_stack_frames.py --chains 5 IMG   # the 5 deepest direct-ca
 
 - [`../archive/KERNEL_STACK_FRAMES.md`](../archive/KERNEL_STACK_FRAMES.md): the audit, the
   KVM VM task's 33.5 KiB chain on a 32 KiB stack, and what is still open.
+
+**In ring 0, `IF` is clear from the moment `rsp` holds a user address.** An interrupt does not switch stacks in ring 0, so its
+frame would go onto user memory and the core would double-fault. The rings' entry stubs (`akuma-usermode-amd64`,
+`akuma-ring3-amd64`) start with `cli` ([`FORK_ENTRY_INTERRUPT_WINDOW.md`](../archive/FORK_ENTRY_INTERRUPT_WINDOW.md)).

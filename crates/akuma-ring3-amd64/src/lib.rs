@@ -511,6 +511,9 @@ pub extern "C" fn syscall_entry() {
 #[cfg(target_arch = "x86_64")]
 pub unsafe extern "C" fn enter_user(f: &EntryFrame) -> ! {
     core::arch::naked_asm!(
+        // Off before RSP becomes the user's: ring 0 takes an interrupt on whatever stack it is on, and the
+        // task's own IF comes back with R11 (`docs/archive/FORK_ENTRY_INTERRUPT_WINDOW.md`).
+        "cli",
         // The frame pointer is RDI; every load is spent against it, and the
         // frame's own R10 is restored after the pointer's last use.
         "mov rax, [rdi + 0x60]",
