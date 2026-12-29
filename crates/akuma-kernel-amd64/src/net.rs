@@ -1035,6 +1035,8 @@ pub fn spawn_netpoll() -> bool {
 ///
 /// Returns whether a socket layer is up (always true unless `akuma-net` itself
 /// fails).
+// Out of line: inlined, its 6 KiB frame would belong to `kmain_mb2`, which never returns.
+#[inline(never)]
 pub fn init_bare_metal(cmdline: &str) -> bool {
     use akuma_pci::{Bar, class, subclass};
 

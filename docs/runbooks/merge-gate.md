@@ -15,7 +15,7 @@ kernels that share its crates, and no build sees a behaviour change.
 | static | `check_*.py` ratchets, `host-tests` | the budgets, and the extracted crates' tests (per crate; AArch64-only crates skipped on an x86 host) |
 | static | `check_stack_frames` (after the builds) | no kernel function's stack frame of 2 KiB or more is new or bigger than `docs/reference/stack-budget.json` (`docs/reference/stack-frames.md`) |
 
-**`host-tests` is the slowest job and needs a big timeout.** It took 1063 s on an idle box (2026-12-01) and more than
+**`host-tests` can need a big timeout.** With warm target directories it took 107 s with the slow tests (3,726 tests, 2026-12-30). It took 1063 s on an idle box (2026-12-01) and more than
 1500 s with the builds beside it, so its limit is 5400 s; set `GATE_HOST_TESTS_TIMEOUT=<seconds>` to change it.
 `timed out` with no `FAILED` line in `$GATE_DIR/logs/static_host-tests.log` means slow, not broken. Rerun it alone with
 `scripts/gate.py --only host-tests`, and raise the limit if the suite has grown again. Never lower it to fit the 15-minute
