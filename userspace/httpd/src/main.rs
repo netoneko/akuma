@@ -1,7 +1,34 @@
 //! Userspace HTTP Server
 //!
-//! A simple HTTP/1.0 server that serves static files from /public.
-//! Supports CGI scripts in /public/cgi-bin/.
+//! An HTTP/1.0 server that serves static files from /public and runs CGI
+//! scripts from /public/cgi-bin/, in **one loop over many connections, on one
+//! thread**.
+//!
+//! The old shape was one connection at a time with a fork whenever a visitor
+//! was slow (`Kids.hand_off`): a CGI script, a big file, or merely a slow
+//! client each cost a fork, 32 children was the ceiling, and one slow visitor
+//! still stalled the loop between forks. This file is the replacement: a
+//! single-threaded event loop (`poll` from libakuma — see below) over a fixed
+//! table of 64 connection slots (`httpd::table`), each slot a small state
+//! machine (`httpd::conn`) with its own buffers and timers. Nothing is
+//! allocated per visitor; large files are streamed in 4 KiB pieces, never
+//! read whole; CGI children are one per slot, polled like any other fd, and
+//! killed then reaped on every teardown path, with a reaping sweep at the top
+//! of every loop round.
+//!
+//! Why `poll` and not epoll: the kernel serves epoll too, but libakuma has no
+//! epoll wrapper — reaching it would mean adding one, and `poll` at this
+//! table size is one syscall per round over ~1 KB of `pollfd`s. When a
+//! wrapper exists in libakuma, revisiting is cheap; until then `poll` is the
+//! honest choice.
+//!
+//! Timeouts (all decided in `httpd::conn`, host-tested): 10 s for a visitor
+//! who connects and says nothing or stalls mid-request-head (the old child's
+//! `REQUEST_LIMIT_MS`), 60 s for a visitor who stops *reading* (new: the old
+//! child would wait forever for a stalled reader), 10 min wall clock for any
+//! one connection, and the old CGI pair kept as it was — 3 min idle, 10 min
+//! wall. When all 64 slots are busy the next visitor is answered **503** and
+//! closed, rather than left hanging in the listen backlog.
 
 #![no_std]
 #![no_main]
@@ -9,102 +36,76 @@
 extern crate alloc;
 
 use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
-use alloc::vec;
 
-mod resp;
 mod stats;
-use resp::{DateCache, FixedBuf};
 use stats::{Phase, Stats};
 
 use core::fmt::Write as _;
 
-/// Request buffer size. One reusable buffer: a process serves one connection at
-/// a time, and what may take long moves to a child ([`Kids`]).
-const REQUEST_BUF: usize = 8192;
+use httpd::cgi::cgi_content_type;
+use httpd::conn::{
+    Conn, CgiStep, Flushed, Phase as SlotPhase, TimeoutAct, WriteResult, DATA_BUF,
+};
+use httpd::head::Feed;
+use httpd::parse::{content_type, Method};
+use httpd::resp::{self, DateCache};
+use httpd::table::{Table, MAX_CONNS};
 
-/// Files at or below this size are served out of a reusable buffer with no
-/// allocation. Above it, `read_file` falls back to a `Vec` — a large download is
-/// dominated by the transfer, not by one `malloc`, and sizing the static buffer
-/// for the worst case would cost that memory permanently.
-const STATIC_FILE_BUF: usize = 64 * 1024;
-
-/// Longest filesystem path this server will build. Anything longer is refused
-/// with a 403 rather than truncated — a truncated path resolves to a different
-/// file, which is a correctness bug wearing a buffer-size costume.
-const PATH_BUF: usize = 512;
-
-use libakuma::net::{TcpListener, TcpStream, Error, Shutdown};
-use libakuma::{print, open, read_fd, fstat, close, open_flags, lseek, seek_mode};
-use libakuma::{exit, fork, poll, spawn_with_env, wait_any, waitpid, ForkResult, PollFd, POLLIN};
-#[cfg(feature = "cgi-log")]
-use libakuma::write_fd;
+use libakuma::net::{ErrorKind, TcpListener, TcpStream};
+use libakuma::{close, fstat, kill_signal, open, open_flags, poll, print};
+use libakuma::{lseek, read_fd, seek_mode, set_nonblocking, spawn_with_env, wait_any};
+use libakuma::{waitpid_status, PollFd, POLLIN, POLLOUT, SIGKILL};
 
 const DEFAULT_HTTP_PORT: u16 = 8080;
 
-/// CGI: reset idle timer after any data; bail if idle for this long
-const CGI_IDLE_TIMEOUT_MS: u32 = 60_000*3;
-/// CGI: hard wall-clock limit regardless of activity
-const CGI_WALL_TIMEOUT_MS: u32 = 60_000*10;
-/// I/O chunk size for CGI reads and body streaming
-const CGI_BUF: usize = 4096;
-/// Max bytes to read from the temp file when scanning for CGI headers
-const CGI_HEADER_SCAN: usize = 4096;
+/// `poll(2)` bits libakuma does not name. They only ever appear in `revents`,
+/// never requested, so naming them next to the loop that reads them is as far
+/// as they need to reach.
+const POLLERR: i16 = 0x008;
+const POLLHUP: i16 = 0x010;
+const POLLNVAL: i16 = 0x020;
 
-/// How long the server itself waits for a request; a slower client gets a child.
-const REQUEST_WAIT_MS: i32 = 20;
-/// How long a child waits for one.
-const REQUEST_LIMIT_MS: i32 = 10_000;
-/// Children at once; past it the server does the work itself, and the next connection waits.
-const MAX_KIDS: usize = 32;
+/// Read size for POST body bytes that arrive after the head (the head buffer
+/// may already hold some of the body — that piece moves across without a
+/// read).
+const BODY_SCRATCH: usize = 1024;
 
-/// Work that would hold up the next connection, each piece in a forked child: a slow request, a CGI script, a file
-/// larger than the reusable buffer. A small file is answered in place, which costs no fork.
-struct Kids {
-    listener: i32,
-    running: usize,
-    is_child: bool,
+/// Pieces of a file one visitor may be sent before the others have their turn.
+const PUMP_CHUNKS: usize = 16;
+
+/// Poll wait with no visitors: just the listener, checked a few times a
+/// second. With visitors, the wait is the nearest per-slot deadline, capped.
+const IDLE_POLL_MS: i32 = 250;
+const MAX_POLL_MS: i32 = 500;
+
+/// What a client read means for the loop.
+enum ClientRead {
+    /// This many bytes.
+    Bytes(usize),
+    /// The visitor closed its side: the request will never complete.
+    Eof,
+    /// Nothing readable right now (spurious wakeup): ignore.
+    Stalled,
+    /// The socket failed: the slot dies.
+    Failed,
 }
 
-impl Kids {
-    /// Fork. `true`: this process does the work, as the child or because there can be no child. `false`: a child has it.
-    fn hand_off(&mut self) -> bool {
-        if self.is_child || self.running >= MAX_KIDS {
-            return true;
-        }
-        match fork() {
-            Ok(ForkResult::Child) => {
-                self.is_child = true;
-                // A long transfer must not keep the port from a restarted server.
-                close(self.listener);
-                true
-            }
-            Ok(ForkResult::Parent(_)) => {
-                self.running += 1;
-                false
-            }
-            Err(_) => true,
-        }
-    }
-
-    fn reap(&mut self) {
-        while self.running > 0 && wait_any().is_some() {
-            self.running -= 1;
-        }
-    }
-}
-
-fn readable(stream: &TcpStream, timeout_ms: i32) -> bool {
-    let mut fds = [PollFd { fd: stream.as_raw_fd(), events: POLLIN, revents: 0 }];
-    poll(&mut fds, timeout_ms) > 0
+/// The server's own per-slot pieces, alongside the table: the socket object
+/// (the slot stores the fd *number*), the POST body (the child needs one
+/// contiguous buffer at spawn — the same allocation the old server made per
+/// CGI POST, now capped at [`httpd::conn::POST_BODY_MAX`]).
+struct Server {
+    tbl: Table,
+    streams: [Option<TcpStream>; MAX_CONNS],
+    bodies: [Option<Vec<u8>>; MAX_CONNS],
 }
 
 #[no_mangle]
 pub extern "C" fn main() {
     // Listen port resolution: `HTTP_PORT` env var, then the first CLI arg, then
-    // the default. This lets a second instance run on a non-default port (e.g. for
-    // testing a freshly-built binary alongside the autostarted server on 8080).
+    // the default. This lets a second instance run on a non-default port (e.g.
+    // for testing a freshly-built binary alongside the autostarted server).
     let port = libakuma::env("HTTP_PORT")
         .or_else(|| libakuma::arg(1))
         .and_then(|s| s.trim().parse::<u16>().ok())
@@ -121,638 +122,779 @@ pub extern "C" fn main() {
             return;
         }
     };
+    // One loop, no forks: accept must never park the loop in the kernel.
+    if listener.set_nonblocking(true).is_err() {
+        print("httpd: Failed to set the listener non-blocking\n");
+        return;
+    }
 
     print("httpd: Listening for connections...\n");
 
-    // Phase timing for the request path (`HTTPD_STATS=1`). See stats.rs for what
-    // each phase covers and why `other` is the "server compute" number.
+    // Phase timing for the request path (`HTTPD_STATS=1`). See stats.rs. With
+    // many connections in flight the phases interleave, so the report is the
+    // aggregate split of the server's time, not a per-request profile.
     let mut st = Stats::new();
     // One cache for the process: the `Date` header only changes once a second.
     let mut dates = DateCache::new();
-    // One reusable request buffer, reused across connections (see REQUEST_BUF).
-    let mut req = alloc::vec![0u8; REQUEST_BUF];
-    // One reusable file buffer for small responses (see STATIC_FILE_BUF).
-    let mut file = alloc::vec![0u8; STATIC_FILE_BUF];
-
-    let mut kids = Kids { listener: listener.as_raw_fd(), running: 0, is_child: false };
+    let mut srv = Server {
+        tbl: Table::new(),
+        streams: [const { None }; MAX_CONNS],
+        bodies: [const { None }; MAX_CONNS],
+    };
+    let mut scratch = [0u8; BODY_SCRATCH];
+    // One pollfd array, rebuilt each round; only `fds[..nf]` is submitted.
+    let mut fds: [PollFd; 1 + 2 * MAX_CONNS] =
+        [PollFd { fd: -1, events: 0, revents: 0 }; 1 + 2 * MAX_CONNS];
 
     loop {
         st.begin();
-        match listener.accept() {
-            Ok((stream, addr)) => {
-                // Charged to `accept`: everything from the previous request
-                // finishing to this connection existing. On Akuma that is a
-                // kernel `wait_until` parked in WFI, so it is the phase most
-                // likely to dominate — which is exactly the point of measuring.
-                st.mark(Phase::Accept);
+
+        // Reap every exited child now, so no CGI child sits as a zombie
+        // longer than one loop round, however it died. Zeroing the slot's
+        // pid here is what keeps a later teardown from SIGKILLing a *recycled*
+        // pid: once the child is reaped, the slot no longer owns it.
+        while let Some(child) = wait_any() {
+            for slot in srv.tbl.slots.iter_mut() {
+                if slot.cgi_pid == child.pid {
+                    slot.cgi_pid = 0;
+                }
+            }
+        }
+
+        // ---- 1. Accept ----------------------------------------------------
+        loop {
+            match listener.try_accept() {
+                Ok((stream, _addr)) => {
+                    if set_nonblocking(stream.as_raw_fd(), true) < 0 {
+                        continue; // stream drops here; the visitor sees a close
+                    }
+                    let now = libakuma::uptime();
+                    let fd = stream.as_raw_fd();
+                    match srv.tbl.take(fd, now) {
+                        Some(i) => srv.streams[i] = Some(stream),
+                        None => {
+                            // Table full: an answer now beats the visitor
+                            // hanging in the backlog until someone else
+                            // leaves.
+                            let _ = stream.write(resp::error_response(503));
+                            if st.verbose() {
+                                print("httpd: table full, answered 503\n");
+                            }
+                        }
+                    }
+                    st.mark(Phase::Accept);
+                }
+                Err(e) => {
+                    if e.kind != ErrorKind::WouldBlock {
+                        print("httpd: Accept error: ");
+                        print(&format!("{:?}\n", e));
+                        // Out of descriptors, for one: the listener stays readable, so without a pause this spins.
+                        libakuma::sleep_ms(50);
+                    }
+                    break;
+                }
+            }
+        }
+
+        // ---- 2. Poll ------------------------------------------------------
+        let mut nf = 1usize;
+        fds[0] = PollFd { fd: listener.as_raw_fd(), events: POLLIN, revents: 0 };
+        for slot in srv.tbl.slots.iter() {
+            if slot.fd < 0 {
+                continue;
+            }
+            let mut events = 0i16;
+            if slot.want_read() {
+                events |= POLLIN;
+            }
+            if slot.has_output() {
+                events |= POLLOUT;
+            }
+            // Also with no event wanted: a hangup is reported all the same, and
+            // it is how a visitor who leaves a thinking script is noticed.
+            fds[nf] = PollFd { fd: slot.fd, events, revents: 0 };
+            nf += 1;
+            // The CGI pipe is polled only when there is room to receive:
+            // reading into an empty spare would look like EOF.
+            if slot.is_cgi && slot.cgi_pipe_open && slot.data_len < DATA_BUF {
+                fds[nf] = PollFd { fd: slot.cgi_fd, events: POLLIN, revents: 0 };
+                nf += 1;
+            }
+        }
+
+        // Wait until the nearest per-slot deadline, so timeouts fire on time
+        // without a busy loop.
+        let now = libakuma::uptime();
+        let mut timeout_ms = if srv.tbl.count() == 0 { IDLE_POLL_MS } else { MAX_POLL_MS };
+        for slot in srv.tbl.slots.iter() {
+            if slot.fd < 0 {
+                continue;
+            }
+            let delta_us = slot.next_deadline_us().saturating_sub(now);
+            let ms = i32::try_from(delta_us / 1000 + 1).unwrap_or(MAX_POLL_MS);
+            if ms < timeout_ms {
+                timeout_ms = ms.clamp(1, MAX_POLL_MS);
+            }
+        }
+
+        let ready = poll(&mut fds[..nf], timeout_ms);
+        // The wait itself is the gap between requests — charge it to `accept`,
+        // the same story the old server's parked accept told.
+        st.mark(Phase::Accept);
+        if ready < 0 {
+            // EINTR or a poll failure: loop around and retry; the timeout
+            // still applies on the next call, so this cannot spin hot.
+            continue;
+        }
+
+        // Copy revents out before touching the table, then dispatch in slot
+        // order — the same order the pollfds were built in.
+        let mut client_ev = [0i16; MAX_CONNS];
+        let mut cgi_ev = [0i16; MAX_CONNS];
+        {
+            let mut idx = 1usize;
+            for i in 0..MAX_CONNS {
+                let slot = &srv.tbl.slots[i];
+                if slot.fd < 0 {
+                    continue;
+                }
+                client_ev[i] = fds[idx].revents;
+                idx += 1;
+                if slot.is_cgi && slot.cgi_pipe_open && slot.data_len < DATA_BUF {
+                    cgi_ev[i] = fds[idx].revents;
+                    idx += 1;
+                }
+            }
+        }
+
+        // ---- 3. Dispatch --------------------------------------------------
+        for i in 0..MAX_CONNS {
+            if srv.tbl.slots[i].fd < 0 {
+                continue;
+            }
+
+            // The visitor went away (reset/hangup/bad fd): tear down whatever
+            // was in flight, child included, before doing any more work for
+            // someone who is not there.
+            if client_ev[i] & (POLLERR | POLLHUP | POLLNVAL) != 0 {
                 if st.verbose() {
-                    print(&format!("httpd: connection from {}\n", libakuma::net::format_addr(&addr)));
+                    print("httpd: visitor left mid-connection\n");
                 }
-                st.mark(Phase::Log);
-                handle_connection(stream, &mut st, &mut dates, &mut req, &mut file, &mut kids);
-                if kids.is_child {
-                    exit(0);
-                }
-                kids.reap();
-                st.finish_request();
+                close_slot(&mut srv, i, &mut st);
+                continue;
             }
-            Err(e) => {
-                st.mark(Phase::Accept);
-                if e.kind != libakuma::net::ErrorKind::WouldBlock {
-                    print("httpd: Accept error: ");
-                    print(&format!("{:?}\n", e));
+
+            // Writable: flush staged bytes; a static file keeps its chunks
+            // moving through the staging buffer while the socket accepts.
+            if client_ev[i] & POLLOUT != 0 {
+                let flushed = pump(&mut srv, i, &mut st);
+                match flushed {
+                    Flushed::Failed => close_slot(&mut srv, i, &mut st),
+                    _ => maybe_finish(&mut srv, i, &mut st),
                 }
-                libakuma::sleep_ms(1);
+                if srv.tbl.slots[i].fd < 0 {
+                    continue;
+                }
             }
+
+            // Client readable: head bytes, or the rest of a POST body.
+            if client_ev[i] & POLLIN != 0 && srv.tbl.slots[i].want_read() {
+                let now = libakuma::uptime();
+                let head_done = srv.tbl.slots[i].head_end != 0;
+                if !head_done {
+                    read_head(&mut srv, i, &mut st, &mut dates, now);
+                } else {
+                    read_post_body(&mut srv, i, &mut st, &mut dates, &mut scratch, now);
+                }
+                if srv.tbl.slots[i].fd < 0 {
+                    continue;
+                }
+            }
+
+            // CGI stdout readable: scan for the header boundary, then stream.
+            if cgi_ev[i] & (POLLIN | POLLHUP | POLLERR) != 0 {
+                read_cgi_output(&mut srv, i, &mut st, &mut dates);
+                if srv.tbl.slots[i].fd < 0 {
+                    continue;
+                }
+            }
+        }
+
+        // ---- 4. Timeouts --------------------------------------------------
+        let now = libakuma::uptime();
+        let mut i = 0;
+        while i < MAX_CONNS {
+            if srv.tbl.slots[i].fd < 0 {
+                i += 1;
+                continue;
+            }
+            if let Some(e) = srv.tbl.slots[i].expired(now) {
+                let act = srv.tbl.slots[i].on_timeout(e);
+                if st.verbose() {
+                    print(&format!("httpd: dropped a visitor: {e:?}\n"));
+                }
+                match act {
+                    TimeoutAct::Drop => close_slot(&mut srv, i, &mut st),
+                    TimeoutAct::Drop504 => {
+                        // Answer 504 first (the old server did this when a CGI
+                        // script timed out before producing headers): kill the
+                        // child, close its pipe, stage the error, flush what
+                        // the socket will take right now, and let POLLOUT
+                        // finish the rest if the socket is slow.
+                        {
+                            let slot = &mut srv.tbl.slots[i];
+                            if slot.cgi_pid != 0 {
+                                let _ = kill_signal(slot.cgi_pid, SIGKILL);
+                                // Non-blocking; if the child has not died this
+                                // instant, the top-of-loop sweep reaps it.
+                                let _ = waitpid_status(slot.cgi_pid);
+                                slot.cgi_pid = 0;
+                            }
+                            if slot.cgi_fd >= 0 {
+                                close(slot.cgi_fd);
+                                slot.cgi_fd = -1;
+                            }
+                            slot.cgi_pipe_closed();
+                            slot.fail(504);
+                            let _ = flush_slot(slot, srv.streams[i].as_ref(), &mut st);
+                        }
+                        if srv.tbl.slots[i].all_flushed() {
+                            close_slot(&mut srv, i, &mut st);
+                        }
+                    }
+                }
+            }
+            i += 1;
         }
     }
 }
 
-fn handle_connection(
-    stream: TcpStream,
+// ============================================================================
+// Per-event handlers
+// ============================================================================
+
+/// Read request-head bytes for slot `i` and advance the slot's state machine.
+fn read_head(srv: &mut Server, i: usize, st: &mut Stats, dates: &mut DateCache, now: u64) {
+    // The head buffer hands out its own spare, so no scratch is needed here.
+    #[derive(PartialEq)]
+    enum HeadStep {
+        NeedMore,
+        Refused,
+        Parsed,
+        Waiting,
+    }
+    let step = {
+        let slot = &mut srv.tbl.slots[i];
+        match read_client(srv.streams[i].as_ref(), slot.head_spare()) {
+            ClientRead::Bytes(n) => {
+                st.mark(Phase::Read);
+                slot.note_progress(now);
+                match slot.fed_head(n) {
+                    Feed::NeedMore => HeadStep::NeedMore,
+                    Feed::TooLong => {
+                        // Head buffer filled with no terminator: refuse,
+                        // never truncate.
+                        slot.fail(400);
+                        HeadStep::Refused
+                    }
+                    Feed::Complete(head_end) => {
+                        slot.head_end = head_end;
+                        match slot.parse_request() {
+                            Err(code) => {
+                                slot.fail(code);
+                                HeadStep::Refused
+                            }
+                            Ok(()) => {
+                                if slot.method == Method::Post && slot.is_cgi {
+                                    // Move the body piece that rode in with
+                                    // the head into the server's body buffer.
+                                    let rem = slot.head.remainder(head_end);
+                                    let body = srv.bodies[i].get_or_insert_with(Vec::new);
+                                    body.extend_from_slice(rem);
+                                }
+                                // A CGI POST whose body has not all arrived
+                                // yet waits for read_post_body to finish
+                                // collecting it; spawning now would hand the
+                                // child a truncated stdin.
+                                let body_pending = slot.needs_body();
+                                if body_pending {
+                                    HeadStep::Waiting
+                                } else {
+                                    log_request(slot, dates, st);
+                                    dispatch_request(
+                                        slot,
+                                        srv.bodies[i].as_deref(),
+                                        dates,
+                                        now,
+                                        st,
+                                    );
+                                    HeadStep::Parsed
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ClientRead::Eof => {
+                // The visitor left before finishing the request.
+                if st.verbose() {
+                    print("httpd: visitor left mid-request\n");
+                }
+                close_slot(srv, i, st);
+                return;
+            }
+            ClientRead::Stalled => return,
+            ClientRead::Failed => {
+                close_slot(srv, i, st);
+                return;
+            }
+        }
+    };
+
+    // Anything that produced a response (an error, a staged file head, a
+    // spawned CGI) gets one flush attempt right away and a finish check.
+    if step == HeadStep::Refused || step == HeadStep::Parsed {
+        let _ = pump(srv, i, st);
+        maybe_finish(srv, i, st);
+    }
+}
+/// Read POST body bytes that arrive after the head, until the announced
+/// `Content-Length` is in hand, then dispatch (spawn the CGI child).
+fn read_post_body(
+    srv: &mut Server,
+    i: usize,
     st: &mut Stats,
     dates: &mut DateCache,
-    buf: &mut [u8],
-    file: &mut [u8],
-    kids: &mut Kids,
+    scratch: &mut [u8; BODY_SCRATCH],
+    now: u64,
 ) {
-    if !readable(&stream, REQUEST_WAIT_MS) && (!kids.hand_off() || !readable(&stream, REQUEST_LIMIT_MS)) {
-        return;
+    #[derive(PartialEq)]
+    enum BodyStep {
+        Waiting,
+        Spawned,
     }
-    let n = match stream.read(buf) {
-        Ok(n) => n,
-        Err(_) => return,
+    let step = {
+        let slot = &mut srv.tbl.slots[i];
+        let want = slot.content_length - slot.body_have;
+        let cap = want.min(scratch.len());
+        match read_client(srv.streams[i].as_ref(), &mut scratch[..cap]) {
+            ClientRead::Bytes(n) => {
+                st.mark(Phase::Read);
+                slot.note_progress(now);
+                slot.body_note(n);
+                if let Some(body) = srv.bodies[i].as_mut() {
+                    body.extend_from_slice(&scratch[..n]);
+                }
+                if slot.body_complete() {
+                    log_request(slot, dates, st);
+                    dispatch_request(slot, srv.bodies[i].as_deref(), dates, now, st);
+                    BodyStep::Spawned
+                } else {
+                    BodyStep::Waiting
+                }
+            }
+            ClientRead::Eof => {
+                if st.verbose() {
+                    print("httpd: visitor left mid-request\n");
+                }
+                close_slot(srv, i, st);
+                return;
+            }
+            ClientRead::Stalled => return,
+            ClientRead::Failed => {
+                close_slot(srv, i, st);
+                return;
+            }
+        }
+    };
+    if step == BodyStep::Spawned {
+        let _ = pump(srv, i, st);
+        maybe_finish(srv, i, st);
+    }
+}
+
+/// Read CGI stdout: scan for the header/body boundary while headers are still
+/// possible, then buffer output for the (possibly slow) client. The script's
+/// output joins the same loop as every socket.
+fn read_cgi_output(srv: &mut Server, i: usize, st: &mut Stats, dates: &mut DateCache) {
+    st.mark(Phase::Other);
+    let now = libakuma::uptime();
+    let slot = &mut srv.tbl.slots[i];
+    slot.note_cgi_progress(now);
+    let start = slot.data_len;
+    let fd = slot.cgi_fd;
+    let n = {
+        let spare = slot.cgi_spare();
+        read_fd(fd, spare)
     };
     st.mark(Phase::Read);
-
-    if n == 0 {
-        return;
-    }
-
-    let request = match core::str::from_utf8(&buf[..n]) {
-        Ok(s) => s,
-        Err(_) => {
-            let _ = send_error(&stream, 400);
-            return;
+    if n > 0 {
+        let n = n as usize;
+        {
+            // Debug aid kept from the old server: raw output to a temp file.
+            let end = start + n;
+            let chunk = &slot.data[start..end.min(DATA_BUF)];
+            cgi_tmp_write(slot.tmp_fd, chunk);
         }
-    };
-
-    let mut lines = request.lines();
-    let first_line = match lines.next() {
-        Some(l) => l,
-        None => {
-            let _ = send_error(&stream, 400);
-            return;
+        match slot.fed_cgi(n) {
+            CgiStep::GotChunk => {}
+            CgiStep::HeaderReady(body_off) => {
+                stage_cgi_head(slot, dates, body_off);
+                let _ = flush_slot(slot, srv.streams[i].as_ref(), st);
+            }
+            CgiStep::TreatAllAsBody => {
+                stage_cgi_head(slot, dates, 0);
+                let _ = flush_slot(slot, srv.streams[i].as_ref(), st);
+            }
+            CgiStep::PipeClosed => {} // only produced by the n <= 0 arm below
         }
-    };
-
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
-
-    let is_head = match method {
-        "GET" => false,
-        "HEAD" => true,
-        "POST" => false,
-        _ => {
-            let _ = send_error(&stream, 405);
-            return;
+    } else {
+        // 0: the script closed stdout (normally, by exiting); negative: a
+        // pipe error, same practical answer. Whatever is buffered is the
+        // response; if no header boundary ever came, the old server treated
+        // the whole buffer as body, and so does this one.
+        slot.cgi_pipe_closed();
+        if !slot.cgi_scan_done {
+            stage_cgi_head(slot, dates, 0);
         }
-    };
-
-    if path.contains("..") {
-        let _ = send_error(&stream, 403);
-        return;
     }
+    maybe_finish(srv, i, st);
+}
 
-    if path.starts_with("/cgi-bin/") {
-        if !kids.hand_off() {
-            return;
-        }
-        let body = if method == "POST" {
-            extract_post_body(&buf[..n], &stream)
-        } else {
-            None
-        };
-        handle_cgi_request(&stream, method, path, body.as_deref());
-        return;
-    }
+// ============================================================================
+// Request dispatch: static files and CGI
+// ============================================================================
 
-    if method == "POST" {
-        let _ = send_error(&stream, 405);
-        return;
-    }
-
-    // Filesystem path, built into a stack buffer rather than a `String`. A path
-    // longer than the buffer is refused instead of being silently truncated,
-    // which would otherwise resolve to some *other* file.
-    let mut fs_path = FixedBuf::<PATH_BUF>::new();
-    let _ = fs_path.write_str("/public");
-    let _ = fs_path.write_str(if path == "/" { "/index.html" } else { path });
-    if fs_path.truncated() {
-        let _ = send_error(&stream, 403);
-        return;
-    }
-    let Ok(fs_path) = core::str::from_utf8(fs_path.as_bytes()) else {
-        let _ = send_error(&stream, 400);
-        return;
-    };
-
-    // Everything above this point is parse + path building: charge it to the
-    // compute bucket before the logging and I/O phases start.
-    st.mark(Phase::Other);
-
-    if st.verbose() {
-        let now_us = libakuma::time();
-        let time_str = format_time_rfc1123(now_us);
-        print(&format!("[{}] {} {}\n", time_str, method, path));
-    }
-    st.mark(Phase::Log);
-
-    let content_type = get_content_type(fs_path);
-    match serve_file(&stream, fs_path, content_type, is_head, dates, file, st, kids) {
-        Ok(n) => st.add_tx(n),
-        Err(_) => {
-            let _ = send_error(&stream, 404);
-            st.mark(Phase::Write);
-        }
+/// Send a parsed request on its way: open the file, or spawn the CGI child.
+fn dispatch_request(
+    slot: &mut Conn,
+    body: Option<&[u8]>,
+    dates: &mut DateCache,
+    now: u64,
+    st: &mut Stats,
+) {
+    if slot.is_cgi {
+        start_cgi(slot, body, dates, now, st);
+    } else {
+        serve_static(slot, dates);
     }
 }
 
-/// Open `path`, send a 200 with its contents, and return the body length.
-///
-/// Reads through the caller's reusable buffer instead of allocating a `Vec` per
-/// request. A file larger than that buffer is **streamed** in buffer-sized
-/// chunks rather than growing the buffer: `Content-Length` comes from `fstat`,
-/// so the response is still framed correctly without ever holding the whole file
-/// in memory.
-fn serve_file(
-    stream: &TcpStream,
-    path: &str,
-    content_type: &str,
-    head_only: bool,
-    dates: &mut DateCache,
-    buf: &mut [u8],
-    st: &mut Stats,
-    kids: &mut Kids,
-) -> Result<usize, i32> {
+/// Open `fs_path`, stage a 200 with its size, and let [`pump`] stream the
+/// content in pieces. A file larger than the staging buffer is **never** read
+/// whole: `Content-Length` comes from `fstat`, so the framing is right no
+/// matter how many chunks it takes. HEAD stages the same headers and stops.
+fn serve_static(slot: &mut Conn, dates: &mut DateCache) {
+    let path = match core::str::from_utf8(slot.fs_path.as_bytes()) {
+        Ok(p) => p,
+        Err(_) => {
+            slot.fail(400);
+            return;
+        }
+    };
     let fd = open(path, open_flags::O_RDONLY);
     if fd < 0 {
-        st.mark(Phase::File);
-        return Err(-fd);
+        slot.fail(404);
+        return;
     }
-    let stat = match fstat(fd) {
-        Ok(s) => s,
-        Err(e) => {
+    let size = match fstat(fd) {
+        Ok(s) => s.st_size as usize,
+        Err(_) => {
             close(fd);
-            st.mark(Phase::File);
-            return Err(e);
+            slot.fail(404);
+            return;
         }
     };
-    let size = stat.st_size as usize;
-    lseek(fd, 0, seek_mode::SEEK_SET);
-    st.mark(Phase::File);
-    if size > buf.len() && !head_only && !kids.hand_off() {
+    let _ = lseek(fd, 0, seek_mode::SEEK_SET);
+
+    let date = dates.get(libakuma::time());
+    let head = resp::head_200(date, content_type(path), size);
+    if !slot.stage(head.as_bytes()) {
+        // The header block is sized for the longest possible one; this is a
+        // bug guard, not an expected path.
         close(fd);
-        return Ok(0);
+        slot.fail(500);
+        return;
     }
-
-    if send_headers(stream, content_type, size, dates).is_err() {
+    if slot.method == Method::Head {
         close(fd);
-        st.mark(Phase::Write);
-        return Ok(0);
+    } else {
+        slot.file_fd = fd;
+        slot.file_remaining = size;
     }
-    if head_only {
-        close(fd);
-        let _ = stream.shutdown(Shutdown::Write);
-        st.mark(Phase::Write);
-        return Ok(0);
-    }
-
-    let mut sent = 0usize;
-    while sent < size {
-        let want = (size - sent).min(buf.len());
-        let n = read_fd(fd, &mut buf[..want]);
-        st.mark(Phase::File);
-        if n <= 0 {
-            break;
-        }
-        let n = n as usize;
-        if stream.write_all(&buf[..n]).is_err() {
-            break;
-        }
-        st.mark(Phase::Write);
-        sent += n;
-    }
-    close(fd);
-    let _ = stream.shutdown(Shutdown::Write);
-    st.mark(Phase::Write);
-    Ok(sent)
+    slot.begin_send();
 }
 
-fn format_time_rfc1123(us: u64) -> String {
-    let secs = us / 1_000_000;
-    let mut days = secs / 86400;
-    let secs_today = secs % 86400;
-
-    let hour = (secs_today / 3600) as u8;
-    let minute = ((secs_today % 3600) / 60) as u8;
-    let second = (secs_today % 60) as u8;
-
-    let wday = ((days + 4) % 7) as usize;
-    let wday_str = match wday {
-        0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed",
-        4 => "Thu", 5 => "Fri", 6 => "Sat", _ => "???"
+/// Spawn the CGI child for a parsed `/cgi-bin/` request, wiring its stdout fd
+/// and pid into the slot so its output joins the loop.
+fn start_cgi(slot: &mut Conn, body: Option<&[u8]>, dates: &mut DateCache, now: u64, st: &mut Stats) {
+    let script = match core::str::from_utf8(slot.cgi_path.as_bytes()) {
+        Ok(s) => s,
+        Err(_) => {
+            slot.fail(500);
+            return;
+        }
     };
 
-    let mut year = 1970;
-    loop {
-        let year_days = if is_leap_year(year) { 366 } else { 365 };
-        if days < year_days { break; }
-        days -= year_days;
-        year += 1;
+    // Existence probe first, exactly as the old server did: a missing script
+    // is a 404, not a failed spawn.
+    let probe = open(script, open_flags::O_RDONLY);
+    if probe < 0 {
+        slot.fail(404);
+        return;
     }
+    close(probe);
 
-    let months = if is_leap_year(year) {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-    let month_strs = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ];
-
-    let mut month = 0;
-    for (i, &month_days) in months.iter().enumerate() {
-        if days < month_days as u64 { month = i; break; }
-        days -= month_days as u64;
-    }
-    let day = (days + 1) as u8;
-
-    format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        wday_str, day, month_strs[month], year, hour, minute, second
-    )
-}
-
-fn is_leap_year(year: u64) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
-fn extract_post_body(initial_data: &[u8], stream: &TcpStream) -> Option<Vec<u8>> {
-    let request_str = core::str::from_utf8(initial_data).ok()?;
-
-    let mut content_length: usize = 0;
-    for line in request_str.lines() {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().ok()?;
-                break;
-            }
+    // The old server printed this line unconditionally (only the static-file
+    // log lines were quiet-able) — keep that.
+    st.mark(Phase::Log);
+    {
+        let date = dates.get(libakuma::time());
+        let mut w = resp::FixedBuf::<192>::new();
+        let _ = w.write_str("[");
+        let _ = w.write_str(core::str::from_utf8(date).unwrap_or(""));
+        let _ = w.write_str("] CGI ");
+        let _ = w.write_str(slot.method.as_str());
+        let _ = w.write_str(" ");
+        let _ = w.write_str(core::str::from_utf8(slot.log_path.as_bytes()).unwrap_or(""));
+        let _ = w.write_str("\n");
+        if let Ok(s) = core::str::from_utf8(w.as_bytes()) {
+            print(s);
         }
     }
 
-    if content_length == 0 {
-        return Some(Vec::new());
-    }
+    let query = core::str::from_utf8(slot.query.as_bytes()).unwrap_or("");
+    let method_env = format!("REQUEST_METHOD={}", slot.method.as_str());
+    let query_env = format!("QUERY_STRING={query}");
+    let cgi_env: [&str; 2] = [&method_env, &query_env];
 
-    let body_start = if let Some(pos) = request_str.find("\r\n\r\n") {
-        pos + 4
-    } else if let Some(pos) = request_str.find("\n\n") {
-        pos + 2
+    // The old server handed the child `path method query` (interpreter case)
+    // or `method query` (a binary CGI); keep both spellings.
+    let spawn_result = if script.ends_with(".js") {
+        let args: [&str; 3] = [script, slot.method.as_str(), query];
+        spawn_with_env("/bin/qjs", Some(&args), stdin_for(slot.method, body), &cgi_env)
     } else {
-        return None;
+        let args: [&str; 2] = [slot.method.as_str(), query];
+        spawn_with_env(script, Some(&args), stdin_for(slot.method, body), &cgi_env)
     };
 
-    let mut body = Vec::new();
-    if body_start < initial_data.len() {
-        body.extend_from_slice(&initial_data[body_start..]);
-    }
-
-    let mut buf = [0u8; 1024];
-    while body.len() < content_length {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let remaining = content_length - body.len();
-                let to_read = n.min(remaining);
-                body.extend_from_slice(&buf[..to_read]);
-            }
-            Err(_) => break,
+    match spawn_result {
+        Some(r) => {
+            slot.cgi_begin(r.pid, r.stdout_fd as i32, now);
+            srv_tmp_open(slot, r.pid);
         }
-    }
-
-    Some(body)
-}
-
-fn get_content_type(path: &str) -> &'static str {
-    if path.ends_with(".html") || path.ends_with(".htm") {
-        "text/html; charset=utf-8"
-    } else if path.ends_with(".css") {
-        "text/css; charset=utf-8"
-    } else if path.ends_with(".js") {
-        "application/javascript; charset=utf-8"
-    } else if path.ends_with(".json") {
-        "application/json; charset=utf-8"
-    } else if path.ends_with(".txt") {
-        "text/plain; charset=utf-8"
-    } else if path.ends_with(".png") {
-        "image/png"
-    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if path.ends_with(".gif") {
-        "image/gif"
-    } else if path.ends_with(".svg") {
-        "image/svg+xml"
-    } else if path.ends_with(".ico") {
-        "image/x-icon"
-    } else {
-        "application/octet-stream"
+        None => slot.fail(500),
     }
 }
 
-/// Send a 200 with `content` as the body.
-///
-/// The header block is formatted into a stack buffer instead of a `String`:
-/// only `Content-Type`, `Content-Length` and `Date` vary, and `Date` comes from
-/// a per-second cache (`DateCache`) rather than being recomputed per request.
-/// Write a 200 header block.
-///
-/// Formatted into a stack buffer instead of a `String`: only `Content-Type`,
-/// `Content-Length` and `Date` vary, and `Date` comes from a per-second cache
-/// (`DateCache`) rather than being recomputed per request.
-fn send_headers(
-    stream: &TcpStream,
-    content_type: &str,
-    content_len: usize,
-    dates: &mut DateCache,
-) -> Result<(), Error> {
-    let mut hdr = FixedBuf::<256>::new();
-    let _ = hdr.write_str("HTTP/1.0 200 OK\r\nDate: ");
-    // The cache holds ASCII produced by `write_rfc1123`, so this is infallible;
-    // a corrupt cache degrades to an absent Date rather than a failed response.
-    if let Ok(d) = core::str::from_utf8(dates.get(libakuma::time())) {
-        let _ = hdr.write_str(d);
-    }
-    let _ = write!(
-        hdr,
-        "\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(hdr.as_bytes())
-}
-
-/// Send one of the compile-time error responses.
-///
-/// `message` is no longer a parameter: the text belongs to the status code and
-/// lives in `resp::ERROR_RESPONSES` alongside a `Content-Length` computed from
-/// the body it describes. Passing it in was how the two could disagree.
-fn send_error(stream: &TcpStream, code: u16) -> Result<(), Error> {
-    stream.write_all(resp::error_response(code))?;
-    let _ = stream.shutdown(Shutdown::Write);
-    Ok(())
-}
-
-// ============================================================================
-// CGI Support
-// ============================================================================
-
-fn get_interpreter(script_path: &str) -> Option<&'static str> {
-    if script_path.ends_with(".js") {
-        Some("/bin/qjs")
+/// POST bodies go to the child on stdin; GET/HEAD spawn with no stdin at all,
+/// exactly as before.
+fn stdin_for(method: Method, body: Option<&[u8]>) -> Option<&[u8]> {
+    if method == Method::Post {
+        body
     } else {
         None
     }
 }
 
-fn parse_path_and_query(path: &str) -> (&str, Option<&str>) {
-    if let Some(pos) = path.find('?') {
-        let (script_path, query_with_marker) = path.split_at(pos);
-        let query = &query_with_marker[1..];
-        (script_path, if query.is_empty() { None } else { Some(query) })
-    } else {
-        (path, None)
+#[cfg(feature = "cgi-log")]
+fn srv_tmp_open(slot: &mut Conn, pid: u32) {
+    let path = format!("/tmp/cgi_{pid}.out");
+    let fd = open(&path, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_TRUNC);
+    slot.tmp_fd = fd;
+}
+
+#[cfg(not(feature = "cgi-log"))]
+fn srv_tmp_open(_slot: &mut Conn, _pid: u32) {}
+
+#[cfg(feature = "cgi-log")]
+fn cgi_tmp_write(fd: i32, bytes: &[u8]) {
+    if fd >= 0 {
+        libakuma::write_fd(fd, bytes);
     }
 }
 
-/// Handle a CGI request with streaming output.
-///
-/// Phase 1: buffer CGI output until the header/body boundary is found, then
-/// send HTTP response headers and flush any already-buffered body bytes.
-/// Phase 2: pipe remaining CGI stdout directly to the HTTP client as it arrives.
-/// No temp file — output reaches the client as soon as the CGI script writes it.
-fn handle_cgi_request(stream: &TcpStream, method: &str, path: &str, body: Option<&[u8]>) {
-    let (script_path, query_string) = parse_path_and_query(path);
-    let fs_path = format!("/public{}", script_path);
+#[cfg(not(feature = "cgi-log"))]
+fn cgi_tmp_write(_fd: i32, _bytes: &[u8]) {}
 
-    let fd = open(&fs_path, open_flags::O_RDONLY);
-    if fd < 0 {
-        let _ = send_error(stream, 404);
-        return;
+#[cfg(feature = "cgi-log")]
+fn srv_tmp_close(slot: &mut Conn) {
+    if slot.tmp_fd >= 0 {
+        close(slot.tmp_fd);
+        slot.tmp_fd = -1;
     }
-    close(fd);
-
-    let now_us = libakuma::time();
-    let time_str = format_time_rfc1123(now_us);
-    print(&format!("[{}] CGI {} {}\n", time_str, method, path));
-
-    let interpreter = get_interpreter(&fs_path);
-    let query_str = query_string.unwrap_or("");
-
-    let method_env = format!("REQUEST_METHOD={}", method);
-    let query_env = format!("QUERY_STRING={}", query_str);
-    let cgi_env: &[&str] = &[method_env.as_str(), query_env.as_str()];
-
-    let spawn_result = if let Some(interp) = interpreter {
-        let args: Vec<&str> = vec![&fs_path, method, query_str];
-        spawn_with_env(interp, Some(&args), body, cgi_env)
-    } else {
-        let args: Vec<&str> = vec![method, query_str];
-        spawn_with_env(&fs_path, Some(&args), body, cgi_env)
-    };
-
-    let result = match spawn_result {
-        Some(r) => r,
-        None => {
-            let _ = send_error(stream, 500);
-            return;
-        }
-    };
-
-    let stdout = result.stdout_fd as i32;
-    let mut io_buf = alloc::vec![0u8; CGI_BUF];
-    let mut idle_ms: u32 = 0;
-    let mut total_ms: u32 = 0;
-
-    #[cfg(feature = "cgi-log")]
-    let tmp_path = alloc::format!("/tmp/cgi_{}.out", result.pid);
-    #[cfg(feature = "cgi-log")]
-    let tmp_fd = open(&tmp_path, open_flags::O_WRONLY | open_flags::O_CREAT | open_flags::O_TRUNC);
-
-    // Phase 1: accumulate output until the CGI header/body boundary appears.
-    let mut header_buf: Vec<u8> = Vec::new();
-    let mut body_offset: usize = 0;
-    let mut process_exited = false;
-    let mut timed_out = false;
-
-    'header: loop {
-        let n = read_fd(stdout, &mut io_buf);
-        if n > 0 {
-            idle_ms = 0;
-            header_buf.extend_from_slice(&io_buf[..n as usize]);
-            #[cfg(feature = "cgi-log")]
-            if tmp_fd >= 0 { write_fd(tmp_fd, &io_buf[..n as usize]); }
-            if let Some(off) = cgi_boundary(&header_buf) {
-                body_offset = off;
-                break 'header;
-            }
-            if header_buf.len() >= CGI_HEADER_SCAN {
-                break 'header; // no CGI headers — treat whole buffer as body
-            }
-        } else {
-            if waitpid(result.pid).is_some() {
-                process_exited = true;
-                loop {
-                    let n = read_fd(stdout, &mut io_buf);
-                    if n <= 0 { break; }
-                    header_buf.extend_from_slice(&io_buf[..n as usize]);
-                    #[cfg(feature = "cgi-log")]
-                    if tmp_fd >= 0 { write_fd(tmp_fd, &io_buf[..n as usize]); }
-                }
-                if let Some(off) = cgi_boundary(&header_buf) {
-                    body_offset = off;
-                }
-                break 'header;
-            }
-            if idle_ms >= CGI_IDLE_TIMEOUT_MS || total_ms >= CGI_WALL_TIMEOUT_MS {
-                timed_out = true;
-                break 'header;
-            }
-            libakuma::sleep_ms(1);
-            idle_ms += 1;
-            total_ms += 1;
-        }
-    }
-
-    if timed_out {
-        close(stdout);
-        let _ = send_error(stream, 504);
-        return;
-    }
-
-    let (content_type, _) = parse_cgi_headers(&header_buf);
-
-    // Send HTTP response headers — no Content-Length since we stream
-    let date = format_time_rfc1123(libakuma::time());
-    let http_header = format!(
-        "HTTP/1.0 200 OK\r\n\
-         Date: {}\r\n\
-         Content-Type: {}\r\n\
-         Connection: close\r\n\
-         \r\n",
-        date, content_type
-    );
-    if stream.write_all(http_header.as_bytes()).is_err() {
-        close(stdout);
-        return;
-    }
-
-    // Flush body bytes already in the header buffer
-    if body_offset < header_buf.len() && stream.write_all(&header_buf[body_offset..]).is_err() {
-        close(stdout);
-        return;
-    }
-
-    // Phase 2: stream remaining CGI output directly to the client
-    if !process_exited {
-        idle_ms = 0;
-        loop {
-            let n = read_fd(stdout, &mut io_buf);
-            if n > 0 {
-                idle_ms = 0;
-                #[cfg(feature = "cgi-log")]
-                if tmp_fd >= 0 { write_fd(tmp_fd, &io_buf[..n as usize]); }
-                if stream.write_all(&io_buf[..n as usize]).is_err() {
-                    break;
-                }
-            } else {
-                if waitpid(result.pid).is_some() {
-                    break;
-                }
-                if idle_ms >= CGI_IDLE_TIMEOUT_MS || total_ms >= CGI_WALL_TIMEOUT_MS {
-                    break;
-                }
-                libakuma::sleep_ms(1);
-                idle_ms += 1;
-                total_ms += 1;
-            }
-        }
-    }
-
-    close(stdout);
-    #[cfg(feature = "cgi-log")]
-    if tmp_fd >= 0 { close(tmp_fd); }
-    let _ = stream.shutdown(Shutdown::Write);
 }
 
-fn cgi_boundary(data: &[u8]) -> Option<usize> {
-    // scan as bytes to avoid UTF-8 conversion overhead on each chunk
-    let len = data.len();
-    if len >= 4 {
-        for i in 0..len - 3 {
-            if data[i] == b'\r' && data[i+1] == b'\n' && data[i+2] == b'\r' && data[i+3] == b'\n' {
-                return Some(i + 4);
-            }
-        }
-    }
-    if len >= 2 {
-        for i in 0..len - 1 {
-            if data[i] == b'\n' && data[i+1] == b'\n' {
-                return Some(i + 2);
-            }
-        }
-    }
-    None
+#[cfg(not(feature = "cgi-log"))]
+fn srv_tmp_close(_slot: &mut Conn) {}
+
+/// Stage the streamed CGI response head: `Content-Type` comes out of the scan
+/// buffer *before* [`Conn::cgi_take_body`] compacts the body over it.
+fn stage_cgi_head(slot: &mut Conn, dates: &mut DateCache, body_off: usize) {
+    let ct = cgi_content_type(&slot.data[..slot.data_len]);
+    let date = dates.get(libakuma::time());
+    let head = resp::head_200_streaming(date, ct);
+    slot.cgi_take_body(head.as_bytes(), body_off);
 }
 
-/// Find the CGI header/body boundary in the first scan_bytes of output.
-/// Returns (content_type, body_start_offset).
-fn parse_cgi_headers(scan_bytes: &[u8]) -> (&'static str, usize) {
-    let scan_str = match core::str::from_utf8(scan_bytes) {
-        Ok(s) => s,
-        Err(_) => return ("application/octet-stream", 0),
-    };
+// ============================================================================
+// Write pumping, finishing, tearing down
+// ============================================================================
 
-    let (header_end, body_start) = if let Some(pos) = scan_str.find("\r\n\r\n") {
-        (pos, pos + 4)
-    } else if let Some(pos) = scan_str.find("\n\n") {
-        (pos, pos + 2)
-    } else {
-        return ("text/plain", 0);
-    };
-
-    let headers = &scan_str[..header_end];
-    let mut content_type = "text/plain";
-    for line in headers.lines() {
-        if let Some(v) = line.strip_prefix("Content-Type:") {
-            content_type = v.trim();
-            break;
-        }
-        if let Some(v) = line.strip_prefix("content-type:") {
-            content_type = v.trim();
-            break;
+/// Flush what is staged and, while the socket keeps accepting and the file
+/// has bytes left, pull the next chunk through. A large file moves through
+/// [`DATA_BUF`] in pieces; nothing reads it whole. At most [`PUMP_CHUNKS`]
+/// pieces a round: a fast visitor could otherwise hold the loop for the whole
+/// of a large file. `Partial` means there is more, and `POLLOUT` brings it back.
+fn pump(srv: &mut Server, i: usize, st: &mut Stats) -> Flushed {
+    let mut chunks = 0;
+    loop {
+        let slot = &mut srv.tbl.slots[i];
+        let flushed = flush_slot(slot, srv.streams[i].as_ref(), st);
+        match flushed {
+            Flushed::Failed | Flushed::Partial => return flushed,
+            Flushed::Done => {
+                if slot.file_fd >= 0 && slot.file_remaining > 0 {
+                    if chunks == PUMP_CHUNKS {
+                        return Flushed::Partial;
+                    }
+                    chunks += 1;
+                    if !refill_file_chunk(slot, st) {
+                        return Flushed::Failed;
+                    }
+                    continue;
+                }
+                return Flushed::Done;
+            }
         }
     }
+}
 
-    // content_type points into scan_str (stack buffer) — can't return a reference
-    // to it safely. Use a static match for common types; fall back to text/plain.
-    let static_type = match content_type {
-        t if t.starts_with("text/html") => "text/html; charset=utf-8",
-        t if t.starts_with("text/plain") => "text/plain; charset=utf-8",
-        t if t.starts_with("application/json") => "application/json; charset=utf-8",
-        t if t.starts_with("application/javascript") => "application/javascript; charset=utf-8",
-        _ => "text/plain; charset=utf-8",
+/// One flush round for a slot's socket, through the slot's own staging
+/// buffers: partial writes keep their place and resume on the next POLLOUT.
+fn flush_slot(slot: &mut Conn, stream: Option<&TcpStream>, st: &mut Stats) -> Flushed {
+    st.mark(Phase::Other);
+    let Some(s) = stream else {
+        return Flushed::Failed;
     };
+    let mut written = 0usize;
+    let result = slot.flush_out(|bytes| match s.write(bytes) {
+        Ok(0) => WriteResult::Failed,
+        Ok(n) => {
+            written += n;
+            WriteResult::Wrote(n)
+        }
+        Err(e) if e.kind == ErrorKind::WouldBlock => WriteResult::WouldBlock,
+        Err(_) => WriteResult::Failed,
+    });
+    st.mark(Phase::Write);
+    st.add_tx(written);
+    result
+}
 
-    (static_type, body_start)
+/// Read the next file chunk into the staging buffer. `false`: the file ended
+/// early (or read failed) — the caller tears the slot down, which is what the
+/// old server's `break` did.
+fn refill_file_chunk(slot: &mut Conn, st: &mut Stats) -> bool {
+    let fd = slot.file_fd;
+    let cap = slot.file_remaining;
+    st.mark(Phase::File);
+    let n = {
+        let buf = slot.file_spare();
+        let cap = cap.min(buf.len());
+        read_fd(fd, &mut buf[..cap])
+    };
+    st.mark(Phase::File);
+    if n <= 0 {
+        return false;
+    }
+    slot.fed_file(n as usize);
+    true
+}
+
+/// Close the slot if its response is fully delivered: everything staged has
+/// been flushed and nothing is still being awaited (no file bytes left, no
+/// live CGI pipe). A finished request counts toward the phase statistics.
+fn maybe_finish(srv: &mut Server, i: usize, st: &mut Stats) {
+    let done = {
+        let slot = &srv.tbl.slots[i];
+        slot.phase == SlotPhase::Send && !slot.want_write() && slot.all_flushed()
+    };
+    if done {
+        close_slot(srv, i, st);
+    }
+}
+
+/// Tear slot `i` down completely: no zombie, no orphan, no fd leak. The
+/// child (if any) is killed and reaped before the slot is reused; the global
+/// sweep at the top of the loop catches anything that dies between here and
+/// there.
+fn close_slot(srv: &mut Server, i: usize, st: &mut Stats) {
+    let served = srv.tbl.slots[i].served;
+    let slot = &mut srv.tbl.slots[i];
+    if slot.cgi_pid != 0 {
+        let _ = kill_signal(slot.cgi_pid, SIGKILL);
+        // Non-blocking; if the kill has not landed this instant, the
+        // top-of-loop `wait_any` sweep reaps the child.
+        let _ = waitpid_status(slot.cgi_pid);
+        slot.cgi_pid = 0;
+    }
+    if slot.cgi_fd >= 0 {
+        close(slot.cgi_fd);
+        slot.cgi_fd = -1;
+    }
+    if slot.file_fd >= 0 {
+        close(slot.file_fd);
+        slot.file_fd = -1;
+    }
+    srv_tmp_close(slot);
+    srv.bodies[i] = None;
+    srv.streams[i] = None; // Drop closes the client fd
+    srv.tbl.release(i);
+    if served {
+        st.finish_request();
+    }
+}
+
+// ============================================================================
+// Small helpers
+// ============================================================================
+
+/// Read from the client socket. `Stalled` is the spurious-wakeup case; a
+/// zero-length buffer is never handed to `read`, because recv returning 0
+/// means EOF, not silence.
+fn read_client(stream: Option<&TcpStream>, buf: &mut [u8]) -> ClientRead {
+    let Some(s) = stream else {
+        return ClientRead::Failed;
+    };
+    if buf.is_empty() {
+        return ClientRead::Stalled;
+    }
+    match s.read(buf) {
+        Ok(0) => ClientRead::Eof,
+        Ok(n) => ClientRead::Bytes(n),
+        Err(e) if e.kind == ErrorKind::WouldBlock => ClientRead::Stalled,
+        Err(_) => ClientRead::Failed,
+    }
+}
+
+/// The one-line request log (`[date] GET /path`), quiet-able with
+/// `HTTPD_QUIET=1` exactly as before.
+fn log_request(slot: &Conn, dates: &mut DateCache, st: &mut Stats) {
+    if !st.verbose() {
+        return;
+    }
+    st.mark(Phase::Log);
+    let date = dates.get(libakuma::time());
+    let mut w = resp::FixedBuf::<192>::new();
+    let _ = w.write_str("[");
+    let _ = w.write_str(core::str::from_utf8(date).unwrap_or(""));
+    let _ = w.write_str("] ");
+    let _ = w.write_str(slot.method.as_str());
+    let _ = w.write_str(" ");
+    let _ = w.write_str(core::str::from_utf8(slot.log_path.as_bytes()).unwrap_or(""));
+    let _ = w.write_str("\n");
+    if let Ok(s) = core::str::from_utf8(w.as_bytes()) {
+        print(s);
+    }
 }

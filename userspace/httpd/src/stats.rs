@@ -12,16 +12,20 @@
 //!
 //! | phase | what it covers |
 //! |---|---|
-//! | `accept` | blocked in `TcpListener::accept` — the gap between requests. On Akuma this is a kernel `wait_until` that parks in `blocking_relax` (WFI), woken only by the 3 ms timer tick, because no virtio-net IRQ is registered |
-//! | `read`   | `TcpStream::read` of the request line |
-//! | `file`   | `open`/`fstat`/`read` of the served file — ext2 and the block cache |
-//! | `write`  | `TcpStream::write` of headers + body |
-//! | `log`    | the two `print!`s per request. **Not free**: console output is a per-byte MMIO store, so a 70-character log line is 70 vmexits |
-//! | `other`  | request parsing, path building, `format!` — the actual compute |
+//! | `accept` | the loop's idle wait — the `poll` call in `main`, which since the one-loop rewrite stands in for the old parked `accept` (on Akuma a kernel `wait_until` parked in WFI, woken by the timer tick), plus the non-blocking `try_accept`s |
+//! | `read`   | `TcpStream::read` of request heads and bodies, and `read_fd` of CGI stdout |
+//! | `file`   | `open`/`fstat`/`read` of a served file — ext2 and the block cache |
+//! | `write`  | `TcpStream::write` of staged response bytes |
+//! | `log`    | the per-request log lines. **Not free**: console output is a per-byte MMIO store, so a 70-character log line is 70 vmexits |
+//! | `other`  | request parsing, staging decisions, spawns — the actual compute |
 //!
-//! `other` is the honest "how much computing costs" number. If it is a rounding
-//! error next to `accept`, the server is not the problem and no amount of
-//! optimising it will help.
+//! Since the server became one loop over many connections, phases from
+//! different visitors interleave, so the report is the **aggregate split of
+//! the server's time** in the window, not a per-request profile: the averages
+//! divide by completed requests, and the maxima are the worst phase *slice*
+//! observed, not a whole request. `other` remains the honest "how much
+//! computing costs" number. If it is a rounding error next to `accept`, the
+//! server is not the problem and no amount of optimising it will help.
 //!
 //! # Cost, and why it is opt-in
 //!
@@ -158,7 +162,7 @@ impl Stats {
         // threads interleave into.
         let mut avg = format!("httpd: [{} req, {} us/req wall]", self.requests, wall / n);
         for (i, name) in NAMES.iter().enumerate() {
-            let pct = if total == 0 { 0 } else { self.us[i] * 100 / total };
+            let pct = self.us[i].checked_mul(100).and_then(|n| n.checked_div(total)).unwrap_or(0);
             avg.push_str(&format!(" {}={}us({}%)", name, self.us[i] / n, pct));
         }
         avg.push_str(&format!(" tx={}B/req\n", self.tx_bytes / n));
