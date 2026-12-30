@@ -552,35 +552,73 @@ pub fn len() -> usize {
     PAGES.lock().len()
 }
 
+/// The key every scan of [`PAGES`] can start from: it sorts below every real one.
+const FIRST_KEY: (u32, u32, usize) = (0, 0, 0);
+
+/// Where the next [`shrink`] resumes, so repeated calls sweep the whole table instead of
+/// walking the same still-mapped entries at its start every time.
+static SHRINK_FROM: akuma_irq_lock::IrqSpinlock<(u32, u32, usize)> = akuma_irq_lock::IrqSpinlock::new(FIRST_KEY);
+
 /// Release up to `want` *unmapped* cached pages back to the PMM under memory
-/// pressure.
+/// pressure. Returns how many it released.
 ///
 /// Without this the cache would pin its frames against `reclaim_clean_file_pages`:
 /// that sweep frees a process's mapping, but a frame the cache still references
 /// survives, so reclaim would report progress and free nothing. Entries whose
-/// frame is still mapped elsewhere (refcount > 2) are skipped — evicting those
+/// frame is still mapped (refcount 2 or more) are skipped: evicting those
 /// costs a future re-read without freeing anything now.
+///
+/// **Allocates nothing**, because it runs when there is no memory: victims are collected in
+/// small stack batches. Each [`PAGES`] hold looks at no more than `SCAN` entries, since the hold
+/// masks IRQs and the table has several hundred thousand entries on a 16 GiB machine. One call makes
+/// at most one lap of the table. It takes only leaf locks (`PAGES`, the CoW counts, the PMM), one after
+/// the other or in the order [`insert`] established, so any allocation path outside those may call it.
 pub fn shrink(want: usize) -> usize {
+    const BATCH: usize = 32;
+    const SCAN: usize = 1024;
     if !enabled() || want == 0 {
         return 0;
     }
-    let dropped: alloc::vec::Vec<usize> = {
-        let mut pages = PAGES.lock();
-        let victims: alloc::vec::Vec<(u32, u32, usize)> = pages
-            .iter()
-            // refcount 1 == cached with no mappers: freeing it actually returns memory.
-            .filter(|(_, e)| akuma_pmm::cow_ref_get(e.pa) <= 1)
-            .map(|(k, _)| *k)
-            .take(want)
-            .collect();
-        victims.iter().filter_map(|k| pages.remove(k).map(|e| e.pa)).collect()
-    };
-    let n = dropped.len();
-    EVICTIONS.fetch_add(n, Ordering::Relaxed);
-    for pa in dropped {
-        free_frame(pa, akuma_pmm::FreeSite::FpcacheEvict);
+    let mut lap = len();
+    let mut from = *SHRINK_FROM.lock();
+    let mut freed = 0;
+    while freed < want && lap > 0 {
+        let mut victims = [(FIRST_KEY, 0usize); BATCH];
+        let mut n = 0;
+        let mut seen = 0;
+        let mut next = FIRST_KEY;
+        {
+            let mut pages = PAGES.lock();
+            for (k, e) in pages.range(from..) {
+                if seen == SCAN.min(lap) || n == BATCH.min(want - freed) {
+                    next = *k;
+                    break;
+                }
+                seen += 1;
+                // refcount 1 == cached with no mappers: freeing it actually returns memory. A new
+                // mapper takes its reference under this same hold, so the count cannot rise before the removal.
+                if akuma_pmm::cow_ref_get(e.pa) <= 1 {
+                    victims[n] = (*k, e.pa);
+                    n += 1;
+                }
+            }
+            for (k, _) in &victims[..n] {
+                pages.remove(k);
+            }
+        }
+        for &(_, pa) in &victims[..n] {
+            free_frame(pa, akuma_pmm::FreeSite::FpcacheEvict);
+        }
+        if seen == 0 && from == FIRST_KEY {
+            break; // emptied by someone else meanwhile
+        }
+        freed += n;
+        lap = lap.saturating_sub(seen);
+        from = next;
     }
-    n
+    *SHRINK_FROM.lock() = from;
+    EVICTIONS.fetch_add(freed, Ordering::Relaxed);
+    freed
 }
 
 /// One-line summary for the 30 s PSTATS block.
@@ -650,3 +688,6 @@ mod run_tests {
         assert!(cached_run::<2>(&pages, key, usize::MAX).is_none());
     }
 }
+
+#[cfg(test)]
+mod tests;

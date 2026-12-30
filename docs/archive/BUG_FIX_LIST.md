@@ -13,14 +13,14 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1918
-- **Docs contributing at least one fix:** 595
+- **Total distinct fixes counted:** 1920
+- **Docs contributing at least one fix:** 596
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 290 | 15.1% | 61 |
-| Memory & Virtual Memory | 215 | 11.2% | 78 |
+| Memory & Virtual Memory | 217 | 11.3% | 79 |
 | Scheduler & Process Management | 170 | 8.9% | 61 |
 | SMP & Locking | 147 | 7.7% | 65 |
 | Networking | 147 | 7.7% | 52 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1918** | **100.0%** | **595** |
+| **Total** | **1920** | **100.0%** | **596** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -432,7 +432,11 @@ Same shape as the `*_MISSING_SYSCALLS` docs above — "make one Linux program wo
 ### docs/archive/SELECT_NFDS0_NO_SLEEP.md
 - `select`/`pselect6` with `nfds == 0` returned 0 at once instead of sleeping out the timeout (`pselect6_timeout_us`'s early return), so Perl's `select(undef,undef,undef,t)` and other zero-descriptor sleeps did not sleep: a harness's "60 s" wait for `llama-server` lasted ~2 s and killed it mid-load; the wait loop now handles the empty set (sleep to the deadline, `EINTR` on a signal, block on a NULL timeout)
 
-## Memory & Virtual Memory (215 fixes, 78 docs)
+## Memory & Virtual Memory (217 fixes, 79 docs)
+
+### docs/archive/FPCACHE_NEVER_SHRANK_AMD64.md
+- The amd64 kernel registered a no-op for the file-page cache's pressure hook and its page fault skipped the pressure ladder, so a process was killed for lack of memory with 2.3 GiB of unmapped file pages cached
+- `akuma_fpcache::shrink` allocated its victim lists on the heap when memory had run out, and scanned the whole table in one hold with interrupts masked
 
 ### docs/archive/CLAIMED_RAM_FORK_COW.md
 - amd64 `fork` decided page ownership from the leaf's cache type, so `gpumem=`/`kvmmem=` RAM (write-back, held by its owner for the boot) was made copy-on-write: the parent's writes went to a private copy the GPU never saw, and a child that took the frame in place handed a gpumem page to the allocator at exit; fixed by `akuma_pmm::claims`, one registry the free/`cow_ref_inc` paths refuse (and log) and fork treats as device memory. Verified with `gpu forkcheck` on the yoga7.

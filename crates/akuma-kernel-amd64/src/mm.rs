@@ -426,7 +426,9 @@ pub static FILE_UNLOCKED: AtomicU64 = AtomicU64::new(0);
 fn populate_page(va: usize, prot: Prot) -> bool {
     // Zeroed before mapping: a recycled frame otherwise hands ring 3 whatever the
     // previous owner left in it. The same rule the ELF loader follows.
-    let Some(frame) = akuma_pmm::alloc_page_zeroed() else {
+    // The `_user` form: it takes back retired processes' and unmapped file-cache pages before
+    // it answers `None`, and it leaves the kernel its reserve.
+    let Some(frame) = akuma_pmm::alloc_page_zeroed_user() else {
         note_fault_refusal(va as u64, "oom");
         return false;
     };

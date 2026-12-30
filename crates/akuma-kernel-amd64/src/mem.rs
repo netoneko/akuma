@@ -49,8 +49,10 @@ pub fn init_reserving(facts: &Facts, reserved: &[(u64, u64)]) -> bool {
             // cooldown-honoring sweep the idle loop and the exit path run;
             // reached from akuma-pmm's allocation pressure path.
             drain_retired: || akuma_exec::process::reclaim::drain_retired(),
+            // Not wired: evicting a page a live process still maps. Only the shared cache's
+            // own unmapped pages come back, which is what a full cache is made of.
             evict_clean_file_pages: |_| 0,
-            shrink_page_cache: |_| 0,
+            shrink_page_cache: akuma_fpcache::shrink,
         },
         akuma_config::KERNEL_HEAP_SIZE_MB,
     )

@@ -30,7 +30,7 @@
   "crates/akuma-fdt": 1,
   "crates/akuma-fdtable": 29,
   "crates/akuma-firecracker": 7,
-  "crates/akuma-fpcache": 8,
+  "crates/akuma-fpcache": 15,
   "crates/akuma-fpcache-rw": 8,
   "crates/akuma-fpu-amd64": 5,
   "crates/akuma-frame-raw": 1,

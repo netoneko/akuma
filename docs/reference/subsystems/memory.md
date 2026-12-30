@@ -750,7 +750,13 @@ file-page cache holds a reference on every frame it caches, so `free_page` from
 step 3's sweep decrements instead of freeing. Without 3b, reclaim would unmap
 pages, report progress, and return no memory at all. 3b drops only entries whose
 frame has **no remaining mappers** (`cow_ref_get(pa) <= 1`), since evicting a
-still-mapped page costs a future re-read while freeing nothing now.
+still-mapped page costs a future re-read while freeing nothing now. It allocates
+nothing and looks at a bounded number of entries per lock hold.
+
+A plain `alloc_page` that finds nothing free also takes unmapped cache pages back before it
+answers `None`; `alloc_pages_contiguous_zeroed` must not, because the heap grows through it,
+possibly under the cache's own lock. The amd64 kernel registers 3b but not 3
+([record](../../archive/FPCACHE_NEVER_SHRANK_AMD64.md)).
 
 ## Shared file pages (`src/file_page_cache.rs`)
 

@@ -1890,12 +1890,25 @@ pub fn alloc_page() -> Option<usize> {
     {
         return Some(pa);
     }
-    if (hooks().heap_reclaim)() > 0 {
-        alloc_page_once()
-    } else {
-        None
+    if (hooks().heap_reclaim)() > 0
+        && let Some(pa) = alloc_page_once()
+    {
+        return Some(pa);
     }
+    // A file page nobody maps only saves a later read, so it is not kept over a kernel allocation
+    // either (page tables, a copy-on-write copy, an exec). `alloc_pages_contiguous_zeroed` must not
+    // do this: the heap grows through it, possibly inside a cache insert that holds the cache's lock.
+    if (hooks().shrink_page_cache)(KERNEL_SHRINK_BATCH) > 0 {
+        if config().pmm_uaf_quarantine {
+            quarantine_drain_all();
+        }
+        return alloc_page_once();
+    }
+    None
 }
+
+/// File-cache pages taken back when a plain [`alloc_page`] finds nothing free.
+const KERNEL_SHRINK_BATCH: usize = 64;
 
 fn alloc_page_once() -> Option<usize> {
     akuma_primitives::irq::with_irqs_disabled(|| {
