@@ -132,6 +132,7 @@ Built in an Alpine 3.25 root on ryzen. Socrates needs the GPU to itself: `/root/
 |---|---|---|---|---|
 | `/root/socrates/socrates` | `f93075d42845fcea4b72e8f4e9f9daf2` | gym `sage/sage-socrates` bc2ba8a (older than the gym's: no `next`, no `run all`) | Alpine 3.25 root | ryzen, 2026-12-30 |
 | `/root/gym-b2/socrates` (`--reuse`, `--digest`) | `8ee52796df595474275c03fb1b1b7948` | gym `sage/sage-socrates` 7963a5a, with the libraries of `/root/socrates/lib` | same | ryzen, 2026-12-31 |
+| `/root/gym-b2/trace/sage-profile` (`--odds`) | `7ea48b1e4894356b5c5cadcc4cdee5d5` | gym `sage/sage/src/bin/profile.rs` 69e6ab8, with the libraries of `/root/socrates/lib` | same | ryzen, 2026-12-31 |
 | `/root/socrates/lib/libllama.so.1`, `libggml-base.so.1` | `a1bf75d24f4531db63f6bf81f32b4ec0`, `96da0a18f7cdcb75b863250697a65ebd` | llama.cpp fork a5c906e23, with the yoga's own `variants/q2p/libggml-hip.so.1` | same | ryzen, 2026-12-30 |
 | `/root/socrates/sage-profile` | `4fda2c601747a79212f440d5dde581fe` | gym `sage/sage/src/bin/profile.rs` (`--no-mmap`, committed as 84d6b92) | same | ryzen, 2026-12-30 |
 | `/root/socrates/rewind/rewind` | `1c62769e1ea6a5286461133e3ed9a9ab` | gym `sage/sage-socrates` rewind (committed as e40616b) | same | ryzen, 2026-12-30 |
