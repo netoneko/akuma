@@ -123,3 +123,15 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 | `/bin/gpu` (`gpu up`) | `5d08ec4ebcb364a2902f8656c5c8a31d` | the same tree as the kernel | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/bin/herd` in image `kotowice:albert` (the laptop's own `/bin/herd` is unchanged) | `120a600687cad07d54b2dd09c3cb7262` | akuma `herd-control-port` 217d0569 (`/etc/herd/port`) | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/opt/python/rustpython` in image `kotowice:albert` | `49c2626f4333fda80410560f513d996e` | RustPython 0.6.1 a201d773 + `box/patches/rustpython-strict-self-signed.patch` of the kotowice repo; features `threading,stdlib,stdio,importlib,ssl-rustls-aws-lc,host_env,freeze-stdlib,ucd_3_2_0` | rustc 1.100.1 in the Alpine root under bwrap | ryzen, 2026-12-28 |
+
+## Gym: Sage and Socrates (2026-12-30)
+
+Built in an Alpine 3.25 root on ryzen. Socrates needs the GPU to itself: `/root/socrates/run` refuses while the Bonsai server runs.
+
+| On the yoga | md5 | Source | Toolchain | Built on |
+|---|---|---|---|---|
+| `/root/socrates/socrates` | `f93075d42845fcea4b72e8f4e9f9daf2` | gym `sage/sage-socrates` bc2ba8a (older than the gym's: no `next`, no `run all`) | Alpine 3.25 root | ryzen, 2026-12-30 |
+| `/root/socrates/lib/libllama.so.1`, `libggml-base.so.1` | `a1bf75d24f4531db63f6bf81f32b4ec0`, `96da0a18f7cdcb75b863250697a65ebd` | llama.cpp fork a5c906e23, with the yoga's own `variants/q2p/libggml-hip.so.1` | same | ryzen, 2026-12-30 |
+| `/root/socrates/sage-profile` | `4fda2c601747a79212f440d5dde581fe` | gym `sage/sage/src/bin/profile.rs` (`--no-mmap`, committed as 84d6b92) | same | ryzen, 2026-12-30 |
+| `/root/socrates/rewind/rewind` | `1c62769e1ea6a5286461133e3ed9a9ab` | gym `sage/sage-socrates` rewind (committed as e40616b) | same | ryzen, 2026-12-30 |
+| `/root/act/capture-long` | `9d1438130941420447bed0ee4ea84dd7` | the gym's activation capture; exact commit and toolchain not written down when it was shipped | unknown | ryzen, December 2026 |
