@@ -9,7 +9,7 @@
 //! What is here instead:
 //!
 //! - **[`ERROR_RESPONSES`]** — every error reply is a `const` byte string,
-//!   complete with headers and body. Serving a 404 is now one `write_all` of a
+//!   complete with headers and body. Serving a 404 is now one staged write of a
 //!   constant. There is no `Date` header on these; HTTP/1.0 does not require one
 //!   and generating it was most of their cost.
 //! - **[`FixedBuf`]** — a `core::fmt::Write` sink over a stack array, for the
@@ -19,14 +19,10 @@
 //!   instead of once per request. The old `format_time_rfc1123` walked a year at
 //!   a time from 1970 and then ran a `format!`; at second granularity that work
 //!   is being thrown away on all but the first request of each second.
-//!
-//! # What this is *not*
-//!
-//! It is not a fix for Akuma's round-trip latency, and the instrumentation in
-//! `stats.rs` is what shows why: the `other` (compute) phase is where all of
-//! this lands, and if `accept` dominates the request then removing every
-//! allocation moves a number that was never the constraint. Measure with
-//! `HTTPD_STATS=1` before and after rather than assuming.
+//! - **[`head_200`]/[`head_200_streaming`]** — the whole 200 header block
+//!   assembled into a stack buffer, ready to be staged into a connection slot
+//!   (`conn::Conn::stage`). Static responses carry `Content-Length`; CGI
+//!   responses are streamed without one, as before.
 
 use core::fmt::{self, Write};
 
@@ -184,15 +180,21 @@ const fn build_error(code: u32, msg: &str) -> ErrorResponse {
 
 /// Every error reply this server can produce, fully assembled at compile time.
 ///
-/// Serving one is a single `write_all` of a constant: no `format!`, no `String`,
-/// no `Date` header (HTTP/1.0 does not require one, and generating it was most
-/// of the old path's cost).
+/// Serving one is a single staged write of a constant: no `format!`, no
+/// `String`, no `Date` header (HTTP/1.0 does not require one, and generating it
+/// was most of the old path's cost).
+///
+/// 413 and 503 are new with the one-loop server: 413 caps POST bodies (which
+/// used to grow an unbounded `Vec`), and 503 is what a client gets when all
+/// connection slots are busy.
 pub const ERROR_RESPONSES: &[(u16, &ErrorResponse)] = &[
     (400, &BAD_REQUEST),
     (403, &FORBIDDEN),
     (404, &NOT_FOUND),
     (405, &METHOD_NOT_ALLOWED),
+    (413, &PAYLOAD_TOO_LARGE),
     (500, &INTERNAL_ERROR),
+    (503, &SERVICE_UNAVAILABLE),
     (504, &GATEWAY_TIMEOUT),
 ];
 
@@ -200,7 +202,9 @@ const BAD_REQUEST: ErrorResponse = build_error(400, "Bad Request");
 const FORBIDDEN: ErrorResponse = build_error(403, "Forbidden");
 const NOT_FOUND: ErrorResponse = build_error(404, "Not Found");
 const METHOD_NOT_ALLOWED: ErrorResponse = build_error(405, "Method Not Allowed");
+const PAYLOAD_TOO_LARGE: ErrorResponse = build_error(413, "Payload Too Large");
 const INTERNAL_ERROR: ErrorResponse = build_error(500, "Internal Server Error");
+const SERVICE_UNAVAILABLE: ErrorResponse = build_error(503, "Service Unavailable");
 const GATEWAY_TIMEOUT: ErrorResponse = build_error(504, "Gateway Timeout");
 
 /// The complete, ready-to-write response for `code`, falling back to 500 for a
@@ -215,6 +219,46 @@ pub fn error_response(code: u16) -> &'static [u8] {
         i += 1;
     }
     INTERNAL_ERROR.as_bytes()
+}
+
+// ============================================================================
+// 200 header blocks
+// ============================================================================
+
+/// Size of a staged response header block. 256 covers the longest one (long
+/// content type, 10-digit length, full date) with room to spare; `stage`
+/// reports the rare overflow instead of truncating the framing.
+pub const HEAD_BUF: usize = 256;
+
+/// The complete `HTTP/1.0 200` header block for a body of `content_len` bytes.
+///
+/// `date` is the cached RFC1123 value from [`DateCache`]. No allocation; the
+/// returned buffer is moved into the connection slot and flushed to the socket
+/// from there, because a non-blocking socket may take several poll rounds to
+/// accept all of it.
+#[must_use]
+pub fn head_200(date: &[u8], content_type: &str, content_len: usize) -> FixedBuf<HEAD_BUF> {
+    let mut hdr = FixedBuf::<HEAD_BUF>::new();
+    let _ = hdr.write_str("HTTP/1.0 200 OK\r\nDate: ");
+    let _ = hdr.write_str(core::str::from_utf8(date).unwrap_or(""));
+    let _ = write!(
+        hdr,
+        "\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+    );
+    hdr
+}
+
+/// The `HTTP/1.0 200` header block for a streamed CGI response.
+///
+/// No `Content-Length`: the old server could not know it either, because CGI
+/// output reaches the client as the script writes it.
+#[must_use]
+pub fn head_200_streaming(date: &[u8], content_type: &str) -> FixedBuf<HEAD_BUF> {
+    let mut hdr = FixedBuf::<HEAD_BUF>::new();
+    let _ = hdr.write_str("HTTP/1.0 200 OK\r\nDate: ");
+    let _ = hdr.write_str(core::str::from_utf8(date).unwrap_or(""));
+    let _ = write!(hdr, "\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+    hdr
 }
 
 // ============================================================================
@@ -261,7 +305,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 const fn is_leap_year(year: u64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
 /// Format `secs` (Unix epoch seconds) as RFC1123 into `w`.
@@ -304,4 +348,36 @@ pub fn write_rfc1123<W: Write>(w: &mut W, secs: u64) {
         "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
         wday, days + 1, MONTHS[month], year, hour, minute, second
     );
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn rfc1123_known_instants() {
+        let mut b = FixedBuf::<40>::new();
+        write_rfc1123(&mut b, 0);
+        assert_eq!(b.as_bytes(), b"Thu, 01 Jan 1970 00:00:00 GMT");
+
+        b.clear();
+        // 2026-02-06 12:30:00 UTC (a Friday).
+        write_rfc1123(&mut b, 1_770_381_000);
+        assert_eq!(b.as_bytes(), b"Fri, 06 Feb 2026 12:30:00 GMT");
+
+        b.clear();
+        // Leap day: 2024-02-29 12:00:00 UTC.
+        write_rfc1123(&mut b, 1_709_208_000);
+        assert_eq!(b.as_bytes(), b"Thu, 29 Feb 2024 12:00:00 GMT");
+    }
+
+    #[test]
+    fn date_cache_recomputes_once_per_second() {
+        let mut c = DateCache::new();
+        let a = c.get(1_000_000).to_vec();
+        let b = c.get(1_500_000).to_vec(); // same second
+        assert_eq!(a, b);
+        let c2 = c.get(2_000_000); // next second
+        assert_eq!(c2, b"Thu, 01 Jan 1970 00:00:02 GMT");
+    }
 }

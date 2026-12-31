@@ -1012,7 +1012,17 @@ pub fn uptime() -> u64 {
 /// Returns 0 if the RTC is not available.
 #[inline(never)]
 pub fn time() -> u64 {
-    syscall(syscall::TIME, 0, 0, 0, 0, 0, 0)
+    // Akuma's own call exists on aarch64 only. The amd64 kernel answers it with
+    // an error, which read as a time is the year 586524.
+    let now = syscall(syscall::TIME, 0, 0, 0, 0, 0, 0);
+    if (now as i64) >= 0 {
+        return now;
+    }
+    let mut ts = Timespec::default();
+    if clock_gettime(CLOCK_REALTIME, &mut ts) != 0 {
+        return 0;
+    }
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
 }
 
 #[repr(C)]

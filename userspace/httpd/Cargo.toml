@@ -3,13 +3,29 @@ name = "httpd"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "httpd"
+path = "src/lib.rs"
+
 [[bin]]
 name = "httpd"
 path = "src/main.rs"
 
 [features]
-default = ["cgi-log"]
+# On by default; everything except the host-testable library half needs
+# libakuma. `--no-default-features` drops libakuma (whose
+# `#[panic_handler]`/`#[global_allocator]` collide with std's) so
+# `cargo test --lib` can build against a std host target — the same split
+# userspace/sshd and userspace/box use. The binary always needs `akuma`, so
+# build it with default features; host tests use
+#     cargo test -p httpd --lib --no-default-features --target $(rustc -vV | grep '^host:' | cut -d' ' -f2)
+# and never build the binary.
+default = ["akuma", "cgi-log"]
+akuma = ["dep:libakuma"]
+# Log CGI output to /tmp/cgi_<pid>.out as it streams (the old debug aid).
 cgi-log = []
 
 [dependencies]
-libakuma = { path = "../libakuma" }
+# Optional only so the library half can build for the host — the binary always
+# needs it (see [features]).
+libakuma = { path = "../libakuma", optional = true }
