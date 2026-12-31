@@ -13,8 +13,8 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1920
-- **Docs contributing at least one fix:** 596
+- **Total distinct fixes counted:** 1921
+- **Docs contributing at least one fix:** 597
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
@@ -24,7 +24,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Scheduler & Process Management | 170 | 8.9% | 61 |
 | SMP & Locking | 147 | 7.7% | 65 |
 | Networking | 147 | 7.7% | 52 |
-| Userspace Apps & Libraries | 74 | 3.9% | 28 |
+| Userspace Apps & Libraries | 75 | 3.9% | 29 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.2% | 16 |
 | SSH | 65 | 3.4% | 25 |
@@ -34,7 +34,7 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1920** | **100.0%** | **596** |
+| **Total** | **1921** | **100.0%** | **597** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -1653,7 +1653,10 @@ aren't recorded anywhere else.)
 - `akuma-comconsole` gated `puts` on its own `PRESENT` flag, which only its `init()` set, so glue trace output was silently dropped; both boot paths now init it beside the kernel's serial.
 - Base RX completions with BUFFER clear were rejected as `InvalidRxReqId(0)` and DHCP never settled; whole frames are accepted, unexpected request ids still rejected.
 
-## Userspace Apps & Libraries (74 fixes, 28 docs)
+## Userspace Apps & Libraries (75 fixes, 29 docs)
+
+### docs/archive/HTTPD_ONE_LOOP.md
+- `libakuma::time()` used a private syscall the amd64 kernel lacks and read its error as a time, so `httpd` sent `Date: Wed, 19 Jan 586524`; it falls back to `clock_gettime`
 
 ### docs/archive/LFM3_GPU_DECODE_840M.md
 - The battery fabric ceiling watched CPU load alone and could throttle a busy GPU while the host slept; powersaved also watches GPU power.
