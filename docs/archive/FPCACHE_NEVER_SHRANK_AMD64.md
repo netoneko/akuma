@@ -1,6 +1,6 @@
 # The amd64 kernel never took memory back from the file-page cache
 
-**Status:** fixed 2026-12-31, verified under KVM; not yet run on the yoga7. Main amd64 kernel; every kernel gains the second half.
+**Status:** fixed 2026-12-31, verified under KVM and on the yoga7 (`dd3bdc17`). Main amd64 kernel; every kernel gains the second half.
 
 ## Symptom
 
@@ -44,9 +44,12 @@ So the cache grew to its cap (an eighth of RAM plus 20 %) and stayed there. `fre
 - KVM, 1 GiB, 2 cores: a program maps and reads a 133 MB file, unmaps it, then touches 40 MB less than was free before. Old
   kernel: `SIGSEGV` 3 of 3, `pmm_free=0 fpcache_len=34179`. New kernel: 3 of 3 complete, with the memory's contents right and the
   file reading the same afterwards; three such programs at once, 9 of 9. Boot suite 863 passed, 0 failed.
+- yoga7, 16 GiB: with 2,053 MB in the cache and 6,051 MB free the same program touched 7,804 MB, and the file read the same
+  afterwards. No refusal in the kernel log.
 
 ## Open
 
 - Pages of a file that a live process still **maps** are not taken back on amd64 (`evict_clean_file_pages` is `|_| 0` there).
-- The cache may not be the whole story on the yoga7. After the server's death 3.4 GB were available with the cache counted as
-  free, against 8.1 GB right after the next boot. What holds the rest is not known (`proposals/FUTURE_WORK.md` A9).
+- The cache is not the whole story on the yoga7. After the server's death 3.4 GB were available with the cache counted as
+  free, against 8.1 GB right after the next boot. In the next run the llama-server's own resident size grew to 1.4 GB in 1 h 50 min and
+  the machine lost about 600 MB an hour (`proposals/FUTURE_WORK.md` A9). That does not explain what was missing after its death.

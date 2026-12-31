@@ -17,7 +17,8 @@ from a clang no newer than the one that links it.
 
 | On the yoga | md5 | Source | Toolchain | Built on |
 |---|---|---|---|---|
-| ESP `EFI/akuma/akuma-amd64` | `7cfd8234fbcc698fd7033c839e77094a` | akuma `box-gpu` 3d1bf630 (interrupts off before a new process enters user mode) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 18:28 |
+| ESP `EFI/akuma/akuma-amd64` | `035693d7bfed3e260db3764181ec849a` | akuma `page-cache-reclaim` dd3bdc17 (file-cache pages come back under pressure) | `--features no-tests,yoga7` | ryzen, 2026-12-31 |
+| ESP `EFI/akuma/akuma-amd64.3d1bf630` (the kernel before) | `7cfd8234fbcc698fd7033c839e77094a` | akuma `box-gpu` 3d1bf630 (interrupts off before a new process enters user mode) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 18:28 |
 | ~~the same~~, kept as Pop `/root/akuma-amd64.8774c20a` | `f0fd1879f8bdce7e44a81e438052ac99` | akuma `stack-guard` 8774c20a (8650e626 + guard pages, `#DF`/`#MC` stacks, `CR4.MCE`) | rustc 1.100.0-nightly (420ed2a0c 2026-09-18), `--release --features no-tests,yoga7` (31.1 MB, mt7925 present) | ryzen, 2026-12-29 |
 | ~~the same~~, kept as Pop `/root/akuma-amd64.8650e626` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu` 8650e626 | same | ryzen, 2026-12-28 |
 | Pop `/root/esp-moved/akuma-amd64.avx512` | (moved off the full ESP 2026-12-29) | an older kernel, 2026-12-24 | | |
@@ -116,7 +117,7 @@ Compile line on Akuma (device math needs the bitcode and the version file):
 | `/opt/llama-hip/test-backend-ops` | `352fb264ea568ba34279ef855d800f37` | same | same | ryzen |
 | `/opt/llama-hip/llama-bench` | `5927d11bc3604c7b4244d4fdc28100c6` | same (with `libllama-bench-impl.so` and the other `lib*.so` in `/opt/llama-hip`) | same | ryzen |
 | `/opt/llama-hip/libggml-cpu.so` | `aaa11c803819b4d6eef2f1870da99ae5` | same (`GGML_NATIVE=OFF`: not the build to compare CPU speed with) | same | ryzen |
-| kernel `/boot/efi/EFI/akuma/akuma-amd64` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu`, the commit that adds `SMU_SILENCE_BKL_FREEZE.md` (built from its tree, so `uname` says 8650e626) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
+| ~~kernel~~ `/boot/efi/EFI/akuma/akuma-amd64` | `f82f6c97cba3a385462be2ad3042fbd1` | akuma `box-gpu`, the commit that adds `SMU_SILENCE_BKL_FREEZE.md` (built from its tree, so `uname` says 8650e626) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | ~~kernel~~, now `akuma-amd64.prev2` | `531e96c3fc3fb6e40b79568b34f1a6c1` | akuma `box-gpu` 8650e626 (devices mounted into boxes) | `--features no-tests,yoga7` | ryzen, 2026-12-28 |
 | `/bin/box` (`box ls`, `--device`); the one before is `/root/box.prev` | `6550774eeb13f93834e0d9e99159161a` | the same tree as the kernel | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
 | `/bin/gpu` (`gpu up`) | `5d08ec4ebcb364a2902f8656c5c8a31d` | the same tree as the kernel | rustc nightly, `x86_64-unknown-none` | ryzen, 2026-12-28 |
