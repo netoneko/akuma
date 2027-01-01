@@ -25,7 +25,7 @@ budget. Speeding up the slow tests is `proposals/FUTURE_WORK.md` G3.
 | boot | `<kernel>-amd64-gateprobe` (akuma, taoxichuan, shanghai, denver) | one `GATE <capability> PASS/FAIL` line per capability, below |
 
 `gateprobe` capabilities: `threads` (clone + futex), `time` (sleep, wall clock), `getcpu` (the raw syscall; HotSpot dies without it), `memory` (mmap, brk, mremap, demand
-faults), `files`, `files_meta` (symlink, link, chmod, truncate, pread/pwrite, holes), `big_file` (8 MiB), `tcp_bind`,
+faults), `files`, `files_meta` (symlink, link, chmod, truncate, pread/pwrite, holes), `path_errors` (`ENOTDIR` through a file, `ENOENT` otherwise), `big_file` (8 MiB), `tcp_bind`,
 `spawn_wait`, `spawn_many`, `threads_and_children`, `pipe_throughput` (4 MiB), `signal_kill`, `env_args_cwd`,
 `stack_growth`, `udp_loopback`, `spawn_churn` (120 sequential children), `thread_churn` (200 sequential threads),
 `many_threads` (32 alive together), `tcp_loopback`, `threads_128` (capacity: an xfail on the tokio kernels' 48-slot ring). Order matters: the probe prints as it goes and a

@@ -176,6 +176,17 @@ pub fn fs_error_to_errno(e: akuma_vfs_glue::FsError) -> Errno {
     }
 }
 
+/// Why `path`, which an existence probe did not find, is not there.
+///
+/// `ENOTDIR` when it leads through something that is not a directory, `ENOENT` otherwise. Asked only after a miss, so a
+/// path that is there pays nothing for it.
+pub(super) fn missing(path: &str) -> Errno {
+    match akuma_vfs_glue::metadata(path) {
+        Err(akuma_vfs_glue::FsError::NotADirectory) => Errno::ENOTDIR,
+        _ => Errno::ENOENT,
+    }
+}
+
 /// The `*at(2)` base directory `raw_path` should be resolved against.
 ///
 /// `Ok(None)` means `raw_path` is absolute and there is nothing to resolve it
@@ -2232,12 +2243,20 @@ pub(super) fn statfs_into(view: &akuma_vfs_glue::FsView, buf_ptr: UserAddr) -> u
 }
 
 /// `statfs(2)` (nr 43) — resolve `path` the way file operations do and report
-/// the mount it lands on. Undispatched before 2026-08-24, which is what broke
-/// busybox `df`.
+/// the mount it lands on.
+///
+/// A path that is not there is refused: the mount it would have been on is no answer to a question about the path.
 pub fn sys_statfs(path_ptr: UserAddr, buf_ptr: UserAddr) -> SysResult {
     let path_ptr = path_ptr.get();
     let buf_ptr = buf_ptr.get();
-    let path = copy_from_user_str(path_ptr, 256)?;
+    let raw_path = copy_from_user_str(path_ptr, 256)?;
+    if raw_path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    let path = akuma_vfs_glue::resolve_symlinks(&resolve_path_at(akuma_syscalls_linux::flags::at::AT_FDCWD, &raw_path)?);
+    if !akuma_vfs_glue::exists(&path) {
+        return Err(missing(&path));
+    }
     match akuma_vfs_glue::stats_for_path(&path) {
         Ok(view) => Ok(statfs_into(&view, UserAddr::new(buf_ptr))),
         Err(e) => Err(fs_error_to_errno(e)),
@@ -2933,7 +2952,7 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
             if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
                 akuma_primitives::safe_print!(256, "[syscall] openat({}) ENOENT flags=0x{:x}\n", &path, flags);
             }
-            return Err(Errno::ENOENT);
+            return Err(missing(&path));
         }
 
         let (parent_raw, _) = akuma_vfs_glue::split_path(&path);
@@ -2947,7 +2966,7 @@ pub fn openat_path(dirfd: i32, raw_path: &str, flags: u32, mode: u32) -> SysResu
                 if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
                     akuma_primitives::safe_print!(256, "[syscall] openat({}) parent {} not found flags=0x{:x}\n", &path, &parent_path, flags);
                 }
-                return Err(Errno::ENOENT);
+                return Err(missing(&parent_path));
             }
             // A parent that exists and is not a directory: Linux refuses the
             // open with `ENOTDIR`. This used to hand out a descriptor for
@@ -3519,7 +3538,7 @@ pub fn newfstatat_fill(dirfd: i32, path: &str, flags: u32) -> Result<Stat, Errno
         if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
             akuma_primitives::safe_print!(128, "[syscall] newfstatat: ENOENT {}\n", final_path);
         }
-        ENOENT
+        missing(&final_path).ret()
     })();
 
     if res == 0 { Ok(stat) } else { Err(errno_of(res)) }
@@ -3616,7 +3635,7 @@ pub(super) fn sys_fchownat(dirfd: i32, path_ptr: UserAddr, uid: u64, gid: u64, f
         return Ok(0);
     }
     if !akuma_vfs_glue::exists(&path) && !akuma_vfs_glue::is_symlink(&path) {
-        return Err(Errno::ENOENT);
+        return Err(missing(&path));
     }
     chown_path(&path, chown_id(uid), chown_id(gid))
 }
@@ -3881,7 +3900,7 @@ pub fn sys_statx(dirfd: i32, path_ptr: UserAddr, flags: u32, _mask: u32, buf_ptr
                 let target = akuma_vfs_glue::read_symlink(&final_path).unwrap_or_default();
                 (0o120777u16, 1, target.len() as u64, 1, 0, 0, 0, 0, 0, 0, 0)
             } else {
-                return Err(Errno::ENOENT);
+                return Err(missing(&final_path));
             }
         };
 
@@ -4034,7 +4053,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: UserAddr, times_ptr: UserAddr, flags:
     // `vfs::exists` already covers the device table, `/dev` itself and mtab, so
     // `touch /dev/null` succeeds the way it does on Linux.
     if !akuma_vfs_glue::exists(&target) {
-        return Err(Errno::ENOENT);
+        return Err(missing(&target));
     }
     super::perm::check_set_times(&target, to_now)?;
     // Existence is already established above, so the two "there is no inode to
@@ -4080,7 +4099,7 @@ pub fn sys_faccessat2(dirfd: i32, path_ptr: UserAddr, mode: u32, _flags: u32) ->
         if akuma_config::SYSCALL_DEBUG_IO_ENABLED {
             akuma_primitives::safe_print!(128, "[syscall] faccessat: ENOENT {}\n", final_path);
         }
-        Err(Errno::ENOENT)
+        Err(missing(&final_path))
     }
 }
 
@@ -4477,7 +4496,7 @@ pub(super) fn sys_linkat(olddirfd: i32, oldpath_ptr: UserAddr, newdirfd: i32, ne
     let dst = resolve_entry_at(newdirfd, &newpath)?;
 
     if !akuma_vfs_glue::exists(&src) && !akuma_vfs_glue::is_symlink(&src) {
-        return Err(Errno::ENOENT);
+        return Err(missing(&src));
     }
     if akuma_vfs_glue::metadata(&src).is_ok_and(|m| m.is_dir) {
         return Err(Errno::EPERM);
@@ -4525,7 +4544,7 @@ pub(super) fn sys_readlinkat(dirfd: i32, path_ptr: UserAddr, buf_ptr: UserAddr, 
     if akuma_vfs_glue::exists(&path) {
         Err(Errno::EINVAL)
     } else {
-        Err(Errno::ENOENT)
+        Err(missing(&path))
     }
 }
 
@@ -4746,7 +4765,7 @@ pub(super) fn sys_chroot(ptr: UserAddr) -> SysResult {
     };
     // In the caller's own view, symlinks followed (chroot follows them).
     let view = akuma_vfs_glue::resolve_symlinks(&akuma_vfs_glue::resolve_path(&proc.cwd.get(), &path));
-    let meta = akuma_vfs_glue::metadata(&view).map_err(|_| Errno::ENOENT)?;
+    let meta = akuma_vfs_glue::metadata(&view).map_err(|_| missing(&view))?;
     if !meta.is_dir {
         return Err(Errno::ENOTDIR);
     }

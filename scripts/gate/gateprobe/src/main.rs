@@ -163,6 +163,51 @@ fn scratch() -> Result<String, String> {
     Ok(dir)
 }
 
+/// A path that leads through a regular file is `ENOTDIR`, one that leads nowhere is `ENOENT`, from every call that looks
+/// a path up. Programs tell "make it first" from "this can never work" by the difference.
+fn path_errors() -> Result<String, String> {
+    use std::os::unix::fs::symlink;
+    const ENOENT: i32 = 2;
+    const ENOTDIR: i32 = 20;
+    let dir = scratch()?;
+    let r = (|| -> Result<String, String> {
+        fs::write(format!("{dir}/f"), b"x").map_err(|e| format!("write: {e}"))?;
+        symlink("f", format!("{dir}/sym")).map_err(|e| format!("symlink: {e}"))?;
+        let mut asked = 0;
+        for (path, want) in [("f/x", ENOTDIR), ("f/x/y", ENOTDIR), ("sym/x", ENOTDIR), ("gone/x", ENOENT), ("gone", ENOENT)] {
+            let p = format!("{dir}/{path}");
+            let answers = [
+                ("stat", fs::metadata(&p).err()),
+                ("lstat", fs::symlink_metadata(&p).err()),
+                ("open", fs::File::open(&p).err()),
+                ("opendir", fs::read_dir(&p).err()),
+                ("readlink", fs::read_link(&p).err()),
+                ("unlink", fs::remove_file(&p).err()),
+                ("link", fs::hard_link(&p, format!("{dir}/new")).err()),
+            ];
+            for (call, err) in answers {
+                let got = err.and_then(|e| e.raw_os_error());
+                if got != Some(want) {
+                    return Err(format!("{call} {path}: errno {got:?}, want {want}"));
+                }
+                asked += 1;
+            }
+        }
+        for path in ["f/x", "f/x/y", "sym/x"] {
+            let got = fs::write(format!("{dir}/{path}"), b"x").err().and_then(|e| e.raw_os_error());
+            if got != Some(ENOTDIR) {
+                return Err(format!("create {path}: errno {got:?}, want {ENOTDIR}"));
+            }
+        }
+        if fs::read(format!("{dir}/f")).map_err(|e| format!("read back: {e}"))? != b"x" {
+            return Err("the file changed".into());
+        }
+        Ok(format!("{asked} refusals"))
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    r
+}
+
 fn files_meta() -> Result<String, String> {
     use std::os::unix::fs::{symlink, FileExt, PermissionsExt};
     let dir = scratch()?;
@@ -557,6 +602,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("spawn_many", spawn_many),
     ("threads_and_children", threads_and_children),
     ("files_meta", files_meta),
+    ("path_errors", path_errors),
     ("big_file", big_file),
     ("pipe_throughput", pipe_throughput),
     ("signal_kill", signal_kill),

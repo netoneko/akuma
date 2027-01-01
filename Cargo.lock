@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "akuma"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "akuma-alloc",
  "akuma-bkl",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "akuma-kernel-amd64"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "akuma-affinity",
  "akuma-alloc",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "denver"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "akuma-jvm-kernel",
 ]
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "shanghai"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "akuma-mw-no-dynamic-loading",
  "akuma-mw-signed-exec",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "taoxichuan"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "akuma-tokio-kernel",
 ]

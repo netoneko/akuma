@@ -124,6 +124,10 @@ its own. Oracle: `userspace/probes/forktest/c_stress/fdlimit.c`, identical to Li
 
 For a real path:
 - File doesn't exist and `O_CREAT` not set → `ENOENT`.
+- **A path that is not there is refused with the reason**: `ENOTDIR` when it leads through something that is not a
+  directory, `ENOENT` otherwise (`fs::missing`, asked after a failed `exists`). This holds for every handler that takes
+  a path, `statfs` included. Never return a fixed `ENOENT` after `exists()`; the gate's `path_errors` checks it
+  ([record](../../../archive/PATH_THROUGH_A_FILE_ENOENT.md)).
 - File doesn't exist, `O_CREAT` set, but the **parent directory** doesn't
   exist either → `ENOENT` (checked explicitly via `split_path` before
   creation, so a dangling multi-level path doesn't attempt a

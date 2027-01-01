@@ -13,28 +13,28 @@ also run (glue, a shared crate) is counted here, once, and that list points at i
 
 ## Statistics
 
-- **Total distinct fixes counted:** 1921
-- **Docs contributing at least one fix:** 597
+- **Total distinct fixes counted:** 1923
+- **Docs contributing at least one fix:** 598
 - **Subsystem categories:** 15
 
 | Subsystem | Fixes | % | Docs |
 |---|---:|---:|---:|
 | Syscall / ABI Compatibility Audits | 290 | 15.1% | 61 |
 | Memory & Virtual Memory | 217 | 11.3% | 79 |
-| Scheduler & Process Management | 170 | 8.9% | 61 |
-| SMP & Locking | 147 | 7.7% | 65 |
-| Networking | 147 | 7.7% | 52 |
+| Scheduler & Process Management | 170 | 8.8% | 61 |
+| SMP & Locking | 147 | 7.6% | 65 |
+| Networking | 147 | 7.6% | 52 |
 | Userspace Apps & Libraries | 75 | 3.9% | 29 |
 | Rump Kernel & Syscall Proxy | 26 | 1.4% | 6 |
 | Toolchain & Self-Hosting | 100 | 5.2% | 16 |
 | SSH | 65 | 3.4% | 25 |
-| VFS & Filesystem | 161 | 8.4% | 55 |
+| VFS & Filesystem | 163 | 8.5% | 56 |
 | Boot & Drivers | 202 | 10.5% | 48 |
 | Signals & Exceptions | 62 | 3.2% | 26 |
 | Misc / Cross-cutting | 104 | 5.4% | 31 |
 | Console & Terminal | 67 | 3.5% | 25 |
 | Containers | 88 | 4.6% | 18 |
-| **Total** | **1921** | **100.0%** | **597** |
+| **Total** | **1923** | **100.0%** | **598** |
 
 **Largest single write-ups** (most distinct fixes documented in one file):
 
@@ -2086,7 +2086,11 @@ aren't recorded anywhere else.)
 - `--port 22x` silently served on the default, unknown flags and config keys were dropped without a word, and `--help` started a server; these print a warning with the default that applies (deliberately not fatal, so a remote-only box stays reachable) and `--help` prints usage and exits (S11)
 - `SERVICE_REQUEST` accepted any service name; it must be `ssh-userauth` (S12)
 
-## VFS & Filesystem (161 fixes, 55 docs)
+## VFS & Filesystem (163 fixes, 56 docs)
+
+### docs/archive/PATH_THROUGH_A_FILE_ENOENT.md
+- `stat`, `open`, `access`, `readlink`, `chown`, `utimensat` and others answered `ENOENT` for a path that leads through a regular file, where Linux says `ENOTDIR`: the handlers asked `exists()` and returned a fixed errno; `fs::missing` gives the filesystem's reason.
+- `statfs` succeeded for a path that is not there, with the numbers of the mount it would have been on; it refuses now.
 
 ### docs/archive/SYMLINKED_DIRECTORY_PATHS.md
 - `open(link, O_DIRECTORY)` was `ENOTDIR` for a link to a directory, so listing through a link failed; the target decides now, for `O_CREAT` too.
